@@ -9,7 +9,7 @@ import {
   type LiveSourceEntry,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
-import { RateText } from "../../components/RateText";
+import { ColumnValue } from "../../components/ColumnValue";
 import { TableSkeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -17,7 +17,7 @@ import { SectionHeading } from "../../components/ui/SectionHeading";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { useVisiblePoll } from "../../lib/hooks";
-import { kindLabel, type KnowledgeSourceRate, type KnowledgeSourceSync } from "../../lib/knowledgeSources";
+import { kindLabel, rateWords, type KnowledgeSourceRate, type KnowledgeSourceSync } from "../../lib/knowledgeSources";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
@@ -232,6 +232,8 @@ interface NamespaceRead {
   sources: SyncedRow[];
   /** null where the server does not serve live sources. */
   live: LiveRow[] | null;
+  /** When they were read. */
+  readAt: string;
 }
 
 function NamespaceSources({ org }: { org: string }) {
@@ -242,7 +244,6 @@ function NamespaceSources({ org }: { org: string }) {
   const [reads, setReads] = useState<Record<string, NamespaceRead>>({});
   // Each namespace whose last read failed, with its error.
   const [failed, setFailed] = useState<Record<string, unknown>>({});
-  const [readAt, setReadAt] = useState("");
   // Each namespace's latest read: a newer read of a namespace (a poll, Retry, Show more)
   // aborts the one before, so a late answer never overwrites a newer one. Leaving the tab
   // aborts them all.
@@ -278,7 +279,6 @@ function NamespaceSources({ org }: { org: string }) {
           }
           return next;
         });
-        if (results.some((r) => r.read)) setReadAt(new Date().toISOString());
       });
     },
     [org],
@@ -313,11 +313,24 @@ function NamespaceSources({ org }: { org: string }) {
       {`Reading the sources of ${pending} more ${pending === 1 ? "namespace" : "namespaces"}…`}
     </p>
   );
+  // The oldest read still shown of a namespace whose last read failed; none while no such
+  // namespace shows rows.
+  const shownAt = missing
+    .map((ns) => reads[ns]?.readAt)
+    .filter((at) => at !== undefined)
+    .sort()[0];
+  const unread = `the sources of ${missing.join(", ")}: ${humanizeError(failed[missing[0]], { bare: true, read: true })}`;
   const failure = !error && missing.length > 0 && (
     <div className="mb-2 text-xs text-text-muted" role="status">
-      {"Showing the read from "}
-      <ListTime time={readAt} quiet />
-      {`; couldn't read the sources of ${missing.join(", ")}: ${humanizeError(failed[missing[0]], { bare: true, read: true })}`}
+      {shownAt ? (
+        <>
+          {"Showing the read from "}
+          <ListTime time={shownAt} quiet />
+          {`; couldn't read ${unread}`}
+        </>
+      ) : (
+        `Couldn't read ${unread}`
+      )}
       <RequestId error={failed[missing[0]]} />{" "}
       <Link component="button" type="button" size="sm" onClick={() => read(missing)}>
         Retry
@@ -372,7 +385,8 @@ async function readNamespace(
         throw e;
       }),
     ]);
-    return { namespace, read: fromNamespace(namespace, listed.sources, live?.sources ?? null) };
+    const read = fromNamespace(namespace, listed.sources, live?.sources ?? null);
+    return { namespace, read: { ...read, readAt: new Date().toISOString() } };
   } catch (error) {
     return { namespace, error };
   }
@@ -384,7 +398,7 @@ function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
   live: LiveSourceEntry[] | null,
-): NamespaceRead {
+): Omit<NamespaceRead, "readAt"> {
   return {
     sources: sources.map((s) => ({
       namespace,
@@ -520,7 +534,7 @@ function SyncedTable({
           {
             label: (
               <span className="text-xs">
-                <RateText rate={r.rate} />
+                <ColumnValue value={rateWords(r.rate)} />
               </span>
             ),
           },

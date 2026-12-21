@@ -3345,14 +3345,18 @@ org, a token with per-namespace roles and a delegated token are refused with
 A document source's row holds:
 
 - `kind`, `mcp` for a source worker's registration.
-- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, the state a read's
-  coverage and the source's card show, with `last_synced_at`, when its last sync turn
+- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, judged by the rule a
+  read's coverage and the source's card use, with `last_synced_at`, when its last sync turn
   ended, and `lag_bound_s`, the age its copies may reach before the source reads as behind.
+  A row that shows its `rate` also reads `paused` while that budget is paused, which only
+  this list shows as a state: coverage never reads the budget, and the card shows the
+  pause only in its `rate`.
 - `detail`: its last turn's error as the namespace's readers are shown it, empty for a
   source whose details they are not shown.
 - `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
-  describes it. A connected source's budget belongs to its owner's account, so its `rate`
-  is null.
+  describes it, shown only where the caller administers the namespace: elsewhere it is
+  null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
+  source's budget belongs to its owner's account, so its `rate` is null too.
 - `can_retry`: whether the caller administers the row's namespace.
 
 A live row holds the registration's `engine`, its breaker (`closed`, `open` or

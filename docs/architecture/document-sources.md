@@ -1562,10 +1562,13 @@ a cursor carries a position and no grant.
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
 answers `VALIDATION_ERROR`. A synced page reads the sync states and the budgets of its own
-rows once each, and judges each row's state, bound and rate with the rule a read's
-coverage and the catalogue card use (`sync_health.health_rows`, `sync_health.rate_view`),
-so the three surfaces agree on one instant. A failed budget or live read answers null or
-empty with a `degraded` note; a failed state read fails the call.
+rows once each, with its admin checks, and judges each row's state and bound by the rule a
+read's coverage and the catalogue card use (`sync_health.health_rows`). A row of a
+namespace the caller administers also shows its budget, as `knowledge.source.list` shows
+it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
+instant), and a `paused` state while that pause runs, which coverage and the card do not
+read. A failed budget or live read answers null or empty with a `degraded` note; a failed
+state read fails the call.
 
 ## Items and links
 

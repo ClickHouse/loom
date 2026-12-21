@@ -42,7 +42,8 @@ class OrgSourceRow(BaseModel):
     # What it reads, as `knowledge.source.list` names it: gdrive, slack, ...; a worker's
     # registration reads `mcp`.
     kind: str
-    # How current its copies are: the state coverage and the catalogue card show.
+    # How current its copies are, by the rule a read's coverage and the catalogue card use;
+    # a row that shows its rate also reads paused while that budget is paused.
     state: SourceState = "unknown"
     # When its last sync turn ended; null before the first.
     last_synced_at: datetime | None = None
@@ -50,8 +51,9 @@ class OrgSourceRow(BaseModel):
     lag_bound_s: int | None = None
     # The last turn's error, as the namespace's readers are shown it; empty for none.
     detail: str = ""
-    # Its upstream budget; null when the budget store did not answer, and for a connected
-    # source, whose budget is its owner's account connection's.
+    # Its upstream budget, for an admin of the namespace; null for anyone else, when the
+    # budget store did not answer, and for a connected source, whose budget is its owner's
+    # account connection's.
     rate: KnowledgeSourceRate | None = None
     # Whether the caller administers the row's namespace.
     can_retry: bool = False

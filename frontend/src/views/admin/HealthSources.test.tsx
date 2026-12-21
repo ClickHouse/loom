@@ -523,9 +523,31 @@ describe("HealthSources for a namespace admin", () => {
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
-    const line = await screen.findByText(/couldn't read the sources of team-b/);
-    expect(line.closest("[role=status]")).toHaveTextContent("Request id req-9.");
+    // team-b shows no rows, so the line names no read time.
+    const line = (await screen.findByText(/^Couldn't read the sources of team-b/)).closest("[role=status]");
+    expect(line).toHaveTextContent("Request id req-9.");
+    expect(line).not.toHaveTextContent("Showing the read from");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when the line dates a failed namespace's rows by a newer read of another one.
+  it("dates the rows a failed namespace still shows by that namespace's own read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    asNamespaceAdmin(["team-a", "team-b"]);
+    let readsOfB = 0;
+    vi.mocked(listKnowledgeSources).mockImplementation(async (id) => {
+      if (id.namespace === "team-b" && ++readsOfB > 1) throw new ApiError({ status: 503, code: "", message: "" });
+      return { sources: [entry(`${id.namespace}-docs`, {})], enabled: true };
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "team-b-docs");
+    const firstRead = Date.now();
+    await tick();
+    const line = (await screen.findByText(/couldn't read the sources of team-b/)).closest("[role=status]");
+    const shown = line?.querySelector("time")?.getAttribute("dateTime") ?? "";
+    expect(Date.parse(shown)).toBeLessThanOrEqual(firstRead);
+    expect(screen.getByText("team-b-docs")).toBeInTheDocument();
   });
 
   // Fails when a namespace's older read, answering last, overwrites its newer answer.
@@ -545,14 +567,14 @@ describe("HealthSources for a namespace admin", () => {
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
-    await screen.findByText(/couldn't read the sources of team-b/);
+    await screen.findByText(/^Couldn't read the sources of team-b/);
     await tick();
     await waitFor(() => expect(reads).toBe(2));
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await rowOf("Synced sources", "faq");
     await act(async () => late(down()));
     await rowOf("Synced sources", "handbook");
-    expect(screen.queryByText(/couldn't read the sources/)).toBeNull();
+    expect(screen.queryByText(/couldn't read the sources/i)).toBeNull();
     expect(screen.getByText("faq")).toBeInTheDocument();
   });
 });

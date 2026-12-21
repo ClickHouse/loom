@@ -4,8 +4,11 @@ mirror and a restricted namespace the caller holds no grant on are on no page.
 
 A synced page reads the registry, then the page's sync states, the budgets of its sources
 and its admin checks at once; its states, last syncs and bounds are
-`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by, and
-its rates `sync_health.rate_view`'s. A live page is the org's `broker.leg_states`, the
+`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by. A
+row of a namespace the caller administers also shows its upstream budget, as its rate
+(`sync_health.rate_view`) and as a `paused` state while the budget's pause runs, which
+coverage and the card do not read; a connected source's budget, its owner's account
+connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
 scope and the active namespaces, one row per name, and paged in memory: live registrations
 are bounded per org. A budget or live read that fails reads null or empty with a degraded
@@ -112,11 +115,16 @@ async def _synced_page(
             *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces),
         ),
     )
+    admin = dict(zip(spaces, checks, strict=True))
+    # A budget shows to the namespace's admins alone, as the row's rate and as the pause its
+    # state reads; any other row reads the state a read's coverage and the card show. The
+    # budgets were read beside the admin checks, so another row's budget is dropped here.
+    shown = {s.source_id for s in rows if s.source_id in rated and admin[s.namespace]}
+    budgets = {i: r for i, r in (rates or {}).items() if i in shown}
     now = utc_now()
     health = sync_health.health_rows(
-        rows, states, {i: r.paused_until for i, r in (rates or {}).items()}, now
+        rows, states, {i: r.paused_until for i, r in budgets.items()}, now
     )
-    admin = dict(zip(spaces, checks, strict=True))
     out = SourceListOrgOutput()
     for s in rows:
         h = health[s.source_id]
@@ -132,8 +140,8 @@ async def _synced_page(
                 # What the namespace's readers are shown: no error of a source they are
                 # not shown the details of (a mirrored, connected or worker one).
                 detail=str(domain.sync_shown(s, detail).get("error", "")),
-                rate=sync_health.rate_view(rates.get(s.source_id), now=now)
-                if rates is not None and s.source_id in rated
+                rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
+                if rates is not None and s.source_id in shown
                 else None,
                 can_retry=admin[s.namespace],
             )

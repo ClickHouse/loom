@@ -2,11 +2,11 @@
 """`knowledge.source.list_org` on the test's own ClickHouse, through the real HTTP transport in
 this process on a server that requires a token: an org admin's pages over two namespaces in
 (namespace, name) order; a restricted namespace listed only to an org admin its gate admits
-(a claim naming it and a grant on it), and a mirror's sources never; a cursor read back for
-another org or the other table refused; a namespace admin refused and a platform admin
-listed; a live leg out of the caller's scope left out; and a registration whose breaker
-three failing `live.query` calls opened in this process, listed open with its outcomes by
-another server process on the same stores."""
+(a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
+sources never; a cursor read back for another org or the other table refused; a namespace
+admin refused and a platform admin listed; a live leg out of the caller's scope left out;
+and a registration whose breaker three failing `live.query` calls opened in this process,
+listed open with its outcomes by another server process on the same stores."""
 
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ OP = "/v1/knowledge.source.list_org"
 # A mirror's name: no token is admitted to it and no org-wide read shows it.
 MIRROR = "acl-" + "0f" * 12
 GRANTED = "granted@example.com"
+# Holds a viewer grant on the restricted namespace: the org-wide scope admits it there.
+VIEWED = "viewed@example.com"
 # A window the fixture spec's operation accepts.
 _WINDOW = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T12:00:00Z"}
 # How long the audit rows the broker writes in the background may take to be read.
@@ -93,8 +95,9 @@ def _source(ch_client: Any, org: str, ns: str, name: str) -> str:
 
 
 async def _world(ch_client: Any) -> dict[str, str]:
-    """An org with two open namespaces, a restricted one whose grant `GRANTED` holds, and a
-    mirror, each holding sources; before any request names the org, so no cache holds it."""
+    """An org with two open namespaces, a restricted one `GRANTED` administers and `VIEWED`
+    views, and a mirror, each holding sources; before any request names the org, so no
+    cache holds it."""
     from server.core.ch import get_client
 
     tag = uuid.uuid4().hex[:6]
@@ -122,11 +125,12 @@ async def _world(ch_client: Any) -> dict[str, str]:
             {
                 "org": w["org"],
                 "namespace": w["restricted"],
-                "subject": GRANTED,
-                "role": "admin",
+                "subject": subject,
+                "role": role,
                 "granted_by": "ops@example.com",
                 "version": 1,
             }
+            for subject, role in ((GRANTED, "admin"), (VIEWED, "viewer"))
         ],
     )
     for ns, name in (("a", "beta"), ("a", "alpha"), ("b", "gamma"), ("restricted", "secret")):
@@ -176,6 +180,29 @@ async def test_an_org_admin_pages_its_org_in_order_within_its_scope(
         (w["restricted"], "secret"),
     ]
     assert MIRROR not in whole.text
+
+
+async def test_a_restricted_namespace_s_viewer_reads_no_retry_and_no_rate(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin who only views the restricted namespace lists its source, with no retry
+    and no rate: a budget shows to the namespace's admins alone. Its admin reads both."""
+    w = await _world(ch_client)
+    org = w["org"]
+
+    async def restricted_row(subject: str) -> dict[str, Any]:
+        bearer = mint_test_token(
+            org=org, namespaces=[w["restricted"]], roles=["org_admin"], subject=subject
+        )
+        r = await _list(served, bearer, {"org": org})
+        assert r.status_code == 200, r.text[:400]
+        [row] = [x for x in r.json()["sources"] if x["namespace"] == w["restricted"]]
+        return row
+
+    viewed = await restricted_row(VIEWED)
+    assert (viewed["name"], viewed["can_retry"], viewed["rate"]) == ("secret", False, None)
+    administered = await restricted_row(GRANTED)
+    assert administered["can_retry"] is True and administered["rate"] is not None
 
 
 async def test_a_cursor_reads_back_only_for_its_org_and_table(

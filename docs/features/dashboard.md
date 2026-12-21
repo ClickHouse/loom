@@ -2924,9 +2924,9 @@ tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it
 good**. It holds two tables. **Synced sources** lists each document source with its
 namespace, kind, state, last sync, bound (the age its copies may reach before it reads as
-behind) and upstream rate, with the last error under the state. **Live sources** lists
-live sources with their engine, breaker and outcomes of the last 24 hours, the three
-largest first.
+behind) and, in a namespace you administer, upstream rate, with the last error under the
+state. **Live sources** lists live sources with their engine, breaker and outcomes of the
+last 24 hours, the three largest first.
 
 An org or platform admin reads the org's sources a page at a time with **Previous** and
 **Next**, and the live table lists each live source that ran in the last 24 hours or

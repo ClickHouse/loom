@@ -161,8 +161,9 @@ export interface OrgSourceRow {
   namespace: string;
   name: string;
   kind: string;
-  /** current · behind · not_syncing · paused · unknown: the state a read's coverage and the
-   *  catalogue card show; a later server may send another. */
+  /** current · behind · not_syncing · paused · unknown, by the rule a read's coverage and the
+   *  catalogue card use; a row that shows its `rate` also reads paused while that budget is
+   *  paused. A later server may send another. */
   state: string;
   /** When its last sync turn ended; null before the first. */
   last_synced_at: string | null;
@@ -170,7 +171,8 @@ export interface OrgSourceRow {
   lag_bound_s: number | null;
   /** The last turn's error as the namespace's readers are shown it; "" for none. */
   detail: string;
-  /** Its upstream budget; null when unread, and for a connected source. */
+  /** Its upstream budget, for an admin of the namespace; null for anyone else, when unread,
+   *  and for a connected source. */
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;

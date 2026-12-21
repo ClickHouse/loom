@@ -530,6 +530,18 @@ describe("SourceDetailsDialog", () => {
     expect(counted?.textContent).toBe("Throttled · 7 in 24 h · declared 5 req/s");
     again.unmount();
     cleanup();
+    // The declared rate is named once: as the value, until a learned rate replaces it.
+    const ok = { ...rate, state: "ok", paused_until: "", rate_limited_24h: 0 };
+    for (const [learned_rps, words] of [
+      [null, "5 req/s"],
+      [3, "3 req/s · declared 5 req/s"],
+    ] as const) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: { ...ok, learned_rps } });
+      const shown = render(dialog());
+      expect((await screen.findByText("Rate")).nextElementSibling?.textContent).toBe(words);
+      shown.unmount();
+      cleanup();
+    }
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: null });
     render(dialog());
     await screen.findByText("Runbook");

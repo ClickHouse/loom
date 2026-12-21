@@ -1,10 +1,10 @@
 """`knowledge.source.list_org` over fakes of its reads: pages bound to (op, org, rows), each
 row's state, last sync and bound as `sync_health.health_rows` judges them, the rate as
-`rate_view` shows it, the error a namespace's readers are shown, a page's state, budget
-and admin reads run at once and a read that fails the call stops the others, a budget or
-live read that fails reads null or empty with a degraded note, and a live page keeps one
-row per name in the active namespaces. The statement pages on (namespace, name) in one
-order. CH-free."""
+`rate_view` shows it to a namespace's admins alone, the error a namespace's readers are
+shown, a page's state, budget and admin reads run at once and a read that fails the call
+stops the others, a budget or live read that fails reads null or empty with a degraded
+note, and a live page keeps one row per name in the active namespaces. The statement pages
+on (namespace, name) in one order. CH-free."""
 
 from __future__ import annotations
 
@@ -261,14 +261,30 @@ async def test_a_connected_source_shows_no_rate_and_its_budget_is_not_read(
 ) -> None:
     world.sources = [_source("a", "mine", credential_mode="connected", owner_subject="u")]
     world.rates = {"a/mine": RateState(1.0, None, 1.0, NOW + timedelta(seconds=60), 1)}
+    world.admins = {"a"}
     [row] = (await _list()).sources
     assert row.rate is None and row.state != "paused"
+
+
+async def test_a_row_the_caller_does_not_administer_shows_no_budget(world: World) -> None:
+    """A budget shows to the namespace's admins alone: a row the caller cannot retry reads
+    no rate, and its state leaves the budget's pause out, as coverage and the card do."""
+    world.sources = [_source("a", "x"), _source("b", "x")]
+    world.states = {(ns, "x"): _state("ok", NOW - timedelta(minutes=10)) for ns in ("a", "b")}
+    pause = RateState(1.0, None, 1.0, NOW + timedelta(seconds=120), 2)
+    world.rates = {"a/x": pause, "b/x": pause}
+    world.admins = {"a"}
+    administered, viewed = (await _list()).sources
+    assert (administered.can_retry, administered.state) == (True, "paused")
+    assert administered.rate == sync_health.rate_view(pause, now=NOW)
+    assert (viewed.can_retry, viewed.state, viewed.rate) == (False, "current", None)
 
 
 async def test_an_unread_budget_reads_null_with_a_note(world: World) -> None:
     world.sources = [_source("a", "x")]
     world.states = {("a", "x"): _state("rate_limited", NOW)}
     world.rates = TimeoutError("budget store")
+    world.admins = {"a"}
     out = await _list()
     assert [(r.rate, r.state) for r in out.sources] == [(None, "current")]
     assert degradations.current() == ["knowledge.source.list_org: rate_unread (TimeoutError)"]
