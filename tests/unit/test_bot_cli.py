@@ -189,7 +189,8 @@ def test_bot_list_words_a_bots_flags_after_its_proofs(monkeypatch, capsys) -> No
 
 def test_a_replace_over_a_flagged_bot_saves_nothing(monkeypatch, tmp_path, capsys) -> None:
     """Fails when this build replaces a bot whose row carries a flag it cannot set: the
-    replace would write it unflagged and serve it wider."""
+    replace would write it unflagged and serve it wider. The refusal names only the flags
+    it cannot set, never the delegation it can."""
     from unittest.mock import AsyncMock
 
     from server.auth import machines, revocation
@@ -197,6 +198,7 @@ def test_a_replace_over_a_flagged_bot_saves_nothing(monkeypatch, tmp_path, capsy
 
     flagged: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "viewer")]}
     flagged |= {"grants_only": True, "reads_as": ["support"], "public_keys": "", "active": True}
+    flagged |= {"delegation": "consented", "redirect_uris": ["https://helpdesk.example.com/cb"]}
     saved: dict[str, Any] = {"triage": flagged}
     writes: list[Any] = []
 
@@ -217,7 +219,7 @@ def test_a_replace_over_a_flagged_bot_saves_nothing(monkeypatch, tmp_path, capsy
     assert writes == [] and not key.exists()
     said = capsys.readouterr().err
     assert "carries flags or attributes this build cannot set" in said
-    assert "grants only (max viewer), reads_as" in said
+    assert "(grants only (max viewer), reads_as)" in said
 
 
 _CALLBACK = "https://helpdesk.example.com/loom/callback"

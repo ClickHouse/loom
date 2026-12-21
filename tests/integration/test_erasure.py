@@ -592,7 +592,9 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
 ) -> None:
     """The consent a user gave a bot, and another person's consent naming a namespace, are
     revoked (their ids refused as the parent of a token) and then deleted, every version,
-    by a user and a namespace erasure; a consent outside both scopes stays."""
+    by a user and a namespace erasure; a consent outside both scopes stays. The consent
+    that names the namespace was renewed to add it, so its first version does not: that
+    version goes too, or it would be served as the consent again."""
     from loom import Agent
 
     from server.auth import consent, revocation
@@ -626,7 +628,8 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     ) as a:  # the namespace exists: it holds a row
         await a.memory.set("k1", "a row of the namespace", memory_type="semantic")
     users = await given(user, [admin_agent.namespace])
-    named = await given(other, [ns, admin_agent.namespace])
+    named = await given(other, [admin_agent.namespace])
+    assert await given(other, [admin_agent.namespace, ns]) == named  # a renewal that widens
     kept = await given(f"cy-{tag}", [admin_agent.namespace])
     assert stored([users, named, kept]) == {users, named, kept}
 
@@ -639,6 +642,8 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     by_ns = await admin_agent.erasure.request_namespace(ns, requester="ops@example.com")
     assert by_ns["status"] == "completed"
     assert stored([named]) == set() and await revoked(named)
+    async with _in_process.stores():
+        assert await consent.live(org, bot, other) is None
     assert stored([kept]) == {kept} and not await revoked(kept)
 
 

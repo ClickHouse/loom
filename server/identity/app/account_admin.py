@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 import time
@@ -691,7 +692,9 @@ def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) ->
     unsettable = flags.narrowing() | (flags.attributes() - _SETTABLE)
     if unsettable:
         named = sorted((flags.attributes() - _SETTABLE) | set(flags.unknown))
-        held = ", ".join(filter(None, [bot_flags.label(flags), *named]))
+        # Delegation is not among them: this build sets it.
+        narrowing = bot_flags.label(dataclasses.replace(flags, delegation=""))
+        held = ", ".join(filter(None, [narrowing, *named]))
         raise ValueError(
             f"bot {existing['name']!r} carries flags or attributes this build cannot set "
             f"({held}); replace it from a build that sets them, or disable it"

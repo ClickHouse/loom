@@ -19,7 +19,7 @@ after a Postgres restore reads.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from server.core import pg, pg_registry
@@ -280,40 +280,45 @@ def _consent_scope(where: str, params: dict[str, Any]) -> tuple[str, dict[str, A
     return where, params
 
 
-async def live_consent_ids(
+async def matched_consents(
     org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
-) -> list[str]:
-    """The consents of `org` that `where` matches and that are neither revoked nor expired:
-    those whose tokens a step revokes before it deletes the rows. Read with sequential
-    consistency: a consent approved a moment ago must not be deleted unrevoked."""
+) -> dict[str, bool]:
+    """Every consent of `org` with a version `where` matches, whatever its newest version
+    holds, and whether that version is live (neither revoked nor expired): a step deletes
+    each consent whole, since an older version left behind would be served as the consent
+    again. Read with sequential consistency: a consent approved a moment ago must not be
+    deleted unrevoked."""
     from server.core.ch import decision_settings, sequential_reads
 
     ch = ch or _default_client()
     where, params = _consent_scope(where, params)
     with query_tag(CONSENTS_TAG), sequential_reads():
         rows = await ch.query_all(
-            f"SELECT consent_id FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND {where} "
-            "AND revoked = 0 AND expires_at > now64(3)",
+            "SELECT consent_id, revoked = 0 AND expires_at > now64(3) AS live "
+            f"FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND consent_id IN "
+            f"(SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} AND {where})",
             {"org": org, **params},
             settings=decision_settings(),
         )
-    return sorted({str(r["consent_id"]) for r in rows})
+    return {str(r["consent_id"]): bool(r["live"]) for r in rows}
 
 
 async def delete_consents(
-    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    org: str, consent_ids: Collection[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every version of the consents of `org` that `where` matches, after their count."""
+    """Every version of the consents `consent_ids` of `org`, after their count."""
     from server.erasure.store.mutations import count_then_mutate
 
-    scoped = "org = {org:String} AND " + where
+    if not consent_ids:
+        return 0
+    scoped = "org = {org:String} AND consent_id IN {ids:Array(String)}"
     with query_tag(CONSENTS_TAG):
         return await count_then_mutate(
             CONSENTS,
             count_where=scoped,
             mutation="DELETE",
             mutation_where=scoped,
-            params={"org": org, **params},
+            params={"org": org, "ids": sorted(consent_ids)},
             final=False,
             ch=ch,
         )

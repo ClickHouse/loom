@@ -25,7 +25,6 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -125,7 +124,9 @@ async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
     except consent.LinkInvalid:
         return _not_a_link(shown)
     except consent.ConsentUnavailable:
-        return _said("Not available right now", "Open the link again in a minute.", 503)
+        return _said(
+            "Not available right now", "Open the link again in a minute.", 503, shown=shown
+        )
     if not settings.auth_delegation_enabled:
         return _turned_off(shown)
     if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
@@ -262,8 +263,7 @@ async def consent_page(
             token_id(ticket),
             {
                 "kind": KIND,
-                "org": org,
-                "person": subject,
+                "identity": list(identity),
                 "email": email,
                 "link": str(pending.get("link", "")),
                 "namespaces": [ns for ns, _ in roles],
@@ -283,7 +283,7 @@ async def consent_page(
 <p>It reads for you only what you can read yourself.</p>
 <p>Audiences: only you</p>
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
-<p>Loom sends your answer to <b>{html.escape(_destination(link.return_url))}</b>.</p>
+<p>Loom sends your answer to <b>{html.escape(oauth._destination(link.return_url))}</b>.</p>
 <form method="post" action="{PATH}/decide">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -291,11 +291,6 @@ async def consent_page(
 </form>""",
         shown=shown,
     )
-
-
-def _destination(url: str) -> str:
-    """Where the answer goes, as the page names it: the return URL's host."""
-    return urlsplit(url).netloc or url
 
 
 @router.post(f"{PATH}/decide")
@@ -312,7 +307,8 @@ async def decide(request: Request) -> Response:
         return _unrecorded(rid)
     if ticket is None or ticket.get("kind") != KIND:
         return expired
-    shown = str(ticket.get("email") or ticket["person"])
+    identity = ticket["identity"]
+    shown = str(ticket.get("email") or identity[0])
     link = await _open(str(ticket["link"]), shown)
     if isinstance(link, Response):
         return link
@@ -325,13 +321,20 @@ async def decide(request: Request) -> Response:
             return expired
         metrics.record_delegation(outcome="denied")
         return RedirectResponse(consent.redirect(link, {"error": "access_denied"}), 303)
+    held = [str(ns) for ns in ticket["namespaces"]]
+
+    async def on_the_page(_: machines.Machine) -> list[str]:
+        return held  # what the page showed is what the consent records
+
+    # The consent's journal records name the writing principal: the person.
+    set_current_auth(_person(identity, datetime.now(UTC)))
     try:
         _, url = await consent.approve(
             link,
-            person=str(ticket["person"]),
-            org=str(ticket["org"]),
+            person=str(identity[0]),
+            org=str(identity[1]),
             verified_email=str(ticket.get("email") or ""),
-            namespaces=[str(ns) for ns in ticket["namespaces"]],
+            shown=on_the_page,
         )
     except consent.LinkExpired:
         return _expired(shown)

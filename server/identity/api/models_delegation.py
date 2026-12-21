@@ -55,9 +55,10 @@ class DelegationConsentLinkOutput(BaseModel):
 class DelegationGrantInput(BaseModel):
     """Approve the consent a bot's link asks for, from the person's own sign-in session."""
 
+    # The longest state a consent link carries (`server.auth.consent.STATE_MAX`).
     state: str = Field(
         min_length=1,
-        max_length=4096,
+        max_length=2048,
         description="The `state` of the consent link the bot sent.",
     )
 

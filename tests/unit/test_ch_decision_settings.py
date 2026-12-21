@@ -408,11 +408,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
-    # A person's consent to a bot, by bot and person and by id, and the live ones an
-    # erasure revokes before it deletes them.
+    # A person's consent to a bot, by bot and person and by id, and the consents an
+    # erasure revokes, the live ones, before it deletes them.
     "delegation consent": lambda c: consent.live("acme", "helpdesk", "ada"),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
-    "erased user's live consents": lambda c: steps_principals.live_consent_ids(
+    "erased user's consents": lambda c: steps_principals.matched_consents(
         "acme",
         CONSENT_PERSON,
         {"uid": "ada"},
