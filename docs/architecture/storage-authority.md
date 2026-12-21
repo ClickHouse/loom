@@ -2023,8 +2023,9 @@ pass during a handover are harmless: each skips the rows the other holds.
 finished ones by when they finished and all of them by when they were enqueued, and one per
 publish kind, its done and cancelled jobs by when they finished. Their gauges read as one
 table's: the largest backlog and the oldest rescan among them. `code_pg_retention_sweep`'s
-sweep of the `code_scip` jobs is the exception: its gauges carry `table="jobs:code_scip"`,
-apart from the memory worker's `jobs`, which would overwrite them.
+sweeps of the `code_scip` and `code_paths` jobs are the exception: their gauges carry
+`table="jobs:code_scip"` and `table="jobs:code_paths"`, apart from the memory worker's
+`jobs` and from each other, since either would overwrite the other's.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every

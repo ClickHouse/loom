@@ -8289,6 +8289,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "classification": "classification",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -11467,6 +11468,7 @@ class CodePathsIngestOutput(TypedDict, total=False):
 
 
 class CodePathsStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11476,6 +11478,7 @@ class CodePathsStatusInput(TypedDict, total=False):
 
 
 class CodePathsStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -22398,6 +22401,14 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
 
     author_tags: NotRequired[Optional[bool]]
     include_comments: NotRequired[Optional[bool]]
+    private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
+    audience_attested: NotRequired[Optional[bool]]
+
+
+class KnowledgeSourcePrivateAccess(TypedDict, total=False):
+    "Who reads the copies of an upstream's private containers."
+
+    access: Required[Literal["members", "namespace"]]
 
 
 class SourceRetentionInput(TypedDict, total=False):
@@ -23061,6 +23072,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
+    slack_private_channels: NotRequired[bool]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -33073,6 +33085,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
     tags: NotRequired[Optional[list[str]]]
+    classification: NotRequired[Optional[Literal["restricted"]]]
     traffic_class: NotRequired[Optional[Literal["production", "interactive", "bench"]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
@@ -33166,6 +33179,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
     tags: NotRequired[Optional[list[str]]]
+    classification: NotRequired[Optional[Literal["restricted"]]]
     traffic_class: NotRequired[Optional[Literal["production", "interactive", "bench"]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
@@ -33217,6 +33231,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
+    classification: NotRequired[Literal["standard", "restricted"]]
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]

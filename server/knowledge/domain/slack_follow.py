@@ -195,14 +195,17 @@ def pending_summary(
     confirmed: Mapping[str, Confirmation],
     follow: FollowItem,
     notice_sha256: str,
+    *,
+    named: bool = True,
 ) -> tuple[int, dict[str, str]]:
     """The count of channels waiting for their notice (`waits`), and the one waiting
-    longest as {id, name, since} ({} when none waits)."""
+    longest as {id, name, since} ({} when none waits), or as {since} alone without
+    `named`: a private channel's id and name never reach a namespace's viewers."""
     found = _waits_of(entries, confirmed, follow, notice_sha256)
     if not found:
         return 0, {}
     since, cid, name = min(found)
-    return len(found), {"id": cid, "name": name, "since": since}
+    return len(found), {"id": cid, "name": name, "since": since} if named else {"since": since}
 
 
 def cleared_state() -> dict[str, Any]:
@@ -270,7 +273,8 @@ def resolve(
     themselves; `claimed` the channels an older source of the workspace holds; `looked_up`
     each missing reading channel's own answer (NOT_IN_CHANNEL, GONE or UNREAD);
     `confirmed` the source's confirmations, which no turn writes, each counted only when
-    it names `notice_sha256`, the current notice's; `now` ISO UTC to the second."""
+    it names `notice_sha256`, the current notice's; `private_allowed` whether the source
+    reads private channels; `now` ISO UTC to the second."""
     if candidates is None:
         return Resolution(read=False, entries=entries)
     out = {cid: channel_entry(e) for cid, e in entries.items() if cid not in explicit}
@@ -283,7 +287,7 @@ def resolve(
         if (private_allowed or not c.private) and not c.shared and not c.archived:
             eligible.append(c)
         elif c.channel_id in out:
-            _turned(out, c, now)
+            _turned(out, c, now, private_source=private_allowed)
     overlap, handed = _left_to_older(out, [c for c in eligible if c.channel_id in claimed], now)
     retire += handed
     places = sorted((c for c in eligible if c.channel_id not in claimed), key=_rank(out))
@@ -355,13 +359,16 @@ def _leave_unmatched(out: dict[str, dict[str, Any]], unmatched: Collection[str])
     return retire
 
 
-def _turned(out: dict[str, dict[str, Any]], c: Candidate, now: str) -> None:
-    """A followed channel the listing shows private, shared or archived. A waiting one
-    leaves the follow item, nothing of it read (`_drop`). A read one is left to the
-    channel check, which reads it; one the follow limit left out after it was read, which
-    no check reads, takes the listing's status here, so the privacy removal takes its
-    copies as a read one's. A status that stopped the channel is kept, as the check keeps
-    it."""
+def _turned(
+    out: dict[str, dict[str, Any]], c: Candidate, now: str, *, private_source: bool
+) -> None:
+    """A followed channel the listing shows private (on a source of public channels),
+    shared or archived. A waiting one leaves the follow item, nothing of it read
+    (`_drop`). A read one is left to the channel check, which reads it; one the follow
+    limit left out after it was read, which no check reads, takes the listing's status
+    here as the check of the source (`private_source`) would give it, so the privacy
+    removal takes its copies as a read one's. A status that stopped the channel is kept,
+    as the check keeps it."""
     entry = out[c.channel_id]
     if entry["follow"] == "pending_notice":
         _drop(out, c.channel_id)
@@ -371,7 +378,11 @@ def _turned(out: dict[str, dict[str, Any]], c: Candidate, now: str) -> None:
         and entry["status"] not in STOPPED
     ):
         status = channel_status(
-            private=c.private, external=c.shared, archived=c.archived, member=True
+            private=c.private,
+            external=c.shared,
+            archived=c.archived,
+            member=True,
+            private_source=private_source,
         )
         out[c.channel_id] = checked_entry(entry, status, c.name, now)
 

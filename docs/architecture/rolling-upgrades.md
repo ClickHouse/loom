@@ -12877,7 +12877,12 @@ in ClickHouse as before.
      and answers `namespace.try_ontology` with the 404 of a route it does not have,
      which `loom ontology try` prints as "this server cannot try a prompt yet" (a dry
      run of `loom ontology set` prints no line then); `loom ontology list` prints `-`
-     under DELIVERED for an answer without the field. Each replica compiles a
+     under DELIVERED for an answer without the field. On N-1's 404, N's dashboard
+     hides Try a prompt and the term dialog's line, and on answers without `delivery`
+     and `delivered` it shows no delivery note, marks no row delivered and says a save
+     as "Saved {name}." (`frontend/src/views/structure/TryPrompt.test.tsx`,
+     `frontend/src/flows/TermDialog.test.tsx`,
+     `frontend/src/views/StructureTab.test.tsx`). Each replica compiles a
      namespace's vocabulary in its own process memory, keyed by a generation only its
      own register or confirm of the namespace moves, so after a register on one replica
      another serves the terms it compiled before for up to
@@ -12934,6 +12939,54 @@ in ClickHouse as before.
      lists `page_expired` until they expire. `tests/unit/test_parked_refs.py` checks
      that a version 2 reader answers a version 3 list as missing, and the mixed-version
      gate checks both directions on both ops.
+
+593. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
+     `140_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
+     `code.paths_ingest` batch as a `loom.jobs` row of kind `code_paths`, with a hash row
+     per part (rule 408) and its header in `loom.job_headers`; it writes no
+     `code_paths_batches` row and takes no start or part lease for a batch. No build before
+     N has the op, so no batch is staged before N boots and none is carried, and the full
+     stop the first release after 1.4 needs covers the new table: no N-1 process serves
+     beside N. With `document_object_store=s3` N keeps a job's parts in the document bucket
+     under the job's own prefix, else in `code_paths_parts`, as for a compiler-tier job
+     (rule 408). Under the ClickHouse authority the tables and leases are those of a build
+     without this rule. A batch staged in `code_paths_batches` is not carried when a
+     deployment moves to the Postgres authority later: it expires there, and its indexer
+     ships the entry again. A rollback is the full stop's restore; N-1 reads neither the
+     jobs nor `job_headers`, and the bucket's lifecycle rule expires their objects.
+     `tests/integration/test_code_paths_jobs_pg.py` checks the jobs; the mixed-version gate
+     does not check this rule.
+594. **A Slack source that reads private channels** (`320_slack_private_channels_gate.sql`,
+     no statement; `sources.SLACK_PRIVATE_MIGRATION`). N stores a `slack` source with
+     `kind_options.private_channels` and `audience_attested`, and with
+     `private_channels.access: "members"` as a mirrored row (`access: "mirrored"`) whose
+     copies, state and listing rows live in the namespace's mirror, each copy's address
+     ending in `#<source_id>`. N-1 writes `options_json` without `kind_options` when it
+     rewrites a row, which would turn a private source into a public one. So N adds such
+     a source only once `machines.fleet_at` says every live replica runs the migration:
+     until then a call that sends either option answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, and a dry run answers. The new
+     channel statuses (`channel_public`, `not_a_channel`) and channel keys
+     (`members_read_at`, `members_count`, `acl_state`) are read by N only, and N-1 keeps
+     channel keys it does not know. A public source's notice text is unchanged, so a
+     confirmed notice keeps matching its recorded hash. `namespace.register`'s
+     `classification: "restricted"` needs no gate: it writes an existing column with an
+     existing value, which N-1 reads, enforces and carries forward through every
+     settings write. An N-1 replica that receives the field names it in `ignored_args`
+     and stores nothing, and `loom namespace set` exits 1. Rolled back to N-1 with
+     private sources stored: N-1 never turns a member-access row (its `mirror_synced`
+     names no `slack` row and `served` needs namespace access), and a namespace-access
+     row's turn checks the token against the public scope set, which refuses the
+     private one (`scope_refused`) and ends `credential_invalid`, writing and retiring
+     nothing. The member-access copies' listing ages past
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody. N-1's list
+     and inspect have no per-viewer filter for a private source: they show its items,
+     follow patterns included, and a namespace-access source's channel entries (names and
+     read positions) to every viewer of its namespace, so an operator who rolls back
+     removes the private sources first, or accepts that the namespace's viewers see which
+     channels they read.
+     `tests/unit/test_slack_private_options.py` checks the gate; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

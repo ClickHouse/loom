@@ -61,11 +61,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that does not restrict names `classification` and stores nothing of it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "classification": "classification",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",

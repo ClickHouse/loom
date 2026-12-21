@@ -884,6 +884,33 @@ dashboard: the mint names it in the claim and writes a direct grant for the toke
 `sa:` subject (`viewer` on a repository index, else the token's role capped at `writer`).
 That grant is revoked with the token, and when the person's own grant is revoked.
 
+### Restrict a namespace
+
+A repository's namespace is restricted with `code.repo.set_access`, and a tracker
+namespace by its tracker source's namespace mapping. Any other registered namespace is
+restricted with `namespace.register`'s `classification: "restricted"`, which the CLI
+sends:
+
+```bash
+loom namespace set research classification=restricted          # what changes; sends nothing
+loom namespace set research classification=restricted --apply  # asks you to type the name
+```
+
+- Only a person sends it, over HTTP, on a server that requires sign-in: an agent token, a
+  bot and MCP are refused. The person's token names the namespace, and the person holds a
+  live direct admin grant there of their own, so they still pass the four checks above
+  once it is restricted; otherwise the call is refused with `restrict_would_lock_out` and
+  nothing changes.
+- The row becomes `private`, and its join policy `approval` unless it is `closed` or
+  `approval`. The change writes a `namespace.classification` audit row naming the person.
+- After it, grants that are not direct (a group's or one a service account inherits),
+  tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace.
+  The dry run counts the people who hold a direct grant there.
+- Nothing returns a namespace to standard. A person who loses access asks an admin of the
+  namespace who holds a direct grant for a direct grant of their own, then uses a token
+  that names the namespace. Content that the whole org must read goes to another
+  namespace.
+
 ## Add history policy
 
 Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.delete` and

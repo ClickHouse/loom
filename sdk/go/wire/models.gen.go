@@ -3055,12 +3055,13 @@ type CodePathsIngestOutput struct {
 
 // CodePathsStatusInput is the request to code.paths_status.
 type CodePathsStatusInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	BatchID   *string `json:"batch_id,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
+	BatchID    *string         `json:"batch_id,omitempty"`
 }
 
 // CodePathsStatusOutput is the response from code.paths_status.
@@ -11383,8 +11384,10 @@ type KnowledgeSourceInspectOutput struct {
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
 type KnowledgeSourceKindOptions struct {
-	AuthorTags      Optional[bool] `json:"author_tags,omitempty"`
-	IncludeComments Optional[bool] `json:"include_comments,omitempty"`
+	AuthorTags       Optional[bool]                         `json:"author_tags,omitempty"`
+	IncludeComments  Optional[bool]                         `json:"include_comments,omitempty"`
+	PrivateChannels  Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
+	AudienceAttested Optional[bool]                         `json:"audience_attested,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -11402,15 +11405,16 @@ type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	Sources        *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
-	CopyCounts     *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
-	Enabled        *bool                      `json:"enabled,omitempty"`
-	AcceptsSources *bool                      `json:"accepts_sources,omitempty"`
-	SelfService    *bool                      `json:"self_service,omitempty"`
+	IgnoredArgs          *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                      `json:"mirrored,omitempty"`
+	Degraded             *[]string                  `json:"degraded,omitempty"`
+	Sources              *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
+	CopyCounts           *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
+	Enabled              *bool                      `json:"enabled,omitempty"`
+	AcceptsSources       *bool                      `json:"accepts_sources,omitempty"`
+	SelfService          *bool                      `json:"self_service,omitempty"`
+	SlackPrivateChannels *bool                      `json:"slack_private_channels,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -11467,6 +11471,11 @@ type KnowledgeSourceParsedLink struct {
 	Kind       *string                     `json:"kind,omitempty"`
 	Item       *map[string]json.RawMessage `json:"item,omitempty"`
 	Unreadable *string                     `json:"unreadable,omitempty"`
+}
+
+// KnowledgeSourcePrivateAccess is a model used by Loom operations.
+type KnowledgeSourcePrivateAccess struct {
+	Access string `json:"access"`
 }
 
 // KnowledgeSourceProbe is a model used by Loom operations.
@@ -17697,6 +17706,7 @@ type NamespaceRegisterInput struct {
 	Description                Optional[string]                     `json:"description,omitempty"`
 	Kind                       Optional[string]                     `json:"kind,omitempty"`
 	Tags                       Optional[[]string]                   `json:"tags,omitempty"`
+	Classification             Optional[string]                     `json:"classification,omitempty"`
 	TrafficClass               Optional[string]                     `json:"traffic_class,omitempty"`
 	Active                     Optional[bool]                       `json:"active,omitempty"`
 	ConversationLoggingEnabled Optional[bool]                       `json:"conversation_logging_enabled,omitempty"`
@@ -17788,6 +17798,7 @@ type NamespaceRegisterOutput struct {
 	Namespace          string                       `json:"namespace"`
 	UpdatedAt          string                       `json:"updated_at"`
 	Visibility         *string                      `json:"visibility,omitempty"`
+	Classification     *string                      `json:"classification,omitempty"`
 	RetentionAppliesBy Optional[string]             `json:"retention_applies_by,omitempty"`
 	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`

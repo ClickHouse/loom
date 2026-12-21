@@ -5835,6 +5835,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "knowledge.source.list:self_service"
     );
+    assert_eq!(
+        encoded["slack_private_channels"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.list:slack_private_channels"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {
@@ -10556,6 +10561,11 @@ fn namespace_register() {
         encoded["visibility"],
         serde_json::from_str::<serde_json::Value>("\"private\"").unwrap(),
         "namespace.register:visibility"
+    );
+    assert_eq!(
+        encoded["classification"],
+        serde_json::from_str::<serde_json::Value>("\"standard\"").unwrap(),
+        "namespace.register:classification"
     );
     assert_eq!(
         encoded["retention_applies_by"],

@@ -643,6 +643,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.knowledge_uploads",
                 "loom.learnings_queue",
                 "loom.instance_transfer_parts",
+                "loom.code_paths_parts",
                 "loom.agent_run_claims",
                 "loom.idempotency",
                 "loom.instance_transfers",

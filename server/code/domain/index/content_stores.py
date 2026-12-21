@@ -14,7 +14,7 @@ from typing import Final
 
 # A server below this migration does not read or write `loom.code_chunk_members`: a shared
 # branch is added once every live server runs it (`machines.require_fleet`).
-CONTENT_STORE_MIGRATION: Final = 320
+CONTENT_STORE_MIGRATION: Final = 321
 
 
 def store_namespace(org: str, repo: str) -> str:

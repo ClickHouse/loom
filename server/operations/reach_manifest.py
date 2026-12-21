@@ -1515,7 +1515,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "namespace.try_ontology": ("sdk_method",),
+    "namespace.try_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.tune": (
         "sdk_method",
         "dashboard",

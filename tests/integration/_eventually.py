@@ -166,6 +166,15 @@ async def within_cache_life(check: Callable[[], bool]) -> bool:
     return True
 
 
+async def stamps_adopted() -> None:
+    """Wait out the life of a source's stamp in each process's cache
+    (`copy_freshness.STAMP_CACHE_SECONDS`) from a test's move of the stamp: past it, no
+    process answers from a stamp it read before the move, whichever one a request reaches."""
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+
+    await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
+
+
 # The note in `degraded` of a search that answered without its term leg: the leg was
 # past its wait, or past its work bound, which the server notes alike.
 TERM_LEG_NOT_JOINED = "memory.search: term_definitions_withheld (TimeoutError)"

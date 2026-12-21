@@ -41,6 +41,7 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import {
   ACCEPT_ABSENT_IGNORED,
@@ -79,6 +80,7 @@ import {
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
+  SLACK_PRIVATE_ABOUT,
   sourceAddSent,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -277,6 +279,9 @@ type AddSourceProps = DialogProps & {
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
+  /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
+   *  channels of a restricted place. */
+  slackPrivateChannels?: boolean;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -297,6 +302,7 @@ function SourceRegistration({
   onAssigned,
   allowShared: fixedShared = true,
   destination,
+  slackPrivateChannels = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -457,7 +463,20 @@ function SourceRegistration({
   // confirmed.
   const slack = form.kind === "slack";
   const followOnly = slackFollowOnly(form);
-  const attested = !slack || followOnly || (form.membersNotified && !!checked?.notice);
+  // Private channels: offered on a fixed place the deployment allows them on, once
+  // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  const classification = useClassification(
+    org,
+    namespace,
+    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+  );
+  const privateOffered = classification === "restricted";
+  useEffect(() => {
+    if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
+      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+  }, [privateOffered, form.privateChannels, form.audienceAttested]);
+  const audience = form.privateChannels !== "namespace" || form.audienceAttested;
+  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
 
   // After an add that asked to delete what Zoom deleted: the source read back, and a note
   // when it does not, after the dialog closed. A failed read says nothing.
@@ -622,7 +641,9 @@ function SourceRegistration({
           ? ASSIGN_WORDS.about
           : connected
             ? "Choose your account and the content to keep in this destination."
-            : KIND_FORM[form.kind].about
+            : slack && form.privateChannels
+              ? SLACK_PRIVATE_ABOUT
+              : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -667,6 +688,15 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        slackPrivate={
+          <SlackPrivateChannels
+            form={form}
+            set={set}
+            namespace={namespace}
+            title={label}
+            classification={classification}
+          />
+        }
       />
       {worker && (
         <Suspense fallback={<Loading layout="inline" label="Loading the form" />}>
