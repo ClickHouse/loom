@@ -183,7 +183,9 @@ def test_repo_root_prefers_explicit_then_cwd(
 @pytest.mark.parametrize(
     ("env", "mode"),
     [
-        ({}, "single-user"),
+        ({}, "trust-network"),  # compose passes ${LOOM_AUTH_REQUIRED:-true}
+        ({"LOOM_AUTH_REQUIRED": ""}, "trust-network"),
+        ({"LOOM_IDENTITY_PROVIDER": "gateway"}, "gateway"),
         ({"LOOM_AUTH_REQUIRED": "false", "LOOM_IDENTITY_PROVIDER": ""}, "single-user"),
         ({"LOOM_AUTH_REQUIRED": "true"}, "trust-network"),  # compose pins LOOM_SELF_SIGNUP=open
         ({"LOOM_AUTH_REQUIRED": "true", "LOOM_IDENTITY_PROVIDER": "gateway"}, "gateway"),
@@ -488,7 +490,9 @@ def test_up_with_auth_off_under_another_provider_offers_no_sign_up(
     root: Path, stack, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the connect block of a gateway stack with auth off offers sign-up: with
-    auth off the dashboard shows no sign-in under any provider."""
+    auth off the dashboard shows no sign-in under any provider. Fails too when a stack
+    whose .env leaves LOOM_AUTH_REQUIRED unset, which compose runs with auth on, is
+    told it opens without sign-in."""
     (root / ".env").write_text("LOOM_AUTH_REQUIRED=false\nLOOM_IDENTITY_PROVIDER=gateway\n")
     stack([(200, OK_BODY)])
     assert up._cmd_up(_args(root, subject="me")) == 0
@@ -496,6 +500,11 @@ def test_up_with_auth_off_under_another_provider_offers_no_sign_up(
     assert "gateway mode" in out and "TOK.EN" in out
     assert "the dashboard opens without sign-in." in out
     assert "sign-up" not in out
+    (root / ".env").write_text("LOOM_IDENTITY_PROVIDER=gateway\n")
+    assert up._cmd_up(_args(root, subject="me")) == 0
+    out = capsys.readouterr().out
+    assert "sign-up also works at http://localhost:7777/." in out
+    assert "without sign-in" not in out
 
 
 def test_up_auth_on_mint_failure_prints_the_manual_command(

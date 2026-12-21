@@ -172,8 +172,9 @@ def stack_mode(env: dict[str, str]) -> str:
 
 def _auth_off(env: dict[str, str]) -> bool:
     """Whether this `.env` turns auth off: the dashboard then shows no sign-in, under
-    any identity provider."""
-    return env.get("LOOM_AUTH_REQUIRED", "false").strip().lower() in ("", "0", "false", "no", "off")
+    any identity provider. Unset or empty is on, as the dev compose file's
+    `${LOOM_AUTH_REQUIRED:-true}` and the setting's default read it."""
+    return env.get("LOOM_AUTH_REQUIRED", "").strip().lower() in ("0", "false", "no", "off")
 
 
 # ---- 2. docker compose -------------------------------------------------------
