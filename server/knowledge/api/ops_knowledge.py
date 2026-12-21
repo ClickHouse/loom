@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from server.knowledge.api.models_inspect import KnowledgeInspectInput, KnowledgeInspectOutput
 from server.knowledge.api.models_knowledge import (
+    GET_NARROW,
     KnowledgeAddInput,
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
@@ -213,6 +214,15 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The handler pages the text itself, with `cut.next` reading on. A cut the transport
+    # still makes of it leaves out what describes the span the page held.
+    reply_shape=ReplyShape(
+        kind="self",
+        paths=("content",),
+        span="range",
+        narrow=GET_NARROW,
+        derived=(("content", ("range", "hidden_passages", "bidi_controls")),),
+    ),
 )
 
 

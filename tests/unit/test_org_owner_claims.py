@@ -521,6 +521,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
     monkeypatch.setattr(jit, "holds_state", fake.holds)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return fake
 
@@ -914,12 +915,15 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
-@pytest.mark.parametrize("why", ["revoked", "scim"])
+@pytest.mark.parametrize("why", ["revoked", "scim", "reserved_handle"])
 async def test_an_idp_redeem_refuses_an_sso_account_that_cannot_sign_in(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, why: str
 ) -> None:
-    identities.add("acme", _base(), "owner@x.com")
-    (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
+    if why == "reserved_handle":  # a handle an older build gave, which no token carries
+        identities.add("acme", "public", "owner@x.com")
+    else:
+        identities.add("acme", _base(), "owner@x.com")
+        (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
     page = await _idp_redeem(directory)
     assert page.status_code == 403 and b"Nothing was spent" in page.body
     assert "/claimed" not in directory.calls and cell_writes.admins == {}

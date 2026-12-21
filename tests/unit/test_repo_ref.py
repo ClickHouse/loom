@@ -191,6 +191,28 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
     assert parse("git@git.example:1234/team/api.git") == RepoRef("ab4b1f9fbf", "1234/team")
 
 
+def test_a_colon_after_the_host_stays_in_the_name_a_run_stores() -> None:
+    """Fails when a `:` in the owner or the name of a reference splits a part or is read
+    as a port: a run begun with the host and path a client sends for a checkout has
+    the id and the name of the checkout's remote."""
+    assert parse("git.example/acme/api:1234") == RepoRef("dbc5c6f4f7", "acme/api:1234")
+    assert parse("git.example/acme/api:1234") == parse("git@git.example:acme/api:1234")
+    named = RepoRef("ecb1bd00b5", "acme:team/api")
+    assert parse("https://git.example/acme:team/api.git") == named
+    assert parse("git.example/acme:team/api") == parse("git@git.example:acme:team/api") == named
+
+
+def test_a_scheme_of_any_name_and_a_port_are_no_part_of_the_name_a_run_stores() -> None:
+    """Fails when a scheme whose name holds a digit, a `.` or a `-` is read as a part of
+    the reference, so that the id is not the repository's, or when the port a URL ends
+    with is read as a name."""
+    named = RepoRef("f838eeb29e", "acme/api")
+    for ref in ("x-proto://git.example/acme/api.git", "x-1.y+z://git.example:8443/acme/api"):
+        assert parse(ref) == named, ref
+    for ref in ("https://git.example:8443", "ssh://git@git.example:2222"):
+        assert parse(ref) == NO_REPO, ref
+
+
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [
@@ -331,13 +353,14 @@ async def test_a_registry_entry_whose_owner_holds_an_at_sign_is_resolved_by_its_
 
 
 @pytest.mark.asyncio
-async def test_a_registry_entry_whose_name_holds_a_colon_is_resolved_by_its_id_remote_or_namespace(
+async def test_a_registry_entry_whose_name_holds_a_colon_is_resolved_by_each_of_its_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an entry of the registry whose name part holds a `:` is not resolved
-    by its id, by the remote it is configured by or by its code namespace, or when the
-    owner/name the registry lists it under resolves it: a `:` in a reference of two
-    parts separates two parts, so that text names another reference."""
+    by its id, by the remote it is configured by, by its host and path, by its code
+    namespace or by the owner/name the registry lists it under, or when the parts
+    around the `:` resolve it: a `:` after the first `/` of a reference is a character
+    of the part it stands in."""
     remote = "git@git.example:acme/api:v2"
     api = code_registry_fake.entry("code-api", remote, remote, org="o")
     code_registry_fake.configure(monkeypatch, api)
@@ -347,11 +370,36 @@ async def test_a_registry_entry_whose_name_holds_a_colon_is_resolved_by_its_id_r
         return code_namespace
 
     monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
-    for ref in (f"repo:{rid}", remote, "code-api"):
+    assert parse("acme/api:v2") == RepoRef("", "acme/api:v2")
+    for ref in (f"repo:{rid}", remote, "git.example/acme/api:v2", "code-api", "acme/api:v2"):
         assert await repo_ref_app.resolve("o", ref) == RepoRef(rid, "acme/api:v2"), ref
-    listed = parse("acme/api:v2")
-    assert listed.repo_id != rid and listed.name == "api/v2"
-    assert await repo_ref_app.resolve("o", "acme/api:v2") == listed
+    assert await repo_ref_app.resolve("o", "api/v2") == RepoRef("", "api/v2")
+
+
+@pytest.mark.asyncio
+async def test_a_registry_entry_whose_owner_holds_a_colon_is_resolved_by_its_id_remote_or_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry of the registry whose owner part holds a `:` is not resolved
+    by its id, by the remote it is configured by, by its host and path or by its code
+    namespace, or when the owner/name the registry lists it under resolves it: no host
+    stands before the `:` of an owner written alone, so that text reads as a host and
+    a path and names another reference."""
+    remote = "git@git.example:acme:team/api.git"
+    api = code_registry_fake.entry("code-api", remote, remote, org="o")
+    code_registry_fake.configure(monkeypatch, api)
+    rid = code_registry_fake.repo_id(api)
+    assert rid == "ecb1bd00b5"
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    for ref in (f"repo:{rid}", remote, "git.example/acme:team/api", "code-api"):
+        assert await repo_ref_app.resolve("o", ref) == RepoRef(rid, "acme:team/api"), ref
+    listed = parse("acme:team/api")
+    assert listed.repo_id != rid and listed.name == "team/api"
+    assert await repo_ref_app.resolve("o", "acme:team/api") == listed
 
 
 @pytest.mark.asyncio

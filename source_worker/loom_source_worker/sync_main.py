@@ -5,7 +5,8 @@ The process listens to nothing and keeps no state: its settings, its profiles an
 token are files an operator mounts, and a turn that stops anywhere is resumed by the
 next claim from the checkpoint the server holds. A person reads a source's status in
 Loom; the process logs one line a turn. `loom-source-sync qualify` proves a profile's
-capability words and exits (`conformance.cli`).
+capability words and exits (`conformance.cli`), and `loom-source-sync spec-check` checks
+a read mapping, a service profile or both offline (`spec_check`).
 """
 
 from __future__ import annotations
@@ -25,9 +26,11 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
-from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
-from ._syntax import https_origin, visible_ascii
+from . import spec_check
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots
+from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
+from .field_profile import FieldsSpec
 from .loom_client import HttpLoom, LoomOps
 from .service_backend import Profile, ServiceBackend, load_profiles
 from .sync import SyncLimits, run_turn
@@ -42,7 +45,10 @@ _SERVE_HELP = (
     f"Claim the sources assigned to a service account and sync them, one turn at a time, "
     f"until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
 )
-_CHECK_HELP = "print each approved profile's digest and file name, then exit"
+_CHECK_HELP = (
+    "print each approved profile's digest and file name, with how many paths its field "
+    "profile keeps and redacts, then exit"
+)
 
 
 class _Settings(Strict):
@@ -104,7 +110,7 @@ def parse_settings(raw: bytes) -> _Settings:
     """The settings `raw` holds. An unknown or repeated key, a Loom origin that is not
     https and a path that is not absolute are refused."""
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+        document = loads_once(raw.decode("utf-8"))
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         paths = (settings.loom_token_file, settings.profiles_dir, settings.loom_ca_file or "/")
         if (
@@ -237,12 +243,27 @@ async def _run(
         await backend.aclose()
 
 
+def _fields_line(profile: Profile) -> str:
+    """How many paths a profile's field profile keeps and redacts, '' for none. The
+    field profile is read here as a reader reads it, since the backend builds no reader
+    of a profile whose reader does not run here; StartupError for one it refuses."""
+    fields = profile.config.get("fields")
+    if fields is None:
+        return ""
+    try:
+        spec = FieldsSpec.model_validate_json(canonical(fields))
+    except ValueError:
+        raise StartupError("invalid reader profile") from None
+    return f"  fields keep={len(spec.keep)} redact={len(spec.redact)}"
+
+
 def parser() -> argparse.ArgumentParser:
     """The entry point's arguments: none to serve, `--check`, or a subcommand."""
     entry = argparse.ArgumentParser(prog="loom-source-sync", description=_SERVE_HELP)
     entry.add_argument("--check", action="store_true", help=_CHECK_HELP)
     commands = entry.add_subparsers(dest="command", metavar="command")
     conformance_cli.add_parser(commands)
+    spec_check.add_parser(commands)
     return entry
 
 
@@ -267,8 +288,10 @@ def main() -> None:
         profiles, backend = _backend(settings)
         if args.check:
             # What an administrator approves: each profile's digest, by its file.
-            for name, profile in profiles.items():
-                print(f"{profile.digest}  {name}")
+            # Every line is built first, so a profile refused here prints none.
+            lines = [f"{p.digest}  {name}{_fields_line(p)}" for name, p in profiles.items()]
+            for line in lines:
+                print(line)
             return
         stop = asyncio.Event()
         asyncio.run(_run(settings, _loom(settings, stop), backend, stop))

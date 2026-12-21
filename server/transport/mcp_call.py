@@ -23,7 +23,15 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import idempotency, llm_free, ratelimit, read_envelope, request_work, tenant_slots
+from server.core import (
+    idempotency,
+    llm_free,
+    per_item_scope,
+    ratelimit,
+    read_envelope,
+    request_work,
+    tenant_slots,
+)
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -142,7 +150,7 @@ from server.transport.next_render import (
     mcp_listing,
     render_nexts,
 )
-from server.transport.reply_budget import connection_chars, reply_budget
+from server.transport.reply_budget import connection_chars, parked_refs, reply_budget
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -374,10 +382,12 @@ async def forbidden_result(
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
     unknown name) has no op to name: the gate's words alone."""
-    from server.auth import authz
+    from server.auth import authz, bot_flags
 
-    # A refused subject names its reason on every tool, as on HTTP.
-    subject = {"reason": err.reason} if isinstance(err, authz.ActedForRefused) else {}
+    # A refused subject, and a grants-only bot's op, name their reason on every tool, as
+    # on HTTP.
+    reason = err.reason if isinstance(err, authz.ActedForRefused) else bot_flags.said_reason(err)
+    subject = {"reason": reason} if reason else {}
     if op is None:
         said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE, **subject}
         return {
@@ -385,8 +395,8 @@ async def forbidden_result(
             "isError": True,
             "structuredContent": said,
         }
-    # A refused subject is no index's refusal, as on HTTP.
-    if ar.is_plane_op(op.name) and ns and not isinstance(err, authz.ActedForRefused):
+    # Neither is an index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not reason:
         # One answer whether or not the check ran, as the namespace screen gives. Above
         # viewer the gate's note is told where the caller reads the index, as on HTTP.
         refused = err if isinstance(err, PermissionError) else None
@@ -596,12 +606,13 @@ async def _handled_within_budget(
             rl_ns=call.rl_ns,
             rl_org=call.rl_org,
             elapsed_ms=elapsed_ms,
+            listing=call.listing,
         )
 
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
     budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
                 _handler_starts(op, input_obj),
@@ -988,6 +999,7 @@ async def _bind_caller_identity(
     # (`server.auth.single_user`), whatever HTTP request it runs inside.
     bind_http_peer("")
     clear_request_read_filters()
+    per_item_scope.clear()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
@@ -1451,9 +1463,9 @@ class _AdmittedCall:
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
     admitted call leaves (`gates.admitted`), the read scope (which may rewrite
-    `call.input_obj`), then the history policy gate — HTTP's order after
-    authorization. Returns the refusal response, or None to run the handler. The
-    classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    `call.input_obj`) and the per-item scope, then the history policy gate — HTTP's
+    order after authorization. Returns the refusal response, or None to run the
+    handler. The classifier and the limiter FAIL OPEN (gates); the policy gate turns only
     PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -1481,6 +1493,7 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
+    gates.per_item(op, auth, call.input_obj, transport="mcp")
 
     # History policy, at parity with HTTP: after authz, before the handler.
     # Off → no-op; shadow → records; enforce → structured denial.

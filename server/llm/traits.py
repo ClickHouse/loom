@@ -68,6 +68,11 @@ _EFFORT_REFUSED_RE = re.compile(r"reasoning[._]effort.{0,40}does not support '([
 _VALUE_REFUSED_RE = re.compile(r"Unsupported value: '([a-z]+)' is not supported")
 _EFFORT_PARAMS = ("reasoning_effort", "reasoning.effort")
 _SUPPORTED_RE = re.compile(r"Supported values are:([^.]*)")
+_REASONING_MANDATORY_RE = re.compile(
+    r"\breasoning\s+(?:is\s+(?:mandatory|required)|(?:cannot|can't|can\s+not)\s+be\s+(?:disabled|turned\s+off)"
+    r"|must\s+be\s+enabled)\b",
+    re.IGNORECASE,
+)
 # "max_tokens: 20000 > 8192, which is the maximum allowed ..." (Anthropic) and
 # "... supports at most 16384 completion tokens" (OpenAI).
 _OUTPUT_LIMIT_RE = re.compile(
@@ -253,6 +258,12 @@ def lower_effort(body: Any, sent: str) -> str | None:
     if not refused and param in _EFFORT_PARAMS:
         refused = _VALUE_REFUSED_RE.search(message)
     if not refused:
+        if (
+            sent == "none"
+            and (not param or param in _EFFORT_PARAMS)
+            and _REASONING_MANDATORY_RE.search(message)
+        ):
+            return EFFORT_ORDER[1]
         return None
     value = refused.group(1)
     supported = _SUPPORTED_RE.search(message)

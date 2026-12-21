@@ -42,7 +42,8 @@ access ([worker status](monitoring.md#worker-status)).
   15 minutes for a new release's pods to be scheduled, pull their image and export once. A
   rule that fires on a missing reading fires only while the release exports
   `loom.process.open_fds` and also exported it a startup probe's budget ago
-  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  (`failureThreshold` times the longer of `probes.startup.periodSeconds` and
+  `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
   `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
@@ -314,6 +315,36 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomTranscriberQueueOld
+
+The oldest job of an audio or video format waiting for its transcript was queued more than
+an hour ago, and no route the format can go to declares it, for 10 minutes (gauge
+`loom.knowledge.stt.queue_age_seconds`, `route="down"`; the alert's `format` label names
+the format). The `knowledge_transcribe` pass reads both for each format at most once a
+minute, at its next turn (`knowledge_transcribe_idle_interval_seconds` apart while it is
+idle), behind the rollout gate too, and also when no audio or video route is set, so jobs
+queued before their route was removed page. A reading is reported until two of the pass's
+longest gaps between readings have passed, ten minutes at least, so the series stays up
+between readings. Jobs in a mirror are left out. A job that waits is
+never dropped: it runs once a transcriber answers. A job of a namespace past its daily
+audio quota or its spend share waits on purpose, and keeps that wait while the route is
+down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
+the org. Neither is in the age, so a short route restart beside them pages no one.
+
+First steps:
+
+- The route: the format's key (`audio` or `video`) of `document_extractors_json`, or the
+  keys of its media types (`audio/mpeg`), name the transcriber, and it must declare the
+  format in `/v1/capabilities`.
+- The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
+  for it.
+- `knowledge.formats` reads the format's own key alone: it answers the format with
+  `available` null while that route cannot be read, and false while it does not declare
+  the format or no such key is set. A route set by media type alone is read at its own
+  `/v1/capabilities`.
+- `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
+  try in `next_attempt_at`.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge
@@ -582,6 +613,40 @@ pass](../features/memory/retention-and-erasure.md#the-compaction-pass)). Read it
 A mask still running when the pass stops waiting, 90 minutes in, is not a failed leg, and
 neither is a younger mask still running when a table's turn comes: the mask goes on after
 the pass, and the worker stamps the receipts it clears once it has finished.
+
+## LoomErasureBehind
+
+An erasure of the last 89 days has been recorded `failed` at every reading for 15
+minutes, or one has been in progress for more than a day: the requester has no completed
+receipt, and what the saga has not removed is still stored. The `erasure_recovery` worker
+reads the erasures at each pass on the process that holds the workers' lease, which alone
+reports the gauges (`loom.erasure.sagas`, `loom.erasure.saga_oldest_in_flight_seconds`).
+`erasure.list` with `status: failed` or `in_progress` names them; `erasure.status` of each
+gives its `failure_reason`, its `current_step` and its residue.
+
+The recovery pass resumes a failed erasure once its checkpoint is five minutes old. A run
+that waited on other work (another erasure's claim, a busy Postgres pool, a fence left to
+expire, unreadable legal holds, a worker-credential cleanup that deleted rows and left
+more) records `failed` until then without spending an attempt, and the resume clears it:
+the 15 minutes leave those out. One that stays failed across resumes, such as a long
+cleanup, is still behind and fires.
+
+- The failure reason says erased originals stay as earlier versions in the document
+  bucket: the bucket is versioned and no lifecycle rule expires its noncurrent versions.
+  Add a `NoncurrentVersionExpiration` rule (NoncurrentDays 1) covering the document
+  prefix, and check that `loom doctor` passes its `document_bucket_lifecycle` line. The
+  next recovery pass completes the erasure, or, once recovery has stopped retrying it,
+  `loom erasure-re-verify --id <id> --resume` does.
+- Any other failure: fix the cause the reason names (see
+  [troubleshooting](troubleshooting.md)), then run
+  `loom erasure-re-verify --id <id> --resume`, which runs the saga again from its
+  checkpoint.
+- In progress past a day: `erasure.status` gives the step it is on. The recovery worker
+  resumes a saga stranded in progress; when its passes fail, their errors are in
+  `workers.status`.
+
+The alert stops once every such erasure has completed, or its ledger row is older than 89
+days.
 
 ## LoomPostgresPoolSaturated
 

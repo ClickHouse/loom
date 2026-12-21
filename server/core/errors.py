@@ -75,9 +75,17 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
-    written. The assistant answers it with `reason` `question_too_long` for a question
-    over 20,000 characters.
+    `relation_unreadable`, with the `field` at fault for a relation field;
+    `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
+    `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
+    `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
+    `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
+    written. `facts.traverse` with `closure` answers it with `reason`
+    `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
+    `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
+    entry that is not accepted. The assistant answers it with `reason` `question_too_long`
+    for a question over 20,000 characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
@@ -108,6 +116,11 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `live.query` answers it with `reason` `limit_exceeded`, `setting`
+    `live_query_max_calls` and `limit` for a request with more calls than that setting
+    allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
+    `handle_expired`, `expired_at` and, for the caller that stored the handle while its
+    rows are kept, `next`, the call that makes the result again.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -127,6 +140,12 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
+    `grants.create`, `grants.approve`, `grants.invite` and an invitation's accept, a
+    namespace adoption, `namespace.join` (a join over a row held under `public`) and
+    `namespace.register` answer it with `reason` `public_reserved` for the reserved
+    subject `public`: no grant is written under it, which includes a grant to an email
+    whose account signs in under the handle `public`, and no new account takes it as its
+    owner or its name (self-signup and an org claim too); nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
@@ -355,27 +374,27 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start
-    again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one
+    this op issued: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
 
 
 class CursorVersionUnknownError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) was issued in a form this build does not
-    read: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form
+    this build does not read: start again without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
 
 
 class CursorFiltersChangedError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) was made for another query or filters:
-    send those, or start again without it."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another
+    query or filters, or for another caller: send those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -448,8 +467,9 @@ class SessionProtectionRequiredError(LoomServerError):
 
 class IdentityIncompleteError(LoomServerError):
     """A scoped token was presented without org+namespace in the request
-    body. NOT a permissions failure — the token may be perfectly
-    authorized; the request just didn't say for which namespace. Distinct
+    body, or a call without a token named a namespace but no org on a server
+    that is not single-user. NOT a permissions failure — the caller may be
+    authorized; the request did not say where. Distinct
     from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
     the real fix is 'put org/namespace in the body'."""
 
@@ -719,12 +739,20 @@ class PreconditionFailedError(LoomServerError):
     longer needed, or have a platform admin raise the setting, then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
-    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
+    an outbound host setting that leaves `enforce` with no allowlist entry,
+    `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
+    10,000): set or reset it once the rollout ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
+    repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
+    reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
+    or replace it first), and a stale ref that changed at a commit not among
+    `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
+    commit}`: read those changes and confirm again).
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1467,10 +1495,15 @@ class OverloadedError(LoomServerError):
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field,
-    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
-    rotate or remove while another change of the namespace's live sources holds their
-    claim (`retry_after_s` 1; nothing was written); an archive import while the
+    an archive import (`knowledge.source.import_archive`), a source's assignment to a
+    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
+    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
+    links or aliases before every live replica runs the link writers, and a live source's
+    add, rotate or remove while a live replica lacks the live source tables; a live
+    source's add, rotate or remove while another change of the namespace's live sources
+    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
@@ -1478,7 +1511,16 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 1); a document write whose text the secret screen's detector failed on
     while a live replica runs a build that cannot read a held passage (`reason:
     "screen_failed"`, `retry_after_s` 30; nothing was written: once every replica can, the
-    retry holds the text).
+    retry holds the text); a `namespace.confirm_ontology` while a check of one of the
+    entry's repositories held its refs lease past the 10 s wait (`reason:
+    "repository_busy"`, `retry_after_s` 10, `repo` when the caller reads the repository;
+    nothing was written); a page read of a `live.query` handle while the caller's access
+    to a page's namespace or its operation's audience cannot be verified (`reason:
+    "reach_unverified"`, `retry_after_s` 5); a `code.paths_ingest` part 0 while its
+    namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or that would
+    take the stored parts of its org's waiting batches past
+    `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or a part
+    whose start or part lease another upload holds (`retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1585,8 +1627,9 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    60 s either way), a credit retraction's mutation check, a session-protection proof
+    that was not read or a source removal whose links could not be retracted (the source
+    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
     30 s, or a memory deletion met a write fence left to expire, when it is the seconds
     until that fence expires (1 to 60). A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its
@@ -1603,6 +1646,9 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
+    repository registry or a grant that decides whether the caller reads a stale ref's
+    repository could not be read: nothing was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable: nothing was changed, so resend the call.
@@ -1614,9 +1660,13 @@ class BackendUnavailableError(LoomServerError):
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
     build that would still serve the org: resend once the rollout ends.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
-    while its process has not read the approved live source hosts: nothing was checked.
+    with `outbound_hosts_implicit` true while its process has not read the approved live
+    source hosts: nothing was checked.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
+    `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
+    when the namespace's team vocabulary could not be read, never an empty block: resend
+    the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

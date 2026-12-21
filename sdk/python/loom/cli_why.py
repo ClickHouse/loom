@@ -163,16 +163,15 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if checkout is not None and _checkout.reads_checkout(checkout, repo, args.namespace):
         try:
             path = _checkout.relative_path(checkout, path)
+            # what the checkout's origin sends, never the `--repo` that names it
+            repo, pushed = _checkout.checkout_sent(checkout), not at
         except ValueError as e:
             return _usage(str(e))
-        # the checkout's remote, its host and path, never a URL `--repo` named: it can
-        # hold a credential
-        repo, pushed = checkout.remote, not at
         at = at or _checkout.pushed_commit(checkout)
         differs = bool(at) and _checkout.differs(checkout, path, at)
     else:
         try:
-            repo = _checkout.repo_reference(repo)
+            repo = _checkout.repo_sent(repo)
         except ValueError as e:
             return _usage(str(e))
     if not repo and not args.namespace:

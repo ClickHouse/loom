@@ -223,7 +223,8 @@
           "project",
           "revision",
           "include_sections",
-          "full"
+          "full",
+          "include_per_item"
         ],
         "list": [
           "project",
@@ -478,6 +479,14 @@
               "options"
             ],
             "path_guards": [
+              "body",
+              "options"
+            ],
+            "paths_ingest": [
+              "body",
+              "options"
+            ],
+            "paths_status": [
               "body",
               "options"
             ],
@@ -1346,6 +1355,10 @@
               "body",
               "options"
             ],
+            "source_list_org": [
+              "body",
+              "options"
+            ],
             "source_live": [
               "body",
               "options"
@@ -1532,6 +1545,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "query": [
+              "body",
+              "options"
+            ],
             "source_add": [
               "body",
               "options"
@@ -2016,6 +2033,10 @@
               "body",
               "options"
             ],
+            "confirm_ontology": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -2057,6 +2078,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "list_accessible": [
               "body",
               "options"
             ],
@@ -2109,6 +2134,10 @@
               "options"
             ],
             "taxonomy": [
+              "body",
+              "options"
+            ],
+            "try_ontology": [
               "body",
               "options"
             ],
@@ -2264,6 +2293,23 @@
               "options"
             ],
             "update": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "person": {
+          "class": "PersonOps",
+          "methods": {
+            "alias_add": [
+              "body",
+              "options"
+            ],
+            "alias_confirm": [
+              "body",
+              "options"
+            ],
+            "alias_remove": [
               "body",
               "options"
             ]
@@ -3151,6 +3197,8 @@
           "include_decisions",
           "namespace_scope",
           "reviewed_only",
+          "include_vocabulary",
+          "include_per_item",
           "user_id",
           "session_id",
           "run_id",
@@ -3563,6 +3611,8 @@
           "emails",
           "slack_user_ids",
           "speaker_names",
+          "upstream_ids",
+          "left_out_slack_user_ids",
           "selection",
           "earlier",
           "earlier_revisions"
@@ -3624,7 +3674,8 @@
           "relations",
           "hub_degree",
           "hub_share",
-          "rank_by"
+          "rank_by",
+          "closure"
         ]
       }
     },
@@ -3711,6 +3762,8 @@
           "source_uri",
           "include_superseded",
           "lines",
+          "chars",
+          "reply_chars",
           "known_as_of",
           "revision",
           "include_hidden",
@@ -3718,6 +3771,14 @@
           "turns_cursor",
           "draft",
           "draft_id"
+        ],
+        "get_pages": [
+          "source_uri",
+          "chars",
+          "lines",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded"
         ],
         "grep": [
           "pattern",
@@ -3742,7 +3803,8 @@
           "options",
           "source_link",
           "source_modified_at",
-          "source_class"
+          "source_class",
+          "transcription"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3752,6 +3814,10 @@
           "source_uri",
           "wait",
           "timeout_s",
+          "language",
+          "diarize",
+          "vocabulary",
+          "participants",
           "ingest_args"
         ],
         "ingest_status": [
@@ -3867,7 +3933,8 @@
         "wait_for_ingest": [
           "ingestion_id",
           "timeout_s",
-          "poll_s"
+          "poll_s",
+          "max_poll_s"
         ]
       }
     },
@@ -3969,7 +4036,8 @@
           "fields",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "include_per_item"
         ],
         "bulk_set": [
           "entries",
@@ -4098,7 +4166,8 @@
           "fields",
           "known_as_of",
           "stated_dates_only",
-          "cursor"
+          "cursor",
+          "include_per_item"
         ],
         "lock": [
           "memory_key",

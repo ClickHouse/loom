@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import (
@@ -31,6 +32,7 @@ from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -56,7 +58,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity):
+class MemoryAppendBatchInput(_Identity, PerItemInput):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -143,7 +145,7 @@ class _BulkSetEntry(BaseModel):
         return v
 
 
-class MemoryBulkSetInput(_Identity):
+class MemoryBulkSetInput(_Identity, PerItemInput):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -208,7 +210,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity):
+class MemorySetFromMessagesInput(_Identity, PerItemInput):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -429,7 +431,7 @@ class MemorySetFromMessagesOutput(BaseModel):
     cached_tokens_in: int = 0
     # Extracted entity types / relation verbs outside the namespace's ontology
     # (loom.namespace_ontology). Never blocks the write. Empty on cold namespaces.
-    ontology_warnings: list[str] = Field(default_factory=list)
+    ontology_warnings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Evidence-first provenance: set when raw source evidence was persisted before
     # extraction and linked to the written memories.
     evidence_ids: list[str] = Field(default_factory=list)
@@ -623,7 +625,7 @@ class MemoryBulkSetOutput(BaseModel):
 MemorySetFromMessagesOutput.model_rebuild()
 
 
-class MemoryBulkGetInput(_Identity, ReplyChars):
+class MemoryBulkGetInput(_Identity, ReplyChars, PerItemInput):
     """Fetch many memory entries by key in one CH round-trip."""
 
     # Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a
@@ -670,7 +672,7 @@ class MemoryBulkGetOutput(BaseModel):
 # conflicts surface in the response.
 
 
-class MemoryImportCuratedInput(BaseModel):
+class MemoryImportCuratedInput(PerItemInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
@@ -685,7 +687,7 @@ class MemoryImportCuratedInput(BaseModel):
 
 class MemoryImportCuratedRow(BaseModel):
     memory_key: str
-    section_heading: str
+    section_heading: Annotated[str, CONTENT]
     bytes_written: int
     # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
     # "rejected_checks_required" (a required regression suite holds the section's text;

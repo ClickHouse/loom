@@ -11,6 +11,7 @@ from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
+    CredentialInUrl,
     host_owner_name,
     identity_parts,
     parse_remote,
@@ -18,6 +19,7 @@ from server.code.domain.index.remote import (
     remote_parts,
     repo_key,
     repo_tag,
+    require_local_file_url,
     written_ref,
 )
 from tests.unit import code_registry_fake
@@ -100,6 +102,93 @@ def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
 def test_parse_remote_refuses_unsafe_or_local_values(value: str) -> None:
     with pytest.raises(ValueError):
         parse_remote(value)
+
+
+# What `parse_remote` refuses for the credential in a URL's user info: a user name under
+# https, a password under https or ssh.
+_CREDENTIAL_URLS = [
+    "https://x-access-token:ghp_secret@github.com/acme/widget.git",
+    "https://ghp_secret@github.com/acme/widget.git",
+    "https://user:@git.example.com/team/widget",
+    "https://:ghp_secret@git.example.com/team/widget",
+    "ssh://git:secret@git.example.com/team/widget",
+    "ssh://:secret@git.example.com/team/widget",
+]
+# What it refuses for another reason, user info or not: the scheme (git reads `git+ssh`
+# and `ssh+git` as ssh, where the user name is a login), a query, a URL that cannot be
+# split, a path.
+_REFUSED_OTHERWISE = [
+    "http://ghp_secret@git.example.com/team/widget",
+    "git+ssh://git@git.example.com/team/widget.git",
+    "ssh+git://git@git.example.com/team/widget.git",
+    "git+ssh://git:secret@git.example.com/team/widget.git",
+    "https://github.com/acme/widget.git?access_token=ghp_secret",
+    "https://user:secret@[x/acme/widget",
+    "/srv/mirrors/widget.git",
+    "mirrors/user:secret@widget",
+    "",
+]
+# `file` URLs with an `@` in the authority, which can stand after a credential.
+_FILE_URLS_WITH_USER_INFO = [
+    "file://user@host/srv/mirrors/widget.git",
+    "file://user:secret@host/srv/mirrors/widget.git",
+    "file://user:secret@[x/srv/mirrors/widget.git",
+    "file://@/srv/mirrors/widget.git",
+]
+# `file` URLs with any other authority.
+_FILE_URLS_WITH_A_HOST = [
+    "file://host/srv/mirrors/widget.git",
+    "file://localhost/srv/mirrors/widget.git",
+    "file://user%3Asecret%40host/srv/mirrors/widget.git",
+    "file://LOCALHOST/srv/mirrors/widget.git",
+    "file://localhost:8080/srv/mirrors/widget.git",
+    "file://%6Cocalhost/srv/mirrors/widget.git",
+    "file://[::1]/srv/mirrors/widget.git",
+    "file://.",
+    "file://%2Fsrv/mirrors/widget.git",  # an escaped `/`, which git decodes into the path
+]
+# `file` URLs with no authority, which the registry holds.
+_FILE_URLS_HELD = [
+    "file:///srv/mirrors/widget.git",
+    "file:///srv/user@host/widget.git",  # an `@` in the path
+    "file:///srv/mirrors/widget.git?token=1#top",  # a `?` and a `#` in the path
+]
+
+
+@pytest.mark.parametrize("value", _CREDENTIAL_URLS)
+def test_parse_remote_refuses_a_credential_as_one(value: str) -> None:
+    with pytest.raises(CredentialInUrl, match="must not contain credentials"):
+        parse_remote(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [*_REFUSED_OTHERWISE, *_FILE_URLS_WITH_USER_INFO, *_FILE_URLS_WITH_A_HOST, *_FILE_URLS_HELD],
+)
+def test_parse_remote_refuses_no_other_value_as_a_credential(value: str) -> None:
+    """One rule says what a credential is, so a caller that words it for its own reader
+    does so for the same values: a scheme, a query or a path is refused as itself."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert refused.type is ValueError
+
+
+@pytest.mark.parametrize("remote", _FILE_URLS_WITH_USER_INFO)
+def test_a_file_url_with_user_info_is_refused_as_a_credential(remote: str) -> None:
+    with pytest.raises(CredentialInUrl):
+        require_local_file_url(remote)
+
+
+@pytest.mark.parametrize("remote", _FILE_URLS_WITH_A_HOST)
+def test_a_file_url_with_any_other_authority_is_refused_as_no_credential(remote: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        require_local_file_url(remote)
+    assert refused.type is ValueError
+
+
+@pytest.mark.parametrize("remote", _FILE_URLS_HELD)
+def test_a_file_url_with_no_authority_is_one_the_registry_holds(remote: str) -> None:
+    assert require_local_file_url(remote) is None
 
 
 def test_an_absolute_scp_path_is_kept_as_given() -> None:
@@ -704,7 +793,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
     reference a request, a document, a command, a checkout or a benchmark seed names is
     reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
     site: a new one is a new reader of an entry's id, and is added here."""
-    assert _entry_loads(SERVER.parent) == (13, [])
+    assert _entry_loads(SERVER.parent) == (15, [])
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that

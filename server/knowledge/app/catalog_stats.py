@@ -28,20 +28,21 @@ Nothing is written until every live replica runs the table's migration
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
 
 from server.auth import machines
 from server.core import ch
-from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_tags
+from server.knowledge.app import catalog_tags, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, modes, slack
+from server.knowledge.domain import catalog_card, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.source_contract import (
     ClockName,
@@ -52,15 +53,17 @@ from server.knowledge.domain.source_contract import (
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
+    follow_item,
     is_worker_source,
     item_key,
     json_object,
+    private_slack,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import StatRow, stat_row
+from server.knowledge.store.catalog import ShownStat, StatRow, stat_row
 from server.observability.metrics import record_source_clock_lag
 from server.settings import settings
 
@@ -97,12 +100,17 @@ class Item:
     name: str
     follow_state: str = ""
     content_at: datetime | None = None
+    confirmation: str = catalog_card.CONFIRMED
+    pending_since: datetime | None = None
 
 
-def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
+def items_of(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, notice_sha256: str = ""
+) -> list[Item]:
     """The items the source is configured with, each named by its `name` or id, a chat
     source's channels by the name, status and last recent listing its sync state holds;
-    an item with no `<type>:<id>` key (a filter) is none."""
+    an item with no `<type>:<id>` key (a filter) is none. Then a chat source's followed
+    channels (`followed_items`), `notice_sha256` naming its current notice."""
     channels = detail.get("slack_channels") if src.kind == CHAT_KIND else None
     out: dict[str, Item] = {}
     for raw in src.items:
@@ -120,7 +128,66 @@ def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
             )
         else:
             out[key] = Item(key, name)
+    follow = follow_item(src.items) if src.kind == CHAT_KIND else None
+    if follow is not None and isinstance(channels, Mapping):
+        confirmed = detail.get("follow_confirmed")
+        for item in followed_items(channels, follow, confirmed, notice_sha256):
+            out.setdefault(item.key, item)
     return list(out.values())
+
+
+def followed_items(
+    channels: Mapping[str, Any], follow: Mapping[str, Any], confirmed: Any, notice_sha256: str
+) -> list[Item]:
+    """The channels a follow item follows, by id: each one it reads or the follow limit
+    left out, and each one waiting for its notice (`slack_follow.waits`, the rule every
+    reader of them applies: its patterns still match and no confirmation of the current
+    notice, `notice_sha256`, was given since it began to wait), with when it began. A
+    confirmed one is read from the next sync turn on, so it waits no longer here; one the
+    patterns no longer match is dropped by the next resolution, nothing of it read."""
+    rule = slack_follow.FollowItem.of(follow)
+    given = slack_follow.confirmations(confirmed)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("follow") not in slack_follow.FOLLOWED:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state == catalog_card.PENDING_NOTICE:
+            if slack_follow.waits(entry, given.get(cid), rule, notice_sha256):
+                out.append(
+                    Item(
+                        catalog_card.CHANNEL_ITEM + cid,
+                        entry["name"] or cid,
+                        follow_state=state,
+                        confirmation=catalog_card.PENDING_NOTICE,
+                        pending_since=parse_iso_aware(entry["pending_since"]),
+                    )
+                )
+                continue
+            if not slack_follow.still_matches(entry, rule):
+                continue
+        out.append(
+            Item(
+                catalog_card.CHANNEL_ITEM + cid,
+                entry["name"] or cid,
+                follow_state=state if state == "follow_capped" else entry["status"],
+                content_at=slack.parse_ts(entry["since"]),
+            )
+        )
+    return out
+
+
+async def _notice_sha256(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """The hash of the notice a confirmation of the source's followed channels names now,
+    built only for a chat source with a follow item and a waiting channel confirmed since
+    it began to wait (`slack_follow.confirmed_waiting`, as the worklist builds it); ''
+    for any other, whose waiting channels no notice decides."""
+    if src.kind != CHAT_KIND or follow_item(src.items) is None:
+        return ""
+    if not slack_follow.confirmed_waiting(detail):
+        return ""
+    return await slack_sources.follow_notice_sha256(src, dict(detail))
 
 
 def bounds_for(src: KnowledgeSource) -> LagBounds:
@@ -318,6 +385,79 @@ def standing(body: str) -> Standing:
     return Standing(_generation(found.get("items")), counts)
 
 
+# A generation's namespace, source id and kind, which its `computed_at` completes to the
+# key its rows are read by.
+GenerationOf = tuple[str, str, catalog_store.StatKind]
+
+
+async def latest_and_pinned[T](
+    read: Callable[[datetime | None], Awaitable[T]], pin: datetime | None
+) -> tuple[T, T]:
+    """What `read` answers of the newest rows, and of the newest written at or before
+    `pin` (the same with none), read at once."""
+    if pin is None:
+        latest = await read(None)
+        return latest, latest
+    return await asyncio.gather(read(None), read(pin))
+
+
+@dataclass(frozen=True, slots=True)
+class HeldRows:
+    """What `read_held` serves: the rows, in key order, and the generations it read whole.
+    A STATS_READ_MAX cut (`cut`) leaves out every row of the (namespace, source id) the
+    row past the bound belongs to and of each later one, and none of their generations is
+    whole."""
+
+    rows: list[ShownStat]
+    whole: frozenset[GenerationOf]
+    cut: bool = False
+
+
+def _identity(r: ShownStat) -> tuple[str, str, str, str, str]:
+    """What a row stands for in its generation: its item and its access list."""
+    return (r["namespace"], r["source_id"], r["kind"], r["item_key"], r["access_json"])
+
+
+async def read_held(
+    org: str, read: Mapping[GenerationOf, datetime], current: Mapping[GenerationOf, datetime]
+) -> HeldRows:
+    """The rows of the generations `read` names that the generations standing now
+    (`current`) still hold: every row of one that still stands, none of one with no
+    generation now, and of one replaced since, the rows whose item and access list its
+    successor holds too. A later page of a catalogue reads its first page's generations,
+    so its entries sort by the same counts, and serves none of their rows the newest no
+    longer holds: an item removed since, or an access list its copies no longer carry,
+    admits no reader. One read when no generation was replaced."""
+    replaced = {g: at for g, at in current.items() if read.get(g, at) != at}
+    found = catalog_store.read_stats(org, [(*g, at) for g, at in read.items()])
+    successors: list[ShownStat] = []
+    if replaced:
+        newer = catalog_store.read_stats(org, [(*g, at) for g, at in replaced.items()])
+        rows, successors = await asyncio.gather(found, newer)
+    else:
+        rows = await found
+    # Rows come in key order: the (namespace, source id) of the row past the bound, and
+    # every later one, may be cut.
+    cuts = [
+        (part[-1]["namespace"], part[-1]["source_id"])
+        for part in (rows, successors)
+        if len(part) > catalog_store.STATS_READ_MAX
+    ]
+    cut_from = min(cuts, default=None)
+    kept = {_identity(r) for r in successors}
+
+    def whole(g: tuple[str, str, str]) -> bool:
+        return g in current and (cut_from is None or g[:2] < cut_from)
+
+    def served(r: ShownStat) -> bool:
+        row = _identity(r)
+        return whole(row[:3]) and (row[:3] not in replaced or row in kept)
+
+    return HeldRows(
+        [r for r in rows if served(r)], frozenset(g for g in read if whole(g)), cut=bool(cuts)
+    )
+
+
 def _generation_json(g: Generation | None) -> dict[str, Any]:
     return {"at": _iso(g.at), "digest": g.digest} if g is not None else {"at": None}
 
@@ -499,31 +639,36 @@ def deletion_incident_at(
 
 
 async def refresh(
-    src: KnowledgeSource,
-    *,
-    now: datetime,
-    counted: Counted | None = None,
-    read_counts: bool = True,
+    src: KnowledgeSource, *, counted: Counted | None = None, read_counts: bool = True
 ) -> int:
     """One generation of the source's rows, in its copies' namespace (`domain.home`): its
     items, its copies counted when due, and its clocks; the rows it wrote. `counted` is a
     count the caller read for it; without one, `read_counts` counts the copies here when
     their count is due. A source whose newest clocks row is younger than REFRESH_AFTER_S,
-    or whose copies have no known namespace, writes nothing."""
+    or whose copies have no known namespace, writes nothing. The rows are stamped once
+    everything they hold is read: a catalogue's later pages read the rows stamped by
+    their first page's time (`catalog`), so a row stamped before a long count would land
+    after that page yet be read by the pages after it."""
     owner = catalog_tags.source_owner(src)
     if owner is None:
         return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
-    now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # the column's precision
+    judged = to_whole_ms(utc_now())  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
-    if not refresh_due(newest[0] if newest else None, now):
+    if not refresh_due(newest[0] if newest else None, judged):
         return 0
     before = standing(newest[1]) if newest else Standing()
     detail = await _state(src, at)
-    clocks = clocks_of(src, detail, listed_at=await _listed_at(src, at), now=now)
+    listed_at = await _listed_at(src, at)
+    notice = await _notice_sha256(src, detail)
+    if counted is None and read_counts:
+        found = await count_owners(src.org, at, [(owner, before.counts)], judged)
+        counted = found.get(src.source_id)
+    now = to_whole_ms(utc_now())
+    clocks = clocks_of(src, detail, listed_at=listed_at, now=now)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
         return stat_row(
@@ -538,19 +683,24 @@ async def refresh(
         )
 
     listed = listing_state(clocks, mirrored)
+    # No viewer learns of a channel a source of private channels waits to read before its
+    # notice is confirmed: such a waiting channel shows to admins alone.
+    hides_waiting = private_slack(src)
     items = [
         row(
             "item",
             item_key=i.key,
             item_name=i.name,
-            item_private=mirrored,
+            item_private=mirrored
+            or (hides_waiting and i.confirmation == catalog_card.PENDING_NOTICE),
             follow_state=i.follow_state,
-            confirmation="confirmed",
+            confirmation=i.confirmation,
+            pending_since=i.pending_since,
             listing_state=listed,
             content_at=i.content_at,
             content_state=content_state(i.content_at, clocks.content, now),
         )
-        for i in items_of(src, detail)
+        for i in items_of(src, detail, notice_sha256=notice)
     ]
     out: list[StatRow] = []
     item_digest = digest(items)
@@ -559,9 +709,6 @@ async def refresh(
         out += items
         shown_items = Generation(now, item_digest)
 
-    if counted is None and read_counts:
-        found = await count_owners(src.org, at, [(owner, before.counts)], now)
-        counted = found.get(src.source_id)
     last = kept(before.counts, now)
     if counted is not None and counted.groups is None:
         last = CountRead(counted.read_at, counted.mark, None)  # too many groups

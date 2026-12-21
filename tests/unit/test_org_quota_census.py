@@ -32,6 +32,9 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("memory/store/pg_memory.py", "redact"): (
         "liveness-neutral: a redaction scrubs a head's text and keeps its tombstoned_at"
     ),
+    ("core/content_keys.py", "_update"): (
+        "liveness-neutral: the boot seal rewrites a head's row in place, sealed"
+    ),
     ("cli/authority_mover.py", "copy_scope"): (
         "covered by the recount: the pre-copy Postgres serves no write, and its "
         "org_usage_counts is empty by design"
@@ -40,9 +43,13 @@ PG_SITES: dict[tuple[str, str], str] = {
         "the pre-copy's document heads and catalog rows, inserted by copy_scope: covered by "
         "the recount"
     ),
+    ("cli/authority_mover.py", "_copy_memory"): (
+        "the pre-copy's memory heads, inserted by copy_scope: covered by the recount"
+    ),
     ("core/authority_copy.py", "_forget"): (
         "covered by the recount: the pre-copy Postgres serves no write"
     ),
+    ("core/authority_copy.py", "forget_summaries"): "the journal floor, no head table",
     ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"

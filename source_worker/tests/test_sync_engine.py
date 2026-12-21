@@ -52,6 +52,7 @@ _NO_COUNTS = dict.fromkeys(
         "too_large",
         "failed",
         "over_cap",
+        "over_cap_moved",
         "over_budget",
         "absent",
         "access_missing",
@@ -391,6 +392,8 @@ class _Upstream:
         # fetched text is.
         self.tags: dict[str, tuple[str, ...]] = {}
         self.access: dict[str, SyncAccess] = {}
+        # The creation time and author a document is fetched with.
+        self.dates: dict[str, tuple[str, str]] = {}
         self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
         # The code the listing raises instead of a page, and the pages it lists first.
@@ -451,6 +454,8 @@ class _Upstream:
                 tags=self.tags.get(document_id, ()),
                 mime_type=self.mime_type,
                 access=self.access.get(document_id),
+                created_at=self.dates.get(document_id, ("", ""))[0],
+                author=self.dates.get(document_id, ("", ""))[1],
             )
 
     async def removed(
@@ -867,12 +872,45 @@ async def test_a_listing_whose_last_page_lands_on_the_deadline_ends_complete(ful
     assert [ids for ids, _ in _asked(server)].count(None) == 0
     last = server.commits[-1]
     assert last["done"] and last.get("absence_cut", False) is full
+    assert "absence_checked" not in last
     assert server.observed() == [] and sorted(server.copies) == [*"abcd", "delisted"]
 
     upstream.fetch_s = 0.0
     report = await _turn(server, upstream, clock=clock)
     assert report.listing == "complete" and "absence_cut" not in server.commits[-1]
+    assert server.commits[-1].get("absence_checked", False) is full
     assert server.observed() == ([("delisted", "absent")] if full else [])
+
+
+async def test_only_a_listing_whose_absence_check_ran_says_so() -> None:
+    """Fails when the last commit of a full listing says its absence check ran though it
+    did not: a listing resumed from a checkpoint, as one that spans turns is, names only
+    the rest and runs none, and neither does one that names no document. The server
+    would clear a held retirement and the mark of a changed field profile while a copy
+    no listing named keeps what it holds. Fails too when a listing whose check ran does
+    not say so."""
+    upstream, server = _Upstream({key: "text " + key for key in "abcde"}), _Server()
+    server.hold("delisted", "r-1", "text delisted")
+    limits = SyncLimits(documents_per_turn=3)
+
+    first = await _turn(server, upstream, limits=limits)
+    resumed = await _turn(server, upstream, limits=limits)
+
+    assert upstream.started == [None, "2"] and len(server.writes) == 5
+    assert (first.listing, resumed.listing) == ("partial", "complete")
+    assert not any("absence_checked" in commit for commit in server.commits)
+    assert server.observed() == []
+    # The next full listing reads the source whole and reports the copy it does not name.
+    whole = await _turn(server, upstream)
+    assert upstream.started[-1] == "5" and whole.listing == "complete"
+    assert server.commits[-1]["absence_checked"] is True
+    assert server.observed() == [("delisted", "absent")]
+
+    empty, server = _Upstream({}), _Server()
+    server.hold("kept", "r-1", "text kept")
+    report = await _turn(server, empty)
+    assert report.listing == "complete" and "absence_checked" not in server.commits[-1]
+    assert server.observed() == []
 
 
 @pytest.mark.parametrize(("reads_ids", "listing"), [(True, "complete"), (False, "partial")])
@@ -1135,8 +1173,42 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
     assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
     # A reader that says nothing of its text sends plain text.
     plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
-    sent = sync._upload(plain, with_access=False)
+    sent = sync.upload(plain, with_access=False, with_dates=False)
     assert (sent["mime_type"], sent["tags"]) == ("text/plain", [])
+
+
+@pytest.mark.parametrize("features", [None, ["budget_reservations"], ["put_dates"]])
+async def test_a_put_carries_dates_and_an_author_only_to_a_server_that_stores_them(
+    features: list[str] | None,
+) -> None:
+    """Fails when a put sends `created_at` or `source_author` to a server whose claim
+    does not list `put_dates`, which would drop them, or leaves them out for one that
+    does; when a creation time past the put's bound is sent; or when an author is not
+    cut to the put's bound."""
+    upstream, server = _four(), _Server()
+    server.features = features
+    upstream.dates = {
+        "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+        "b": ("2025-01-10T08:00:00.000000+01:00:00.000000", "B" * 600),
+        "c": ("", "Cy Example"),
+    }
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    sent = {
+        put["document_id"]: (put.get("created_at"), put.get("source_author"))
+        for put in server.sent("put")
+    }
+    if features is None or "put_dates" not in features:
+        assert sent == dict.fromkeys("abcd", (None, None))
+    else:
+        assert sent == {
+            "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+            "b": (None, "B" * 512),
+            "c": (None, "Cy Example"),
+            "d": (None, None),
+        }
 
 
 async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
@@ -1751,7 +1823,10 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     with no copy lives after over_cap, so a full listing would not know the id it lives
     at, when such a document is fetched or sent as a put, when the copy a document moved
     to is reported absent, or when a copy the listing no longer names is kept, so the
-    source stays at its cap and the next turn stores none of the new documents."""
+    source stays at its cap and the next turn stores none of the new documents. Fails
+    too when the document whose copy it moved to stays as it was made counts only
+    `over_cap`, on the last commit as well: under a changed field profile the server
+    would read the listing as one that rewrote that copy."""
     upstream = _Reporting(
         {"fresh": "text fresh", "kept": "text kept", "later": "text later", "old": "text moved"}
     )
@@ -1770,13 +1845,15 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
     assert server.observed() == [("delisted", "absent")]
     assert sorted(server.copies) == ["kept", "new"]
-    assert report.counts == {
+    counts = {
         **_NO_COUNTS,
         "listed": 4,
         "unchanged": 1,
         "over_cap": 3,
+        "over_cap_moved": 1,
         "absent": 1,
     }
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
     assert (report.listing, report.error) == ("complete", "")
 
     report = await _turn(server, upstream)
@@ -1784,7 +1861,24 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert [put["document_id"] for put in server.sent("put")] == ["fresh", "fresh", "later"]
     assert sorted(server.copies) == ["fresh", "kept", "new"]
     assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 2)
+    assert report.counts["over_cap_moved"] == 1
     assert upstream.located == ["later", "old", "old"] and report.listing == "complete"
+
+
+async def test_a_document_over_budget_found_at_a_copy_counts_only_over_budget() -> None:
+    """Fails when a listed document with no copy that got no put after over_budget, and
+    lives at an id that holds a copy, counts `over_cap_moved` as well: `over_budget`
+    already counts it among the documents whose copy may stay as it was made."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
+    upstream.moved = {"old": "new"}
+    server = _Server()
+    server.hold("new", "r-1", "text moved")
+    server.over_budget = True
+
+    report = await _turn(server, upstream)
+
+    assert upstream.located == ["old"] and server.observed() == []
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "over_budget": 2}
 
 
 async def test_a_source_at_its_cap_asks_where_documents_live_only_for_an_unnamed_copy() -> None:
@@ -1929,7 +2023,10 @@ async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:
 
 async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> None:
     """Fails when, after a put answered over_cap, a document that moved to an id the
-    source holds no copy of is sent, or when the copy at its listed id is retired."""
+    source holds no copy of is sent, or when the copy at its listed id is retired. Fails
+    too when that document is counted only `over_cap`, which stops only a put to an id
+    with no copy: the copy at its listed id stays as it was made, and the server would
+    read a listing under a changed field profile as one that rewrote it."""
     upstream, server = _Reporting({"fresh": "text fresh", "old": "text moved"}), _Server()
     upstream.moved = {"old": "new"}
     server.hold("old", "r-before", "text before the move")
@@ -1938,7 +2035,8 @@ async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> Non
     report = await _turn(server, upstream)
 
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
-    assert report.counts == {**_NO_COUNTS, "listed": 2, "over_cap": 2}
+    counts = {**_NO_COUNTS, "listed": 2, "over_cap": 2, "over_cap_moved": 1}
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
     assert server.observed() == [] and sorted(server.copies) == ["old"]
 
 

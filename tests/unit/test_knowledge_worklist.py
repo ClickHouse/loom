@@ -676,6 +676,8 @@ def test_a_caller_below_admin_never_reaches_the_suite_read(
 # The Slack channels waiting for their notice.
 WAITED = "2026-01-05T09:30:00+00:00"
 FOLLOW = {"type": "follow", "include": ["eng-*"], "exclude": []}
+# The namespace's mirror, where a member-access source keeps its state.
+MIRROR = "n-mirror"
 
 
 def _at(hours: int) -> str:
@@ -703,7 +705,9 @@ def _pending(name: str, hours: int) -> dict[str, str]:
 class _Channels:
     """The namespace's sources and their sync states as the store answers them, and the
     hash of each source's notice as it reads now (`notice`); `asked` holds whether each
-    read ran under sequential reads, and `noticed` the sources whose notice was built."""
+    read ran under sequential reads, and `noticed` the sources whose notice was built. A
+    source whose copies live in the namespace's mirror keeps its state in its own row of
+    the `mirror` ('' when the namespace has none), keyed by its id."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sources: list[KnowledgeSource] = []
@@ -711,36 +715,50 @@ class _Channels:
         self.asked: list[tuple[str, bool]] = []
         self.notice = "a" * 64
         self.noticed: list[str] = []
+        self.mirror = MIRROR
         monkeypatch.setattr(knowledge_worklist, "sources_store", self)
+        monkeypatch.setattr(knowledge_worklist.slack_sources, "store", self)
+        monkeypatch.setattr(knowledge_worklist.slack_sources.mirrors, "live_mirror", self.live)
         monkeypatch.setattr(
             knowledge_worklist.slack_sources, "follow_notice_sha256", self.notice_sha256
         )
 
     async def notice_sha256(self, src: KnowledgeSource, detail: dict[str, Any]) -> str:
         # The source's own state, whose config copy the notice's window may come from.
-        assert detail["slack_channels"] == self.details[src.name]["slack_channels"]
+        assert detail["slack_channels"] == self.details[src.source_id]["slack_channels"]
         self.noticed.append(src.name)
         return self.notice
 
     def add(self, src: KnowledgeSource, channels: dict[str, Any], **detail: Any) -> None:
         self.sources.append(src)
-        self.details[src.name] = {"slack_channels": channels, **detail}
+        self.details[src.source_id] = {"slack_channels": channels, **detail}
 
     async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
         assert (org, namespace) == ("o", "n")
         self.asked.append(("list", sequential_reads_var.get()))
         return self.sources
 
+    async def live(self, org: str, namespace: str) -> str:
+        assert (org, namespace) == ("o", "n")
+        return self.mirror
+
     async def read_follow_states(
         self, org: str, namespace: str, names: dict[str, str]
     ) -> dict[str, dict[str, Any]]:
-        self.asked.append(("states", sequential_reads_var.get()))
-        assert names == {s.name: s.source_id for s in self.sources if s.name in names}
+        mirrored = namespace == MIRROR
+        self.asked.append(("mirror" if mirrored else "states", sequential_reads_var.get()))
+        # A namespace row by the source's name, a mirror row by its id.
+        rows = {
+            s.source_id if mirrored else s.name: s.source_id
+            for s in self.sources
+            if (s.access == "mirrored") == mirrored
+        }
+        assert names == {k: v for k, v in rows.items() if k in names}
         members = ("slack_channels", "follow_confirmed", "slack_config")
         return {
-            n: {m: self.details[n].get(m) or {} for m in members}
-            for n in names
-            if n in self.details
+            n: {m: self.details[sid].get(m) or {} for m in members}
+            for n, sid in names.items()
+            if sid in self.details
         }
 
 
@@ -826,8 +844,8 @@ def test_only_a_followed_channel_waiting_for_its_notice_is_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a channel item, a followed channel read, stopped or past the follow
-    limit, a removed follow item's entries, or another kind's or a mirrored source's
-    state is listed."""
+    limit, a removed follow item's entries, or another kind's state or that of a source
+    whose access this build does not serve is listed."""
     store = _Channels(monkeypatch)
     channels = {
         "C0ITEM": {"name": "design", "read_from": _at(0)},
@@ -839,9 +857,39 @@ def test_only_a_followed_channel_waiting_for_its_notice_is_listed(
     store.add(_slack("eng", [{"type": "channel", "id": "C0ITEM"}, FOLLOW]), channels)
     store.add(_slack("unfollowed", [{"type": "channel", "id": "C0ITEM"}]), channels)
     store.add(_slack("drive", kind="gdrive"), channels)
-    store.add(_slack("mirrored", access="mirrored"), channels)
+    store.add(_slack("later", access="team"), channels)
     total, _, entries = _channels()
     assert (total, [(e.target_key, e.ref) for e in entries]) == (1, [("eng", "C0WEB")])
+
+
+def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the channels of a source of private channels whose copies live in the
+    namespace's mirror are left out, or read from its namespace row, which holds no
+    channel: its turns and confirmations keep them in its own row of the mirror."""
+    store = _Channels(monkeypatch)
+    store.add(_slack("eng"), {"C0WEB": _pending("eng-web", 1)})
+    private = {"private_channels": {"access": "members"}}
+    store.add(
+        _slack(
+            "secret", [{**FOLLOW, "include": ["secret-*"]}], access="mirrored", kind_options=private
+        ),
+        {"G0API": _pending("secret-api", 0), "G0OPS": _pending("secret-ops", 2)},
+        follow_confirmed={"G0OPS": {"at": _at(3), "notice_sha256": "a" * 64}},
+    )
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref, e.label) for e in entries]) == (
+        2,
+        [("secret", "G0API", "#secret-api"), ("eng", "C0WEB", "#eng-web")],
+    )
+    # The confirmation in the mirror row settles its channel at once.
+    assert store.noticed == ["secret"]
+    assert store.asked == [("list", True), ("states", True), ("mirror", True)]
+    # A namespace with no mirror holds no state of the source: none of its channels.
+    store.mirror = ""
+    total, _, entries = _channels()
+    assert (total, [e.ref for e in entries]) == (1, ["C0WEB"])
 
 
 def test_a_channel_an_exclude_pattern_now_matches_leaves_the_list_before_any_turn(

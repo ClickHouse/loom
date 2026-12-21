@@ -319,6 +319,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "fields_dropped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "listed": {
               "default": 0,
               "minimum": 0,
@@ -330,6 +335,31 @@
               "type": "integer"
             },
             "over_cap": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "over_cap_moved": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "profile_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_domain": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_drop": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_mask": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -515,6 +545,10 @@
         }
       },
       "properties": {
+        "absence_checked": {
+          "default": false,
+          "type": "boolean"
+        },
         "absence_cut": {
           "default": false,
           "type": "boolean"
@@ -552,6 +586,18 @@
           "default": "",
           "maxLength": 32,
           "type": "string"
+        },
+        "fields_digest": {
+          "anyOf": [
+            {
+              "pattern": "^([0-9a-f]{64})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "listing": {
           "default": "partial",
@@ -884,6 +930,11 @@
           "maxLength": 256,
           "type": "string"
         },
+        "created_at": {
+          "default": "",
+          "maxLength": 40,
+          "type": "string"
+        },
         "document_id": {
           "maxLength": 2048,
           "minLength": 1,
@@ -929,6 +980,11 @@
         },
         "revision": {
           "maxLength": 2048,
+          "type": "string"
+        },
+        "source_author": {
+          "default": "",
+          "maxLength": 512,
           "type": "string"
         },
         "source_link": {

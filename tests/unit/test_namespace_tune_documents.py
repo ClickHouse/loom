@@ -422,6 +422,28 @@ async def test_a_format_no_configured_service_declares_is_said_not_invented(
 
 
 @pytest.mark.asyncio
+async def test_an_audio_file_no_transcriber_takes_is_said_by_its_own_code(docs: Docs) -> None:
+    """Its format is its row's, so a job with no file name to read it by groups too."""
+    docs.unavailable = [
+        {
+            "source_uri": "files/call",
+            "filename": "",
+            "content_type": "",
+            "declared_format": "audio",
+            "ingestion_id": "j1",
+        }
+    ]
+    out, skipped = await _drafts(sample_limit=1)
+    assert not _target(out, "settings.document_extractors_json")
+    assert any(
+        s.startswith("extractor.audio:")
+        and "(no_extractor)" in s
+        and "no configured extractor declares audio" in s
+        for s in skipped
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_format_the_routed_service_declares_now_is_not_drafted(docs: Docs) -> None:
     docs.services = [Service("LOOM_DOCUMENT_EXTRACTOR_URL", DEFAULT, frozenset({"pdf"}))]
     docs.unavailable = [

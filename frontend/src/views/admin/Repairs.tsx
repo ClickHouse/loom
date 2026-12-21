@@ -40,7 +40,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const [held, setHeld] = useState<{ entries: ChecksHeld[]; total: number } | null>(null);
   const restoreInput = useRef<HTMLInputElement>(null);
 
-  const run = async (work: () => Promise<void>) => {
+  const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await work();

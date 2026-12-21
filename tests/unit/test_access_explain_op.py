@@ -27,7 +27,9 @@ from server.knowledge.api.models_access_explain import (
 )
 from server.knowledge.api.ops_access_explain import knowledge_access_explain
 from server.knowledge.app import access_explain as ae
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import mirror_uri
 from server.operations.base import Role, grant_rank
@@ -820,3 +822,131 @@ async def test_a_workers_copy_for_its_owner_admits_no_one_else(world, monkeypatc
     assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
         reads=True, codes=["namespace_grant", "anyone", "not_discoverable"]
     )
+
+
+# A source assigned to a worker subject, whose copies live at copy addresses.
+ASSIGNED = "33333333-3333-4333-8333-333333333333"
+COPY = assigned_uri(ASSIGNED, "doc-1")
+
+
+@pytest.fixture
+def stamped(monkeypatch):
+    """Keep, as a process keeps them, the namespace's stamps: `ASSIGNED` verified at the
+    time given, judged at `NOW`."""
+    monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
+
+    def stamp(at: datetime) -> None:
+        copy_freshness._cache.put((ORG, NS), (copy_freshness.SourceStamp(ASSIGNED, at),))
+
+    return stamp
+
+
+async def test_a_copy_every_read_withholds_admits_nobody(world, stamped):
+    """Fails when the namespace's own copy of a source unverified past the bound is
+    explained as read, or without `copy_withheld`, though every read leaves it out."""
+    world.doc(NS, COPY)
+    stamped(NOW - timedelta(seconds=copy_freshness.bound_seconds() + 1))
+
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "copy_withheld"]
+    )
+    assert await explain("bob@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant", "copy_withheld"]
+    )
+    assert await copy_freshness.hidden(ORG, NS, COPY)
+
+
+async def test_a_stamp_exactly_at_the_bound_is_served(world, stamped):
+    """Fails when explain withholds a copy whose stamp is exactly at the bound, which a
+    read serves, or serves one a moment past it, which a read leaves out."""
+    world.doc(NS, COPY)
+    at_bound = NOW - timedelta(seconds=copy_freshness.bound_seconds())
+
+    stamped(at_bound)
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    stamped(at_bound - timedelta(microseconds=1))
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "copy_withheld"]
+    )
+
+
+async def test_a_copy_within_the_bound_and_an_ordinary_address_are_explained_as_before(
+    world, stamped, monkeypatch
+):
+    """Fails when a copy verified within the bound loses its answer, or when an item that
+    is no copy address costs a stamps read."""
+    world.doc(NS, COPY)
+    stamped(NOW - timedelta(hours=1))
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+
+    stamps = AsyncMock(return_value={})
+    monkeypatch.setattr(copy_freshness, "stamps", stamps)
+    world.doc(NS, ITEM)
+    world.copy(SHARED, AccessList(emails=("ana@example.com",)))
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_email"]
+    )
+    stamps.assert_not_awaited()
+
+
+async def test_a_mirrored_copy_is_judged_by_its_list_while_the_namespace_copy_is_withheld(
+    world, stamped, monkeypatch
+):
+    """A source switched to mirrored access leaves its copy in the namespace, withheld
+    until it is retired, and keeps a copy in the mirror, which a read serves by its list.
+    Fails when explain withholds the mirrored copy too, or counts the namespace's."""
+    world.sources = [_source(ASSIGNED, mode="worker", worker_subject="sa:fleet:scout")]
+    registration = SimpleNamespace(source_id=ASSIGNED, access="mirrored")
+    monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
+    monkeypatch.setattr(ae, "decode_assigned_source", lambda source: ("config", ()))
+    monkeypatch.setattr(ae, "assigned_bound_s", lambda config: 600)
+    world.doc(NS, COPY)
+    stamped(copy_freshness.SWITCHED_STAMP)
+    checked = (NOW - timedelta(minutes=5)).isoformat()
+    mirrored = mirror_uri(COPY, ASSIGNED)
+    world.doc(MIRROR, mirrored, AccessList(emails=("ana@example.com",), checked_at=checked))
+
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "copy_withheld", "listed_email"]
+    )
+    assert not await copy_freshness.hidden(ORG, MIRROR, mirrored)
+
+    old = (NOW - timedelta(minutes=15)).isoformat()
+    world.doc(MIRROR, mirrored, AccessList(emails=("ana@example.com",), checked_at=old))
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "copy_withheld", "list_stale"]
+    )
+
+
+async def test_a_namespace_copy_and_its_mirrored_copy_cost_one_stamps_read(world, monkeypatch):
+    """Fails when explaining a namespace copy beside its mirrored copy reads the stamps
+    more than once, or of the mirror, which holds none, or withholds the mirrored copy
+    with the namespace copy a switch left behind."""
+    world.doc(NS, COPY)
+    world.doc(MIRROR, mirror_uri(COPY, SHARED), AccessList(emails=("ana@example.com",)))
+    assigned = AsyncMock(return_value=[])
+    switched = AsyncMock(return_value={(NS, ASSIGNED)})
+    monkeypatch.setattr(copy_freshness.store, "assigned_in", assigned)
+    monkeypatch.setattr(copy_freshness.retirements, "switched_in", switched)
+
+    assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "copy_withheld", "listed_email"]
+    )
+    for read in (assigned, switched):
+        read.assert_awaited_once()
+        assert read.await_args.args == (ORG, [NS])
+
+
+async def test_unread_stamps_refuse_rather_than_answer_a_code(world, monkeypatch):
+    """Fails when stamps that cannot be read answer `reads: true`, or `copy_withheld`,
+    which no stamp established, rather than 503, or when the refusal repeats the failure."""
+    world.doc(NS, COPY)
+    monkeypatch.setattr(copy_freshness, "stamps", AsyncMock(side_effect=RuntimeError("store down")))
+
+    with pytest.raises(BackendUnavailableError) as raised:
+        await explain("ana@example.com", item=COPY)
+    assert "store down" not in str(raised.value)

@@ -1,7 +1,7 @@
 """Every read op takes `reply_chars` and has a reply shape the transport fits it by; the
 declared shapes name real input fields, a cut names a continuation unless its op is listed
-in `NO_RESUME` with why, and the refusal words its next step by the bound that set the
-budget."""
+in `NO_RESUME` with why or pages itself (`PAGES_ITSELF`), and the refusal words its next
+step by the bound that set the budget."""
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ _NARROW = "the hits a cut leaves out are not parked: narrow the call to read the
 _FITS_ITSELF = "it fits itself to the budget and names what it left out in its own answer"
 _NEVER_CUT = "never cut: a reply past its budget is refused"
 NO_RESUME = {
-    "search.query": _NARROW,
-    "knowledge.search": _NARROW,
     "memory.search": _NARROW,
     "insights.query": "rows are not paged: narrow `limit` or `sql`",
     "code.read": _FITS_ITSELF,
@@ -47,6 +45,23 @@ NO_RESUME = {
         "the measured default cut names no continuation",
     ),
 }
+# The ops that fit themselves and name the call that reads on in a `cut.next` of their
+# answer, each with the reads they serve with none.
+PAGES_ITSELF = {
+    "knowledge.get": (
+        "a read at a past time (`known_as_of`, `revision`) is not paged: past its budget the "
+        "transport cuts its `content`, or its `passages` from the end, with no continuation"
+    ),
+    "live.query": (
+        "each call's cut pages its stored rows by handle; a call cut only by its `max_rows`, "
+        "or whose rows were not stored, names no `next`, and an answer still past its budget "
+        "loses calls from the end with no continuation"
+    ),
+    "knowledge.catalog": (
+        "every page it cuts names its `next`; a page still past its budget as the transport "
+        "measures it is cut where it is largest, with no continuation"
+    ),
+}
 # The shapes declared on the ops a client reads most, as the transport cuts them.
 DECLARED = {
     "search.query": (
@@ -57,8 +72,10 @@ DECLARED = {
     "knowledge.search": ("items", ("results",), ("top_k",)),
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
+    "ops.capabilities": ("items", ("ops",), ()),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
+    "knowledge.get": ("self", ("content",), ("chars", "lines")),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
@@ -104,8 +121,13 @@ def test_only_the_listed_ops_are_served_whole():
 def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
     fitted = {op.name for op in ALL_OPERATIONS if shape_of(op) is not None}
     hooked = {op.name: op for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.resume}
-    assert set(NO_RESUME) == fitted - set(hooked) - set(PARKERS)
-    assert all(NO_RESUME.values())
+    assert set(NO_RESUME) == fitted - set(hooked) - set(PARKERS) - set(PAGES_ITSELF)
+    assert all(NO_RESUME.values()) and all(PAGES_ITSELF.values())
+    # An op that pages itself fits itself, and types the cut it writes as the envelope's.
+    for name in PAGES_ITSELF:
+        op = BY_NAME[name]
+        assert op.reply_shape is not None and op.reply_shape.kind == "self", name
+        assert {"truncated", "cut"} <= set(op.output_model.model_fields), name
     # A resume hook's continuation also sets the answer's own cursor field.
     for name, op in hooked.items():
         assert op.reply_shape is not None and op.reply_shape.resume_field is not None, name
@@ -114,18 +136,31 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
         assert argument in op.input_model.model_fields, name
 
 
-def test_a_derived_field_follows_a_list_the_shape_cuts():
-    """A field rendered from a list's items is named under one of the shape's paths, so a
-    cut that shortens the list leaves it out."""
+def test_a_derived_field_follows_a_part_the_shape_cuts():
+    """A field rendered from a list's items, or from a text, is named under one of the
+    shape's paths, so a cut that shortens the list or the text leaves it out."""
     derived = {
         op.name: op.reply_shape
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.derived
     }
-    assert set(derived) == {"search.query", "memory.search"}
+    assert set(derived) == {"search.query", "memory.search", "knowledge.get"}
     for name, shape in derived.items():
         for path, fields in shape.derived:
             assert path in shape.paths and fields, name
+
+
+def test_a_span_field_is_one_a_cut_of_the_paged_text_leaves_out():
+    """A shape's `span` names a field of its op's answer, declared on each op that pages a
+    text itself and on no other, and rendered from the text it pages, so a page the
+    transport cuts in its text holds no span and reads as an answer its op did not page."""
+    spans = {op.name: op for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.span}
+    assert set(spans) == {n for n in PAGES_ITSELF if BY_NAME[n].reply_shape.paths}
+    for name, op in spans.items():
+        shape = op.reply_shape
+        assert shape is not None and shape.span is not None and shape.paths, name
+        assert shape.span in op.output_model.model_fields, name
+        assert shape.span in dict(shape.derived).get(shape.paths[0], ()), name
 
 
 def test_rows_have_no_continuation():

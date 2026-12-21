@@ -42,6 +42,12 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# By format (audio, video): the age of the oldest open job of the format waiting for its
+# transcript, whether a route declared the format, when they were read (Unix seconds) and
+# for how long after that the process reports them, set by the knowledge_transcribe pass
+# (`server/knowledge/workers/transcribe.py`): one whose worker stopped or moved to another
+# process stops reporting a stale age.
+_stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
 # The card owners the catalogue leg left with copies not yet given their card's tags, and
 # when its pass counted them (Unix seconds), set at each pass of
 # `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
@@ -71,6 +77,17 @@ _code_tier_sweep_lock = threading.Lock()
 _code_mirror_bytes: dict[str, int] = {}
 _code_mirror_disk: int | None = None
 _code_mirror_lock = threading.Lock()
+
+# The live erasure sagas failed or in progress, by (scope type, state): their count and
+# the seconds since the oldest one's request, and when the erasure_recovery pass read them
+# (Unix seconds), set at each pass (`server/erasure/workers/recovery.py`) and reported as
+# long as the purge lag.
+_erasure_sagas: dict[tuple[str, str], tuple[int, float]] = {}
+_erasure_sagas_at = 0.0
+# The scope types and states the saga gauges report, each with its zero; a scope type the
+# pass read beside these is reported too.
+ERASURE_SCOPE_TYPES = ("user_id", "namespace", "namespace_list", "session", "speaker")
+ERASURE_SAGA_STATES = ("failed", "in_progress")
 
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
@@ -1162,6 +1179,19 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.knowledge.stt.queue_age_seconds",
+        callbacks=[_stt_queue_age_reading],
+        description="Seconds since the oldest job of an audio or video format still waiting "
+        "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
+        "since, by format (audio, video) and route: up when a route the format can go to "
+        "declared it at that reading, down when none did or none could be read. 0 with none; "
+        "mirrors, quota and spend waits in force and the jobs of an org the passes refuse "
+        "left out. Reported by its process until two of the pass's longest gaps between "
+        "readings have passed, ten minutes at least.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.source.tags_pending",
         callbacks=[_tags_pending_owners],
         description="Sources and repository document sets whose copies do not all carry "
@@ -1226,6 +1256,26 @@ def _register_worker_gauges(meter: Any) -> None:
         description="Seconds past erasure_compaction_interval_hours since the start of the "
         "last compaction pass in which no table's mask failed, or since the first look "
         "before any pass went through its tables; 0 while on time",
+        unit="s",
+    )
+
+    # Set by the erasure_recovery pass in the lease holder: a saga recorded failed waits
+    # for an operator (or its next attempt), and one in progress past a day is overdue.
+    meter.create_observable_gauge(
+        name="loom.erasure.sagas",
+        callbacks=[_erasure_saga_counts],
+        description="Erasure sagas of the last 89 days recorded failed or in progress, by "
+        "scope type and state, as the erasure_recovery pass last read them. Reported for "
+        "an hour after that pass, by its process while it holds the workers' lease.",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.erasure.saga_oldest_in_flight_seconds",
+        callbacks=[_erasure_oldest_in_flight],
+        description="Seconds since the request of the oldest erasure saga still in "
+        "progress, by scope type, as the erasure_recovery pass last read it, aged since; "
+        "0 with none. Reported for an hour after that pass, by its process while it "
+        "holds the workers' lease.",
         unit="s",
     )
 
@@ -1762,6 +1812,17 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
+def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float) -> None:
+    """Publish the age of the oldest open job of `fmt` (audio or video) waiting for its
+    transcript, with whether a route declared the format, reported for `fresh_s` after now.
+    Never raises."""
+    try:
+        with _worker_failure_lock:
+            _stt_queue_age[str(fmt)] = (float(age_s), bool(route_up), time.time(), float(fresh_s))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_tags_pending(owners: int) -> None:
     """Publish how many card owners the catalogue leg left pending. Never raises."""
     try:
@@ -1814,6 +1875,22 @@ def _purge_lag_age(_options: Any) -> Any:
         Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
         for lag, at in items
         if now - at <= _PURGE_LAG_FRESH_S
+    ]
+
+
+def _stt_queue_age_reading(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_stt_queue_age.items())
+    now = time.time()
+    return [
+        Observation(
+            age + max(0.0, now - at) if age > 0 else 0.0,
+            attributes={"format": fmt, "route": "up" if up else "down"},
+        )
+        for fmt, (age, up, at, fresh_s) in items
+        if now - at <= fresh_s
     ]
 
 
@@ -1873,6 +1950,70 @@ def _lineage_lag(gauge: str) -> Any:
         return [Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)]
 
     return observe
+
+
+def set_erasure_sagas(states: Iterable[tuple[str, str, int, float]]) -> None:
+    """Publish the live sagas failed or in progress: (scope type, state, count, seconds
+    since the oldest one's request). A pair absent reads 0. Never raises."""
+    global _erasure_sagas_at
+    try:
+        with _worker_failure_lock:
+            _erasure_sagas.clear()
+            for scope_type, state, n, age_s in states:
+                _erasure_sagas[(scope_type, state)] = (int(n), max(0.0, float(age_s)))
+            _erasure_sagas_at = time.time()
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _erasure_saga_readings() -> (
+    tuple[dict[tuple[str, str], tuple[int, float]], list[str], float] | None
+):
+    """The last pass's readings, the scope types to report (the known ones, then any other
+    the pass read) and how long ago it read them; None once stale, or once this process
+    lost the workers' lease: the holder's pass reads the sagas now, and a former holder's
+    last reading (a saga failed then, or one in flight aging on) would hold the alert."""
+    from server.workers import leader
+
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return None
+    with _worker_failure_lock:
+        readings, at = dict(_erasure_sagas), _erasure_sagas_at
+    since = time.time() - at
+    if not at or since > _PURGE_LAG_FRESH_S:
+        return None
+    scopes = list(dict.fromkeys([*ERASURE_SCOPE_TYPES, *(scope for scope, _ in readings)]))
+    return readings, scopes, max(0.0, since)
+
+
+def _erasure_saga_counts(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    if (read := _erasure_saga_readings()) is None:
+        return []
+    readings, scopes, _ = read
+    return [
+        Observation(
+            readings.get((scope, state), (0, 0.0))[0],
+            attributes={"scope_type": scope, "state": state},
+        )
+        for scope in scopes
+        for state in ERASURE_SAGA_STATES
+    ]
+
+
+def _erasure_oldest_in_flight(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    if (read := _erasure_saga_readings()) is None:
+        return []
+    readings, scopes, since = read
+    out = []
+    for scope in scopes:
+        n, age = readings.get((scope, "in_progress"), (0, 0.0))
+        out.append(Observation(age + since if n else 0.0, attributes={"scope_type": scope}))
+    return out
 
 
 def _compaction_overdue(_options: Any) -> Any:

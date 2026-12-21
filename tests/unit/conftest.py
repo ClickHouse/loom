@@ -26,7 +26,8 @@ import time
 import types
 import unittest.mock
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +60,7 @@ from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
@@ -119,14 +121,16 @@ def _no_search_scope_state() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
-    legs in flight, a result cache, whose weight bound follows the process's memory
-    share, and the upstream calls identical legs share per process, and writes audit
-    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    legs in flight, a result cache and a bound on the result bytes it holds, both of
+    which follow the process's memory share, and the upstream calls identical legs share
+    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
+    test starts with none, and the rows go nowhere unless the test captures
     `broker._emit` itself. A shared call runs on after the legs that waited for it end,
     and the tests share one event loop: one left running is cancelled, so a later test
     neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
+    from server.live.app.engines import clickhouse
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -137,6 +141,9 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
+        broker.result_bytes_per_process.cache_clear()
+        broker._RESULTS = broker._ResultBytes()
+        clickhouse._CLIENTS = clickhouse._Clients()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -196,6 +203,25 @@ def _decision_links_closed() -> Iterator[None]:
     decision_gate.links_open = closed  # type: ignore[assignment]
     yield
     decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _link_writers_closed() -> Iterator[None]:
+    """The link writers' gate reads closed and no link row may exist, with no fleet
+    read: a document write stores no link, alias or derivation record, and a deletion,
+    a source's removal or a move reads no link table. A test of the link writers opens
+    them with `monkeypatch.setattr(item_links_write, "links_open" | "may_hold_rows",
+    ...)`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import item_links_write
+
+    async def closed() -> bool:
+        return False
+
+    real = item_links_write.links_open, item_links_write.may_hold_rows
+    item_links_write.links_open = closed  # type: ignore[assignment]
+    item_links_write.may_hold_rows = closed  # type: ignore[assignment]
+    yield
+    item_links_write.links_open, item_links_write.may_hold_rows = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -407,6 +433,51 @@ def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     governance_journal._BYPASS.clear()
     yield
     governance_journal._BYPASS.clear()
+
+
+@pytest.fixture
+def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+    """The strict guard over every content table of the census: a delete from one outside
+    its caller's journal path raises. The helper it returns makes a client's `execute` hand
+    each statement to the guard first, as `CHClient.execute` does."""
+    from server.core import governance_journal
+    from server.erasure.store import census
+
+    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
+
+    def observed(client: Any) -> None:
+        send = client.execute
+
+        async def execute(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_statement(sql)
+            return await send(sql, *args, **kw)
+
+        monkeypatch.setattr(client, "execute", execute)
+
+    return observed
+
+
+@pytest.fixture
+def journal_path(monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
+    """A function answering the path of the innermost `governance_journal.not_journalled`
+    block its caller runs inside ('' outside one): what a fake of a delete call records
+    where two paths hold the same tables, so `scope_tables` cannot tell them apart."""
+    from server.core import governance_journal
+
+    inside: ContextVar[str] = ContextVar("journal_path", default="")
+    enter = governance_journal.not_journalled
+
+    @contextmanager
+    def not_journalled(path: str) -> Iterator[None]:
+        token = inside.set(path)
+        try:
+            with enter(path):
+                yield
+        finally:
+            inside.reset(token)
+
+    monkeypatch.setattr(governance_journal, "not_journalled", not_journalled)
+    return inside.get
 
 
 @pytest.fixture(autouse=True)
@@ -2275,6 +2346,40 @@ def _election_term_left_as_found() -> Iterator[None]:
     token = _term.set(NO_TERM)
     yield
     _term.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _pass_context_left_as_found() -> Iterator[None]:
+    """Start every test with no worker pass bound in pass_context or the org registry, put
+    back what was there, and fail a test that leaves one bound.
+
+    `pass_context.begin` binds a pass, and the org registry's pass with it, to the current
+    context. A sync test or sync fixture that calls it binds the main thread's context,
+    which every later test inherits: `ensure_pass` then hands a later test the leaked pass
+    with the failures noted on it, and the registry charges that test's warnings to the
+    leaked worker. pytest-asyncio runs an async test in a copy of the context and puts
+    back what an async fixture bound, so this sees only what sync code left; that is the
+    leak it is for. `_election_term_left_as_found` puts back the election term `begin`
+    also binds.
+    """
+    from server.core.org_registry import _pass
+    from server.workers.pass_context import _current
+
+    pass_token, registry_token = _current.set(None), _pass.set(None)
+    yield
+    bound, registry_bound = _current.get(), _pass.get()
+    _pass.reset(registry_token)
+    _current.reset(pass_token)
+    leaked: list[str] = []
+    if bound is not None:
+        leaked.append(f"a pass of {bound.worker!r} in pass_context")
+    if registry_bound is not None:
+        leaked.append(f"a pass of {registry_bound[0]!r} in org_registry")
+    if leaked:
+        pytest.fail(
+            f"test left {' and '.join(leaked)} bound: clear it with pass_context.clear() "
+            "in a finally or a fixture's teardown"
+        )
 
 
 @pytest.fixture(autouse=True)

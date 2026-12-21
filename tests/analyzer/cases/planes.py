@@ -609,8 +609,8 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     # conversation.get {ref}: where the session is, then its window from either source.
     await L.session_source(ORG, [NS, "team"], "s1", ch=ch)
     writers = ["human:me@x"] if f else None
-    await L.conversation_window(ORG, NS, "t1", 1, 7, writers=writers, ch=ch)
-    await L.evidence_window(ORG, NS, "s1", 1, 7, writers=writers, ch=ch)
+    await L.conversation_window(ORG, NS, "t1", range(1, 8), writers=writers, ch=ch)
+    await L.evidence_window(ORG, NS, "s1", range(1, 8), writers=writers, ch=ch)
 
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2003,6 +2003,24 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
 
 
+async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The code refs of a namespace's entries that are not retired, which a code ref
+    written without its repository resolves against."""
+    from server.identity.store import ontology
+
+    await ontology.read_live_code_refs(ORG, NS, ch=ch)
+
+
+async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
+    deliverable entries a build compiles, and the state of each of their code refs."""
+    from server.identity.store import ontology, ontology_refs
+
+    await ontology.any_vocabulary(ORG, NS, ch=ch)
+    await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
+    await ontology_refs.delivery_states(ORG, NS, ch=ch)
+
+
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The request ledger's answered `skill.get` rows of one published hash, which
     `skill.usage` counts."""
@@ -2283,6 +2301,40 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 windowed=windowed,
             )
             await ch.query_all(walked, params={**at, **hop})
+
+
+async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A hop of `facts.traverse` that follows the relations it names, with and without
+    the support test, now and at a past time: a walk's, top-K per parent, and a
+    closure's, one direction with each new node once through its strongest edge and at
+    most `cap` of them. The filled handler drive sends a closure with `labeled`, which
+    is refused before any statement."""
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+    )
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(hop, params=params)
 
 
 async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2767,7 +2819,8 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     samples of the labels kept (S4), the titles that name the person in one namespace and
     in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
     page by page (S6), the live heads whose older versions an attribution opt-out purges
-    (S6v), the map keys of the heads ClickHouse is still owed (S7), and the labels of the
+    (S6v), the map keys of the heads ClickHouse is still owed (S7), the chat member ids
+    stored beside the person's emails, a bound a namespace (S8), and the labels of the
     documents an earlier answer listed, deleted ones included. S0 runs bare and over an
     org admin's view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
@@ -2809,6 +2862,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming(ORG, NS, needles, limit=200, ch=ch)
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
+    await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 
 
@@ -3791,6 +3845,12 @@ def cases() -> list[Case]:
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
+    out.append(
+        Case("ontology_code_refs", "server.identity.store.ontology", _ontology_code_refs, {})
+    )
+    out.append(
+        Case("ontology_vocabulary", "server.identity.store.ontology", _ontology_vocabulary, {})
+    )
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(
@@ -3863,6 +3923,14 @@ def cases() -> list[Case]:
             "server.memory.store.fact_relations",
             _facts_relation_support,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "facts_relation_hop",
+            "server.memory.store.fact_graph",
+            _facts_relation_hop,
+            {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(

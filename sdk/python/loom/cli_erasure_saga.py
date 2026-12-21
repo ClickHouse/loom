@@ -292,13 +292,64 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         lines.append(f"Failure: {_line(s.get('failure_reason'))}")
     if s.get("scope_type") == "speaker":
         lines += _speaker_lines(s)
-    if residue := s.get("residue") or {}:
-        found = ", ".join(f"{_line(t)} {int(c):,}" for t, c in sorted(residue.items()))
-        lines.append(f"Residue found: {found}")
+    copies = s.get("copies_reached")
+    if copies:
+        left = [(_store(c), int(c["residue"])) for c in copies if (c.get("residue") or 0) > 0]
+    else:
+        left = sorted((str(t), int(c)) for t, c in (s.get("residue") or {}).items())
+    if left:
+        lines.append("Residue found: " + ", ".join(f"{_line(t)} {c:,}" for t, c in left))
     if waits := _waits(s):
         lines.append(waits)
     lines += _written_left_lines(s)
+    if copies:
+        lines.append("Stores reached:")
+        lines += _reach_lines(copies)
     return lines
+
+
+# A store's note in words: why it is counted as it is.
+_REACH_NOTES: Final = {
+    "no_noncurrent_expiry": "no noncurrent expiry",
+    "not_versioned": "not versioned: a delete is final",
+    "lifecycle_unreadable": "bucket rules unreadable",
+    "keys_not_listed": "keys not listed",
+    "ttl": "expire by time",
+    "codes_only": "mirrors: codes only",
+}
+
+
+def _store(copy: Mapping[str, Any]) -> str:
+    return str(copy.get("label") or copy.get("store") or "")
+
+
+def _reach_lines(copies: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One indented line per store that left something, expires by itself or says why it
+    is counted as it is; the stores with nothing left are counted on one line after
+    them, as the dashboard folds them (`--json` lists each)."""
+    lines = [f"  {_reach_line(c)}" for c in copies if not _nothing_left(c)]
+    if folded := len(copies) - len(lines):
+        lines.append(f"  {_plural(folded, 'more store', 'more stores')} with nothing left")
+    return lines
+
+
+def _nothing_left(copy: Mapping[str, Any]) -> bool:
+    return copy.get("residue") == 0 and not copy.get("gone_by") and not copy.get("note")
+
+
+def _reach_line(copy: Mapping[str, Any]) -> str:
+    """One store an erasure reached: its label, what it left, when a copy that expires
+    by itself is gone, and why it is counted as it is."""
+    residue = copy.get("residue")
+    parts = [f"{_line(_store(copy))} {'not counted' if residue is None else f'{int(residue):,}'}"]
+    if copy.get("gone_by"):
+        parts.append(f"gone by {_when(copy['gone_by'])}")
+    note = str(copy.get("note") or "")
+    if note.startswith("noncurrent_days:"):
+        parts.append(f"expire after {_plural(int(note.partition(':')[2]), 'day', 'days')}")
+    elif words := _REACH_NOTES.get(note):
+        parts.append(words)
+    return _DOT.join(parts)
 
 
 def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -338,7 +389,7 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]) -> list[str]:
     """What an erasure of this saved preview leaves, printed before it is confirmed.
     `session` is the run's session options, which a printed command carries."""
-    from loom.cli_erasure import _doc_line, ordered_documents
+    from loom.cli_erasure import _doc_line, mirror_sources, ordered_documents
 
     answer = saved.get("answer") or {}
     out: list[str] = []
@@ -349,13 +400,27 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
             "--unchecked-from"
         )
     for b in answer.get("namespaces") or []:
-        for u in b.get("unchecked") or []:
-            if u.get("reason") == "mirrored_source":
+        for m in b.get("mirrors") or []:
+            kept, retiring = mirror_sources(m)
+            if kept:
                 out.append(
-                    f"{_escaped(u.get('source_name'))} ({_line(b.get('namespace'))}) keeps its "
-                    "files for the people each is shared with: this erasure does not change "
-                    "them. Erasing the namespace removes them."
+                    f"{', '.join(kept)} ({_line(b.get('namespace'))}) keeps per-item copies in "
+                    "a mirror: this erasure does not change them. Removing the source or "
+                    "erasing the namespace removes them."
                 )
+            if retiring:
+                one = len(retiring) == 1
+                out.append(
+                    f"{', '.join(retiring)} ({_line(b.get('namespace'))}) "
+                    f"{'is' if one else 'are'} no longer mirrored: {'its' if one else 'their'} "
+                    "copies in a mirror are being retired by the switch and need no action."
+                )
+        if rows := len(b.get("code_rows") or []) + int(b.get("code_rows_more") or 0):
+            out.append(
+                f"{_plural(rows, 'change-history row', 'change-history rows')} by the "
+                f"person's login ({_line(b.get('namespace'))}) are listed for review: this "
+                "erasure does not change them."
+            )
     by_name = [
         f"  {_doc_line(ns, d)}"
         for ns, d in ordered_documents(answer)

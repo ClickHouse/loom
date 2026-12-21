@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from server.auth import scim, tenancy
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import AuthInfo, AuthUnavailable, BotFlagsPending, KeyringUnavailable
 from server.core import cell, cell_router, errors
 from server.operations.base import Role
 from server.settings import settings
@@ -1386,6 +1386,8 @@ ROUTES: dict[str, str] = {
     "/mcp/server-card GET": "discovery document: no data",
     "/oauth/agent-claim GET": "the claim page: no data",
     "/oauth/agent-claim POST": "named",
+    "/oauth/alias-confirm POST": "starts an IdP round trip for the alias its sealed ticket "
+    "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
     "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
     "/oauth/device GET": "the device page: no data",
     "/oauth/device POST": "device sign-in: the account is this cell's",
@@ -1490,6 +1492,7 @@ ROUTES: dict[str, str] = {
     # (`caller_home.answers_here`), as MCP's defaults do.
     "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
+    "/v1/me/aliases GET": "token",
     "/v1/operations GET": "the op catalogue",
     "/v1/task/watch GET": "named",
     "/v1/whoami GET": "describes the caller's own token: no org's data",
@@ -1915,6 +1918,10 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     assert events.for_this_cell(_event("beta")).org == "beta"
 
 
+_DISCOVERY = (
+    "a flag, not an org: whether search and listing show the source's copies to every "
+    "reader their access lists admit; turning it on needs a namespace admin"
+)
 # Every op input field other than `org` that names an org, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
@@ -1925,6 +1932,10 @@ ORG_FIELDS = {
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
     "rows alone, so an org with none here answers an empty month",
+    "knowledge.source.add.discover_org_wide": _DISCOVERY,
+    "knowledge.source.update.discover_org_wide": _DISCOVERY,
+    "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
+    "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
 }
 
 
@@ -2157,17 +2168,45 @@ def test_a_token_of_another_org_is_refused_first_and_records_and_learns_nothing(
     assert calls == [] and cell_pg.writes == []
 
 
+_FLAGS_PENDING = BotFlagsPending(frozenset({"read_only"}))
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "wait", "reason", "shown"),
+    [
+        (
+            KeyringUnavailable("the signing keyring is not loaded yet"),
+            "5",
+            None,
+            "KeyringUnavailable",
+        ),
+        (
+            AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+            "5",
+            None,
+            "AuthUnavailable",
+        ),
+        (_FLAGS_PENDING, "30", "bot_flags_pending", str(_FLAGS_PENDING)),
+    ],
+    ids=["keyring", "provisioning", "bot_flags_pending"],
+)
 async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     monkeypatch: pytest.MonkeyPatch,
+    error: AuthUnavailable,
+    wait: str,
+    reason: str | None,
+    shown: str,
 ) -> None:
-    from server.auth import jwt
+    """Fails when a wait shows the caller its error's text or names a reason, or when the
+    503 for a bot whose flags this server does not enforce words it apart from the op
+    endpoint's: the flags it names, the reason and the wait."""
     from server.transport import tenancy_gate
 
     monkeypatch.setattr(settings, "cell", "eu-1")
 
     def _unavailable(_t: str, *, secret: str | None = None) -> None:
-        raise jwt.KeyringUnavailable("the signing keyring is not loaded yet")
+        raise error
 
     monkeypatch.setattr("server.auth.jwt.verify_token", _unavailable)
     app, send = AsyncMock(), AsyncMock()
@@ -2180,10 +2219,12 @@ async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
     app.assert_not_awaited()
     start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
-    assert start["status"] == 503 and (b"retry-after", b"5") in start["headers"]
-    # The error's kind reaches the caller; its text only the log.
-    assert b"KeyringUnavailable" in body["body"]
-    assert b"not loaded yet" not in body["body"]
+    assert start["status"] == 503 and (b"retry-after", wait.encode()) in start["headers"]
+    detail = json.loads(body["body"])["detail"]
+    assert detail["code"] == "AUTH_UNAVAILABLE" and detail.get("reason") == reason
+    assert shown in detail["message"]
+    if reason is None:  # the error's kind reaches the caller; its text only the log
+        assert str(error) not in detail["message"]
 
 
 def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
@@ -2818,6 +2859,7 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
         written.append(kw["org"])
 
     monkeypatch.setattr(jit, "accounts_naming", _none)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr(jit, "free_name", _free)
     monkeypatch.setattr(self_signup, "provision_account", _provision)
     monkeypatch.setattr(

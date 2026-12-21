@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from server.core.schema.partition_layout import TENANT_PARTITIONED
+from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -33,6 +34,8 @@ TRANSIENT_TABLES = {
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "code_scip_batches": "the ledger of compiler-tier index uploads, applied into the index tables",
     "code_scip_parts": "the staged parts of an upload, applied into the index tables",
+    "code_paths_batches": "the ledger of shipped index uploads, applied into the index tables",
+    "code_paths_parts": "the uploaded parts of a shipped index, applied into the index tables",
     "code_search_memo": "memoised search results, recomputed on a miss",
     "code_commit_cache": "per-commit results kept for reuse, recomputed on a miss",
     "context_blobs": "offloaded context whose writer sets expires_at",
@@ -56,6 +59,10 @@ TRANSIENT_TABLES = {
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
+    ),
+    "live_handles": (
+        "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
+        " minutes of it; the upstream remains the record"
     ),
 }
 
@@ -373,7 +380,26 @@ def test_the_journal_files() -> None:
         "310_discoverability_gate.sql",
         "311_access_switch_gate.sql",
         "312_held_decisions_gate.sql",
+        "313_knowledge_ingestion_media.sql",
+        "314_person_aliases.sql",
+        "315_ontology_vocabulary.sql",
+        "316_ontology_code_refs.sql",
+        "317_item_links.sql",
+        "318_live_handles.sql",
+        "319_code_paths_staging.sql",
+        "320_slack_private_channels_gate.sql",
+        "321_bot_flags.sql",
+        "322_egress_implicit_gate.sql",
+        "323_bot_flags_gate.sql",
+        "324_item_link_writers.sql",
     ]
+
+
+def test_the_vocabulary_constants_name_their_files() -> None:
+    """A write of a vocabulary field waits for the fleet at the constant's migration, so a
+    renumber that misses the constant would wait on another file."""
+    assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
+    assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:

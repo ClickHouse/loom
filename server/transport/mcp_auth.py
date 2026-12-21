@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
-from server.auth import authz
+from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
@@ -67,9 +67,9 @@ DASHBOARD_REQUEST = (
 # The next step for a namespace the token may not read. A namespace that does not exist
 # is refused alike, so the step is the same for both and confirms neither.
 NAMESPACE_NEXT = (
-    "namespace.list_mine (the loom_namespace_list_mine tool, or through loom_op) lists the "
-    "namespaces this token can use: check the namespace name against it before requesting "
-    "a grant"
+    "Call namespace.list_accessible (through loom_op) to check which namespaces "
+    "this token can read and its role in each. A scoped token may have less "
+    "access than the memberships shown by namespace.list_mine"
 )
 
 
@@ -137,7 +137,7 @@ def _not_accessible_result(
                 org,
                 role,
             )
-    msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
     if assistant:
@@ -489,7 +489,7 @@ def _served_without_token(request: Request, error: TokenError) -> bool:
     token, so a client with a mis-templated header still works: not a person SCIM
     refuses, and not an answer token or one delegated from one (`claims_answer_token`).
     An answer's tool calls read under its viewer token for one namespace; served with no
-    token they would reach what the single user reaches, so that bearer is refused."""
+    token they would read any namespace the call names, so that bearer is refused."""
     from server.auth.answer_tokens import claims_answer_token
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
@@ -508,14 +508,17 @@ def _token_refused(
 ) -> dict[str, Any]:
     """The answer to a bearer that failed verification. A revocation list that has
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
-    make the client discard it and re-authenticate."""
+    make the client discard it and re-authenticate. A bot whose flags this server
+    cannot enforce is answered the same, with its reason."""
+    from server.auth.bearer import unavailable_reason
     from server.auth.jwt import AuthUnavailable
 
     _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
-        response.headers["Retry-After"] = "5"
-        data = classified({"code": "AUTH_UNAVAILABLE", "message": str(error)}, 503)
+        response.headers["Retry-After"] = str(error.retry_after_s)
+        said = {"code": "AUTH_UNAVAILABLE", "message": str(error), **unavailable_reason(error)}
+        data = classified(said, 503)
         return _err(_echo_request_id(payload), TOOL_EXEC_FAILED, str(error), data)
     return _reject_unauthenticated(
         request, response, payload, message=f"unauthenticated: {error}", refused=error
@@ -583,6 +586,11 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and bot_flags.refuses(auth) and op.name not in bot_flags.GRANT_OPS:
+        # A grants-only bot's call outside the grant ops, which the op gate refuses
+        # whatever it names: no namespace is read for it, so a namespace that exists is
+        # answered as one that does not.
+        return None
     if op is not None and nests_past(args.get("namespace"), MAX_NESTING):
         # A namespace nested too deep is no name to screen: dispatch refuses it by name
         # before validation (`named_argument_error`), as HTTP does before its gates, and

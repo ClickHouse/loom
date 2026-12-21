@@ -72,6 +72,10 @@ class WorkerSpec:
     # can change (the others are read from the environment at start), so
     # `deadline_seconds()` reads it when asked, not when the specs are built.
     git_fetch_budgets: int = 0
+    # The pass deadline worked out from live settings when asked, at each pass's
+    # admission, in place of `max_pass_seconds`: a pass whose length follows settings a
+    # runtime update changes.
+    max_pass_live: Callable[[], float] | None = None
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
     # boot stagger — a weekly worker whose output table is empty or older
@@ -106,6 +110,8 @@ class WorkerSpec:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
         priced at: the supervisor reads it once at admission and gives the pass the
         same value; None reads the live setting."""
+        if self.max_pass_live is not None:
+            return float(self.max_pass_live())
         seconds = self.max_pass_seconds
         if seconds is not None and seconds > 0:
             fetch_s = (
@@ -182,6 +188,8 @@ class _Worker:
     max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
+    # WorkerSpec.max_pass_live from this module function.
+    max_pass_live: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
     first_pass_due: str | None = None
     # WorkerSpec.owned_tables / due_scope from the module's OWNED_TABLES +
@@ -215,6 +223,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         pass_callable,
         max_pass_seconds=max_pass,
         git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
+        max_pass_live=getattr(mod, row.max_pass_live) if row.max_pass_live else None,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
@@ -337,6 +346,15 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="knowledge_ingest_idle_interval_seconds",
         max_pass_setting="knowledge_ingest_max_pass_seconds",
     ),
+    # Audio and video jobs' transcriptions, beside the ingest queue: a call can take hours.
+    _Worker(
+        "knowledge_transcribe",
+        "server.knowledge.workers.transcribe",
+        "knowledge_transcribe_enabled",
+        "knowledge_transcribe_interval_seconds",
+        idle_interval="knowledge_transcribe_idle_interval_seconds",
+        max_pass_live="max_pass_seconds",
+    ),
     _Worker(
         "namespace_gc",
         "server.identity.workers.namespace_gc",
@@ -404,8 +422,8 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # The compiler-tier upload jobs 30 days after their enqueue, whether or not
-    # code_scip_apply runs.
+    # The compiler-tier upload and shipped-index jobs 30 days after their enqueue, whether
+    # or not their apply worker runs.
     _Worker(
         "code_pg_retention_sweep",
         "server.code.workers.pg_retention_sweep",
@@ -650,6 +668,24 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.knowledge.workers.doc_anchors",
         "code_doc_anchors_enabled",
         "code_doc_anchors_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
+    ),
+    _Worker(
+        "ontology_code_refs",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="ontology_code_refs_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
+    ),
+    _Worker(
+        "ontology_code_refs_reconcile",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_reconcile_interval_seconds",
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
@@ -1334,6 +1370,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",
     ),
+    "knowledge_transcribe": _picks(
+        ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
+        "server.knowledge.workers.transcribe._fill",
+    ),
     "projection_repair": _picks(
         (
             "server.memory.app.projection_failures.scan_active_projection_failures",
@@ -1450,6 +1490,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "ontology_code_refs": _picks("server.identity.app.ontology_refs_pass.follow_all"),
+    "ontology_code_refs_reconcile": _picks("server.identity.app.ontology_refs.reconcile"),
     "doc_decision_links": _picks(
         "server.knowledge.store.document_links.rests_on_namespaces",
         (
@@ -1639,8 +1681,13 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
-    "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
+    "server.core.jobs.delete_quiet": ("server.code.store.index.upload_jobs",),
+    "server.code.store.index.upload_jobs.sweep": (
+        "server.code.store.index.pg_scip_jobs",
+        "server.code.store.index.pg_paths_jobs",
+    ),
     "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.code.store.index.pg_paths_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
     "server.memory.app.projection_failures.sweep_repairs": (
         "server.memory.workers.projection_repair",
     ),

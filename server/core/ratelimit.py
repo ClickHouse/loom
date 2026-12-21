@@ -60,6 +60,9 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # Up to a statement's time cap of ClickHouse each: its own bucket, so analysis
     # never spends the budget of the ops filed under default.
     "insights.query": "insights.query",
+    # One call runs up to live_query_max_calls statements on other databases: its own
+    # bucket, so live reads never spend the budget of the ops filed under default.
+    "live.query": "live.query",
     # One model-backed answer each, its tool calls a handful of reads: its own bucket,
     # so answers never spend the budget of the ops filed under default.
     "assistant.ask": "assistant.ask",
@@ -210,6 +213,10 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "code": Limit(capacity=60, rate=10),  # ~600/min
     # One SQL statement per call, each up to the analysis time cap.
     "insights.query": Limit(capacity=20, rate=3),  # ~180/min
+    # Up to live_query_max_calls legs per call, each sending up to three upstream
+    # statements (an ad hoc query's plan, estimate and run) plus a kill at its deadline
+    # or a retry, each bounded by its live source's limits and the target's own quota.
+    "live.query": Limit(capacity=20, rate=3),  # ~180/min
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min

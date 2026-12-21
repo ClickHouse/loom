@@ -1043,10 +1043,16 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "too_large",
                 "failed",
                 "over_cap",
+                "over_cap_moved",
                 "over_budget",
                 "absent",
                 "access_missing",
                 "withheld_n1",
+                "fields_dropped",
+                "redactions_domain",
+                "redactions_mask",
+                "redactions_drop",
+                "profile_refused",
             ),
             0,
         ),
@@ -1467,6 +1473,76 @@ def test_a_done_commit_stores_what_the_reader_reports(world: _World) -> None:
     world.tick(INTERVAL)
     _done(_claim().claim, reader_options=_OPTIONS, reader_stats={})
     assert (world.detail()["reader_options"], world.detail()["reader_stats"]) == (_OPTIONS, {})
+
+
+def test_a_turn_counts_what_its_field_profile_did_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a turn's field profile did is not counted as the difference
+    between its commits, which carry the turn's totals, or a replayed commit counts it
+    again; or when the mark of a changed profile goes with a full listing one of whose
+    turns refused a document, the first of the two it spans included, or stays after a
+    full listing claimed after it that refused none."""
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_source_fields", lambda **counted: recorded.append(counted)
+    )
+    world.assign()
+    mark = {"from": "cd" * 32, "at": (START - timedelta(hours=1)).isoformat()}
+    world.states["notes"] = {"state_value": "", "detail": json.dumps({"profile_changed": mark})}
+    claim = _claim().claim
+    first = {"listed": 2, "uploaded": 1, "fields_dropped": 3, "redactions_mask": 1}
+    _commit(claim, 1, counts=first)
+    last = {**first, "listed": 4, "fields_dropped": 5, "redactions_mask": 2, "profile_refused": 1}
+    _done(claim, 2, counts=last, listing="partial")
+    _done(claim, 2, counts=last, listing="partial")
+    assert recorded == [
+        {"dropped": 3, "redactions": {"domain": 0, "mask": 1, "drop": 0}, "refused": 0},
+        {"dropped": 2, "redactions": {"domain": 0, "mask": 1, "drop": 0}, "refused": 1},
+    ]
+    assert world.detail()["profile_changed"] == {**mark, "unsent": True}
+    # The turn that goes on with the listing completes it and refuses none.
+    _done(_claim().claim, counts={"listed": 2, "uploaded": 2})
+    assert world.detail()["profile_changed"] == mark
+    # A changed registration makes the next turn full.
+    world.assign(generation=2)
+    world.tick(60)
+    _done(_claim().claim, counts={"listed": 4, "uploaded": 4, "fields_dropped": 8})
+    assert "profile_changed" not in world.detail()
+    assert recorded[-1]["dropped"] == 8
+
+
+def test_only_a_changed_field_profile_marks_the_source(world: _World) -> None:
+    """Fails when a source whose reader has no field profile is marked `profile_changed`
+    once its profile digest changes, as a tool definition pinned again changes it, though
+    no pass sends a document again; when a source's first commit, or a commit that names
+    no digest, marks it; or when a changed field profile does not mark it from the digest
+    its copies were made under, kept through a second change, until a full listing that
+    reads through the latest completes."""
+    world.assign()
+    _done(_claim().claim, counts={"listed": 2, "uploaded": 2}, fields_digest="")
+    assert world.detail()["fields_digest"] == ""
+    repinned = "cd" * 32
+    world.assign(profile_digest=repinned)
+    claim = _claim(profile_digests=[repinned]).claim
+    _commit(claim, 1, counts={"listed": 1})
+    _commit(claim, 2, counts={"listed": 1}, fields_digest="")
+    _done(claim, 3, counts={"listed": 2, "unchanged": 2}, fields_digest="")
+    assert "profile_changed" not in world.detail()
+
+    profiled, narrower = "ef" * 32, "12" * 32
+    for at, fields in enumerate((profiled, narrower)):
+        digest = f"{at:02d}" * 32
+        world.assign(profile_digest=digest)
+        world.tick(60)
+        claim = _claim(profile_digests=[digest]).claim
+        _commit(claim, 1, counts={"listed": 1}, fields_digest=fields)
+        assert world.detail()["profile_changed"]["from"] == ""
+        if fields == profiled:
+            _done(claim, 2, counts={"listed": 1, "uploaded": 1}, listing="partial")
+    _done(claim, 2, counts={"listed": 2, "uploaded": 2}, fields_digest=narrower)
+    assert "profile_changed" not in world.detail()
+    assert world.detail()["fields_digest"] == narrower
 
 
 def _options_of(size: int) -> dict[str, Any]:

@@ -18,8 +18,10 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any, Literal, get_args
 
+from server.core.document_formats import MEDIA_FORMATS, TRANSCRIPT_JSON_SUFFIX
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.extract.artifact import MEDIA_LOST, Artifact, Coverage, MediaLost
 from server.knowledge.domain.transcript_upload import (
@@ -53,6 +55,9 @@ MAX_TERM_CHARS = 64  # not a setting: wire contract
 # slower upload ends the call while the transcriber still runs the job.
 CALL_SLACK_S = 300.0  # not a setting: must stay above the transcriber's slack
 MAX_JOB_BYTES = 4_096  # not a setting: the most of a job's `media` JSON read back
+# The migration that gives a job its transcript and media columns: no audio or video job is
+# written, and none is run, until every live replica runs it.
+MEDIA_MIGRATION = 313
 
 # A language tag such as `en` or `pt-BR`: at most 30 characters.
 _LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
@@ -189,6 +194,54 @@ class MediaJob:
         )
 
 
+def in_transcribe_lane(job: Mapping[str, Any]) -> bool:
+    """Whether `job` waits for its transcript: an audio or video job with none stored, which
+    only the transcribe worker runs (`ingestions.Lane`)."""
+    return str(job.get("format") or "") in MEDIA_FORMATS and not job.get("transcript_sha256")
+
+
+def transcript_name(filename: str) -> str:
+    """The file name a media document's stored transcript is served as:
+    `<stem>.transcript.json`."""
+    stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+    return f"{stem or 'media'}{TRANSCRIPT_JSON_SUFFIX}"
+
+
+def stt_cost_usd(seconds: float, backend: str, price_per_minute: float | None) -> float:
+    """What a call of `seconds` cost in USD: the price per minute on a remote route, nothing
+    on a local one or with no price set."""
+    if backend != "openai_compatible" or not price_per_minute:
+        return 0.0
+    return seconds / 60 * price_per_minute
+
+
+TRANSCRIBED_BY_KEY = "transcribed_by"  # the document metadata key that names the transcriber
+
+
+def transcribed_by_json(by: TranscribedBy) -> dict[str, Any]:
+    """`by` as a media document's metadata holds it, which `transcribed_by_of` reads."""
+    return {
+        "backend": by.backend,
+        "model": by.model,
+        "profile": by.profile,
+        "capabilities": list(by.capabilities),
+        "lost": list(by.lost),
+    }
+
+
+def transcribed_by_of(fmt: str, metadata: Mapping[str, Any]) -> TranscribedBy | None:
+    """The transcriber the metadata of a document of format `fmt` names; None for a document
+    that is not audio or video (a writer's metadata may hold the key: only the transcribe
+    stage writes a media document), or a value that is not one `transcribed_by_json` wrote."""
+    value = metadata.get(TRANSCRIBED_BY_KEY) if fmt in MEDIA_FORMATS else None
+    if value is None:
+        return None
+    try:
+        return _transcribed_by(value)
+    except ValueError:
+        return None
+
+
 def _number(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -228,6 +281,96 @@ def _source_ref(d: object) -> MediaSourceRef:
         raise ValueError("source: its ids and address are strings")
     return MediaSourceRef(
         kind=d["kind"], size_bytes=_count(d.get("size_bytes"), "source.size_bytes"), **ids
+    )
+
+
+# The text each fixed code of a media job stores. too_large past
+# knowledge_stt_max_media_bytes and too_long hold numbers and are written by
+# `too_large_text` and `too_long_text`; CODE_TEXT's too_large is the transcriber's own byte
+# bound's. The run's own ends (retries_exhausted, cancelled) and the screening's
+# secret_refused store the texts of the ingest queue. The media upload is released once its
+# job ends, so a job that ended is not ingested again from it: its file is uploaded again.
+STT_UNPRICED_TEXT = (
+    "the transcriber is a remote endpoint and knowledge_stt_price_per_minute_usd is unset,"
+    " so it is not called; once a price is set, upload the file again and ingest it"
+)
+# An audio or video job a server that does not transcribe queued, with no format of its own.
+UNQUEUED_TEXT = (
+    "an audio or video job queued by a server that does not transcribe;"
+    " upload the file again and ingest it"
+)
+CODE_TEXT: Mapping[str, str] = {
+    "no_extractor": (
+        "no transcriber is configured for this format on this deployment;"
+        " once one is, upload the file again and ingest it"
+    ),
+    "stt_unpriced": STT_UNPRICED_TEXT,
+    "too_large": (
+        "the file is larger than the transcriber takes (the max_bytes it declares);"
+        " export the audio only"
+    ),
+    "no_speech": "no speech was found in the media",
+    "corrupt": "the media could not be decoded",
+    "format_mismatch": "the file's contents are not the audio or video format it was sent as",
+    "unsupported_format": "the transcriber does not decode this file's codec",
+    "resource_limit": "the media needed more memory or CPU time than the transcriber allows",
+    "invalid_artifact": "the transcriber's answer failed the transcript check",
+    "original_gone": "the uploaded original is no longer stored",
+    "transcript_gone": (
+        "the stored transcript is no longer held; upload the file again and ingest it"
+    ),
+}
+
+
+class Waits(StrEnum):
+    """The codes of an audio or video job that waits, pending until `next_attempt_at` with
+    its attempt refunded: none is a failure, so none ends the job."""
+
+    OVER_QUOTA = "over_quota"
+    OVER_BUDGET = "over_budget"
+    QUOTA_UNREAD = "quota_unread"
+    EXTRACTOR_UNAVAILABLE = "extractor_unavailable"
+    EXTRACTOR_BUSY = "extractor_busy"
+    OPTOUT_UNREADABLE = "optout_unreadable"
+
+
+WAIT_TEXT: Mapping[Waits, str] = {
+    Waits.OVER_QUOTA: (
+        "the namespace used its daily audio quota (knowledge_stt_daily_audio_seconds);"
+        " the job runs when the 24-hour window allows"
+    ),
+    Waits.OVER_BUDGET: (
+        "the namespace reached its transcription share of the daily spend cap"
+        " (knowledge_stt_cap_share); the job runs when spend allows"
+    ),
+    Waits.QUOTA_UNREAD: "the audio quota or the spend total could not be read; the job waits",
+    Waits.EXTRACTOR_UNAVAILABLE: "the transcriber cannot be reached; the job waits for it",
+    Waits.EXTRACTOR_BUSY: "the transcriber is busy with other jobs; the job runs when a slot frees",
+    Waits.OPTOUT_UNREADABLE: "the attribution opt-out list could not be read; the job waits",
+}
+
+
+def _mib(n: int) -> str:
+    return f"{math.ceil(n / 2**20):,}"
+
+
+def too_large_text(size: int, bound: int) -> str:
+    """Why a file of `size` bytes is not transcribed under knowledge_stt_max_media_bytes,
+    `bound`, and what its owner can do."""
+    return (
+        f"the file is {_mib(size)} MiB, larger than the {_mib(bound)} MiB this deployment"
+        " transcribes (knowledge_stt_max_media_bytes); export the audio only, or read long"
+        " recordings from a recording source"
+    )
+
+
+def too_long_text(max_s: int, setting_s: int, route: MediaCapabilities) -> str:
+    """Why a recording past `max_s` seconds, the effective bound, is not transcribed: both
+    bounds it is the lower of, so the text says which one held."""
+    return (
+        f"the recording is longer than the {max_s:,} s ({max_s / 3600:g} h) this deployment"
+        f" transcribes, the lower of knowledge_stt_max_media_seconds ({setting_s:,} s) and the"
+        f" transcriber's max_media_seconds ({route.max_media_seconds:,} s)"
     )
 
 

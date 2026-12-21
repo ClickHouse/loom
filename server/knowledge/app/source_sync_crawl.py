@@ -76,7 +76,7 @@ async def observe(
         if not listing.whole or listing.lost_item or listing.walk_cut:
             raise ValueError("crawl listing is incomplete")
         for note in listing.notes:
-            mirror_sync._note(result, note)
+            mirror_sync.note(result, note)
         if not await sync._items_visible(token, source.items, result, run.budget.exhausted):
             if sync.TurnMark.PASS_BOUND in result.marks:
                 raise TimeoutError("crawl union exceeds the pass budget")
@@ -124,7 +124,7 @@ async def _read_permissions(
             raise
         except gdrive.VendorError:
             file["permissions"] = None
-            mirror_sync._note(result, "permissions: a file's list could not be read")
+            mirror_sync.note(result, "permissions: a file's list could not be read")
         permissions_of[seen] = file["permissions"]
         await token.check()
         await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
@@ -146,7 +146,7 @@ async def turn(
     )
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
-    detail = await mirror_sync._own_state(source, known, asked)
+    detail = await mirror_sync.own_state(source, known, asked)
     result = sync.TurnResult(full=bool(detail.get("full")) or sync.full_due(detail))
     sync.start_waits(result, detail)
     observations: dict[str, items.Listing] = {}
@@ -182,7 +182,7 @@ async def turn(
             still_current=functools.partial(sync.require_current, source),
         )
         if mirror != known:
-            detail = await mirror_sync._own_state(source, "", asked)
+            detail = await mirror_sync.own_state(source, "", asked)
             result.full = bool(detail.get("full")) or sync.full_due(detail)
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
@@ -254,7 +254,7 @@ async def _publish(
     # against the list the storage authority holds, a commit not yet published included.
     held = {copy["source_uri"]: copy["access_json"] for copy in copies}
     held |= await documents.committed_lists(source.org, source.mirror, list(held))
-    if unwritten := await mirror_sync._write_lists(source, _changed_lists(copies, listed, held)):
+    if unwritten := await mirror_sync.write_lists(source, _changed_lists(copies, listed, held)):
         result.fail("failed", mirror_sync.unwritten_note(unwritten))
         return
     for uri, file in listed.items():
@@ -302,7 +302,7 @@ async def _publish(
         return
     held_back = await documents.publications_owed(source.org, source.mirror, suffix) or owed
     if held_back:
-        mirror_sync._note(result, mirror_sync._HELD_BACK[held_back], first=True)
+        mirror_sync.note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
         await crawl_publication.groups(source, expansion, started, maximum=authority.bounds.groups)

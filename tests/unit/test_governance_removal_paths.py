@@ -51,10 +51,11 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 
 # "<module>:<function>" -> the path its deletes belong to.
 DELETE_SITES: dict[str, str] = {
-    "server.cli.authority_mover:copy_scope": "authority.move",
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
-    "server.code.store.index.base:delete_state_keys": "code.reindex",
+    "server.code.store.index.base:delete_state_keys": "store.settled",
+    "server.code.store.index.paths_staging:delete_paths_parts": "store.settled",
+    "server.code.store.index.pg_paths_jobs:drop_unrecorded": "store.settled",
     "server.core.idempotency:_pg_release": "store.settled",
     "server.core.idempotency:check_owned": "store.settled",
     "server.core.idempotency:sweep_expired": "pg.retention_sweep",
@@ -75,6 +76,7 @@ DELETE_SITES: dict[str, str] = {
     "server.identity.store.instance_transfers:drop_older_versions": "store.superseded",
     "server.identity.store.instance_transfers:drop_parts": "store.settled",
     "server.identity.store.instance_transfers:drop_transfers": "store.settled",
+    "server.identity.store.ontology_refs:delete_code_namespace": "code.repo.remove",
     "server.identity.store.skills:remove_below": "skill.delete",
     "server.knowledge.app.conversations:_unsave_message": "conversation.unsave",
     "server.knowledge.app.state_restore:_remove_released": "conversation.state_reconcile",
@@ -95,6 +97,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
     "server.knowledge.store.document_drafts:delete": "erasure.request",
+    "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
     "server.knowledge.store.gaps:delete_build": "erasure.fence",
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",

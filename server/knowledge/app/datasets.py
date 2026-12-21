@@ -48,6 +48,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import copy_freshness, document_rules, source_claims
 from server.knowledge.domain import datasets as ds
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract.artifact import Artifact, Table
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import pg_datasets
@@ -302,8 +303,11 @@ async def _table(row: dict[str, Any], fmt: str) -> Table:
     data = await blobs.read(org, ns, sha, stored=stored) if stored is not None else None
     if data is None:
         raise NotFoundError("the dataset's stored extraction is gone; ingest the file again")
-    # The server wrote it (ingest_run._parse) after checking it under the bound.
-    artifact = await asyncio.to_thread(parse_artifact, data, fmt=fmt, max_bytes=len(data))
+    # The server wrote it (ingest_run._parse) after checking it under the bound, with the
+    # screen's marks beside the extractor's.
+    artifact = await asyncio.to_thread(
+        parse_artifact, data, fmt=fmt, max_bytes=len(data), reasons=hidden_text.DETECTED
+    )
     table = next((t for t in artifact.tables if t.id == row["table_id"]), None)
     if table is None:
         raise NotFoundError("the dataset's table is not in its stored extraction")

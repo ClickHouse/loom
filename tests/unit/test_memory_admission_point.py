@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core import content_keys
 from server.memory import store
 from server.memory.domain.admission import admit
 from server.memory.domain.proposal_review import enforce_review, reviewed_changes
@@ -114,6 +115,11 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        if sql == content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                for o, n, k in zip(*args, strict=True)
+            ]
         if "AS found" in sql:
             return [{"found": True}] if self.refused else []
         if "loom.memory_refusals" in sql:

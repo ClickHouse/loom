@@ -109,6 +109,10 @@ class _World(_AuthorityWorld):
         if "FROM loom.knowledge_mirrors" in query:
             assert params["namespaces"] == ["shared-space"]
             return [{"mirror": _MIRROR, "namespace": "shared-space"}]
+        if (
+            "SELECT person, address FROM loom.person_aliases" in query
+        ):  # nobody holds an email alias
+            return []
         assert "FROM loom.namespaces" in query
         self.directory_reads += 1
         subject = self.row_owner(params["sub"])

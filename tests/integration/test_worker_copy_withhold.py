@@ -1,7 +1,7 @@
 """The withhold bound of a source assigned to a worker subject, against ClickHouse and
 the server: search and the list of documents leave out the copies of a source nobody
-verified within the bound, delete nothing, and serve them again when the worker's next
-turn ends without an error.
+verified within the bound, `knowledge.access.explain` counts them for no reader, nothing
+is deleted, and they are served again when the worker's next turn ends without an error.
 
 Each process of the server keeps a namespace's stamps for `STAMP_CACHE_SECONDS`, a test
 back-dates a stamp behind their backs, and a worker's commit drops the stamp of the one
@@ -373,6 +373,38 @@ async def test_a_members_document_under_a_withheld_prefix_is_withheld_with_it(
         )
 
     assert await within_cache_life(served_again)
+
+
+@pytest.mark.asyncio
+async def test_explain_counts_a_withheld_copy_for_no_reader(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `knowledge.access.explain` answers that a person with a grant on the
+    namespace reads a copy every read leaves out, or does not name it `copy_withheld`,
+    or withholds it while its source is verified within the bound."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-explain"
+    )
+    source_id = _imported(control_plane_url, worker, org, {"notes"})["notes"]
+    admin = _host(mint_test_token, org)
+    grant = {"org": org, "namespace": HOME, "subject": "vera", "role": "viewer"}
+    granted = _post(control_plane_url, admin, "grants.create", grant)
+    assert granted.status_code == 200, granted.text[:300]
+    item = assigned_uri(source_id, "page-1")
+    body = {"org": org, "namespace": HOME, "item": item, "principal": "vera"}
+
+    def explained() -> dict[str, Any]:
+        answer = _post(control_plane_url, admin, "knowledge.access.explain", body)
+        assert answer.status_code == 200, answer.text[:300]
+        return dict(answer.json())
+
+    assert explained() == {"reads": True, "codes": ["namespace_grant"]}
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+    withheld = {"reads": False, "codes": ["namespace_grant", "copy_withheld"]}
+    assert await within_cache_life(lambda: explained() == withheld)
+    assert item not in _listed(control_plane_url, _reader(mint_test_token, org), org)
 
 
 @pytest.mark.parametrize("leg", sorted(LEGS))

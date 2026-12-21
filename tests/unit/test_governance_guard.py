@@ -105,6 +105,25 @@ def test_the_postgres_statement_logger_reports_its_writes(
 # -- what is counted ----------------------------------------------------------------------
 
 
+def test_the_guard_logs_only_registered_table_names(caplog: pytest.LogCaptureFixture) -> None:
+    with ch.query_tag("worker.example_pass"):
+        governance_journal.observe_statement(
+            "INSERT INTO loom.namespace_grants SELECT 'sample_org'"
+        )
+        governance_journal.observe_statement("DELETE FROM loom.memory WHERE org = 'sample_org'")
+        governance_journal.observe_pg("DELETE FROM loom.memory_current WHERE org = $1")
+        governance_journal._unclassified("loom.unknown_table", "unknown_field", "unknown_value")
+
+    assert "loom.namespace_grants" in caplog.text
+    assert "loom.memory " in caplog.text and "pg:loom.memory_current" in caplog.text
+    assert "unclassified: <unknown>" in caplog.text
+    assert "worker.example_pass" in caplog.text and "sample_org" not in caplog.text
+    assert "unknown_table" not in caplog.text
+    assert "unknown_field" not in caplog.text
+    assert "unknown_value" not in caplog.text
+    assert "loom.unknown_table" in _tables()
+
+
 def test_a_governance_write_outside_its_path_raises_under_strict(strict_guard: None) -> None:
     with pytest.raises(GovernanceBypass):
         governance_journal.observe_insert("loom.namespaces", [{"org": "acme"}])

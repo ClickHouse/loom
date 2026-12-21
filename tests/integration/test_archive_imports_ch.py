@@ -192,13 +192,15 @@ async def test_an_import_s_copies_are_the_sync_worker_s_pages_within_the_prefix(
     assert rest == [(f"{prefix}t3", 2)]
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     read = await ch.query_all(
-        "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
+        "SELECT ProfileEvents['SelectedParts'] AS parts, ProfileEvents['SelectedMarks'] AS marks "
+        "FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {tag:String})",
         params={"tag": f"archive-copies {run}"},
     )
-    # The key range bounds each read: a granule (64 rows) at either edge at most, never
-    # the 3,000 addresses around the prefix.
-    assert len(read) == 2 and all(int(r["read_rows"]) <= 2 * 64 + 7 for r in read), read
+    # The key range bounds each read: at most a granule at either edge of each part it
+    # selects, however many parts the seeded inserts are still in, never the 3,000
+    # addresses around the prefix.
+    assert len(read) == 2 and all(int(r["marks"]) <= 2 * int(r["parts"]) for r in read), read
 
 
 # (effective state, stored state, row moved, decisions as (kind, reason, ago), expires in)

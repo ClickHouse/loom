@@ -16,6 +16,7 @@ from pydantic import ValidationError as PydanticValidationError
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.code.app import person_rows
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
@@ -23,10 +24,12 @@ from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import speaker_items
-from server.knowledge.app import legal_holds
+from server.knowledge.app import legal_holds, person_directory, source_retirements
+from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import Kind, Participant, Turn, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import speaker_decisions
@@ -37,6 +40,7 @@ from server.settings import settings
 ORG = "acme"
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 RESERVED = "acl-0123456789abcdef01234567"
+MIRROR = "acl-0123456789abcdef0123abcd"
 
 
 def _auth(role: Role) -> AuthInfo:
@@ -71,6 +75,11 @@ class Doc:
     sources: tuple[str, ...] = ("Weekly",)
     mapped: bool = True  # False: no turn map row, read back from its paragraphs
     older_sources: tuple[str, ...] = ()  # an older version's tags, which the head dropped
+    item_type: str = ""  # '' for the kind's own: a chat thread or a meeting transcript
+    people: tuple[Participant, ...] = ()  # given: the participants instead of `participants`
+
+    def item(self) -> str:
+        return self.item_type or ("slack_thread" if self.kind == "chat" else "meeting_transcript")
 
     def text(self) -> str:
         return "\n\n".join(f"{s}: {w}" for s, _r, w in self.turns)
@@ -84,13 +93,14 @@ class Doc:
             turns.append(Turn(i + 1, speaker, ref, None, None, None, start, at, "", None))
         return TurnMap(
             kind=self.kind,
-            item_type="slack_thread" if self.kind == "chat" else "meeting_transcript",
+            item_type=self.item(),
             item_time=NOW,
             time_precision="turn",
             recording_start=None,
             recording_link="",
             topic="",
-            participants=tuple(Participant(n, e, s) for n, e, s in self.participants),
+            participants=self.people
+            or tuple(Participant(n, e, s) for n, e, s in self.participants),
             turns=tuple(turns),
             low_confidence=(),
             confidence_available=False,
@@ -100,7 +110,7 @@ class Doc:
         return self.turn_map().speaker_keys() if self.mapped else ()
 
     def row(self) -> DocumentRow:
-        item = "slack_thread" if self.kind == "chat" else "meeting_transcript"
+        item = self.item()
         return DocumentRow(
             org=ORG,
             namespace=self.ns,
@@ -158,7 +168,7 @@ class World:
     tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
     sources: docs.SpeakerSources = field(
-        default_factory=lambda: docs.SpeakerSources(ORG, (), {}, {}, frozenset())
+        default_factory=lambda: docs.SpeakerSources(ORG, (), {}, frozenset())
     )
     slack: docs.SlackResolution = field(default_factory=lambda: docs.SlackResolution({}))
     owed: dict[str, list[docs.OwedHead]] = field(default_factory=dict)
@@ -172,6 +182,21 @@ class World:
     hidden_asked: int = 0
     active: int = 0
     most_active: int = 0
+    # S8's rows and the namespaces past its bound; a chat workspace's names pass by its
+    # drawer's name; the chat workspaces that answered; the names each workspace was asked
+    # and by when; each repository namespace's repository, and each whose history is read
+    # elsewhere with where from; the namespaces the change-history read was bound to, and
+    # the change-history rows by login as stored: ns -> [(login, row)]
+    stored: list[docs.StoredId] = field(default_factory=list)
+    stored_cut: set[str] = field(default_factory=set)
+    directory: dict[str, person_directory.MemberNames | Exception] = field(default_factory=dict)
+    spaces: list[docs.SlackSpace] = field(default_factory=list)
+    names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
+    names_by: list[float] = field(default_factory=list)
+    repositories: dict[str, str] = field(default_factory=dict)
+    elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
+    code_namespaces_asked: list[list[str]] = field(default_factory=list)
+    code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -193,6 +218,11 @@ def _input(namespaces: list[str] | None = None, **kw: Any) -> ErasureSpeakerPrev
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    return install_world(monkeypatch)
+
+
+def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
+    """A World in place of every read and gate the preview makes."""
     w = World()
 
     async def row_in_scope(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
@@ -253,8 +283,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def sources_of(org: str, namespaces: Any) -> docs.SpeakerSources:
         return w.sources
 
-    async def resolve_slack_org(srcs: Any, emails: Any) -> docs.SlackResolution:
-        return w.slack
+    async def resolve_slack_org(srcs: Any, emails: Any, **_: Any) -> docs.SlackResolution:
+        return replace(w.slack, spaces=tuple(w.spaces)) if w.spaces else w.slack
 
     async def owed_heads(org: str, ns: str) -> list[docs.OwedHead]:
         if ns in w.owed_too_many:
@@ -322,6 +352,49 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 out[d.uri] = (frozenset(max(versions)[1]), d.title)
         return out
 
+    async def stored_ids(
+        org: str, namespaces: Any, emails: Any
+    ) -> tuple[list[docs.StoredId], frozenset[str]]:
+        w.reads.append(("S8", ""))
+        rows = [r for r in w.stored if r.namespace in namespaces and r.email in emails]
+        return rows, frozenset(w.stored_cut & set(namespaces))
+
+    async def member_names(
+        space: docs.SlackSpace, ids: Any, *, deadline: float
+    ) -> person_directory.MemberNames:
+        w.names_asked.append((space.drawer.name, list(ids)))
+        w.names_by.append(deadline)
+        answer = w.directory.get(space.drawer.name)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer or person_directory.MemberNames()
+
+    def rows_matching(ns: str, logins: Any) -> list[dict[str, Any]]:
+        wanted = {login.lower() for login in logins}
+        return [r for login, r in w.code_rows.get(ns, []) if login.lower() in wanted]
+
+    async def authors_by_namespace(
+        org: str, namespaces: Any, logins: Any, *, limit: int, where: str = "", params: Any = None
+    ) -> dict[str, list[str]]:
+        w.code_namespaces_asked.append(list(namespaces))
+        hidden = set((params or {}).get("ns_hidden") or ())
+        wanted = {login.lower() for login in logins}
+        found = {
+            ns: sorted({login for login, _ in rows if login.lower() in wanted})
+            for ns, rows in w.code_rows.items()
+            if ns in namespaces and rows_matching(ns, logins) and ns not in hidden
+        }
+        return {ns: found[ns] for ns in sorted(found)[:limit]}
+
+    async def admitted(scope: auth_context.OrgScopeFilter, names: Any) -> list[str]:
+        hidden = set(scope.params.get("ns_hidden") or ())
+        return sorted(ns for ns in names if ns not in hidden)
+
+    async def rows_of(org: str, ns: str, logins: Any, *, limit: int) -> tuple[list[Any], int]:
+        w.reads.append(("code", ns))
+        rows = sorted(rows_matching(ns, logins), key=lambda r: r["time"], reverse=True)
+        return rows[:limit], max(0, len(rows) - limit)
+
     async def find_decisions(org: str, ns: str, runs: Any, **_: Any) -> list[FoundDecision]:
         return [f for f in w.decisions if f.source_uri in runs]
 
@@ -351,8 +424,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         "heads_of": heads_of,
         "top_labels": top_labels,
         "label_counts": label_counts,
+        "stored_ids": stored_ids,
     }.items():
         monkeypatch.setattr(docs, name, fn)
+    monkeypatch.setattr(person_directory, "member_names", member_names)
+    monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
+    monkeypatch.setattr(person_rows, "rows_of", rows_of)
+    monkeypatch.setattr(person_rows, "login_repositories", lambda org: dict(w.repositories))
+    monkeypatch.setattr(person_rows, "histories_elsewhere", lambda org: dict(w.elsewhere))
+    monkeypatch.setattr(auth_context, "admitted", admitted)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
@@ -566,7 +646,7 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
 ) -> None:
     world.counts = {"eng": {"source:Weekly": {"no_emails": 412}}}
     world.sources = docs.SpeakerSources(
-        ORG, (), {}, {("eng", "Weekly"): "recording"}, frozenset({("eng", "Weekly")})
+        ORG, (), {("eng", "Weekly"): "recording"}, frozenset({("eng", "Weekly")})
     )
     out = await _preview(world)
     [u] = out.namespaces[0].unchecked
@@ -575,36 +655,62 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
     assert out.leads_with_unchecked
 
 
-async def test_a_mirrored_drive_source_is_one_line_with_no_count(world: World) -> None:
-    world.sources = docs.SpeakerSources(ORG, (), {"eng": ("Team Drive",)}, {}, frozenset())
-    out = await _preview(world)
-    [u] = out.namespaces[0].unchecked
-    assert (u.reason, u.documents, u.source_name) == ("mirrored_source", None, "Team Drive")
-    assert out.leads_with_unchecked
+async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world: World) -> None:
+    """Fails when a mirror's line is left out where the person has no items there, differs
+    with the count of their items, counts them for anyone but a platform admin, or does
+    not name the source whose copies its switch off `mirrored` is retiring."""
+    world.admin_of = {"eng"}
+    world.sources = docs.SpeakerSources(
+        ORG,
+        (),
+        {},
+        frozenset(),
+        mirrors={"eng": {MIRROR: ("Team Drive", "Wiki")}},
+        retiring=frozenset({("eng", "Wiki"), ("ops", "Team Drive")}),
+    )
+    lines = []
+    for docs_there in ([], [_ana(ns=MIRROR, uri=f"zoom://m/{i}") for i in range(37)]):
+        world.docs = docs_there
+        out = await _preview(world)
+        [line] = out.namespaces[0].mirrors
+        lines.append(line.model_dump())
+        assert out.namespaces[0].unchecked == []
+    assert lines[0] == lines[1]
+    assert lines[0] == {
+        "code": MIRROR,
+        "sources": ["Team Drive", "Wiki"],
+        "retiring": ["Wiki"],
+        "count": None,
+    }
+    world.admin_of = {"eng"}
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert out.namespaces[0].mirrors[0].count == 37
 
 
-async def test_a_mirrored_worker_source_is_one_line_that_promises_no_later_drop(
+async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(
     world: World,
 ) -> None:
-    """Fails when a source assigned to a worker whose copies live in the mirror is left
-    out of what the preview could not check, counted, or worded as a Drive source whose
-    later syncs drop the person's turns: a worker's upload is stored as sent."""
+    """Fails when nothing matched and a mirror line whose count the caller may not see
+    reads as checked: the answer would lead with "no match" though the mirror's copies
+    were not searched for this caller."""
     world.sources = docs.SpeakerSources(
-        ORG, (), {}, {}, frozenset(), assigned_mirrored={"eng": ("Wiki",)}
+        ORG, (), {}, frozenset(), mirrors={"eng": {MIRROR: ("Team Drive",)}}
     )
     out = await _preview(world)
-    [u] = out.namespaces[0].unchecked
-    assert (u.reason, u.documents, u.source_name) == ("mirrored_source", None, "Wiki")
-    assert "Google Drive" not in u.hint and "drop" not in u.hint
-    assert "changes neither them nor the worker's later uploads" in u.hint
-    assert out.leads_with_unchecked
+    assert (out.namespaces[0].unchecked, out.leads_with_unchecked) == ([], True)
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert (out.namespaces[0].mirrors[0].count, out.leads_with_unchecked) == (0, False)
 
 
-async def test_the_sources_read_tell_a_mirrored_assignment_from_a_drive_source(
+async def test_the_sources_read_group_the_per_item_sources_by_their_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a source assigned to a worker with mirrored access is not named apart,
-    or a namespace assignment or a Drive source is named as one."""
+    """Fails when a per-item source (a Drive source shared per file, a worker's mirrored
+    one, or a worker's switched to namespace access with copies left in the mirror) is left
+    out of its namespace's live mirror's line, a namespace-wide source or a worker's with
+    no copy there is put on one, a per-item source of a namespace with no live mirror yet
+    (it holds no copy) gets a line, or the line waits for a `mirror` the registry row never
+    stores."""
     from server.knowledge.domain.assigned_source import (
         AssignedItem,
         AssignedSourceConfig,
@@ -635,23 +741,51 @@ async def test_the_sources_read_tell_a_mirrored_assignment_from_a_drive_source(
             items=(AssignedItem(id="page-1"),),
         )
 
-    drive = KnowledgeSource(
-        org=ORG,
-        namespace="eng",
-        name="Team Drive",
-        kind="gdrive",
-        source_id="99999999-2222-4333-8444-555555555555",
-        access="mirrored",
-    )
-    found = [assigned("Wiki", "mirrored"), assigned("Notes", "namespace"), drive]
+    def drive(name: str, ns: str = "eng") -> KnowledgeSource:
+        return KnowledgeSource(
+            org=ORG,
+            namespace=ns,
+            name=name,
+            kind="gdrive",
+            source_id=f"99999999-2222-4333-8444-{len(name):012d}",
+            access="mirrored",
+        )
+
+    found = [
+        assigned("Wiki", "mirrored"),
+        assigned("Notes", "namespace"),
+        assigned("Drafts", "namespace"),
+        drive("Team Drive"),
+        replace(drive("Shared Drive"), access="namespace"),
+        drive("New Drive", ns="ops"),
+    ]
+    asked: list[list[str]] = []
 
     async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
         return found
 
+    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
+        asked.append(namespaces)
+        assert live_only
+        return {MIRROR: "eng"}
+
+    counted: list[list[str]] = []
+    ids = {s.source_id: s.name for s in found}
+
+    async def holding_at(org: str, home: str, source_ids: list[str]) -> set[str]:
+        counted.append(sorted(ids[i] for i in source_ids))
+        assert home == MIRROR
+        # Those a switch left until they are retired.
+        return {i for i in source_ids if ids[i] == "Notes"}
+
     monkeypatch.setattr(docs.sources_store, "active_sources_in", active_sources_in)
-    srcs = await docs.sources_of(ORG, ["eng"])
-    assert srcs.assigned_mirrored == {"eng": ("Wiki",)}
-    assert srcs.mirrored == {"eng": ("Team Drive",)}
+    monkeypatch.setattr(app_mirrors, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(source_retirements, "holding_at", holding_at)
+    srcs = await docs.sources_of(ORG, ["eng", "ops"])
+    assert srcs.mirrors == {"eng": {MIRROR: ("Notes", "Team Drive", "Wiki")}}
+    assert srcs.retiring == frozenset({("eng", "Notes")})
+    assert asked == [["eng", "ops"]]  # one read, of the namespaces holding a per-item source
+    assert counted == [["Drafts", "Notes"]]  # a worker's at namespace access only, at once
 
 
 async def test_a_transcript_with_no_map_is_counted_for_an_email_preview(world: World) -> None:
@@ -670,7 +804,7 @@ async def test_a_zoom_app_without_the_participants_scope_is_named(world: World) 
     none, and the line says why."""
     world.counts = {"eng": {"source:Weekly": {"no_participants": 3}}}
     world.sources = docs.SpeakerSources(
-        ORG, (), {}, {("eng", "Weekly"): "recording"}, frozenset({("eng", "Weekly")})
+        ORG, (), {("eng", "Weekly"): "recording"}, frozenset({("eng", "Weekly")})
     )
     out = await _preview(world)
     [u] = out.namespaces[0].unchecked
@@ -708,6 +842,7 @@ async def test_a_resolved_member_id_matches_slack_turns(world: World) -> None:
     world.slack = docs.SlackResolution(
         {"eng": ((docs.SlackFound("ana@acme.com", "acme", ("U0123ABC",)),), ())}
     )
+    world.counts = {"eng": {"source:general": {"chat": 1}}}
     world.docs = [
         Doc(
             "eng",
@@ -1118,6 +1253,38 @@ async def test_namespaces_left_at_the_deadline_are_unchecked(
     assert out.truncated and out.leads_with_unchecked
 
 
+async def test_a_namespace_whose_mirror_copies_were_not_counted_is_unchecked(
+    world: World,
+) -> None:
+    """Fails when a namespace whose mirror is past those whose copies one preview counts
+    is searched with a mirror line that may leave copies out, or dropped from the answer
+    instead of named unchecked."""
+    world.discussion, world.docs = ["eng", "ops"], [_ana(), _ana(ns="ops")]
+    world.sources = docs.SpeakerSources(ORG, (), {}, frozenset(), uncounted=frozenset({"ops"}))
+    out = await sp.speaker_preview(_input(["*"]), caller=ORG_ADMIN)
+    assert [b.namespace for b in out.namespaces] == ["eng"]
+    assert out.unchecked_namespaces == ["ops"]
+    assert out.truncated
+
+
+async def test_the_deadline_counts_from_the_calls_start(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the deadline is taken after S0: a namespace list that took it whole
+    would leave the blocks another PREVIEW_DEADLINE_S, past the one the call states."""
+    world.discussion, world.docs = ["eng"], [_ana()]
+    now = [0.0]
+    listed = docs.discussion_namespaces
+
+    async def slow_s0(*args: Any, **kw: Any) -> list[str]:
+        now[0] += sp.PREVIEW_DEADLINE_S + 1
+        return await listed(*args, **kw)
+
+    monkeypatch.setattr(docs, "discussion_namespaces", slow_s0)
+    out = await sp.speaker_preview(_input(["*"]), caller=ORG_ADMIN, clock=lambda: now[0])
+    assert (out.namespaces, out.unchecked_namespaces) == ([], ["eng"])
+
+
 async def test_namespace_blocks_run_at_most_four_at_once(world: World) -> None:
     world.discussion = [f"ns{i}" for i in range(9)]
     world.docs = [_ana(f"ns{i}") for i in range(9)]
@@ -1250,7 +1417,12 @@ async def test_the_audit_subject_holds_counts_and_hashes_only(world: World) -> N
     request = _input(identifiers=_ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"]))
     out = await sp.speaker_preview(request, caller=NS_ADMIN)
     subject = sp.preview_audit_subject(request, out.model_dump())
-    assert subject["identifiers"] == {"emails": 1, "slack_user_ids": 0, "speaker_names": 1}
+    assert subject["identifiers"] == {
+        "emails": 1,
+        "slack_user_ids": 0,
+        "speaker_names": 1,
+        "upstream_ids": 0,
+    }
     assert subject["documents"] == 1
     assert subject["preview_sha256"] == out.preview_sha256
     assert person_hash(ORG, "email", "ana@acme.com") in subject["person_sha256"]

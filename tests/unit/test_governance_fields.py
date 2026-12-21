@@ -4,6 +4,7 @@ rule names."""
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import re
@@ -15,8 +16,10 @@ from typing import Any, get_args
 
 import pytest
 
+from server.auth import bot_flags
 from server.code.app import repo_admin
 from server.core import governance_fields as gf
+from server.core import pg_grants
 from server.core.governance_fields import classify
 from server.identity.api.models import VisibilityStr
 from server.identity.app import namespace_classification
@@ -29,19 +32,25 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.operations.base import GRANT_ROLES
 from server.settings import Settings
 
-SCHEMA = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
+SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
+SCHEMA = (SCHEMAS / "schema.sql").read_text()
 
 NOW = datetime(2026, 1, 1)
 
 
-def _columns(table: str) -> set[str]:
+def _column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of `table` in schemas/schema.sql, with the rest of its line."""
     m = re.search(
         rf"CREATE TABLE IF NOT EXISTS {re.escape(table)}\n\((.*?)\n\)\nENGINE", SCHEMA, re.S
     )
     assert m, f"{table} is not in schemas/schema.sql"
+    return re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+
+
+def _columns(table: str) -> set[str]:
     return {
         name
-        for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+        for name, rest in _column_lines(table)
         if " MATERIALIZED " not in rest and " ALIAS " not in rest
     }
 
@@ -74,6 +83,65 @@ def test_every_governance_table_has_a_key_in_its_order_by() -> None:
         assert m.group(1).startswith("Replacing"), table
         order = [c.strip().strip("`") for c in m.group(2).split(",")]
         assert list(spec.names) == order, (table, order)
+
+
+# The DEFAULTs that are a column type's empty value, which an omitted column reads as
+# anyway; a Postgres array's is '{}'.
+_EMPTY_DEFAULTS = frozenset({"''", "0", "0.", "false", "[]", "map()", "NULL"})
+
+
+def _compared(table: str) -> set[str]:
+    """The columns the guard compares: the governed and the write-once ones."""
+    return {f for t, f in gf.GOVERNED_FIELDS if t == table} | {
+        f for (t, f), why in gf.ORDINARY_FIELDS.items() if t == table and why == gf.WRITE_ONCE
+    }
+
+
+def _defaults(table: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
+    """The DEFAULT of each compared column of `columns` that is not its type's empty value."""
+    return {
+        name: text[1:-1] if text.startswith("'") else json.loads(text)
+        for name, rest in columns
+        if name in _compared(table)
+        and (m := re.search(r" DEFAULT ('[^']*'|[^\s,]+)", rest))
+        and (text := m[1]) not in _EMPTY_DEFAULTS
+        and not (text == "'{}'" and "[] " in rest)
+    }
+
+
+def _pg_column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of `table` in schemas/pg_migrations, created or added later, with the
+    rest of its definition."""
+    out: list[tuple[str, str]] = []
+    for path in sorted((SCHEMAS / "pg_migrations").glob("*.sql")):
+        text = path.read_text()
+        name = re.escape(table)
+        if m := re.search(rf"CREATE TABLE IF NOT EXISTS {name} \((.*?)\n\)", text, re.S):
+            out += re.findall(r"(?m)^\s{4}(\w+) (.*)$", m[1])
+        out += re.findall(rf"ALTER TABLE {name}\s+ADD COLUMN IF NOT EXISTS (\w+) ([^;]*)", text)
+    return out
+
+
+@pytest.mark.parametrize("table", sorted(gf.TABLE_KEYS))
+def test_a_tables_defaults_are_its_schema_defaults(table: str) -> None:
+    """Each governed or write-once column whose DEFAULT is not its type's empty value is in
+    the table's `defaults` with that value, and no other column is: the guard reads a
+    column a committed row omits as what the insert commits."""
+    assert dict(gf.TABLE_KEYS[table].defaults) == _defaults(table, _column_lines(table))
+
+
+@pytest.mark.parametrize(
+    "table", sorted(t for t, spec in gf.TABLE_KEYS.items() if spec.in_postgres)
+)
+def test_a_postgres_head_commits_the_tables_defaults(table: str) -> None:
+    """Under the Postgres authority a head commits an omitted column at its DEFAULT in
+    schemas/pg_migrations, and the grant head at its own (`pg_grants.head_values`): the
+    table's `defaults`, as in ClickHouse."""
+    defaults = dict(gf.TABLE_KEYS[table].defaults)
+    assert _defaults(table, _pg_column_lines(table)) == defaults
+    if table == "loom.namespace_grants":
+        head = {c: v for c, v in pg_grants._DEFAULTS.items() if c in _compared(table) and v}
+        assert head == defaults
 
 
 def test_an_expected_governance_table_is_classified_once_it_exists() -> None:
@@ -199,6 +267,22 @@ def test_an_unknown_field_is_unclassified() -> None:
     assert found.unclassified == ("surprise",)
 
 
+def test_a_column_the_committed_row_omits_reads_as_its_default() -> None:
+    """A grant written without its status commits the column's DEFAULT, 'active', not the
+    empty text: over a live grant it changes nothing, its role staying live, over a
+    revoked one it is a re-grant, and as a new row it widens by its role."""
+    regrant = {k: v for k, v in _grant(version=2).items() if k != "status"}
+    found = classify("loom.namespace_grants", _grant(), regrant)
+    assert not (found.restrictive or found.widening or found.unclassified or found.unlisted)
+    revoked = _grant(status="revoked", revoked_at=NOW)
+    found = classify("loom.namespace_grants", revoked, regrant)
+    assert set(found.widening) == {"status", "revoked_at", "role"} and not found.unlisted
+    assert found.widening["status"] == {"old": "revoked", "new": "active"}
+    # A new grant without its status is live, as one that names it is.
+    found = classify("loom.namespace_grants", None, regrant)
+    assert found.widening == {"role": {"old": "", "new": "writer"}} and not found.restrictive
+
+
 def _namespace(**kw: Any) -> dict[str, Any]:
     return {
         "org": "acme",
@@ -232,6 +316,15 @@ def test_an_unset_limit_is_the_unlimited_end() -> None:
 def test_a_new_private_namespace_records_nothing() -> None:
     found = classify("loom.namespaces", None, _namespace())
     assert not found.restrictive and not found.widening
+
+
+def test_a_namespace_written_without_its_visibility_is_private() -> None:
+    """A namespace written again without `visibility` commits its DEFAULT, 'private', not
+    the empty text: over a public one that is a restrictive change."""
+    rewritten = {k: v for k, v in _namespace().items() if k != "visibility"}
+    found = classify("loom.namespaces", _namespace(visibility="public"), rewritten)
+    assert found.restrictive == {"visibility": {"old": "public", "new": "private"}}
+    assert not (found.widening or found.unclassified or found.unlisted)
 
 
 def _hold(**kw: Any) -> dict[str, Any]:
@@ -624,6 +717,8 @@ def _written() -> dict[tuple[str, str], Collection[str]]:
         ),
         # the entry store's own words (server/erasure/store/speaker_suppressions.py)
         ("loom.speaker_suppressions", "state"): ("active", "removed"),
+        ("loom.machine_identities", "acting_for"): tuple(bot_flags._ACTING_FOR),
+        ("loom.machine_identities", "delegation"): get_args(bot_flags.Delegation),
     }
 
 
@@ -725,10 +820,21 @@ def test_a_keep_out_entry_restricts_with_its_row_and_a_removal_widens() -> None:
 
 
 def test_a_keep_out_entry_carries_a_long_value_by_its_digest() -> None:
+    """A text value holding half a UTF-16 pair, which has no strict UTF-8 form, is hashed
+    as `governance_journal.text_field` hashes it."""
     selected = {f"turn-{i:04d}": "ab" * 32 for i in range(300)}
-    created = classify("loom.speaker_suppressions", None, _suppression(selected=selected))
+    reference = "ada\ud800" * 300
+    created = classify(
+        "loom.speaker_suppressions",
+        None,
+        _suppression(selected=selected, reference=reference),
+    )
     row = created.restrictive["row"]["row"]
     assert set(row["selected"]) == {"sha256", "length"} and row["selected"]["length"] == 300
+    assert row["reference"] == {
+        "sha256": hashlib.sha256(b"ada\xed\xa0\x80" * 300).hexdigest(),
+        "length": 1200,
+    }
     assert len(json.dumps(row)) < gf._ROW_RECORD_MAX
 
 

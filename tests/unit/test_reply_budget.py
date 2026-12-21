@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
 from server.memory.app.context_offload import fetch_resume
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport.reply_budget import (
@@ -340,6 +341,77 @@ async def test_a_clip_cuts_a_text_field_and_never_an_address():
         await _fit({"rows": [{"source_uri": hit["source_uri"]}]}, 2_000, _PLAIN)
 
 
+async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
+    """An answer that holds part of a list (a parked page that read some of its refs) is
+    cut within its budget too: it keeps every item and names the rest its parker names.
+    A parker that names none leaves the reply as it is."""
+    asked: list[tuple[int, int]] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        asked.append((len(dropped), kept))
+        return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+    payload = {"results": _hits(3, 100)}
+    fitted = await _fit(payload, 10_000, ITEMS, park=park, op="knowledge.search")
+    assert fitted.payload["results"] == payload["results"] and fitted.dropped == []
+    assert fitted.payload["truncated"] is True
+    assert fitted.payload["cut"] == {
+        "reason": "reply_budget",
+        "dropped": 0,
+        "next": {"op": "knowledge.search", "arguments": {"page": "page/k@7"}},
+    }
+    assert {dropped for dropped, _ in asked} == {0}
+
+    async def done(dropped: list[Any], kept: int) -> NextCall | None:
+        return None
+
+    assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
+
+
+async def test_a_page_within_its_budget_that_names_its_rest_is_no_counted_cut(monkeypatch):
+    """A page whose reply fits but names the rest of its list carries a cut that left
+    nothing out: the ledger row records it, and the reply-cut count, which says how often
+    budgets cut replies, does not. A reply cut to its budget is counted."""
+    from server.core import request_work
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import reply_budget as budgets
+
+    counted: list[str] = []
+    ledger: list[str] = []
+    monkeypatch.setattr(
+        budgets.metrics, "record_reply_cut", lambda op_class, reason: counted.append(reason)
+    )
+    monkeypatch.setattr(
+        request_work, "note_reply", lambda chars, cut="": ledger.append(cut) if cut else None
+    )
+
+    def parker(result: Any, auth: Any, input: Any) -> Any:
+        async def park(dropped: list[Any], kept: int) -> NextCall:
+            return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+        return park
+
+    monkeypatch.setitem(budgets.PARKERS, "knowledge.search", parker)
+    op = OPERATIONS_BY_NAME["knowledge.search"]
+    asked = KnowledgeSearchInput(org="acme", namespace="team", query="plan")
+    out = KnowledgeSearchOutput(results=[], embedding_model="m")
+    payload = {"results": _hits(20)}
+
+    async def fitted(chars: int) -> Any:
+        with bind_budget(ReplyBudget(chars, "call")):
+            return await budgets.fit_answer(
+                op, out, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+            )
+
+    page = await fitted(50_000)
+    assert page.cut is not None and page.cut.dropped == 0
+    assert ledger == ["reply_budget:0:0"] and counted == []
+    cut = await fitted(2_000)
+    assert cut.cut is not None and cut.cut.dropped
+    assert counted == ["reply_budget"]
+
+
 async def test_a_step_back_to_the_last_item_clips_it_rather_than_serve_none():
     async def park(dropped: list[Any], kept: int) -> NextCall:
         return NextCall(op="memory.search", arguments={"page": "p" * 900})
@@ -510,6 +582,31 @@ async def test_a_default_shape_cuts_the_largest_list_or_the_longest_text():
         await _fit({"results": {"k": "v" * 5_000}}, 1_000, DEFAULT_SHAPE, op="memory.bulk_get")
 
 
+async def test_an_answer_is_read_as_a_page_only_by_a_shape_that_names_its_span():
+    """Fails when the guard reads a `range` or `complete` the answer of a shape with no
+    `span` carries as a page's, or offers the fields of a shape that names one to narrow
+    by to an answer that holds no span."""
+    span = {"char_start": 0, "char_end": 9_000}
+    answer = {"content": "c" * 9_000, "range": span, "complete": True, "evidence": "complete"}
+    unpaged = ReplyShape(kind="self", narrow=("limit",))
+    fitted = (await _fit(answer, 2_000, unpaged, op="code.read")).payload
+    assert (fitted["range"], fitted["complete"], fitted["evidence"]) == (span, True, "complete")
+    paged = ReplyShape(
+        kind="self",
+        paths=("content",),
+        span="range",
+        narrow=("chars",),
+        derived=(("content", ("range",)),),
+    )
+    fitted = (await _fit(answer, 2_000, paged, op="knowledge.get")).payload
+    assert "range" not in fitted and (fitted["complete"], fitted["evidence"]) == (False, "partial")
+    cases = ((unpaged, {}, ["limit"]), (paged, {"range": span}, ["chars"]), (paged, {}, []))
+    for shape, held, narrow in cases:
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await _fit({"content": "c" * 9_000, **held}, 20, shape, op="knowledge.get")
+        assert refused.value.extra["narrow"] == narrow, held
+
+
 # ------------------------------------------------------------------ whole
 
 
@@ -637,6 +734,52 @@ async def test_a_cut_last_page_without_a_cursor_field_gets_a_null_one():
         measure=MCP_MEASURE,
     )
     assert "next_cursor" in unresumed.payload and unresumed.payload["next_cursor"] is None
+
+
+async def test_every_op_in_the_catalogue_is_reachable_under_the_mcp_ceiling():
+    """The catalogue is past the MCP ceiling: each page fits it and names, in `next` and
+    `next_cursor`, the call that lists the ops after the last it kept, and the pages list
+    every op once, in name order. With no budget the catalogue is served whole."""
+    op = OPERATIONS_BY_NAME["ops.capabilities"]
+    budget = reply_budget(None, None, mcp=True)
+    assert op.reply_shape is not None and budget.chars is not None
+    args: dict[str, Any] = {}
+    names: list[str] = []
+    pages = 0
+    while True:
+        out = await op.handler(op.input_model(**args))
+        payload = out.model_dump(mode="json")
+        fitted = await fit_reply(
+            payload,
+            budget,
+            op=op.name,
+            args=args,
+            shape=op.reply_shape,
+            measure=MCP_MEASURE,
+            result=out,
+        )
+        assert MCP_MEASURE.whole(fitted.payload) <= budget.chars
+        names += [o["name"] for o in fitted.payload["ops"]]
+        pages += 1
+        if fitted.cut is None:
+            assert fitted.payload["next_cursor"] is None
+            break
+        call = fitted.payload["cut"]["next"]
+        assert call["op"] == op.name
+        assert call["arguments"]["cursor"] == fitted.payload["next_cursor"] == names[-1]
+        args = call["arguments"]
+    assert pages > 1 and names == sorted(o.name for o in ALL_OPERATIONS)
+    whole = await op.handler(op.input_model())
+    served = await fit_reply(
+        whole.model_dump(mode="json"),
+        ReplyBudget(),
+        op=op.name,
+        args={},
+        shape=op.reply_shape,
+        measure=HTTP_MEASURE,
+        result=whole,
+    )
+    assert served.cut is None and [o["name"] for o in served.payload["ops"]] == names
 
 
 # ------------------------------------------------------------------ what an answer carries

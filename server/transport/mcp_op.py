@@ -335,9 +335,12 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str) -> str:
+def person_decision(place: str, command: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation"."""
+    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
+    only a page in the person's browser finishes."""
+    if not command:
+        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
     return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
 
 
@@ -419,8 +422,16 @@ _INSTEAD: dict[str, str] = {
         "import or cancels one",
         "the CLI's `loom call` with this operation",
     ),
+    # The proof is the person's sign-in with the alias, from a form their browser posts.
+    "person.alias_confirm": person_decision(
+        "the person presses Confirm under Your email aliases in the dashboard's Settings → "
+        "Connected accounts, then signs in with the alias"
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
+    ),
+    "knowledge.source.list_org": operator_read(
+        "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
@@ -448,21 +459,22 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
-    # `loom call --data -` reads the body, credential included, from standard input, so
-    # the credential is never an argument.
+    # The command reads the credential from a file, standard input or a variable, never
+    # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or the CLI's "
-        "`loom call` with this operation and `--data -`, which reads the body from standard "
-        "input"
+        "a namespace admin registers the source through the API, an SDK or "
+        "`loom live source add --namespace <namespace> --name <name>` with --credential-file "
+        "(a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
-        "with this operation and `--data -`, which reads the body from standard input"
+        "a namespace admin replaces it through the API, an SDK or "
+        "`loom live source rotate --namespace <namespace> --name <name>` with "
+        "--credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.remove": person_decision(
         "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
         "credential",
-        "the CLI's `loom call` with this operation",
+        "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "tracker.source.add": _TRACKER_CREDENTIAL,
@@ -507,6 +519,10 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.paths_ingest": "an indexer instance ships the index; nothing to call",
+    "code.paths_status": (
+        "an indexer instance ships the index and polls its batch; nothing to call"
+    ),
     "code.repo_group.set": _REPO_GROUP_EDIT,
     "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
@@ -576,6 +592,16 @@ _PERSON_FIELD_INSTEAD = {
         "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
         "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
+    ),
+    "audience_attested": (
+        "A person states that a namespace's readers are its private channels' intended "
+        "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
+        "source add --namespace <ns> --name <source> --private-channels namespace "
+        f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "classification": (
+        "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
+        f"classification=restricted --apply`. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
