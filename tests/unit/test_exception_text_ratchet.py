@@ -2,14 +2,14 @@
 file's baseline says so: an exception's text can carry a statement, the server's
 address or another row's values, and text kept in a raise, a return, a response
 field, a stored column or an outcome reaches a caller. Use `caller_text(e)` and log
-the text. Each site the baseline counts was checked by hand, and a count rises only
-for such a site, with its reason beside the entry: it quotes the caller's own input
-(a pattern, a token, a document) or Loom-written text,
-or its text stays internal (a string check, a list only logged, a column no op
-returns, the operator's output). A logging call's arguments are not counted, nor is
-`server/cli`, which prints to the operator who ran it. The scan reads the handler's
-own body: a helper or a new exception that is passed the caught one
-(`raise Refused(e)`, whose text is then `e`'s) and formats it, an exception taken from
+the text. Each site the baseline counts was checked by hand: it quotes the caller's
+own input (a pattern, a token, a document) or Loom-written text, or its text stays
+internal (a string check, a list only logged, a column no op returns, the operator's
+output). Raise a count only for such a site, and write its reason beside the entry.
+A logging call's arguments are not counted, nor is `server/cli`, which prints to the
+operator who ran it. The scan reads the handler's own body: a helper or a new
+exception that is passed the caught one (`raise Refused(e)`, whose text is then `e`'s)
+and formats it, an exception taken from
 `asyncio.gather(..., return_exceptions=True)`, `task.exception()` or an `__exit__`, an
 attribute kept unformatted (`error=e.stderr`), an alias formatted after the handler
 ends or bound inside a logging call, `traceback` or `sys` imported under another
@@ -70,8 +70,8 @@ BASELINE = {
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
     "server/code/app/search/handler.py": 1,
-    # why a glob of the operator's code_search_generated_globs is left out, in a list
-    # that is only logged
+    # _compiled_globs' reason a glob of the operator's code_search_generated_globs is
+    # refused: kept in a list that is only logged
     "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
     "server/code/workers/backport_gaps.py": 2,
