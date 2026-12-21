@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from server.code.app.search.state import _SearchState
@@ -68,6 +69,12 @@ async def _rerank_stage(
                         top=top,
                         excerpt_chars=chars,
                         left_s=left_s,
+                        # a builtin:local head this budget shortened is the budget's cut
+                        # (`partial_reason`: `rerank first 12 of 30 scored`), not a
+                        # fallback named in `degraded`
+                        budget_cut=None
+                        if budget is None
+                        else (lambda scored: budget.drop(f"rerank {scored}")),
                     )
                     said = ""
         except TimeoutError:
@@ -168,13 +175,15 @@ async def _rerank_units(
     top: int = 50,
     excerpt_chars: int = 300,
     left_s: float | None = None,
+    budget_cut: Callable[[str], None] | None = None,
 ) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
     Returns the units and how many of the first ones the reranker ordered
     (`ordered_count`): 0 when the call failed and the fused order was kept, so the caller
     counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
     as builtin:local does past its first 30 or the head its time fits. `left_s` is what
-    the request's budget leaves the stage, which cuts the call there."""
+    the request's budget leaves the stage, which cuts the call there, and `budget_cut`
+    hears a head that budget shortened (`rerank`)."""
     from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     head, tail = units[:top], units[top:]
@@ -207,6 +216,7 @@ async def _rerank_units(
                 # time, it would fit a head the stage then cuts, and a search the stage
                 # then cuts could take the wait from another
                 left_s=left_s,
+                budget_cut=budget_cut,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault

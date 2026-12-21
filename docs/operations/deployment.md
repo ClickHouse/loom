@@ -1040,41 +1040,41 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   - **Before the wait, by when the running inference should end.** That end is the
     running inference's start plus its text at its alias's last rate; while that alias
     has no rate there is none, and the rate check below counts from now. A search whose
-    deadline, or fixed cut less 500 ms (below), comes before then keeps its order at
-    once, even when its own alias has no rate yet: with both aliases served, the first
-    search of one can answer `busy` while the other's inference runs. A search of
-    another org than the running inference's also keeps its order at once when its
-    caller's cut (below), less 500 ms, comes before then; only a `search.query`
-    section's own waits on providers or live sources move that cut. Waiting on that
-    chance, it would keep the wait from the next search of the inference's org, which
-    cannot take it back.
+    own end (the cut, below) comes before then keeps its order at once, even when its
+    own alias has no rate yet: with both aliases served, the first search of one can
+    answer `busy` while the other's inference runs. A search of another org than the
+    running inference's also keeps its order at once when its caller's cut (below), less
+    500 ms, comes before then; only a `search.query` section's own waits on providers or
+    live sources move that cut. Waiting on that chance, it would keep the wait from the
+    next search of the inference's org, which cannot take it back.
   - **The rate.** Once an inference of the alias has finished in the process, a search
     scores only the run of first candidates that the last one's rate says, started when
-    it takes the slot, ends 50 ms before its deadline (below), the time its scores take
-    to reach it, or, for a search that finds the slot taken, before its fixed cut less
-    500 ms when that comes first; it keeps the rest after them in fused order and names
-    `partly_reranked` with the count in `degraded`. A search that finds the slot free
-    scores at least its first candidate, so the finished inference keeps the rate
-    current: an alias slower than the rerank timeout fails as such, and a `code.search`
-    whose earlier stages left the rerank stage less time than its first candidate takes
-    at the rate starts and is cut with that stage. Only the checks it makes before the
-    inference stop it: when the rate fits its first candidate in the time from the
-    rerank's call to its deadline less 50 ms but none in the time left, it starts no
-    inference and names
-    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
-    which counts no provider failure. One that finds the slot taken and fits none,
-    before its wait or after it, keeps its order as `busy`: it starts no inference,
-    which would end past its deadline and hold the slot from the next search. Before the
-    wait, what is left counts from when the running inference should end, so a search
-    that would fit were the running inference faster can still keep its order; waiting
-    on that chance, it would keep other searches from the wait.
+    it takes the slot, ends 50 ms before its end (the cut, below), the time its scores
+    take to reach it; it keeps the rest after them in fused order. A head its rerank
+    timeout shortened is named `partly_reranked` with the count in `degraded`. One its
+    caller's cut shortened is that caller's budget at work, not a fallback: `code.search`
+    names it in `partial_reason` (`rerank first 12 of 30 scored`), other callers name
+    nothing, and neither answer is cached. A search that finds the slot free scores at
+    least its first candidate, so the finished inference keeps the rate current: an alias
+    slower than the rerank timeout fails as such, and a search whose earlier stages or
+    caller's cut left it less time than its first candidate takes at the rate starts all
+    the same, and its caller cuts it as it cuts any step. Only the checks it makes before
+    the inference stop it: when the rate fits its first candidate in the time from the
+    rerank's call to its end less 50 ms but none in the time left, it starts no inference
+    and names `rerank:local: input_order_kept (timeout spent before inference)` in
+    `degraded`, which counts no provider failure. One that finds the slot taken and fits
+    none, before its wait or after it, keeps its order as `busy`: it starts no inference,
+    which would run past its end and hold the slot from the next search. Before the wait,
+    what is left counts from when the running inference should end, so a search that
+    would fit were the running inference faster can still keep its order; waiting on that
+    chance, it would keep other searches from the wait.
   - **The stop.** An inference that runs slower than the last rate, as on denser text or
     a busier CPU, or the first after a load, which has none, stops between batches
-    before one that would end later than 50 ms before its deadline at the slowest
-    seconds per character of the batches it ran, and keeps the scores it has, named as
-    `partly_reranked` too. A long candidate prices only its own batch. A batch that runs
-    past the deadline all the same ends the rerank, the search keeps its fused order,
-    and the inference stops after that batch.
+    before one that would end later than 50 ms before its end at the slowest seconds per
+    character of the batches it ran, and keeps the scores it has, named as the rate's
+    head is. A long candidate prices only its own batch. A batch that runs past the
+    deadline all the same ends the rerank, the search keeps its fused order, and the
+    inference stops after that batch.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it, or in `code.search` what
     `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
@@ -1085,10 +1085,12 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     quarters of a `context.pack`'s `deadline_ms` its sections get, the wall budget of
     memory search's read-your-writes re-read and iterative retry, or the end of an
     assistant answer whose tool call runs the search. Each of these cuts but a
-    `search.query` section's is fixed: a section's moves out while the request waits on
-    a provider, so it bounds only the wait, where a fixed cut, less 500 ms, also bounds
-    the inference a waiting search would run (the rate, above). A search whose deadline
-    passes before the inference starts none and names
+    `search.query` section's is fixed; a section's moves out while the request waits on
+    a provider, so it bounds only the wait. A search's end is its deadline, or its
+    caller's fixed cut less 500 ms when that comes first, the time the steps after the
+    rerank keep before the cut: its head is fitted to that end, its inference stops
+    before it, and a waiting search is judged by it. A search whose deadline passes
+    before the inference starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,

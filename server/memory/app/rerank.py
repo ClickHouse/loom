@@ -54,6 +54,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -208,6 +209,7 @@ async def rerank(
     timeout_s: float | None = None,
     left_s: float | None = None,
     own_deadline: bool = False,
+    budget_cut: Callable[[str], None] | None = None,
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
@@ -219,7 +221,9 @@ async def rerank(
     builtin:local, which that caller lets bound itself, then keeps the order with no
     provider failure, as the caller's own cut of any other reranker does. `left_s` is what
     a caller that cuts the call itself leaves it (code.search's stage); only builtin:local
-    reads it, as its slot deadline when that is sooner.
+    reads it, as its slot deadline when that is sooner. `budget_cut` hears what
+    builtin:local scored when the caller's own bound (`left_s`, or a fixed cut), not its
+    timeout, left it a shorter head (`_rerank_with_builtin_local`).
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).
@@ -252,6 +256,7 @@ async def rerank(
             timeout_s=timeout_s,
             left_s=left_s,
             own_deadline=own_deadline,
+            budget_cut=budget_cut,
         )
 
     url = settings.rerank_endpoint_map().get(endpoint)
@@ -411,22 +416,31 @@ async def _rerank_with_builtin_local(
     timeout_s: float | None = None,
     left_s: float | None = None,
     own_deadline: bool = False,
+    budget_cut: Callable[[str], None] | None = None,
 ) -> list[RerankCandidate]:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
-    `LOCAL_RERANK_TOP` candidates, or the head of them its time fits, named in `degraded`:
-    those by score, highest first, ties in input order, each carrying its score as
-    `rank_score`, then the rest in input order. Each reads the first `excerpt_chars` of its
-    excerpt, as builtin:openai does.
+    `LOCAL_RERANK_TOP` candidates, or the head of them its time fits: those by score,
+    highest first, ties in input order, each carrying its score as `rank_score`, then the
+    rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
+    builtin:openai does.
 
     The deadline is `timeout_s` from this call, None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S,
     or `left_s` from it when that is sooner (a caller's own cut, code.search's stage). The
-    slot judges a search by it and fits its head to it (`_Turns.admit`, which also says
-    when the checks before the inference, which can wait on a store read, leave a free
-    slot's inference too little of it), and a caller that cuts at its end is not judged by
-    a later one. A timeout that cuts an inference counts a provider failure, as memory
-    search's does, unless `own_deadline` says it is the caller's own deadline
+    slot judges a search by it, or by the caller's fixed cut less CUT_RESERVE_S when that
+    is sooner, and fits its head to that end (`inference_end`; `_Turns.admit`, which also
+    says when the checks before the inference, which can wait on a store read, leave a
+    free slot's inference too little of it), and a caller that cuts at its end is not
+    judged by a later one. A timeout that cuts an inference counts a provider failure, as
+    memory search's does, unless `own_deadline` says it is the caller's own deadline
     (knowledge.search's); a cut at `left_s` is the caller's, whose timer, started first,
     cancels this call.
+
+    A head shorter than the candidates it read is named in `degraded` as
+    `partly_reranked` when the rerank timeout set the inference's end. When the caller's
+    own bound set it (`left_s`, or a fixed cut, `cut_deadline.cut_at`), the head is that
+    budget at work, not a fallback, and no `degraded` entry names it: `budget_cut`, when
+    given, hears what was scored, and the answer is kept out of caches either way
+    (`degradations.unkeepable`), as a later call may score more.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
@@ -488,9 +502,13 @@ async def _rerank_with_builtin_local(
     provider_health.record_success("rerank:local")
     scored = len(scores)
     if scored < len(head):
-        _degradations.partial(
-            "rerank:local", "partly_reranked", f"first {scored} of {len(head)} scored"
-        )
+        what = f"first {scored} of {len(head)} scored"
+        if local_rerank.inference_end(deadline) < called + timeout:
+            _degradations.unkeepable()
+            if budget_cut is not None:
+                budget_cut(what)
+        else:
+            _degradations.partial("rerank:local", "partly_reranked", what)
     order = sorted(range(scored), key=lambda i: -scores[i])  # stable: ties keep order
     ranked = [_scored(head[i], float(scores[i])) for i in order]
     return ranked + head[scored:] + tail
