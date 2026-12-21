@@ -92,11 +92,10 @@ describe("boot with auth off", () => {
     expect(myNamespaces?.map((r) => r.namespace)).toEqual(["local", "my-app", "code-loom"]);
     expect(asked.find((a) => a.path === "/v1/namespace.list_mine")?.body).toMatchObject({ org: "acme" });
     expect(asked.map((a) => a.path)).not.toContain("/v1/whoami");
+    // A bare root starts Memories' chunk, where the default namespace lands it.
+    expect(preloadView).toHaveBeenCalledWith("memories");
   });
 
-  // A token left from a sign-in while auth was on would make every call act as its owner,
-  // not as the single user the page names: boot signs it out before any call, and its
-  // owner's chats go with the session, as at Sign out. The single user's stay.
   // Fails if the sign-in's health read stops writing the policy mode the drawer lists
   // Policies by. On a code namespace the sidebar polls no badge, so that read is the only one.
   it("reads the deployment's policy mode at sign-in", async () => {
@@ -107,6 +106,9 @@ describe("boot with auth off", () => {
     await waitFor(() => expect(useStore.getState().policiesOn).toBe(true));
   });
 
+  // A token left from a sign-in while auth was on would make every call act as its owner,
+  // not as the single user the page names: boot signs it out before any call, and its
+  // owner's chats go with the session, as at Sign out. The single user's stay.
   it("forgets a token left from a sign-in before any call, and keeps the single user's chats", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ sub: "ada", org: "acme" })}.sig`);
@@ -170,8 +172,6 @@ describe("boot with auth off", () => {
     await booted();
     expect(useStore.getState().identity?.namespace).toBe("code-loom");
     expect(useStore.getState().view).toBe("code");
-    // A bare root names no view, so no chunk was guessed before list_mine decided it.
-    expect(preloadView).not.toHaveBeenCalled();
   });
 
   it("loads the view the address names before list_mine answers", async () => {
