@@ -4,14 +4,14 @@ by the death of the application that started it through `loom.lite.ephemeral`. E
 time Lite leaves no directory, no ready file and no server. A killed application
 leaves its own temporary directory, which holds Lite's output.
 
-Each case takes a few seconds, most of it the supervisor's imports. They stay in the
-unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
-test runs the supervisor as a process of its own.
+A case that starts the supervisor takes a few seconds, most of it the supervisor's
+imports. The cases stay in the unit job: they need this tree alone, no ClickHouse and
+no Loom server, and no other test runs the supervisor as a process of its own.
 
 No stand-in is in the test run's session, so the terminal's Ctrl-C and hangup reach
 none, and only a Lite started with `--stop-on-stdin-close` on a pipe from the run
 notices the run's end. The process ID of each stand-in is recorded as it starts, and
-when a case ends, passed or failed, what was recorded is killed."""
+when a case ends, passed or failed, what was recorded and still runs is killed."""
 
 from __future__ import annotations
 
@@ -267,7 +267,7 @@ def _end(*procs: subprocess.Popen[bytes]) -> None:
 
 
 def _recorded(file: Path) -> list[int]:
-    """The process IDs the stand-ins of a run wrote to `file`, in the order they started."""
+    """The process IDs `file` records, in the order they were recorded."""
     try:
         return [int(pid) for pid in file.read_text().split()]
     except FileNotFoundError:  # no stand-in started
@@ -296,7 +296,7 @@ def _runs(pid: int) -> bool:
 
 
 def _still_running(file: Path) -> list[int]:
-    """The processes `file` records that still run, in the order they started."""
+    """The processes `file` records that still run, in the order they were recorded."""
     return [pid for pid in _recorded(file) if _runs(pid)]
 
 
@@ -318,7 +318,7 @@ def _stop_recorded(file: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def stop_stand_ins(tmp_path: Path) -> Iterator[Callable[[], None]]:
-    """No process outlives its case: one that failed before it stopped its own, or
+    """No recorded process outlives its case: one that failed before it stopped its own, or
     whose supervisor left a server, would leave them running on the machine. What this
     yields is what runs as the case ends, for a case to call sooner. A case fails when
     a recorded process runs after that."""
@@ -521,7 +521,7 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(
         _end(lite)
 
 
-def test_a_recorded_process_id_that_went_to_another_user_is_left_alone(
+def test_a_recorded_process_id_the_run_may_not_signal_is_left_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A recorded process that exited can leave its ID to a process the run may not
