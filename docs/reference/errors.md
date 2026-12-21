@@ -1071,7 +1071,7 @@ Raised in `server/memory/app/session_brief.py`.
 
 #### `NOT_FOUND`
 
-Raised in `server/identity/app/me_service_accounts.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`, `server/memory/app/kind_records.py`, `server/memory/app/move.py`.
+Raised in `server/identity/app/me_service_accounts.py`, `server/insights/app/admin_routes.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`, `server/memory/app/kind_records.py`, `server/memory/app/move.py`.
 
 #### `NOT_IN_LEDGER`
 

@@ -20405,7 +20405,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract" | "admission";
   subject: string;
   severity: "warn" | "error";
   detail: string;

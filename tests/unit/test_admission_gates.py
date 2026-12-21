@@ -10,8 +10,9 @@ dispatch, on both transports:
 - a refused caller never draws the limiter (another tenant cannot spend a
   namespace's bucket by naming it);
 - a role refusal is AUTH_INSUFFICIENT on both, in the answer and the ledger;
-- a limiter or classifier that raises admits the call and is counted and
-  logged once per interval.
+- a limiter that raises refuses the call with a 503 unless `ratelimit_on_error`
+  admits it, and is counted and logged once per interval; a classifier that
+  raises admits the call as interactive.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import fail_open
+from server.core import limiter_errors
 from server.core.errors import IdentityIncompleteError
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -261,23 +262,56 @@ def test_a_refused_caller_never_draws_the_bucket_on_either_transport(
     assert probe["ran"] == 1
 
 
-def test_a_limiter_that_raises_admits_the_call_and_logs_once(
-    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+@pytest.fixture
+def broken_limiter(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("bucket table unreadable")
 
     monkeypatch.setattr(probe["limiter"], "check", _boom)
-    monkeypatch.setattr(fail_open, "_FAIL_OPEN_LAST_LOG", {})
-    before = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+
+
+def test_a_limiter_that_raises_refuses_by_default_and_logs_once(
+    probe: dict[str, Any], broken_limiter: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert settings.ratelimit_on_error == "refuse"
     body = {"org": "acme", "namespace": "team"}
-    with caplog.at_level(logging.WARNING, logger="server.core.fail_open"):
+    with caplog.at_level(logging.WARNING, logger="server.core.limiter_errors"):
         for _ in range(2):
-            assert _http(probe, "alice", body).status_code == 200
-            assert _mcp(probe, "alice", body)["result"]["isError"] is False
+            r = _http(probe, "alice", body)
+            assert r.status_code == 503, r.text
+            detail = r.json()["detail"]
+            assert (detail["code"], detail["reason"]) == (
+                "BACKEND_UNAVAILABLE",
+                "rate_limiter_unavailable",
+            )
+            assert detail["retry_after_s"] == 5
+            error = _mcp(probe, "alice", body)["error"]
+            assert error["data"]["reason"] == "rate_limiter_unavailable"
+            assert "did not run" in error["message"]
+    assert probe["ran"] == 0
+    assert limiter_errors.totals() == {("code.test_gate_probe", "refused"): 4}
+    lines = [r.getMessage() for r in caplog.records]
+    assert sum("rate limiter failed at the namespace gate" in m for m in lines) == 1
+    # The line names the error's kind, never its text.
+    assert not any("bucket table unreadable" in m for m in lines)
+
+
+def test_a_limiter_that_raises_admits_when_an_operator_opts_in(
+    probe: dict[str, Any], broken_limiter: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
+    body = {"org": "acme", "namespace": "team"}
+    for _ in range(2):
+        assert _http(probe, "alice", body).status_code == 200
+        assert _mcp(probe, "alice", body)["result"]["isError"] is False
     assert probe["ran"] == 4
-    assert fail_open.counts()["rate_limit"] == before + 4
-    assert sum("rate_limit failed open" in r.getMessage() for r in caplog.records) == 1
+    assert limiter_errors.totals() == {("code.test_gate_probe", "admitted"): 4}
+    # A service account's call is no person's own read: admit_interactive refuses it.
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit_interactive")
+    assert _http(probe, "alice", body).status_code == 503
+    assert probe["ran"] == 4
 
 
 def test_a_classifier_that_raises_is_interactive_on_both(

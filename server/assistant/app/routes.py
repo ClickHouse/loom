@@ -26,6 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
+from server.auth import agents
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -387,7 +388,9 @@ def _charge(
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
     early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
-    charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
+    charge = ratelimit.charge_route(
+        runtime.ASSISTANT_OP, auth, traffic_class=early_class, bot=agents.bot_of(auth)
+    )
     slots.callback(charge.settle)
     return charge
 

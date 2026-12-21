@@ -34,6 +34,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
+from server.auth import agents
 from server.core import ratelimit, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
@@ -188,6 +189,7 @@ async def _resolve_key(
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),
+            person_read=agents.person_read("task.updates", auth, traffic_class),
         )
         await note_restricted_access(
             auth, op="task.watch", org=org, namespace=row["owner_namespace"], transport="http"
@@ -196,7 +198,12 @@ async def _resolve_key(
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
     ratelimit.admit_route_org(
-        "task.updates", auth, org, label="task.watch", traffic_class=traffic_class
+        "task.updates",
+        auth,
+        org,
+        label="task.watch",
+        traffic_class=traffic_class,
+        person_read=agents.person_read("task.updates", auth, traffic_class),
     )
     subject = _poster_cursor_subject(from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
@@ -231,7 +238,14 @@ async def task_watch(
     # task.updates' org and credential buckets, once per stream, before anything is read;
     # the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("task.updates", auth, traffic_class=cls)):
+    charge = ratelimit.charge_route(
+        "task.updates",
+        auth,
+        traffic_class=cls,
+        bot=agents.bot_of(auth),
+        person_read=agents.person_read("task.updates", auth, cls),
+    )
+    with ratelimit.charged(charge):
         tenant_slots.hold_until_answered(ratelimit.caller_org(auth))
         key, inbox_filter, subject = await _resolve_key(
             org, inbox, bool(posted_by_me), from_subject, auth

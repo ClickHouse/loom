@@ -23,6 +23,11 @@ transient ClickHouse blip never silently halts a worker; a caller that spends in
 background (the conflict resolver) passes `fail_open=False`, reads uncached, and a
 failed read is over. `operation_over_share` and `namespaces_over_share` raise instead,
 for a caller that answers an unreadable spend apart from a spent one.
+
+A bot's daily cost quota (`admit_bot`, `server.core.bot_quota`) reads the bot's spend over
+the org from the rollup's scope 'b' rows and the unfolded ledger rows that name the bot, per
+(org, bot) and cached as a namespace's spend is. It fails closed: a spend that cannot be
+read refuses the bot's call.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from server.core import pg, pg_registry
+from server.core import bot_quota, pg, pg_registry
 from server.core.background import detached_task
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
@@ -536,8 +541,11 @@ def forget_org(org: str) -> None:
     """Drop this process's entries of the org and their reads in flight: a user erasure
     scrubbed its spend rows."""
     _entries.pop_where(lambda key, _: key[0] == org)
+    _bot_spends.pop_where(lambda key, _: key[0] == org)
     for flight in [flight for flight in _loading if flight[0] == org]:
         del _loading[flight]
+    for key in [key for key in _bot_loading if key[0] == org]:
+        del _bot_loading[key]
 
 
 async def namespace_over_cap(
@@ -629,3 +637,98 @@ async def namespace_budget_ratio(org: str, namespace: str, *, user_id: str = "")
         )
     metrics.record_budget_unverified()
     return 0.0
+
+
+# A bot's spend over its org: the rollup's scope 'b' hours (namespace '' and the bot in
+# `user_id`, a key-prefix read) since the start of the hour a day ago, plus the ledger's paid
+# rows that name the bot and that the rollup's last refresh has not folded.
+BOT_SPEND_SQL = f"""
+    WITH ({SPEND_MARK_SQL}) AS mark,
+         {SPEND_SINCE_SQL} AS since
+    SELECT toFloat64(sum(cost)) AS spent FROM (
+        SELECT cost_usd AS cost FROM loom.agent_spend_hourly
+        WHERE org = {{org:String}} AND namespace = '' AND scope = 'b'
+          AND user_id = {{bot:String}} AND hour >= since
+        UNION ALL
+        SELECT upstream_cost_usd FROM {ALL_EVENTS}
+        WHERE org = {{org:String}} AND bot = {{bot:String}}
+          AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
+    )
+"""
+BOT_SPEND_UNREAD = (
+    "this bot's spend could not be read, and its daily cost quota refuses what it cannot "
+    "check; retry in a moment"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _BotSpend:
+    read_at: float  # time.monotonic() before the read
+    spent: float
+
+    def fresh(self) -> bool:
+        return time.monotonic() - self.read_at < float(settings.budget_spend_cache_seconds)
+
+
+# One entry per (org, bot), kept for the stale window as a namespace's is.
+_bot_spends: TtlCache[_Key, _BotSpend] = TtlCache(_stale_s, name="budget.bot", maxsize=_ENTRIES_MAX)
+# The read in flight per (org, bot), a background read's included.
+_bot_loading: dict[_Key, tuple[asyncio.Task[Any], int | None]] = {}
+
+
+async def _load_bot_spend(key: _Key) -> _BotSpend:
+    """Read the bot's spend now and keep it, unless a `forget` ran meanwhile."""
+    from server.core.ch import get_client, set_query_tag
+
+    set_query_tag("budget.bot_spend")
+    generation = _bot_spends.generation
+    started = time.monotonic()
+    org, bot = key
+    row = await get_client().query_one(BOT_SPEND_SQL, params={"org": org, "bot": bot})
+    entry = _BotSpend(started, float((row or {}).get("spent") or 0.0))
+    if float(settings.budget_spend_cache_seconds) > 0:
+        _bot_spends.put(key, entry, started=started, generation=generation)
+    return entry
+
+
+async def _refresh_bot_spend(key: _Key) -> None:
+    try:
+        await shared_load(_bot_loading, key, None, lambda: _load_bot_spend(key))
+    except Exception as e:  # noqa: BLE001 — the stale entry keeps answering until it expires
+        log.warning("budget: the spend of a bot could not be read again: %s", type(e).__name__)
+
+
+async def bot_spend(org: str, bot: str) -> float:
+    """The bot's spend since the start of the hour a day ago, in USD: from this process's
+    entry read within `budget_spend_cache_seconds`; from one read within
+    `budget_spend_stale_seconds` while it is read again in the background; else read now,
+    one read per (org, bot) at a time. Raises when no entry can be had."""
+    key = (org, bot)
+    entry = _bot_spends.get(key) if float(settings.budget_spend_cache_seconds) > 0 else None
+    if entry is not None:
+        if not entry.fresh() and key not in _bot_loading:
+            detached_task(_refresh_bot_spend(key), name="budget.bot_spend")
+        return entry.spent
+    found: _BotSpend = await shared_load(_bot_loading, key, None, lambda: _load_bot_spend(key))
+    return found.spent
+
+
+async def admit_bot(org: str, bot: str, op_name: str) -> None:
+    """The daily cost bound of the bot's quota (`bot_quota.quota_for`), checked once the
+    op's role gate admitted the call: nothing for a bot with none, which reads no spend;
+    429 RATE_LIMITED, reason `bot_daily_cost` (`limit_usd`, `spent_usd`, `retry_after_s`
+    3600), at or past it; 503 BACKEND_UNAVAILABLE, reason `bot_spend_unread`
+    (`retry_after_s` 5), when the spend cannot be read: an unread spend is never under the
+    bound."""
+    limit = bot_quota.quota_for(org, bot).daily_cost_usd
+    if limit <= 0:
+        return
+    try:
+        spent = await bot_spend(org, bot)
+    except Exception as e:  # an unread spend refuses: the quota fails closed
+        log.warning("budget: bot spend unread for %s: %s", op_name, type(e).__name__)
+        raise BackendUnavailableError(
+            BOT_SPEND_UNREAD, reason="bot_spend_unread", retry_after_s=5
+        ) from e
+    if spent >= limit:
+        raise bot_quota.cost_refusal(bot, spent, limit)

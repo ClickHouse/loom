@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from server.auth import agents
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -70,7 +71,11 @@ async def knowledge_download(
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+    person_read = agents.person_read("knowledge.get", auth, cls)
+    charge = ratelimit.charge_route(
+        "knowledge.get", auth, traffic_class=cls, bot=agents.bot_of(auth), person_read=person_read
+    )
+    with ratelimit.charged(charge):
         token_org = ratelimit.caller_org(auth)
         tenant_slots.hold_until_answered(token_org)
         try:
@@ -102,6 +107,7 @@ async def knowledge_download(
             label="knowledge.download",
             traffic_class=cls,
             org_tier=not ratelimit.org_charged(),
+            person_read=person_read,
         )
         await note_restricted_access(
             auth, op="knowledge.download", org=org, namespace=namespace, transport="http"

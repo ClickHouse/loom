@@ -504,9 +504,9 @@ PENDING_SETTINGS: Final[Mapping[str, str]] = {
 
 # Override kinds whose value is a limit: the keys of the value that hold its numbers (none:
 # the value itself; `budget.*` values are milliseconds or "<n>x" of the class budget) and
-# its rule; a rate limit's capacity and rate each limit. An org's record is filed on the org
-# its key names first; a namespace's rate limit names no org, so it is filed on the
-# deployment.
+# its rule; a rate limit's capacity and rate each limit, and so does each bound of a bot's
+# own quota, where an unset bound adds no limit. An org's record is filed on the org its key
+# names first; a namespace's rate limit names no org, so it is filed on the deployment.
 _RATE_REDO = "/v1/admin/ratelimit.set"
 _BUDGET_REDO = "/v1/admin/budget.set"
 _QUOTA_REDO = "/v1/admin/tenant_quota.set"
@@ -514,6 +514,10 @@ _RATE_PARTS = ("capacity", "rate")
 OVERRIDE_LIMITS: Final[Mapping[str, tuple[tuple[str, ...], FieldRule]]] = {
     "ratelimit.namespace": (_RATE_PARTS, FieldRule("limit", "deployment", _RATE_REDO)),
     "ratelimit.org": (_RATE_PARTS, FieldRule("limit", "org", _RATE_REDO)),
+    "ratelimit.subject": (
+        ("rate_per_s", "burst", "daily_requests", "daily_cost_usd"),
+        FieldRule("limit", "org", _RATE_REDO, unlimited=_UNSET),
+    ),
     "budget.op": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
     "budget.consumer": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
     "tenant.quota": (("limit",), FieldRule("limit", "org", _QUOTA_REDO, unlimited=_UNSET)),

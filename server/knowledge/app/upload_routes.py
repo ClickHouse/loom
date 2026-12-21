@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from server.auth import agents
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -120,7 +121,9 @@ async def knowledge_upload(
         fmt = format_of(name, content_type)
     except ValueError as e:
         raise _refuse(415, "UNSUPPORTED_FILE", str(e)) from e
-    charge = ratelimit.charge_route("knowledge.add", auth, traffic_class=_class(auth))
+    charge = ratelimit.charge_route(
+        "knowledge.add", auth, traffic_class=_class(auth), bot=agents.bot_of(auth)
+    )
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
         token_org = ratelimit.caller_org(auth)
