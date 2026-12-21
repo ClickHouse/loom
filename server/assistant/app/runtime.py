@@ -599,7 +599,9 @@ async def _stream(
         ) from e
     finally:
         ticket.release()
-        ledger_facts.record(ticket.work, searched=answer.searched, coverage=answer.coverage)
+        ledger_facts.record(
+            ticket.work, answer.state, searched=answer.searched, coverage=answer.coverage
+        )
 
 
 async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerator[bytes]:

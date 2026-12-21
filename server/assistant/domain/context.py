@@ -113,7 +113,8 @@ _ALWAYS = {
     ),
     "knowledge.search": (
         "Search this namespace's documents; each hit carries the `source_uri`, `section` "
-        "and `revision` a document citation names."
+        "and `revision` a document citation names, and `sources` takes only a name a "
+        "hit's `synced_from.name` gave, as the search refuses any other and ends the answer."
     ),
     "knowledge.get": (
         "Read one document by its `source_uri`, with the `revision` a document citation names."

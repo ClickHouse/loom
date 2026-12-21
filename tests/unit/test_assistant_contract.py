@@ -209,9 +209,16 @@ def _whole() -> tuple[list[str], list[str]]:
 
 
 def _outcome_rows() -> list[dict[str, Any]]:
-    """Each row of the outcome table with the (code, reason) pairs it answers; None for
-    any code or any reason."""
-    when = outcomes.row_cases()
+    """Each row of the outcome table with the (code, reason) pairs `outcome_row` answers
+    with it, None standing for any code or any reason; a row it reaches only as the last
+    resort (`other`) has none."""
+    when: dict[str, list[tuple[str | None, str | None]]] = {key: [] for key in outcomes.ROWS}
+    for (code, reason), key in outcomes._BY_REASON.items():
+        when[key].append((code, reason))
+    for reason, key in outcomes._ANY_CODE.items():
+        when[key].append((None, reason))
+    for code, key in outcomes._BY_CODE.items():
+        when[key].append((code, None))
     return [
         {
             "row": key,

@@ -17,7 +17,12 @@ from starlette.responses import JSONResponse, Response
 
 from server.assistant.api.models import AssistantAskInput, AssistantAskOutput
 from server.assistant.app import ask, ledger_facts, routes, runtime, tools
-from server.assistant.domain.searched import ALL_SOURCES, coverage_union, searched
+from server.assistant.domain.searched import (
+    ALL_SOURCES,
+    coverage_union,
+    search_filters,
+    searched,
+)
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import AssistantUpstreamError
@@ -187,6 +192,21 @@ def test_a_search_is_named_by_the_filters_its_op_takes() -> None:
     assert searched([receipt]) == ["all sources (under docs/)"]
 
 
+def test_the_date_a_window_compares_is_a_filter_only_beside_a_window() -> None:
+    """`date` selects nothing without `since` or `until`, and `modified` is the default."""
+    since = "2026-01-01T00:00:00Z"
+    assert search_filters("knowledge.search", {"since": since, "date": "created"}) == {
+        "since": since,
+        "date": "created",
+    }
+    for date in ("modified", "created"):
+        assert search_filters("knowledge.search", {"date": date}) == {}
+    assert search_filters("knowledge.search", {"since": since, "date": "modified"}) == {
+        "since": since
+    }
+    assert searched([_Receipt("knowledge.search", date="created")]) == [ALL_SOURCES]
+
+
 PAGE = "page/0123456789abcdef0123@5"
 
 
@@ -197,8 +217,10 @@ def test_a_page_of_a_search_names_nothing() -> None:
         _Receipt("knowledge.search", sources=["team-wiki"]),
         _Receipt("knowledge.search", page=PAGE),
         _Receipt("knowledge.search", page=PAGE, sources=["other-team-notes"], kinds=["chat"]),
+        # A blank page runs the search its other arguments name.
+        _Receipt("knowledge.search", page=" ", sources=["handbook"]),
     ]
-    assert searched(receipts) == ["team-wiki"]
+    assert searched(receipts) == ["team-wiki", "handbook"]
 
 
 def test_an_answer_that_reads_a_page_of_its_search_names_the_search_once(
@@ -291,6 +313,8 @@ def test_a_source_behind_in_one_block_leaves_the_union_incomplete() -> None:
     assert [(s.name, s.state, s.lag_bound_s) for s in union.sources] == [
         ("team-wiki", "behind", 600)
     ]
+    # The first block counted the source current without naming it, so the count stays.
+    assert union.sources_current == 1
 
 
 def test_withheld_counts_take_the_largest_never_the_sum() -> None:
@@ -366,6 +390,13 @@ def test_a_work_bag_flattens_its_answer_facts_onto_the_row() -> None:
     assert "out_nested" not in columns and not [k for k in columns if " " in k]
 
 
+def test_a_request_that_reports_nothing_records_no_fact() -> None:
+    work = request_work.RequestWork()
+    ledger_facts.record(work, None)
+    assert work.answer_facts == {} and ledger_facts.facts(None) == {}
+    ledger_facts.record(None, None, searched=[ALL_SOURCES])
+
+
 def _legs(n: int, last: LegCoverage) -> Coverage:
     legs = [
         LegCoverage(leg=f"leg_{i:02d}_of_the_answer", state="searched", hits=1) for i in range(n)
@@ -381,7 +412,7 @@ def test_the_coverage_legs_fact_keeps_the_search_rows_form() -> None:
     for coverage in (_legs(11, live), _legs(30, live)):
         expected = coverage_columns({"coverage": coverage.model_dump(mode="json")})
         work = request_work.RequestWork()
-        ledger_facts.record(work, searched=["all sources"], coverage=coverage)
+        ledger_facts.record(work, None, searched=["all sources"], coverage=coverage)
         columns = request_work_columns(work)
         assert columns["out_coverage_legs"] == expected["out_coverage_legs"]
         assert columns["out_coverage_complete"] == "false"
@@ -397,7 +428,7 @@ def test_the_coverage_legs_fact_keeps_the_search_rows_form() -> None:
 def test_the_twelve_leg_block_keeps_its_live_leg() -> None:
     live = LegCoverage(leg="live", state="rate_limited", reason="rate_limited")
     work = request_work.RequestWork()
-    ledger_facts.record(work, searched=[], coverage=_legs(11, live))
+    ledger_facts.record(work, None, searched=[], coverage=_legs(11, live))
     legs = request_work_columns(work)["out_coverage_legs"]
     assert legs.endswith("live=rate_limited:rate_limited") and len(legs) > 200
 
@@ -493,6 +524,9 @@ def _descriptor(op_tool: str) -> dict[str, Any]:
 
 
 def test_a_document_search_offers_exactly_its_row() -> None:
+    (described,) = tools.Tools("acme", "acme-handbook", "t", "r").descriptors({"knowledge.search"})
+    # The model learns where a name its source filter accepts comes from.
+    assert "`synced_from.name`" in described["function"]["description"]
     offered = set(_descriptor(SEARCH)["properties"])
     assert offered == ASSISTANT_OP_INPUTS["knowledge.search"]
     assert {"sources", "tags", "uri_prefix", "since", "until", "date"} <= offered
@@ -529,8 +563,14 @@ def test_a_search_repeats_another_only_with_the_same_query_and_filters(
         await tool.call(SEARCH, {"query": "Deploy  freeze"}, origin="host_context")
         one_source = {"query": "deploy freeze", "sources": ["team-wiki"]}
         await tool.call(SEARCH, one_source, origin="model_tool")
-        # Another top_k, or a filter sent empty, searches the same again.
-        for again in ({**one_source, "top_k": 9}, {"query": "deploy freeze", "sources": []}):
+        # Another top_k, a filter sent empty or a date without a window searches the
+        # same again.
+        for again in (
+            {**one_source, "top_k": 9},
+            {"query": "deploy freeze", "sources": []},
+            {"query": "deploy freeze", "date": "modified"},
+            {"query": "deploy freeze", "date": "created"},
+        ):
             with pytest.raises(AssistantUpstreamError, match="repeated") as repeated:
                 await tool.call(SEARCH, again, origin="model_tool")
             assert repeated.value.extra["reason"] == "model_failed"
@@ -583,3 +623,33 @@ def test_after_an_expired_page_its_filtered_search_runs_again(
         await tool.call(SEARCH, follow, origin="model_tool")
 
     asyncio.run(scenario())
+
+
+def test_a_page_repeats_only_the_same_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page serves the search whose reply named it, whatever else the call carries: the
+    same page sent again with a source of its own is a repeat. A blank page runs the
+    search its query and filters name, which a later call of them repeats."""
+    follow = {"page": PAGE, "query": "freeze"}
+    cut = {"results": [], "cut": {"reason": "reply_budget", "next": {"arguments": follow}}}
+    answers = iter([cut, {"results": []}, {"results": []}])
+    sent: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        sent.append(args)
+        return next(answers)
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    tool = tools.Tools("acme", "acme-handbook", "t", "r")
+    handbook = {"query": "freeze", "sources": ["handbook"]}
+
+    async def scenario() -> None:
+        await tool.call(SEARCH, {"query": "freeze", "sources": ["team-wiki"]}, origin="model_tool")
+        await tool.call(SEARCH, follow, origin="model_tool")
+        with pytest.raises(AssistantUpstreamError, match="repeated"):
+            await tool.call(SEARCH, {**follow, "sources": ["handbook"]}, origin="model_tool")
+        await tool.call(SEARCH, {**handbook, "page": " "}, origin="model_tool")
+        with pytest.raises(AssistantUpstreamError, match="repeated"):
+            await tool.call(SEARCH, handbook, origin="model_tool")
+
+    asyncio.run(scenario())
+    assert [args.get("page") for args in sent] == [None, PAGE, " "]

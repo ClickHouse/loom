@@ -21,7 +21,7 @@ echoes it: a stream, a whole answer, a refusal and a 401 alike.
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
 `loom.text_done`, `loom.citations` and `[DONE]`; an `error` event can end it at any
-point. Both SDKs skip a `loom.*` event they do not know.
+point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -174,34 +174,38 @@ Every answer, an abstention included, reports what its searches covered. The str
 (`server/assistant/domain/searched.py`), computed from the receipts of the calls the
 server accepted, never from the answer's text:
 
-- `searched`: one entry per distinct set of filters among the answer's document
-  searches (`knowledge.search`, `search.query` and `knowledge.grep`), in the order they
-  first ran, each search named by the filters its op takes. An entry is the sources the
-  search named, joined by ", ", else `all sources`, then its other filters in one pair
-  of parentheses: each kind, each tag, each path prefix after `under`, and the date
-  window by the date it compares, as UTC days, such as
-  `team-wiki (kind wiki; created since 2026-01-01)`. A list's values are named once
-  each, in sorted order. An answer that searched source `a` and then every source
+- `searched`: one entry per distinct set of filters among the answer's document searches
+  (`knowledge.search` and `knowledge.grep`), in the order they first ran, each search
+  named by the filters its op takes. An entry is the sources the search named, joined by
+  ", ", else `all sources`, then its other filters in one pair of parentheses: each
+  kind, each tag, each path prefix after `under`, and the date window by the date it
+  compares, as UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`; a
+  `date` without a window compares nothing and is not named. A list's values are named
+  once each, in sorted order. An answer that searched source `a` and then every source
   reports `["a", "all sources"]`. A search's source filter matches the caller's readable
   sources by name and refuses any other as `unknown_source`, which ends the answer, so a
-  source the caller cannot read is never named. A page of a search's hits (`page`) runs
-  no search and resolves no source, so it adds no entry, whatever filters it carries.
+  source the caller cannot read is never named. A page of a search's hits (a `page` that
+  is not blank) runs no search and resolves no source, so it adds no entry, whatever
+  filters it carries.
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
-  `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
-  view, or null when none returned one. A leg takes the entry that falls furthest short
-  of a whole read, with its reason, the hits summed and the longest time; a skip the
-  request narrowed falls short of nothing. A source takes its worst state, its earliest
-  sync and its largest lag bound. Withheld and trimmed counts take each reason's largest
-  count, never the sum, as two searches can withhold the same item. The counts a block's
+  `knowledge.search` and `insights.query` calls returned, in the summary view, or null
+  when none returned one. A leg takes the entry that falls furthest short of a whole
+  read, with its reason, the hits summed and the longest time; a skip the request
+  narrowed falls short of nothing. A source takes its worst state, its earliest sync and
+  its largest lag bound. Withheld and trimmed counts take each reason's largest count,
+  never the sum, as two searches can withhold the same item. The counts a block's
   summary view keeps in place of names, `sources_current`, `sources_more` and
-  `source_notes_more`, take the largest count among the blocks, as the names are gone. A
-  source to connect is noted once, and the union is incomplete when any block was.
+  `source_notes_more`, take the largest count among the blocks, as the names are gone,
+  so `sources_current` can overstate: a source one block counts as current and another
+  lists as behind is both counted and listed. A source to connect is noted once, and the
+  union is incomplete when any block was.
 
 The answer's ledger row, the op's and the chat route's alike, carries
 `out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
 (`server/assistant/app/ledger_facts.py`); the last holds each leg as `leg=state[:reason]`,
 as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
+A mirrored answer's row is marked and keeps none of them (`event_args.marked_request_args`).
 
 ### Steps
 
@@ -318,11 +322,15 @@ The document search offers the model `query`, `top_k` and its filters: `sources`
 `ASSISTANT_OP_INPUTS` (`server/operations/toolsets.py`) lists the inputs the model is
 offered and may send, hidden ones included; an op without a row offers the common
 inputs its schema shows. An input outside them is refused as outside the tool's schema.
-A search repeats an earlier one, and is refused as a repeat, only with the same
-normalized query and the same filters, a list's values in any order: another `top_k` or
-a filter sent empty searches the same again. A page call carries none of its search's
-filters, so the page a reply's `cut.next` names is kept under the search that reply
-answered: when the page has expired, that search, filters and all, may run again.
+The search's description tells the model to name only a source a hit's
+`synced_from.name` gave: the search refuses any other as `unknown_source`, which ends the
+answer. A search repeats an earlier one, and is refused as a repeat, only with the same
+normalized query and the same filters, a list's values in any order: another `top_k`, a
+filter sent empty or a `date` without a window searches the same again. A page of its
+hits serves the search whose reply named it, whatever else the call carries, so a page
+call is a repeat only of the same page, by its handle, and the page a reply's `cut.next`
+names is kept under the search that reply answered: when the page has expired, that
+search, filters and all, may run again. A blank `page` runs the search.
 
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the

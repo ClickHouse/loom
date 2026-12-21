@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from server.assistant.domain import context
-from server.assistant.domain.searched import search_filters
+from server.assistant.domain.searched import page_handle, search_filters
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
@@ -61,8 +61,6 @@ _INPUTS = frozenset(
 # the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out, and
 # `cursor` the rows after those a cut `knowledge.list` reply kept.
 _CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page", "cursor"})
-# The inputs of a search that read a later page of its hits.
-_PAGES = ("page", "cursor")
 
 
 def set_app(app: Any) -> None:
@@ -213,21 +211,7 @@ class Tools:
                 and (k != "namespace" or not op.name.startswith("code."))
             }
         )
-        # A search repeats one by its query and the filters it sets, whatever its other
-        # arguments, and a page of its hits is another request.
-        dedup, page = args, {}
-        if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            dedup = {
-                "query": " ".join(args["query"].casefold().split()),
-                **search_filters(op.name, args),
-            }
-            page = {k: args[k] for k in _PAGES if args.get(k)}
-        # A page is signed under the search whose reply named it, so its expiry frees that
-        # search with its filters.
-        sent = args.get("page")
-        continued = self.pages.get(sent) if isinstance(sent, str) else None
-        search = continued or _signature(op.name, dedup)
-        signature = _signature(op.name, {**dedup, **page})
+        search, signature = self._keys(op.name, args)
         if signature in self.seen:
             raise AssistantUpstreamError(
                 "the answer repeated a completed tool request", reason="model_failed"
@@ -273,14 +257,38 @@ class Tools:
             quoted_records=frozenset(quoted.records),
         )
         self.receipts.append(receipt)
+        self._settle(search, result)
+        return receipt
+
+    def _keys(self, op: str, args: dict[str, Any]) -> tuple[str, str]:
+        """The signature of the search a call runs or continues, which an expired page
+        frees, and the call's own, which a repeat matches. A search is signed by its
+        normalized query and the filters it sets (`search_filters`), whatever its other
+        arguments, and a cursor of its hits adds the cursor. A page of its hits runs no
+        search and serves the one whose reply named it, whatever else the call carries, so
+        it is signed by its handle alone, under that search. Any other call is signed by
+        all its arguments."""
+        if handle := page_handle(args):
+            own = _signature(op, {"page": handle})
+            return self.pages.get(handle, own), own
+        if not op.endswith(".search") or not isinstance(args.get("query"), str):
+            own = _signature(op, args)
+            return own, own
+        key = {"query": " ".join(args["query"].casefold().split()), **search_filters(op, args)}
+        search = _signature(op, key)
+        if cursor := args.get("cursor"):
+            return search, _signature(op, {**key, "cursor": cursor})
+        return search, search
+
+    def _settle(self, search: str, result: dict[str, Any]) -> None:
+        """Keep the page handle `result`'s `cut.next` names under `search`, the search it
+        continues. An expired page names that search to run again, whose pages may carry
+        the same handles while its hits have not changed (`search_pages.store_page`):
+        neither the search nor any of its pages is a completed request any more."""
         if parked := _next_page(result):
             self.pages[parked] = search
-        # An expired page names the search to run again, whose pages may carry the same
-        # handles while its hits have not changed (`search_pages.store_page`): neither the
-        # search nor any of its pages is a completed request any more.
         if result.get("reason") == "page_expired":
             self.seen = {s: of for s, of in self.seen.items() if of != search}
-        return receipt
 
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with new_client(

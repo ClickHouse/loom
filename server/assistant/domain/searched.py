@@ -86,8 +86,9 @@ class ReceiptView(Protocol):
 
 def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """The filters of `op`'s `SEARCH_FILTERS` that `arguments` set, by name, each list as
-    its distinct strings in sorted order, so two calls that select the same documents
-    hold the same filters; none for an op not in the table."""
+    its distinct strings in sorted order and `date` only when it is `created` beside a
+    window, the one case the search compares it, so two calls that select the same
+    documents hold the same filters; none for an op not in the table."""
     out: dict[str, Any] = {}
     for name in SEARCH_FILTERS.get(op, ()):
         value = arguments.get(name)
@@ -95,7 +96,16 @@ def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
             value = sorted({v for v in value if isinstance(v, str) and v})
         if value not in (None, [], ""):
             out[name] = value
+    if out.get("date") != "created" or not ("since" in out or "until" in out):
+        out.pop("date", None)
     return out
+
+
+def page_handle(arguments: Mapping[str, Any]) -> str:
+    """The handle of the page of a search's hits a call reads; '' for a call that runs
+    its search, a blank `page` included, as the search reads one."""
+    page = arguments.get("page")
+    return page.strip() if isinstance(page, str) else ""
 
 
 def searched(receipts: Iterable[ReceiptView]) -> list[str]:
@@ -109,7 +119,7 @@ def searched(receipts: Iterable[ReceiptView]) -> list[str]:
         dict.fromkeys(
             _entry(search_filters(r.op, r.arguments))
             for r in receipts
-            if r.op in SEARCH_FILTERS and not r.arguments.get("page")
+            if r.op in SEARCH_FILTERS and not page_handle(r.arguments)
         )
     )
 
@@ -163,8 +173,10 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     sum, since two searches can count one copy. Gaps and source notes are each kept once.
     The counts a summary view keeps in place of names (`sources_current`, `sources_more`,
     `source_notes_more`) take the largest count among the blocks, since the names they
-    stand for are gone; `delegation` and `facet_counts_scope` are kept when every block
-    holds the same one. A block that was not complete keeps the union incomplete."""
+    stand for are gone, so `sources_current` can overstate: a source one block counts as
+    current and another lists as behind is both counted and listed. `delegation` and
+    `facet_counts_scope` are kept when every block holds the same one. A block that was
+    not complete keeps the union incomplete."""
     blocks = [c for r in receipts if r.op in UNION_OPS and (c := _block(r.result)) is not None]
     if not blocks:
         return None
@@ -292,6 +304,7 @@ __all__ = [
     "UNION_OPS",
     "ReceiptView",
     "coverage_union",
+    "page_handle",
     "search_filters",
     "searched",
 ]
