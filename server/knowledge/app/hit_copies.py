@@ -10,8 +10,8 @@ already read (`hit_documents.fill`, the archives' grades) and from one read of t
 replaces links among its documents (`replaced_among_hits`). Two searches whose hits one
 answer serves together, a code scope's repository documents beside the search, fold the
 copies across them too (`serve_joined`), and neither serves a copy of a hit the caller
-saw that the other found (`seen_copies`). What an answer serves of them is counted from
-its served hits (`folds`, `record_folds`).
+saw that the other found (`seen_copies`, `drop_seen`). What an answer serves of them is
+counted from its served hits (`folds`, `record_folds`).
 """
 
 from __future__ import annotations
@@ -86,32 +86,27 @@ def serve_page(input: KnowledgeSearchInput, page: list[_SearchHit]) -> list[_Sea
 
 
 def serve_joined(
-    input: KnowledgeSearchInput, hits: list[_SearchHit], *, seen: frozenset[CopyKey]
+    input: KnowledgeSearchInput, hits: list[_SearchHit]
 ) -> tuple[list[_SearchHit], list[_SearchHit]]:
-    """The page of `input` that `hits` serve, the served hits of two of its searches in
-    one served order (a code scope's repository documents beside the search,
+    """The page of `input` that `hits` serve, the served hits of two of its ranked
+    searches in one served order (a code scope's repository documents beside the search,
     `repo_docs`), with the copies across the two searches served as `input` asks; and
     the hits of `hits` the page serves: as a hit or an alternate, or as a passage of a
     document served once.
 
     Each search folded, excluded and collapsed its own hits. Here a hit that is a copy of
-    a hit the caller saw that the other search found, by what the two share (`seen`,
-    both searches' `seen_copies`), is left out; a hit that is a copy of the other
-    search's, by text or by link, folds into the hit kept with the alternates it lists,
-    by the grades the hits carry, kept in the best place of a ranked order and the first
-    of an order by date; and a document both serve is served once, before the cut, so
-    the page still fills. A replaced document folds within its own search alone, which
-    read the replaces links. The hits it changes are copies: each search's answer keeps
-    its hits as it served them."""
+    the other search's, by text or by link, folds into the hit kept with the alternates
+    it lists, by the grades the hits carry, in the group's best place; and a document
+    both serve is served once, before the cut, so the page still fills. A replaced
+    document folds within its own search alone, which read the replaces links. The hits
+    it changes are copies: each search's answer keeps its hits as it served them."""
     size = max(1, int(input.top_k))
     if not (input.dedupe or input.collapse_documents):
         return hits[:size], hits[:size]
-    unseen = drop_seen(hits, (), seen) if seen else hits
-    copies = [hit.model_copy() for hit in unseen]
-    origin = {id(copy): hit for copy, hit in zip(copies, unseen, strict=True)}
+    copies = [hit.model_copy() for hit in hits]
+    origin = {id(copy): hit for copy, hit in zip(copies, hits, strict=True)}
     if input.dedupe:
-        ranked = input.order != "recent"
-        copies = fold_copies(copies, replaced={}, lifecycles=None, ranked=ranked)
+        copies = fold_copies(copies, replaced={}, lifecycles=None, ranked=True)
     if input.collapse_documents:
         copies = one_per_document(copies)
     page = copies[:size]
@@ -124,7 +119,7 @@ def serve_joined(
     def served(hit: _SearchHit) -> bool:
         return id(hit) in kept or hit.ref in listed or (hit.namespace, hit.source_uri) in documents
 
-    return page, [hit for hit in unseen if served(hit)]
+    return page, [hit for hit in hits if served(hit)]
 
 
 def fold_copies(
@@ -137,14 +132,14 @@ def fold_copies(
 ) -> list[_SearchHit]:
     """`hits` with each group of copies (`hit_folding.fold`) served as its keeper in the
     group's best place, listing after its own `alternates` the others, in served order,
-    each followed by those it listed. A keeper whose text is that place's copy's takes
-    its ranking (`_ranked_as`); one with other text, such as a replacement, keeps its
-    own, so its `matched_by` describes the text it serves, and every copy's rank rides on
-    it (`_copy_ranks`) for `search.query`'s similarity floor. `lifecycles` grades the
-    sources, None for the grade each hit carries (`unrated` until `hit_evidence.fill`).
-    `ranked` false keeps the first copy and leaves the replaced rule out. A rule promoted
-    for some agents alone is no copy of another: the agent filter after the search would
-    take its whole group with it."""
+    each followed by those it listed, each copy once (`_listing`). A keeper whose text is
+    that place's copy's takes its ranking (`_ranked_as`); one with other text, such as a
+    replacement, keeps its own, so its `matched_by` describes the text it serves, and
+    every copy's rank rides on it (`_copy_ranks`) for `search.query`'s similarity floor.
+    `lifecycles` grades the sources, None for the grade each hit carries (`unrated` until
+    `hit_evidence.fill`). `ranked` false keeps the first copy and leaves the replaced rule
+    out. A rule promoted for some agents alone is no copy of another: the agent filter
+    after the search would take its whole group with it."""
     items = [
         FoldItem(
             position=i,
@@ -174,13 +169,27 @@ def fold_copies(
             keeper._copy_ranks = tuple(rank for h in members for rank in _ranks(h))
             if keeper is not hit and digests[group.keeper] == digests[i]:
                 _ranked_as(keeper, hit)
-            keeper.alternates = [
-                *keeper.alternates,
-                *(a for other, why in others for a in (alternate(other, why), *other.alternates)),
-            ]
+            keeper.alternates = _listing(
+                keeper,
+                (a for other, why in others for a in (alternate(other, why), *other.alternates)),
+            )
             out.append(keeper)
         elif i not in gone:
             out.append(hit)
+    return out
+
+
+def _listing(hit: _SearchHit, more: Iterable[Alternate]) -> list[Alternate]:
+    """`hit`'s alternates, then each of `more` whose ref neither `hit` nor an alternate
+    before it has. Two searches may each fold one copy into a different hit, or one may
+    serve as its own hit a copy the other folded: when those hits join, the copy is listed
+    once, and never on its own hit."""
+    listed = {hit.ref, *(alt.ref for alt in hit.alternates)}
+    out = list(hit.alternates)
+    for alt in more:
+        if alt.ref not in listed:
+            listed.add(alt.ref)
+            out.append(alt)
     return out
 
 
@@ -235,18 +244,18 @@ def drop_seen(
 
 def one_per_document(hits: list[_SearchHit]) -> list[_SearchHit]:
     """The first of `hits` of each document, listing after its own `alternates` those of
-    the others it folded: a copy of any passage of the document served is named, and
-    counted, whichever passage the fold kept it with. Each other counts in the first's
-    `siblings_folded` with the chunks it stood for (its own `siblings_folded`), and in
-    `_documents_folded`, which the answer's count reads, with the passages an earlier
-    collapse folded into it."""
+    the others it folded (`_listing`): a copy of any passage of the document served is
+    named, and counted once, whichever passage the fold kept it with. Each other counts
+    in the first's `siblings_folded` with the chunks it stood for (its own
+    `siblings_folded`), and in `_documents_folded`, which the answer's count reads, with
+    the passages an earlier collapse folded into it."""
     kept = collapse_per_document([(h.namespace, h.source_uri) for h in hits])
     for position, folded in kept:
         first = hits[position]
         first.siblings_folded += sum(1 + hits[p].siblings_folded for p in folded)
         first._documents_folded += sum(1 + hits[p]._documents_folded for p in folded)
         if copies := [alt for p in folded for alt in hits[p].alternates]:
-            first.alternates = [*first.alternates, *copies]
+            first.alternates = _listing(first, copies)
     return [hits[position] for position, _ in kept]
 
 

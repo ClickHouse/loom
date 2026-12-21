@@ -347,12 +347,12 @@ def test_a_joined_page_names_the_hits_it_serves_and_leaves_them_as_they_were() -
         _hit("b", "B."),
         _hit("c", "C.", namespace="repo"),
     ]
-    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits, seen=frozenset())
+    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits)
     assert _uris(page) == ["a", "b"]
     assert [alt.source_uri for alt in page[0].alternates] == ["copy"]
     assert _uris(sources) == ["a", "copy", "b"]
     assert not hits[0].alternates
-    page, sources = hit_copies.serve_joined(_input(top_k=2), hits, seen=frozenset())
+    page, sources = hit_copies.serve_joined(_input(top_k=2), hits)
     assert _uris(page) == _uris(sources) == ["a", "copy"]
 
 
@@ -365,34 +365,40 @@ def test_a_hit_past_a_joined_page_listing_a_served_copy_is_not_served() -> None:
     base.alternates = [hit_copies.alternate(copy, "same_link")]
     repo.alternates = [hit_copies.alternate(copy, "same_text")]
     hits = [base, _hit("b", "B."), repo]
-    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits, seen=frozenset())
+    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits)
     assert _uris(page) == _uris(sources) == ["a", "b"]
 
 
-def test_a_joined_page_leaves_out_a_copy_of_a_hit_the_other_search_saw() -> None:
-    # Fails when a hit holding the text of a seen hit that only the other search found is
-    # served: a caller who read one copy would be served another.
-    seen = _hit("seen", "Read before.", namespace="repo")
-    hits = [_hit("a", "Read before."), _hit("b", "B."), _hit("c", "C.", namespace="repo")]
-    asked = _input(dedupe=True, top_k=2, exclude=[seen.ref])
-    keys = hit_copies.seen_copies(asked, [seen])
-    page, sources = hit_copies.serve_joined(asked, hits, seen=keys)
-    assert _uris(page) == _uris(sources) == ["b", "c"]
+@pytest.mark.parametrize("repo_first", [False, True])
+def test_a_copy_one_search_folded_and_the_other_served_is_listed_once(repo_first: bool) -> None:
+    # Fails when a copy the base search folded into its hit, which the repository search
+    # serves as its own hit, is listed twice on the joined hit kept, or listed on itself
+    # when the repository's hit is kept: the answer and its counts would name it twice.
+    copy = _hit("copy", "Same.", namespace="repo")
+    served = _hit("copy", "Same.", namespace="repo")  # the repository search's hit of it
+    base = _hit("a", "Same.")
+    base.alternates = [hit_copies.alternate(copy, "same_text")]
+    hits = [served, base] if repo_first else [base, served]
+    page, sources = hit_copies.serve_joined(_input(dedupe=True), hits)
+    [kept] = page
+    assert kept is not base and kept is not served
+    assert [alt.ref for alt in kept.alternates] == [base.ref if repo_first else copy.ref]
+    assert kept.ref not in {alt.ref for alt in kept.alternates}
+    assert _uris(sources) == _uris(hits)
+    assert hit_copies.folds(page) == {"same_text": 1}
 
 
-def test_a_joined_page_by_date_keeps_the_first_copy_in_its_place() -> None:
-    # Fails when the merge of two searches ordered by date picks the copy kept by grade
-    # or freshness and moves it, as a ranked page does.
-    hits = [
-        _hit("newest", "Same.", modified="2026-01-01T00:00:00Z"),
-        _hit("other", "Other.", namespace="repo"),
-        _hit("fresher", "Same.", namespace="repo", modified="2026-03-01T00:00:00Z"),
-    ]
-    page, _ = hit_copies.serve_joined(_input(dedupe=True, order="recent"), hits, seen=frozenset())
-    assert _uris(page) == ["newest", "other"]
-    assert [alt.source_uri for alt in page[0].alternates] == ["fresher"]
-    page, _ = hit_copies.serve_joined(_input(dedupe=True), hits, seen=frozenset())
-    assert _uris(page) == ["fresher", "other"]
+def test_a_copy_two_passages_of_one_document_list_is_listed_once_on_it() -> None:
+    # Fails when, under `collapse_documents`, a copy each search folded into another
+    # passage of one document is listed, and counted, twice on the passage served.
+    copy = _hit("copy", "Synced.", namespace="repo", link=LINK)
+    first, second = _hit("a", "Intro."), _hit("a", "Steps.", chunk=3)
+    first.alternates = [hit_copies.alternate(copy, "same_text")]
+    second.alternates = [hit_copies.alternate(copy, "same_link")]
+    asked = _input(dedupe=True, collapse_documents=True)
+    page, _ = hit_copies.serve_joined(asked, [first, second])
+    assert [(alt.ref, alt.why) for alt in page[0].alternates] == [(copy.ref, "same_text")]
+    assert hit_copies.folds(page) == {"same_text": 1}
 
 
 def test_the_folds_counted_are_those_of_the_hits_served(monkeypatch: pytest.MonkeyPatch) -> None:

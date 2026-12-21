@@ -521,6 +521,53 @@ async def test_a_copy_of_a_seen_document_the_other_search_found_is_not_served(
     assert [h.source_uri for h in out.results] == ["doc://new", "notes://copy", "notes://a"]
 
 
+def test_each_search_leaves_out_the_copies_of_what_the_other_saw() -> None:
+    """Fails when a hit of one search holding the text of a hit only the other search
+    left out as seen is served, or a hit not sharing it is left out."""
+    seen_here = _passage("notes://seen", "Read here.", 0.9, "me")
+    seen_there = _passage("doc://seen", "Read there.", 0.9, "code-kj")
+    asked = BASE.model_copy(update={"dedupe": True, "exclude": [seen_here.ref, seen_there.ref]})
+    base = KnowledgeSearchOutput(
+        results=[
+            _passage("notes://copy", "Read there.", 0.5, "me"),
+            _passage("notes://a", "A.", 0.4, "me"),
+        ],
+        embedding_model="fake",
+    )
+    extra = [
+        _passage("doc://copy", "Read here.", 0.8, "code-kj"),
+        _passage("doc://b", "B.", 0.3, "code-kj"),
+    ]
+    out, sources = rd._merge_output(
+        base,
+        extra,
+        asked,
+        base_seen=hit_copies.seen_copies(asked, [seen_here]),
+        extra_seen=hit_copies.seen_copies(asked, [seen_there]),
+    )
+    assert [h.source_uri for h in out.results] == ["notes://a", "doc://b"]
+    assert [h.source_uri for h in sources] == ["notes://a", "doc://b"]
+
+
+def test_a_merge_the_repository_adds_nothing_to_is_the_base_answer() -> None:
+    """Fails when the base answer is copied, refolded and recounted though the repository
+    search served nothing and saw nothing: the base search already left out the copies of
+    its own seen hits, so nothing would change."""
+    seen = _passage("notes://seen", "Read before.", 0.9, "me")
+    asked = BASE.model_copy(update={"dedupe": True, "exclude": [seen.ref]})
+    base = KnowledgeSearchOutput(
+        results=[_passage("notes://a", "A.", 0.5, "me")], embedding_model="fake"
+    )
+    out, sources = rd._merge_output(
+        base,
+        [],
+        asked,
+        base_seen=hit_copies.seen_copies(asked, [seen]),
+        extra_seen=frozenset(),
+    )
+    assert out is base and sources is base.results
+
+
 @pytest.mark.asyncio
 async def test_a_copy_one_search_finds_of_the_others_hit_folds_into_it(monkeypatch) -> None:
     """Fails when a repository copy of a base hit's text is served beside it rather than

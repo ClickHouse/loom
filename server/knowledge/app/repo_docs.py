@@ -192,14 +192,13 @@ class RepoSearch:
                 for hit in self.extra.output.results
             ]
         )
-        # What the hits each search left out as seen share with their copies, which the
-        # other search's hits may hold.
-        seen = (
-            frozenset()
-            if self.extra is None
-            else self.base.output._seen_copies | self.extra.output._seen_copies
+        output, sources = _merge_output(
+            self.base.output,
+            extra,
+            self.request.base.input,
+            base_seen=self.base.output._seen_copies,
+            extra_seen=frozenset() if self.extra is None else self.extra.output._seen_copies,
         )
-        output, sources = _merge_output(self.base.output, extra, self.request.base.input, seen)
         if self.extra is not None:
             # A new slot: this property is read again, and the base output's slot must not grow.
             output = output.model_copy()
@@ -369,26 +368,32 @@ def _merge_output(
     base: KnowledgeSearchOutput,
     extra: list[_SearchHit],
     input: KnowledgeSearchInput,
-    seen: frozenset[CopyKey],
+    *,
+    base_seen: frozenset[CopyKey],
+    extra_seen: frozenset[CopyKey],
 ) -> tuple[KnowledgeSearchOutput, list[_SearchHit]]:
     """The base search's answer `base` with the repository's hits `extra` merged in, the
-    copies across the two served as `input` asks (`hit_copies.serve_joined`), none of a
-    hit the caller saw that either search found (`seen`), and the hits of both it
-    serves, whose searches' proofs the answer holds."""
+    copies across the two served as `input` asks (`hit_copies.serve_joined`), and the
+    hits of both it serves, whose searches' proofs the answer holds. Each search left out
+    the copies of the hits it saw; a hit sharing what a hit the other search saw shares
+    with its copies (`base_seen`, `extra_seen`: each search's `_seen_copies`) is left out
+    here."""
     from server.knowledge.app.knowledge_search import literal_first, noise_last
 
-    if not (extra or seen):
+    own = hit_copies.drop_seen(base.results, (), extra_seen) if extra_seen else base.results
+    extra = hit_copies.drop_seen(extra, (), base_seen) if base_seen else extra
+    if not extra and len(own) == len(base.results):
         return base, base.results
     top_k = max(1, int(input.top_k))
-    merged = merge_hits(list(base.results), extra) if extra else list(base.results)
+    merged = merge_hits(own, extra) if extra else own
     if extra and base.reranked_by:
         # Scores select repository hits; the base reranker's order stays intact.
-        listed = {_key(h) for h in base.results}
+        listed = {_key(h) for h in own}
         repo = [h for h in merged[:top_k] if _key(h) not in listed]
-        page = literal_first(noise_last([*base.results[: top_k - len(repo)], *repo]))
+        page = literal_first(noise_last([*own[: top_k - len(repo)], *repo]))
         on_page = {id(h) for h in page}
         merged = [*page, *(h for h in merged if id(h) not in on_page)]
-    results, sources = hit_copies.serve_joined(input, merged, seen=seen)
+    results, sources = hit_copies.serve_joined(input, merged)
     output = base.model_copy(
         update={"results": results, "dedupe_collapsed": hit_copies.folds(results)}
     )
