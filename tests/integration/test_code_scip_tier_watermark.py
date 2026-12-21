@@ -4681,9 +4681,10 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", [False, True], ids=["left-first", "moved-to-first"])
 @pytest.mark.parametrize("kept", [False, True], ids=["last-row", "one-row"])
 async def test_a_late_batch_leaves_a_file_a_row_of_which_a_later_build_moved_away(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: bool
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: bool, first: bool
 ) -> None:
     """`web/old.ts` defines `moved` at `base`, `a` replaces it with `transient` and `b`
     defines `moved` in `web/new.ts` instead, leaving the old file with no declaration, or
@@ -4693,7 +4694,7 @@ async def test_a_late_batch_leaves_a_file_a_row_of_which_a_later_build_moved_awa
     as `b`'s all the same, recorded where the file holds no row and its unchanged row
     written again at `b` where it holds one, and the late batch of `a`, after the merge,
     leaves the file, marked stale at `a`: written, `transient` would read as the newest
-    build's."""
+    build's. The moved symbol keeps its row in either order of the round's files."""
     old, new = "web/old.ts", "web/new.ts"
     root = tmp_path / "mirror"
     moved, stay = "export function moved() {}\n", "export function stay() {}\n" if kept else ""
@@ -4719,7 +4720,8 @@ async def test_a_late_batch_leaves_a_file_a_row_of_which_a_later_build_moved_awa
 
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f"), old_file("moved")])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
-    built = ScipDelta(commit=c["b"], base=c["a"], files=[old_file(), _symbol_file(new, "moved")])
+    files = [old_file(), _symbol_file(new, "moved")]
+    built = ScipDelta(commit=c["b"], base=c["a"], files=files[::-1] if first else files)
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
     ch_client.command("OPTIMIZE TABLE loom.code_symbols FINAL")
     taken = ScipDelta(commit=c["a"], base=c["base"], files=[old_file("transient")])

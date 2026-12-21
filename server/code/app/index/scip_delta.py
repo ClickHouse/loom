@@ -2048,10 +2048,23 @@ async def _apply_round(
             repo, org, ns, commit, f, stats, **reads[f.path], sink=sink, restamp=restamp
         )
         stats.files += 1
-    if sink.symbols:
-        await _publish(repo, "code_symbols", sink.symbols)
+    # A symbol the round moves from one of its files to another: the key holds no path, so
+    # the retirement, built after the other file's row where that file comes first, would
+    # take the newer version and retire the moved row. A later round reads the key's
+    # newest row, at the file it moved to, and retires none.
+    written = {_symbol_key(r) for r in sink.symbols if r.get("tombstoned_at") is None}
+    symbols = [
+        r for r in sink.symbols if r.get("tombstoned_at") is None or _symbol_key(r) not in written
+    ]
+    stats.symbols_tombstoned -= len(sink.symbols) - len(symbols)
+    if symbols:
+        await _publish(repo, "code_symbols", symbols)
     if sink.edges:
         await _publish(repo, "code_edges", sink.edges)
+
+
+def _symbol_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row["qualified_name"]), str(row["symbol_id"])
 
 
 def _symbol_metadata(symbol: ScipSymbol) -> dict[str, Any]:
