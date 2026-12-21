@@ -14,7 +14,6 @@ from typing import Any
 from server.code.api.models_navigation import CodeEnclosingInput, CodeEnclosingOutput
 from server.code.app.common import (
     as_of_watch,
-    index_as_of,
     repo_relative,
     require_code_intel,
     resolve_code_identity,
@@ -101,7 +100,7 @@ async def handle_code_enclosing(
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
 
     parsed = [
         (repo_relative(m.group("path")), int(m.group("line")))

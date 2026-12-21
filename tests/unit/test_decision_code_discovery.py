@@ -472,6 +472,7 @@ async def test_source_quotations_never_persist_in_code_namespace_telemetry(monke
 
     monkeypatch.setattr(search, "handle_code_search", finish)
     monkeypatch.setattr(search, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(search, "embedding_coverage_note", no_note)
     monkeypatch.setattr(search, "schedule_code_trace", lambda **row: traces.append(row["query"]))
     monkeypatch.setattr(

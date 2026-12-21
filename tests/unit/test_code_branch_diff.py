@@ -157,15 +157,23 @@ class FakeRepo:
         self.reads.append(f"state:{ns}")
         return self.heads.get(ns, "")
 
+    def _state_rows(self, ns: str) -> dict[str, dict[str, str]]:
+        rows = {k: {"value": v} for k, v in self.state.get(ns, {}).items()}
+        if ns in self.heads:
+            rows["git_head"] = {"value": self.heads[ns]}
+        return rows
+
     async def all_state_many(self, pairs):
         out = {}
         for org, ns in pairs:
             self.reads.append(f"state:{ns}")
-            rows = {k: {"value": v} for k, v in self.state.get(ns, {}).items()}
-            if ns in self.heads:
-                rows["git_head"] = {"value": self.heads[ns]}
-            out[(org, ns)] = rows
+            out[(org, ns)] = self._state_rows(ns)
         return out
+
+    async def state_with_clock(self, org, namespaces):
+        """The shipment state read of entries another Loom instance indexes: one statement."""
+        self.reads.append("shipment_state:" + ",".join(namespaces))
+        return {ns: self._state_rows(ns) for ns in namespaces}, 0
 
     async def definition_capture(self, org, ns, paths, model="", tier="treesitter"):
         """What a definition read of `paths` is founded on: the digest of the live rows (each
@@ -896,7 +904,7 @@ async def test_the_diff_reads_its_manifests_with_the_heads_consistency(world, mo
 async def test_slow_provenance_reads_leave_the_diff_available(world, monkeypatch):
     import asyncio
 
-    async def slow(*_args):
+    async def slow(*_args, **_kwargs):
         await asyncio.sleep(1)
         return {"commit": H[FEATURE]}
 
@@ -1479,6 +1487,26 @@ async def test_a_shipment_applied_while_the_pair_is_read_is_not_a_stable_diff(
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.base.git_head == H[TRUNK] and not out.heads_stable
     assert (await branch_diff.handle_code_branch_diff(call())).heads_stable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("half", [False, True], ids=["settled", "half-applied"])
+async def test_two_shipped_sides_take_two_state_reads(world, monkeypatch, half) -> None:
+    """The diff and both blocks come from the call's two shipment state reads, fenced
+    or not, and no other state read."""
+    from server.code.domain.index.state import SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY
+
+    fake, _ = world
+    _indexed_elsewhere(monkeypatch, TRUNK, FEATURE)
+    for ns in (TRUNK, FEATURE):
+        fake.set_state(ns, SHIPMENT_KEY, "batch-1")
+    if half:
+        fake.set_state(TRUNK, SHIPMENT_UNFINISHED_KEY, "batch-2")
+    fake.reads.clear()
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable is not half
+    reads = [r for r in fake.reads if r.startswith(("state:", "shipment_state:"))]
+    assert reads == [f"shipment_state:{FEATURE},{TRUNK}"] * 2
 
 
 @pytest.mark.asyncio

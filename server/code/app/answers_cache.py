@@ -5,7 +5,6 @@ the entry's write and tombstone."""
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -186,20 +185,18 @@ async def _semantic(
     return outcome or "miss", None, 0.0
 
 
-def _abstain_under(ctx: _AskCtx) -> str:
-    """What a cached abstain is kept under, in its row's `indexed_commit`: the index head,
-    and for an entry another Loom instance indexes one digest of that head and the
-    shipment the entry had applied last (`ShipmentWatch`): the abstain of the index before
-    a shipment is not the answer of the index after it."""
+def _negative_key(ctx: _AskCtx) -> str:
+    """A cached abstain's `cache_key`: the key's digest, and for an entry another Loom
+    instance indexes the shipment applied last before the ask, since the abstain of the
+    index before a shipment is not the answer of the index after it."""
     applied = ctx.across.applied if ctx.across is not None else ""
-    if not applied:
-        return ctx.index_head
-    return hashlib.sha256(f"{ctx.index_head}/{applied}".encode()).hexdigest()[:40]
+    return f"{ctx.key.digest()}/{applied}" if applied else ctx.key.digest()
 
 
 async def _negative(ctx: _AskCtx) -> AskResult | None:
-    """The exact question's cached abstain: same key, same index head and last shipment
-    (`_abstain_under`), younger than the negative TTL. Never matched semantically."""
+    """The exact question's cached abstain: same key, same index head, for an entry another
+    Loom instance indexes the same last shipment (`_negative_key`), younger than the
+    negative TTL. Never matched semantically."""
     ttl = int(settings.code_ask_negative_cache_ttl_s)
     if not ttl or not ctx.index_head:
         return None
@@ -210,7 +207,9 @@ async def _negative(ctx: _AskCtx) -> AskResult | None:
         return None
     if normalize_question(str(row.get("question") or "")) != normalize_question(ctx.question):
         return None
-    if _fixed(row.get("indexed_commit")) != _abstain_under(ctx) or int(row.get("age_s") or 0) > ttl:
+    if _fixed(row.get("indexed_commit")) != ctx.index_head or int(row.get("age_s") or 0) > ttl:
+        return None
+    if ctx.across is not None and str(row.get("cache_key") or "") != _negative_key(ctx):
         return None
     return AskResult(
         source="abstained",
@@ -395,10 +394,7 @@ async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
 
 async def _shipment_between(ctx: _AskCtx) -> bool:
     """Whether a shipment may have been applied to an entry another Loom instance indexes
-    during the answer's reads, the hashes' read the last of them: its block, made now,
-    says so or is unknown. A shipment may have written a file between the read of its
-    excerpt and the read of its hash, and the answer kept would pass for one read from
-    the index after it."""
+    during the answer's reads, the hashes' read the last: such an answer is not kept."""
     if ctx.across is None or ctx.across.watch is None:
         return False
     block = await ctx.across.after()
@@ -506,8 +502,8 @@ def _entry_row(
         cited_hashes=cited[1],
         llm_model=llm_model or ctx.key.synth_model,
         retrieval_confidence=confidence,
-        indexed_commit=(_abstain_under(ctx) if kind == "negative" else ctx.index_head)[:40],
-        cache_key=digest,
+        indexed_commit=ctx.index_head[:40],
+        cache_key=_negative_key(ctx) if kind == "negative" else digest,
         prompt_version=ctx.key.prompt_version,
         entry_kind=kind,
         abstain_reason=abstain_reason,

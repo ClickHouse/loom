@@ -43,6 +43,9 @@ from server.observability import cost_accumulator
 from server.observability.event_args import bounded_error
 from server.transport import gates
 
+# the real block: the world fixture replaces it, and some cases read the index's own
+INDEX_AS_OF = common.index_as_of
+
 pytestmark = pytest.mark.asyncio
 
 HEAD = "4be1c2d0a9f3" + "0" * 28
@@ -269,6 +272,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(handler.authz, "check_authorized", check)
     monkeypatch.setattr(handler, "current_auth", lambda: None)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "at_stable_head", stable)
     monkeypatch.setattr(handler, "CodeRepo", lambda: Repo(index))
     monkeypatch.setattr(draft_doc_facts, "resolve_scope", index.resolve_scope)
@@ -469,7 +473,8 @@ async def test_a_failed_read_of_the_index_answers_a_retryable_503(
     which is not idempotent, may be resent after, or when the 503 logs no cause.
     `index_as_of` answers no block when its state read fails; the head read after it then
     holds the head, or fails too."""
-    monkeypatch.setattr(handler, "index_as_of", common.index_as_of)
+    monkeypatch.setattr(handler, "index_as_of", INDEX_AS_OF)
+    monkeypatch.setattr(common, "index_as_of", INDEX_AS_OF)
     common.invalidate_index_as_of("acme", TRUNK)
     world.index.state_error = ConnectionError("the store did not answer")
     caplog.set_level("WARNING", logger=handler.logger.name)
@@ -1014,7 +1019,8 @@ def shipped(world: World, monkeypatch: pytest.MonkeyPatch) -> Index:
     trunk = entry(org="acme", namespace=TRUNK, repo="acme/shop")
     monkeypatch.setattr(repos_mod, "configured_repos", lambda: [trunk])
     monkeypatch.setattr(handler, "at_stable_head", stable_head.at_stable_head)
-    monkeypatch.setattr(handler, "index_as_of", common.index_as_of)
+    monkeypatch.setattr(handler, "index_as_of", INDEX_AS_OF)
+    monkeypatch.setattr(common, "index_as_of", INDEX_AS_OF)
     return world.index
 
 

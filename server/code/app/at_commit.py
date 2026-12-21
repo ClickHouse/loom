@@ -18,24 +18,22 @@ at the head carries the flag too.
 
 The commit must be one the indexed head contains, on the mirror of the namespace's
 repository entry; the indexed head's full sha needs no mirror. For an entry another Loom
-instance indexes the head is the one the call's shipment read gave
-(`server.code.app.shipments`). Its index is not at its head while a shipment is half
-applied, and such an entry has no mirror on any host, so the head is then refused as any
-other commit is. A shipment can also begin once the head is resolved, so an answer at the
-head of such an entry is confirmed after its last read of index rows (`confirm`) and
-refused when a shipment was applied in between. A namespace with no indexed
-head is refused before any mirror read, and one no entry indexes is refused with
-`mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
-commit the mirror lacks or places outside the head, an abbreviation that matches more than
-one object on it and no single commit, or hex git reads as a ref to a commit whose sha does
-not start with it, is refused with a validation error. The refusal of a commit the mirror
-lacks or places outside the head carries `reason: outside_indexed_head` (OUTSIDE_HEAD), so
-a client tells a commit the index has not reached, as right after a pull, from the other
-refusals. An entry's mirror still cloning, retrying a failed clone or not yet holding the
-indexed head answers `BackendUnavailableError`, a retry, when this host clones or fetches
-it: the read starts that clone or fetch. Otherwise (this host neither clones nor fetches
-it) what the mirror lacks is refused (422). A git call that fails or times out is a retry.
-No refusal falls back to an answer at the head.
+instance indexes the head is the call's state read's (`server.code.app.shipments`): while
+a shipment is half applied, or when one was applied during the answer's reads (`confirm`),
+the call is refused with a retryable 503, `reason: shipment_unfinished`. A namespace with
+no indexed head is refused before any mirror read, and one no entry indexes is refused
+with `mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`)
+included. A commit the mirror lacks or places outside the head, an abbreviation that
+matches more than one object on it and no single commit, or hex git reads as a ref to a
+commit whose sha does not start with it, is refused with a validation error. The refusal
+of a commit the mirror lacks or places outside the head carries
+`reason: outside_indexed_head` (OUTSIDE_HEAD), so a client tells a commit the index has
+not reached, as right after a pull, from the other refusals. An entry's mirror still
+cloning, retrying a failed clone or not yet holding the indexed head answers
+`BackendUnavailableError`, a retry, when this host clones or fetches it: the read starts
+that clone or fetch. Otherwise (this host neither clones nor fetches it) what the mirror
+lacks is refused (422). A git call that fails or times out is a retry. No refusal falls
+back to an answer at the head.
 """
 
 from __future__ import annotations
@@ -44,17 +42,21 @@ import asyncio
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app import shipments
 from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.app.index.bootstrap import fetches_into
 from server.code.app.spans import code_span
+from server.code.app.stable_head import unfinished
 from server.code.app.symbol.test_links import Links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.app.common import AsOfAcross
 
 # The key a row whose file differs between the commit and the head carries.
 CHANGED = "changed_since_at"
@@ -65,9 +67,6 @@ _ANCESTRY_WALKS_AT_ONCE = 8
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 # The `reason` of the refusal of a commit the indexed head does not contain.
 OUTSIDE_HEAD = "outside_indexed_head"
-# Why a read at the indexed head is not served from the index, ahead of the reason the
-# mirror gives.
-_HALF_APPLIED = "the index is not at its head while a shipped index is half applied"
 
 
 @dataclass(frozen=True)
@@ -130,30 +129,40 @@ def _refused(op: str, why: str) -> ValidationError:
     return ValidationError(f"{op}: `at_commit` reads the namespace's git mirror: {why}")
 
 
-async def confirm(at: AtCommit | None, *, op: str) -> None:
+async def confirm(at: AtCommit | None, *, op: str, across: AsOfAcross | None = None) -> None:
     """Refuse an answer at the head of an entry another Loom instance indexes when a
-    shipment was applied while its rows were read: `resolve` found the index at its head,
-    and a shipment that began after that wrote rows of its own commit under an answer that
-    names the head. The handler awaits this after its last read of index rows; it reads the
-    entry's state after (the call's second shipment read) and compares the marks. Nothing
-    is read for any other commit, entry or answer."""
+    shipment was applied during its reads. Await it after the answer's last read of index
+    rows; `across`, the answer's own block, makes the state read after them instead of a
+    read here. Nothing is read for any other commit or entry."""
     if at is None or at.shipped is None:
         return
     org, ns = at.shipped
     rnd = shipments.current(org)
     if rnd is None or not rnd.covers(ns):
         return
-    await rnd.settle([ns])
-    if rnd.watch(ns).moved(shipments.marks_of(rnd.after[ns])):
-        raise ValidationError(
-            f"{op}: at_commit {at.sha[:12]}: a shipped index was applied while this answer "
-            "was read, so its rows are not that commit's alone"
+    if across is not None and across.ns == ns and rnd.reads_after():
+        await across.after()
+    else:
+        await rnd.settle([ns])
+    later = rnd.after.get(ns)
+    if later is None:
+        raise retry_unread()
+    marks = shipments.marks_of(later)
+    if marks.unfinished:
+        raise unfinished(f"{op} at_commit {at.sha[:12]}")
+    if rnd.watch(ns).moved(marks):
+        # applied whole: a retry reads the new head at once
+        raise OverloadedError(
+            f"{op}: at_commit {at.sha[:12]}: a shipped index was applied while the answer "
+            "was read; retry shortly.",
+            retry_after_s=1,
+            reason=shipments.SHIPMENT_UNFINISHED,
         )
 
 
 async def _head(repo: Any, org: str, ns: str) -> tuple[str, bool]:
     """(the indexed head, whether a shipment is half applied): for an entry another Loom
-    instance indexes, from the call's read before; for any other, a point read."""
+    instance indexes, from the call's state read; for any other, a point read."""
     if not shipments.external(org, ns):
         return str(await repo.get_state(org, ns, "git_head") or ""), False
     rnd = await shipments.begin(repo, org, [ns])
@@ -177,9 +186,11 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         return None
     with code_span(f"{op.removeprefix('code.')}.at_resolve"):
         head, half_applied = await _head(repo, org, ns)
+        if half_applied:
+            raise unfinished(f"{op} at_commit {at[:12]}")
         if not head:
             raise ValidationError(f"{op}: at_commit {at}: the namespace has no indexed head")
-        if at == head.lower() and not half_applied:
+        if at == head.lower():
             shipped = (org, ns) if shipments.external(org, ns) else None
             return AtCommit(sha=head, head=head, git_dir="", shipped=shipped)
         cfg = repo_for_namespace(org, ns)
@@ -188,7 +199,6 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
-            gap = f"{_HALF_APPLIED}; {gap}" if half_applied else gap
             raise retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
         try:
             named, ambiguous = await gitrepo.commit_ids(git_dir, (at, head))

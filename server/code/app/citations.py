@@ -38,7 +38,6 @@ from server.code.api.models_verify import CodeVerifyCitationsOutput
 from server.code.app.common import (
     AsOfAcross,
     as_of_watch,
-    index_as_of,
     new_trace_run_id,
     path_coverage,
     require_code_intel,
@@ -978,7 +977,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())

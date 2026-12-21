@@ -51,9 +51,8 @@ from typing import Any
 from server.code.api.models_history import CodeBackportGapOutput
 from server.code.app import shipments
 from server.code.app.common import (
-    as_of_across,
+    as_of_watch,
     fan_out_blocks,
-    index_as_of,
     new_trace_run_id,
     require_code_intel,
     resolve_code_identity,
@@ -264,9 +263,9 @@ async def _symbol_presence(
 ) -> dict[str, dict[str, tuple[str, str]]]:
     """symbol → namespace → (verdict, reason) with `code.symbol`'s presence verdicts
     (present / absent under a watermark / unknown), from ONE name-keyed read per namespace
-    for every symbol, with that namespace's `index_as_of` across it (`as_of_across`; for
-    the namespaces another Loom instance indexes, one state read before all the reads and
-    one after, `shipments.fan_out_round`), all under one deadline. Every namespace is
+    for every symbol, with that namespace's `as_of` block across it (for the namespaces
+    another Loom instance indexes, one state read before all the reads and one after,
+    `shipments.fan_out_round`), all under one deadline. Every namespace is
     authorized first, fail closed (the same read gate `code.symbol` presence uses). A
     namespace still running at the deadline is `unknown(deadline)` for every symbol, and
     one whose rows were, or may have been, read while a shipped index was half applied is
@@ -280,10 +279,9 @@ async def _symbol_presence(
     code_presence.check_cap("code.backport_gap", namespaces)
 
     async def one(ns: str) -> tuple[dict[str, list[str]], dict[str, Any]]:
-        hits, as_of = await as_of_across(
-            index_as_of, repo, org, ns, repo.symbol_names_present(org, ns, symbols)
-        )
-        return hits, dict(as_of or {})
+        across = await as_of_watch(repo, org, ns, beside=True)
+        hits = await repo.symbol_names_present(org, ns, symbols)
+        return hits, await across.after()
 
     async with shipments.fan_out_round(repo, org, namespaces) as rnd:
         tasks = {ns: asyncio.ensure_future(one(ns)) for ns in namespaces}
@@ -369,14 +367,14 @@ async def _file_presence(
     if not files:
         return None
     try:
-        present, as_of = await as_of_across(
-            index_as_of, repo, org, ns, repo.live_paths_present(org, ns, files)
-        )
+        across = await as_of_watch(repo, org, ns, beside=True)
+        present = await repo.live_paths_present(org, ns, files)
+        as_of = await across.after()
     except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
         degradations.partial("code_index", "file_presence_unread", e)
         logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
         return None
-    return set(present), dict(as_of or {})
+    return set(present), as_of
 
 
 async def _ledger_backports(repo: CodeRepo, org: str, ns: str, number: int) -> list[dict[str, Any]]:

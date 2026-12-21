@@ -46,11 +46,13 @@ statement each time. The answer's freshness is built from the second read, and n
 about such an entry is cached per process: not its `as_of` block, not its coverage note.
 
 While a shipment is half applied, or when one was applied between the two reads, the
-answer says so: an `as_of` block is `stale` with `stale_reason: shipment_unfinished` and
-`lag_commits: -1` (`commit` stays the published head, `""` before the first shipment
-ends), a presence verdict is `unknown` with that reason, and an answer built at one head
-refuses with a retryable 503 of that reason. Otherwise `lag_commits` is the lag the last
-shipment carried, and the coverage note comes from the counts it published.
+answer says so: an `as_of` block is `stale` with `stale_reason: shipment_unfinished`, a
+presence verdict is `unknown` with that reason, and an answer built at one head refuses
+with a retryable 503 of that reason. A fan-out's or a repository group's `as_of` is
+marked so when any member's is. `commit` is the published head the second read names
+(`""` before the first shipment ends). `lag_commits` is `-1` while that read shows a
+shipment half applied; otherwise it is the lag the last shipment carried, and the
+coverage note comes from the counts it published.
 
 When the first read shows a shipment applied less than
 `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` (default 20 s) ago, the call's reads of index rows

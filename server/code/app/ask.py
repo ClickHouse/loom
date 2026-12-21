@@ -11,7 +11,6 @@ from server.code.app.common import (
     AsOfAcross,
     as_of_watch,
     cache_outcome_label,
-    index_as_of,
     new_trace_run_id,
     record_code_ask_cache,
     require_code_intel,
@@ -58,7 +57,7 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     its commit. For an entry another Loom instance indexes the head is that of the marks
     read here, before the answer, and the block is made after the answer, across it;
     while those marks name an unfinished shipment no head keys the cache."""
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
     if across.watch is None:
         as_of = await across.after()
         return across, as_of, str(as_of.get("commit") or "")

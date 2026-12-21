@@ -54,7 +54,12 @@ class CommitCache:
     namespace's entry never serves another."""
 
     def __init__(
-        self, kind: str, *, version: int, l1: TtlCache[tuple[str, str, str, str], str]
+        self,
+        kind: str,
+        *,
+        version: int,
+        l1: TtlCache[tuple[str, str, str, str], str],
+        from_index: bool = True,
     ) -> None:
         if not _KIND.fullmatch(kind):
             raise ValueError(f"commit cache kind {kind!r} is not [a-z][a-z0-9_]{{0,31}}")
@@ -65,6 +70,9 @@ class CommitCache:
         self.kind = kind
         self.version = version
         self._l1 = l1
+        # whether payloads are built from index rows; one from git history alone keys no
+        # shipment
+        self.from_index = from_index
 
     def key(self, parts: Mapping[str, Any]) -> str:
         """`commit:<kind>:v<version>:<digest of parts>`; a new version is a new key. A part
@@ -75,13 +83,11 @@ class CommitCache:
         return f"commit:{self.kind}:v{self.version}:{digest}"
 
     async def _entry(self, org: str, ns: str, parts: Mapping[str, Any], commit: str) -> _Entry:
-        """The entry of `parts` at `commit`. For an entry another Loom instance indexes the
-        key also holds the shipment the call's read before names as applied last: a
-        complete snapshot of the commit the index is at rewrites rows and leaves the
-        commit where it was."""
+        """The entry of `parts` at `commit`, with the shipment applied last for an entry
+        another Loom instance indexes: a snapshot of the head's own commit keeps the head."""
         from server.code.app import shipments
 
-        if shipments.external(org, ns):
+        if self.from_index and shipments.external(org, ns):
             rnd = await shipments.begin(CodeRepo(), org, [ns])
             if rnd is not None:
                 parts = {**parts, "shipment": rnd.watch(ns).applied}

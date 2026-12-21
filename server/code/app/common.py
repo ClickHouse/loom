@@ -5,11 +5,10 @@ code plane's span helpers live in `server.code.app.spans`."""
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,6 +22,7 @@ from server.code.app.spans import (
     set_code_span_attributes,
 )
 from server.core.background import create_deferred_task
+from server.core.ch import sequential_reads, sequential_reads_var
 from server.core.diagnostics import public_diagnostics
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
@@ -269,12 +269,9 @@ def coverage_note_text(coverage: float) -> str:
 async def embedding_coverage_note(repo: CodeRepo, org: str, ns: str) -> str:
     """The note "lexical only until embeddings finish (41% embedded)" while the
     namespace's vector leg covers less than the ready threshold of its chunks, ""
-    otherwise. Fail-open to "": a note must never sink a served answer.
-
-    An entry another Loom instance indexes reads nothing here: the note is built from the
-    counts its last shipment published, in the rows the call read after its last index
-    read (`shipments.Round.settle`), and is "" before that read or with no counts
-    published."""
+    otherwise. Fail-open to "": a note must never sink a served answer. For an entry
+    another Loom instance indexes it comes from the counts its last shipment published,
+    in the call's state read after its index reads ("" before that read)."""
     if shipments.external(org, ns):
         rnd = shipments.current(org)
         state = rnd.after.get(ns) if rnd is not None else None
@@ -332,14 +329,9 @@ async def index_as_of(
     per-namespace cache. Fail-open: provenance must never sink a served
     answer.
 
-    An entry another Loom instance indexes is built from the rows the call's round read
-    last (`shipments.Round`), and nothing about it is cached. It is stale, with
-    `stale_reason: shipment_unfinished` and an unknown lag, while those rows name a
-    shipment whose apply has not reached its end; `commit` is still the published head
-    they name ('' before the first shipment ends). `since`, the marks read before the
-    answer's first index read, makes it stale with the same reason when a shipment was
-    applied in between (`ShipmentWatch.moved`); marks that could not be read give no
-    block. Outside a round such an entry's state is read here, sequentially consistent."""
+    An entry another Loom instance indexes is built, uncached, from the call's newest
+    state read (`server.code.app.shipments`), and is stale while a shipment is half
+    applied or, with `since`, when one was applied after that earlier read."""
     if not shipments.external(org, ns):
         return await _local_as_of(repo, org, ns)
     try:
@@ -351,8 +343,6 @@ async def index_as_of(
             if state is None:
                 return {}  # noted where the read failed
         else:
-            from server.core.ch import sequential_reads
-
             with sequential_reads():
                 state = await repo.all_state(org, ns)
         return _shipped_as_of(org, ns, state, since)
@@ -462,47 +452,35 @@ def _as_of_unread(org: str, ns: str, err: Exception) -> None:
     degradations.partial("code_index", "as_of_unread", err)
 
 
-# What an answer's handler names as its block: `index_as_of`, by the name its own module
-# imports it under, so the handler's module still decides which function makes it.
-_Block = Callable[..., Awaitable[dict[str, Any]]]
-
-
 @dataclass
 class AsOfAcross:
-    """An answer's freshness block across its reads of index rows: the marks taken
-    before the first read (`as_of_watch`), and `after`, which makes the block once the
-    last read is done. `watch` is None for an entry this deployment indexes itself: its
-    block is made as it always was, with no statement added before the reads. `others`
-    holds each further namespace the answer reads (`also`).
+    """An answer's `as_of` block, made by `after` once the answer's reads of index rows
+    are done. `watch` is the state of an entry another Loom instance indexes as read
+    before those reads; None for an entry indexed here. `others`: further namespaces the
+    answer reads (`also`)."""
 
-    While the read before shows a shipment applied inside `ch_read_your_writes_window_s`,
-    the answer's reads run sequentially consistent until `after` (`shipments.Round.recent`)."""
-
-    block: _Block
     repo: CodeRepo
     org: str
     ns: str
     watch: ShipmentWatch | None
     others: list[str] = field(default_factory=list, compare=False)
-    # the sequential-reads flag as it was before the window turned it on; None when it
-    # was not turned on
-    _prior: bool | None = field(default=None, compare=False, repr=False)
-    # the block `after` made, which a later `after` returns again
+    # an entry indexed here: its block, started beside the answer's reads
+    _early: asyncio.Future[dict[str, Any]] | None = field(default=None, compare=False, repr=False)
+    # the sequential-reads flag as the read-your-writes window found it; None when the
+    # window is not open
+    _window: bool | None = field(default=None, compare=False, repr=False)
     _made: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     @property
     def applied(self) -> str | None:
-        """The shipment the entry had applied last when the marks were taken; None for an
-        entry this deployment indexes itself. What an answer keeps for a later call (a
-        memo, a ranked pool) is kept under it, since the commit alone does not tell a
-        later call that a shipment was applied in between: a complete snapshot of the
-        head's own commit ends with the head where it was."""
+        """The shipment applied last before the answer's reads; None for an entry indexed
+        here. What outlives the call (a memo, a pool) is kept under it, since a complete
+        snapshot of the head's own commit leaves the head where it was."""
         return self.watch.applied if self.watch is not None else None
 
     @property
     def applied_after(self) -> str | None:
-        """The shipment the entry had applied last by the newest state the call read:
-        `applied` until `after` read it."""
+        """The shipment applied last by the call's newest state read."""
         if self.watch is None:
             return None
         rnd = shipments.current(self.org)
@@ -510,113 +488,74 @@ class AsOfAcross:
         return shipments.marks_of(state).applied if state is not None else self.applied
 
     async def also(self, ns: str) -> None:
-        """Take the marks of another namespace of the org before the answer's first read
-        of its rows, once. The block stays that of the answer's own namespace, and
-        `after` makes it stale when a shipment was applied to this one. A namespace this
-        deployment indexes itself reads nothing."""
+        """Read the state of another namespace the answer reads, before its rows are read;
+        `after` then marks the block stale when a shipment was applied to it."""
         if ns == self.ns or ns in self.others or not shipments.external(self.org, ns):
             return
         await shipments.begin(self.repo, self.org, [ns])
         self.others.append(ns)
 
+    def end_window(self) -> None:
+        """Turn the read-your-writes window off, as `after` does: for an answer that ends
+        without a block."""
+        if self._window is not None:
+            sequential_reads_var.set(self._window)
+            self._window = None
+
     async def after(self) -> dict[str, Any]:
-        """The block, made after the answer's last read of index rows: the read after,
-        in one statement for this namespace and every one `also` took. In a task the
-        round's maker started (a fan-out's member, a lead block's leg) nothing is read
-        and the block is the read before's (`shipments.Round.reads_after`). It is stale,
-        with the reason of an unfinished shipment, also when a shipment was applied to
-        another namespace the answer read since that one's marks were taken. Marks of
-        such a namespace that cannot be read leave the answer no block. The block is made
-        once: a later call returns it again."""
+        """The block, made once: one state read of this namespace and the `also` ones,
+        unless a fan-out reads them itself (`shipments.Round.reads_after`)."""
         if self._made is None:
             self._made = await self._make()
         return dict(self._made)
 
     async def _make(self) -> dict[str, Any]:
-        from server.core.ch import sequential_reads_var
-
-        if self._prior is not None:
-            sequential_reads_var.set(self._prior)
-            self._prior = None
+        self.end_window()
         rnd = shipments.current(self.org)
         pending = [ns for ns in (self.ns, *self.others) if rnd is not None and rnd.covers(ns)]
         if rnd is not None and pending and rnd.reads_after():
             await rnd.settle(pending)
-        if self.watch is None:
-            block = await self.block(self.repo, self.org, self.ns)
+        if self.watch is not None:
+            block = await index_as_of(self.repo, self.org, self.ns, since=self.watch)
+        elif self._early is not None:
+            block = await self._early
         else:
-            block = await self.block(self.repo, self.org, self.ns, since=self.watch)
+            block = await index_as_of(self.repo, self.org, self.ns)
         if not block or rnd is None:
             return block
         for ns in self.others:
             since, later = rnd.watch(ns), shipments.marks_of(rnd.latest(ns))
             if since.unread or later.unread:
-                return {}  # noted where the marks were read
+                return {}  # noted where the state was read
             if since.moved(later):
                 block["stale"], block["stale_reason"] = True, shipments.SHIPMENT_UNFINISHED
-                block["status"] = "stale"  # the word of every block with this reason
+                block["status"] = "stale"
         return block
 
-    def __await__(self) -> Generator[Any, None, dict[str, Any]]:
-        return self.after().__await__()
 
-
-async def as_of_watch(block: _Block, repo: CodeRepo, org: str, ns: str) -> AsOfAcross:
-    """Take the shipment marks before an answer's first read of index rows (the call's
-    round reads them once for all its namespaces). The answer awaits `after()` on what
-    this returns once its last read is done."""
-    from server.core.ch import sequential_reads_var
-
+async def as_of_watch(repo: CodeRepo, org: str, ns: str, *, beside: bool = False) -> AsOfAcross:
+    """Call before an answer's first read of index rows, and await `after()` on the
+    result once its last read is done. For an entry another Loom instance indexes this
+    reads its state (once per call). `beside`: for an entry indexed here, start the block
+    now, beside the answer's reads; it is cached 30 s and never raises."""
     rnd = await shipments.begin(repo, org, [ns])
     if rnd is None or not rnd.covers(ns):
-        return AsOfAcross(block, repo, org, ns, None)
-    across = AsOfAcross(block, repo, org, ns, rnd.watch(ns))
-    if rnd.recent(ns) and not sequential_reads_var.get():
-        across._prior = False
+        across = AsOfAcross(repo, org, ns, None)
+        if beside:
+            across._early = asyncio.ensure_future(index_as_of(repo, org, ns))
+        return across
+    across = AsOfAcross(repo, org, ns, rnd.watch(ns))
+    if rnd.recent(ns):
+        across._window = sequential_reads_var.get()
         sequential_reads_var.set(True)
     return across
-
-
-async def as_of_beside(
-    block: _Block, repo: CodeRepo, org: str, ns: str
-) -> Awaitable[dict[str, Any]]:
-    """An answer's block, started before its reads and awaited after the last of them.
-    For an entry this deployment indexes itself the block depends on no row the answer
-    reads, so it is read beside them, as it was: it is cached 30 s per namespace and
-    fail-open, so a request that errors before awaiting it leaves no failed task
-    behind. For an entry another Loom instance indexes the marks are read here and the
-    block is made when it is awaited, across the reads between."""
-    across = await as_of_watch(block, repo, org, ns)
-    if across.watch is None:
-        return asyncio.ensure_future(across.after())
-    return across
-
-
-async def as_of_across[T](
-    block: _Block, repo: CodeRepo, org: str, ns: str, read: Awaitable[T]
-) -> tuple[T, dict[str, Any]]:
-    """An answer's read of index rows and the block that holds across it. For an entry
-    this deployment indexes itself the two run side by side, as they did. For one
-    another Loom instance indexes: the marks, then the read, then the block."""
-    try:
-        across = await as_of_watch(block, repo, org, ns)
-    except BaseException:
-        if inspect.iscoroutine(read):
-            read.close()  # cancelled at the marks: the read never started
-        raise
-    if across.watch is None:
-        out, as_of = await asyncio.gather(read, across.after())
-        return out, as_of
-    out = await read
-    return out, await across.after()
 
 
 async def fan_out_blocks(
     rnd: shipments.Round | None, namespaces: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """A fan-out's read after, in one statement for those of `namespaces` its round covers
-    (`shipments.fan_out_round`), and each one's block made from it, which replaces the
-    provisional one its member made from the read before. {} without a round."""
+    """A fan-out's state read after its members' reads, in one statement, and the block
+    of each externally indexed member made from it. {} without such members."""
     shipped = [ns for ns in namespaces if rnd is not None and rnd.covers(ns)]
     if rnd is None or not shipped:
         return {}
@@ -625,9 +564,8 @@ async def fan_out_blocks(
 
 
 def rebased_as_of(provisional: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
-    """A fan-out member's block once the fan-out read after: `block`, with what the
-    member's provisional block disclosed beside its state (a memo replay's commit and
-    age), the memo judged against the block's commit."""
+    """A fan-out member's block from the fan-out's read after (`block`), keeping the memo
+    replay fields of the block the member made (`provisional`)."""
     out = dict(block)
     if "memo_commit" in provisional:
         memo = str(provisional.get("memo_commit") or "")
@@ -1091,8 +1029,7 @@ async def _trace_as_of(org: str, ns: str) -> dict[str, Any]:
     """The index's as_of block for a trace row, from the 30 s per-namespace
     cache (`index_as_of`); one point read per namespace per 30 s at most,
     inside the write task. Fail-open to the unknown block. An entry another Loom instance
-    indexes reads nothing here: its block is made from the call's state reads, and is
-    the unknown block when the call made none."""
+    indexes reads nothing here: its block comes from the call's state reads, if any."""
     try:
         from server.code.store.index import CodeRepo
 

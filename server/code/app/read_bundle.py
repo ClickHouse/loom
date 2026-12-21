@@ -118,7 +118,7 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
     repo, cfg = CodeRepo(), repo_for_namespace(org, ns)
     # For an entry another Loom instance indexes, the state is the call's read before and
     # the block served is made after the bundle's reads, across them (`as_of_watch`).
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
     state, as_of, git_dir = await asyncio.gather(
         indexed_state(repo, org, ns),
         index_as_of(repo, org, ns, since=across.watch),

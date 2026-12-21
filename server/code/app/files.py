@@ -77,7 +77,7 @@ async def handle_code_files(input: Any) -> Any:
         )
         return not_covered
     repo = CodeRepo()
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
     glob_re = glob_to_re2(input.glob) if input.glob else ""
     route = "files" + ("+glob" if glob_re else "") + ("+stem" if input.stem else "")
     with code_span("files.list", route=route) as sp:

@@ -268,18 +268,20 @@ async def _settle(rnd: shipments.Round | None, answered: dict[str, Answered]) ->
 async def _one(
     org: str, ns: str, repo: Any, single: Callable[[Any], Awaitable[Any]], sub: Any
 ) -> Answered:
-    """One namespace: the op and the provenance block that holds across it
-    (`as_of_across`; for a namespace another Loom instance indexes, `run` makes the block
-    again from the read after). The op's own error is caught here — a failing namespace
-    is an unknown row, not a failed request — but a cancellation propagates so the
-    deadline holds."""
-    from server.code.app.common import as_of_across, index_as_of
+    """One namespace: the op and the provenance block that holds across it (for a
+    namespace another Loom instance indexes, `run` makes the block again from the
+    fan-out's read after). The op's own error is caught here — a failing namespace is an
+    unknown row, not a failed request — but a cancellation propagates so the deadline
+    holds."""
+    from server.code.app.common import as_of_watch
 
     t0 = time.monotonic()
     out: Any = None
     err: BaseException | None = None
     try:
-        out, as_of = await as_of_across(index_as_of, repo, org, ns, single(sub))
+        across = await as_of_watch(repo, org, ns, beside=True)
+        out = await single(sub)
+        as_of = await across.after()
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — per-namespace, disclosed as unknown

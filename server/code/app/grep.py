@@ -24,7 +24,6 @@ from server.code.api.models_grep import (
 from server.code.app.common import (
     AsOfAcross,
     answer_args,
-    as_of_beside,
     as_of_watch,
     index_as_of,
     new_trace_run_id,
@@ -546,7 +545,7 @@ async def _grep_lines(
     """mode=matches: matching lines with the enclosing unit's span."""
     limit = input.effective_limit
     served_limit = page_limit or limit
-    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     # The scan's notes are the pool's, which later pages name again; this page's own
     # reads (context, definitions, neighbours) note only on this page.
     with degradations.unit():
@@ -601,11 +600,8 @@ async def _grep_lines(
         )
         coverage.update(extra_coverage)
         if extra_related is not None:
-            route += (
-                "+related_batch_argument"
-                if isinstance(input.pattern, list)
-                else "+related_call_prefix"
-            )
+            batch = isinstance(input.pattern, list)
+            route += "+related_batch_argument" if batch else "+related_call_prefix"
     related, note = _label_related(
         related_pattern, matches, bodies, context, scan, extra_related, note
     )
@@ -645,9 +641,11 @@ async def _grep_lines(
             match_commits=scan.match_commits,
             scope=scope,
             degraded=scan_noted,
-            shipment=as_of.applied if isinstance(as_of, AsOfAcross) else None,
+            shipment=as_of.applied,
         )
-    lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
+    lead = await _grep_lead(
+        org, ns, input, bodies, started, page_budget, offset, related_pattern, as_of
+    )
     # one entry per matched FILE: grep has no unit ids, and the paths feed opened_file
     returned = matches + (extra_related.matches if extra_related is not None else [])
     dependencies = related.dependencies if related else []
@@ -717,7 +715,7 @@ async def _grep_lines(
         has_more=bool(next_cursor),
         chunks_matched=0 if related_pattern else scan.chunks_matched,
         truncated=scan.truncated and not related_pattern,
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note,
         trace_run_id=trace_run_id,
         neighbours=neighbours,
@@ -740,6 +738,7 @@ async def _grep_lead(
     budget: code_deadline.Budget | None,
     offset: int,
     related_pattern: str,
+    across: AsOfAcross | None = None,
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
@@ -749,7 +748,8 @@ async def _grep_lead(
     related answer (`related_pattern`), a page without bodies, `lead: false`, when no leg
     started, or when the wall leaves no time to place `at_commit` (noted as
     `lead_at_commit_deadline`); an `at_commit` that does not resolve raises. The call is
-    priced by the `lead` shape only when a leg ran (`Block.ran`)."""
+    priced by the `lead` shape only when a leg ran (`Block.ran`). `across`: the page's
+    block, which confirms `at_commit` after the legs."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -785,6 +785,7 @@ async def _grep_lead(
             cap_s=left() / 1000.0 - reserve,
             reserve=reserve,
             pin=pin,
+            across=across,
         )
     if block.ran:
         note_budget_shape(code_lead.LEAD_SHAPE)
@@ -1585,7 +1586,7 @@ async def _serve_grep_page(
     files = list(dict.fromkeys(m["path"] for m in page))
     context: dict[str, Any] = {}
     budget = code_deadline.start(input.deadline_ms, started=started)
-    across = await as_of_watch(index_as_of, repo, org, ns)  # before the page's own reads
+    across = await as_of_watch(repo, org, ns)  # before the page's own reads
     if input.context_lines:
         complete_contexts = (
             frozenset(
@@ -1789,7 +1790,7 @@ async def _grep_files(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     note = ""
     kw: dict[str, Any] = {"scope": scope} if scope is not None and scope.has_path_filters else {}
     kw.update(case_sensitive=input.case_sensitive, path_prefix=input.path_prefix, limit=limit)
@@ -1851,7 +1852,7 @@ async def _grep_files(
         files_total=total,
         chunks_matched=sum(int(f.get("chunks") or 0) for f in files),
         truncated=total > len(files),
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note,
         trace_run_id=trace_run_id,
         **_partial_fields(budget),
@@ -1881,7 +1882,7 @@ async def _grep_message(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     pattern = input.pattern
     assert isinstance(pattern, str)  # Validated in _code_grep.
     parsed = mg.split_message(pattern)
@@ -1915,6 +1916,7 @@ async def _grep_message(
         )
     coverage = await asyncio.to_thread(_line_coverage_fields, chunks, budget, previous=literal)
     if literal is not None and literal.matches:
+        as_of.end_window()  # the literal answer made its own block
         return literal.model_copy(
             update={
                 **verdict_fields,
@@ -1930,7 +1932,7 @@ async def _grep_message(
             matches=matches,
             chunks_matched=len(chunks),
             truncated=len(ranked) > limit,
-            as_of=await as_of,
+            as_of=await as_of.after(),
             note=_notes(note, "the text as a literal matched no line either"),
             trace_run_id=literal.trace_run_id,
             fallback="literal",
@@ -1978,7 +1980,7 @@ async def _grep_message(
         matches=matches,
         chunks_matched=len(chunks),
         truncated=len(ranked) > limit,
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note.strip().rstrip(";"),
         trace_run_id=trace_run_id,
         **verdict_fields,

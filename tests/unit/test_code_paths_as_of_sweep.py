@@ -2,10 +2,11 @@
 
 `index_as_of` says what the index is at the moment it is called. An answer reads its
 rows before that, so for an entry another Loom instance indexes it takes the shipment
-marks before its first read and hands them to the block (`since`). The three helpers in
-`server/code/app/common.py` do that, and this sweep holds every reference to
-`index_as_of` in the server to them: a handler that calls it on its own, or imports it
-under another name, makes a block that says nothing of the rows the handler read.
+marks before its first read and hands them to the block (`since`). `as_of_watch` in
+`server/code/app/common.py` does that, and this sweep holds every other reference to
+`index_as_of` in the server to a call with `since`: a handler that calls it on its own,
+or imports it under another name, makes a block that says nothing of the rows the
+handler read.
 """
 
 from __future__ import annotations
@@ -15,17 +16,17 @@ from collections import Counter
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
-HELPERS = {"as_of_watch", "as_of_beside", "as_of_across"}
-
 # (file under server/, function) -> why its direct call stands for no rows read before it
 DIRECT = {
     ("code/app/common.py", "_trace_as_of"): (
         "the stamp of a trace row, written after the answer: it describes no rows returned"
     ),
-    ("code/app/branch_diff.py", "_as_of"): (
-        "the block of the head the answer pinned, kept only when it names that head; "
-        "`heads_stable` repeats the answer's reads and the shipment marks, and says "
-        "whether its rows moved"
+    ("code/app/common.py", "as_of_watch"): (
+        "the block of an entry indexed here, started beside the answer's reads: such an "
+        "entry has no shipment state to read before them"
+    ),
+    ("code/app/common.py", "_make"): (
+        "the block of an entry indexed here, made after the answer's reads"
     ),
     ("code/app/draft_doc.py", "handle_code_draft_doc"): (
         "the head a refusal names and the drafts start from, which for an entry another "
@@ -62,17 +63,12 @@ def _functions(tree: ast.AST) -> dict[int, str]:
 
 def _direct_references(tree: ast.AST) -> list[str]:
     """The function of each import of `index_as_of` under another name, then of each
-    reference to it that is neither handed to a helper nor called with `since`."""
-    through: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        called = node.func
-        name = called.id if isinstance(called, ast.Name) else getattr(called, "attr", "")
-        if name in HELPERS and node.args:
-            through.add(id(node.args[0]))
-        elif name == "index_as_of" and any(k.arg == "since" for k in node.keywords):
-            through.add(id(called))
+    reference to it that is not called with `since`."""
+    through = {
+        id(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and any(k.arg == "since" for k in node.keywords)
+    }
     held = _functions(tree)
     renamed = [
         held[id(node)]
@@ -104,9 +100,9 @@ def test_every_freshness_block_is_made_across_the_reads_of_its_answer() -> None:
 
 
 def test_the_sweep_sees_a_block_made_on_its_own() -> None:
-    """The sweep's own cases: an import under another name, a bare call and a
-    module-qualified one are found, a call with `since` and a reference handed to a
-    helper are not."""
+    """The sweep's own cases: an import under another name, a bare call, a
+    module-qualified one and a reference handed on are found, a call with `since` is
+    not."""
     source = """
 from server.code.app.common import index_as_of as block_of
 
@@ -116,13 +112,15 @@ async def bare(repo, org, ns):
 async def qualified(repo, org, ns):
     return await common.index_as_of(repo, org, ns)
 
-async def across(repo, org, ns, watch, read):
-    block = await index_as_of(repo, org, ns, since=watch)
-    held = await as_of_watch(index_as_of, repo, org, ns)
-    out, as_of = await common.as_of_across(common.index_as_of, repo, org, ns, read)
-    return block, held, out, as_of, await as_of_beside(index_as_of, repo, org, ns)
+async def handed(repo, org, ns):
+    return await asyncio.ensure_future(index_as_of(repo, org, ns))
+
+async def across(repo, org, ns, watch):
+    return await index_as_of(repo, org, ns, since=watch), await common.index_as_of(
+        repo, org, ns, since=watch
+    )
 """
-    assert _direct_references(ast.parse(source)) == ["", "bare", "qualified"]
+    assert _direct_references(ast.parse(source)) == ["", "bare", "qualified", "handed"]
 
 
 def test_a_module_that_resolves_at_commit_confirms_it_after_its_reads() -> None:

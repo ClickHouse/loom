@@ -87,7 +87,18 @@ def _unsearchable(out: dict[str, Any]) -> bool:
     return [r["searchable"] for r in out["repos"] if r["namespace"] == NS] == [False]
 
 
-SAMPLES: dict[str, Sample | str] = {
+def _group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repository group of both entries, readable by the caller."""
+    from server.code.app import groups
+
+    async def authorize(*_a: Any, **_k: Any) -> list[str]:
+        return [NS, OTHER]
+
+    monkeypatch.setattr(groups, "authorize", authorize)
+    monkeypatch.setattr(groups, "lead_of", lambda *_a, **_k: NS)
+
+
+SAMPLES: dict[str, Sample | tuple[Sample, ...] | str] = {
     "code.search": Sample({"query": "retry"}),
     "code.ask": Sample({"question": "how does retry work"}),
     "code.symbol": Sample({"name": "retry", "presence": True, "namespaces": [NS]}),
@@ -102,7 +113,10 @@ SAMPLES: dict[str, Sample | str] = {
     "code.coverage.watch": Sample({"commit": COMMIT, "inbox": "x"}, _registered_inbox),
     "code.repos": Sample(labelled=_unsearchable),
     "code.branch.diff": Sample({"against": OTHER}),
-    "code.diagram": Sample({"kind": "module"}),
+    "code.diagram": (
+        Sample({"kind": "module"}),
+        Sample({"kind": "service", "repo_group": "g"}, _group),
+    ),
     "code.rename_plan": Sample({"name": "retry", "new_name": "retry2"}),
     "code.draft_doc": Sample({"repo": "acme/x", "path": "src"}, _draftable),
     "code.edit_context": (
@@ -131,19 +145,29 @@ def _models(tp: Any, seen: set[type]) -> Iterator[type[BaseModel]]:
             yield from _models(f.annotation, seen)
 
 
-def _freshness_ops() -> list[str]:
-    from server.operations.registry import ALL_OPERATIONS
-
+def _freshness_ops(operations: Any) -> list[str]:
     return sorted(
         op.name
-        for op in ALL_OPERATIONS
+        for op in operations
         if op.name.startswith("code.")
         and any(FRESHNESS_FIELDS & set(m.model_fields) for m in _models(op.output_model, set()))
     )
 
 
 def test_every_freshness_op_is_in_the_census() -> None:
-    assert _freshness_ops() == sorted(SAMPLES)
+    from server.operations.registry import ALL_OPERATIONS
+
+    assert _freshness_ops(ALL_OPERATIONS) == sorted(SAMPLES)
+
+
+def _samples() -> list[tuple[str, Sample]]:
+    out = []
+    for name, sample in sorted(SAMPLES.items()):
+        if isinstance(sample, Sample):
+            out.append((name, sample))
+        elif isinstance(sample, tuple):
+            out += [(name, s) for s in sample]
+    return out
 
 
 def _labels(value: Any) -> bool:
@@ -163,12 +187,12 @@ def _labels(value: Any) -> bool:
     return False
 
 
-async def _answer(name: str, state: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _answer(
+    name: str, sample: Sample, state: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> Any:
     """The op's answer, as a dict, or the error it raised."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    sample = SAMPLES[name]
-    assert isinstance(sample, Sample)
     serve_state(RecordingCH(strict=False), {NS: state, OTHER: SETTLED}).install(monkeypatch)
     request_work.begin()
     op = OPERATIONS_BY_NAME[name]
@@ -181,31 +205,74 @@ async def _answer(name: str, state: dict[str, str], monkeypatch: pytest.MonkeyPa
     return out.model_dump()
 
 
-def _labelled(name: str, answer: Any) -> bool:
-    sample = SAMPLES[name]
-    assert isinstance(sample, Sample)
+def _labelled(sample: Sample, answer: Any) -> bool:
     if isinstance(answer, Exception):
         return getattr(answer, "extra", {}).get("reason") == UNFINISHED
     return _labels(answer) or (sample.labelled is not None and sample.labelled(answer))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name", sorted(n for n, s in SAMPLES.items() if isinstance(s, Sample)))
-async def test_freshness_comes_from_the_marks(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def _two_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.domain.index import repos as index_repos
     from server.settings import settings
 
     entries = [entry(), entry(namespace=OTHER, repo="acme/y")]
     monkeypatch.setattr(index_repos, "configured_repos", lambda: entries)
     monkeypatch.setattr(settings, "code_org", ORG)
-    sample = SAMPLES[name]
-    assert isinstance(sample, Sample)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "sample"), _samples())
+async def test_freshness_comes_from_the_marks(
+    name: str, sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_entries(monkeypatch)
     if sample.prepare is not None:
         sample.prepare(monkeypatch)
-    half = await _answer(name, HALF, monkeypatch)
-    assert _labelled(name, half), half
-    settled = await _answer(name, SETTLED, monkeypatch)
-    assert not _labelled(name, settled), settled
+    half = await _answer(name, sample, HALF, monkeypatch)
+    assert _labelled(sample, half), half
+    settled = await _answer(name, sample, SETTLED, monkeypatch)
+    assert not _labelled(sample, settled), settled
+
+
+# The census's own cases
+
+
+class _PlantedIn(BaseModel):
+    pass
+
+
+class _PlantedOut(BaseModel):
+    as_of: dict[str, Any] = {}
+
+
+@dataclass
+class _Planted:
+    """An op that answers a block that never says stale."""
+
+    name: str = "code.planted"
+    output_model: type[BaseModel] = _PlantedOut
+    input_model: type[BaseModel] = _PlantedIn
+
+    async def handler(self, _inp: Any) -> _PlantedOut:
+        return _PlantedOut(as_of={"commit": COMMIT, "stale": False, "status": "fresh"})
+
+
+def test_the_census_sees_a_freshness_op_it_lacks() -> None:
+    assert _freshness_ops([_Planted()]) == ["code.planted"]
+    assert "code.planted" not in SAMPLES
+
+
+@pytest.mark.asyncio
+async def test_the_census_sees_an_answer_fresh_while_a_shipment_is_half_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    _two_entries(monkeypatch)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, "code.planted", _Planted())
+    answer = await _answer("code.planted", Sample(), HALF, monkeypatch)
+    assert answer["as_of"]["commit"] == COMMIT
+    assert not _labelled(Sample(), answer)
 
 
 # The tables: each `CREATE TABLE loom.code_*` of the schema, by what keeps its rows current

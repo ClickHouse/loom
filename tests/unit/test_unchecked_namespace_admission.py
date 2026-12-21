@@ -230,6 +230,7 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
     )
     monkeypatch.setattr(repo_scope, "anchor_targets", _no_targets)
     monkeypatch.setattr(draft_doc, "index_as_of", _no_block)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _no_block)
     monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)

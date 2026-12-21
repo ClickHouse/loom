@@ -49,9 +49,6 @@ SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 # The wire model's own cap on `namespaces`; the setting may only lower it.
 MAX_NAMESPACES = 8
 INTERLEAVE = "rank"
-# The fields of a namespace's `as_of` block its fan-out disclosure carries, each when
-# the block has it: an empty block (unknown freshness) adds none.
-FRESHNESS = ("stale", "status", "stale_reason")
 _RISK_ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "abstain": 3}
 
 # (output, wall ms) per namespace that answered inside the deadline
@@ -343,10 +340,6 @@ def _merge_work(
 def _disclosure(
     answered: Answered, namespaces: list[str], dropped: list[str], *, timeout_ms: int, group: str
 ) -> dict[str, Any]:
-    """What each namespace that answered returned, beside the lead's `as_of`. Its rows
-    are of its own index, so its entry carries that namespace's freshness as its own
-    block has it (`FRESHNESS`): a namespace read while a shipment was applied says stale
-    here, whatever the lead's block says."""
     per: dict[str, Any] = {}
     for ns in namespaces:
         if ns not in answered:
@@ -359,7 +352,6 @@ def _disclosure(
             "route": out.route,
             "commit": str(out.as_of.get("commit") or ""),
             "trace_run_id": out.trace_run_id,
-            **{key: out.as_of[key] for key in FRESHNESS if key in out.as_of},
         }
     return {
         "namespaces": list(namespaces),
@@ -389,6 +381,14 @@ def _partial_disclosure(
     }
 
 
+def _lead_as_of(lead: CodeSearchOutput | None, answered: Answered) -> dict[str, Any]:
+    as_of = dict(lead.as_of) if lead is not None else {}
+    unfinished = shipments.SHIPMENT_UNFINISHED
+    if as_of and any(out.as_of.get("stale_reason") == unfinished for out, _ in answered.values()):
+        as_of.update(stale=True, stale_reason=unfinished, status="stale")
+    return as_of
+
+
 def assemble(
     inp: CodeSearchInput,
     namespaces: list[str],
@@ -403,7 +403,9 @@ def assemble(
 ) -> CodeSearchOutput:
     """One response from the per-namespace ones: the first namespace that
     answered leads (route, as_of, calibration text, trace id); the risk is
-    the best among those that returned; abstain only when none did."""
+    the best among those that returned; abstain only when none did. The lead's
+    `as_of` is marked stale when any namespace was read while a shipment was applied
+    (`shipment_unfinished`): its rows are interleaved with the lead's."""
     first = next((answered[ns][0] for ns in namespaces if ns in answered), None)
     returned = [ns for ns in namespaces if ns in answered and not answered[ns][0].abstain]
     lead = answered[returned[0]][0] if returned else first
@@ -432,7 +434,7 @@ def assemble(
         has_more=False,
         route=(lead.route if lead is not None else "hybrid") + "+fanout",
         abstain=not returned,
-        as_of=dict(lead.as_of) if lead is not None else {},
+        as_of=_lead_as_of(lead, answered),
         abstain_code=(lead.abstain_code if lead is not None and not returned else ""),
         abstain_reason=abstain_reason,
         retrieval_risk=risk,

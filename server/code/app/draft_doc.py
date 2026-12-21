@@ -190,7 +190,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     )
     # For an entry another Loom instance indexes, the marks are taken before the first
     # read of the trunk's rows and the block served is made after the last one.
-    call.across = await as_of_watch(index_as_of, repo, org, call.trunk)
+    call.across = await as_of_watch(repo, org, call.trunk)
     as_of = await index_as_of(repo, org, call.trunk)
     if not as_of:
         await _refuse_without_as_of(call)
@@ -203,9 +203,10 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     if fault := dd.paths_entry_fault(sf.scope):
         raise await _refusal(call, path, fault, head)
     if not input.tree:
-        row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
-        if isinstance(row, _Skipped):
-            raise await _refusal(call, path, row.fault, row.head)
+        try:
+            row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
+        except _ScopeGone as gone:
+            raise await _refusal(call, path, gone.fault, gone.head) from None
         return _answer(call, [row], await _after(call, as_of))
     note_budget_shape("tree")
     return await _tree(call, sf, as_of)
@@ -339,32 +340,38 @@ class _Gathered:
     dropped: int  # citations that failed it
 
 
-@dataclass(frozen=True, slots=True)
-class _Skipped:
-    """A scope that holds no indexed file, or whose paths entry is refused, at `head`."""
+class _ScopeGone(Exception):
+    """A scope a shipment applied during the call left with no indexed file (`fault` '')
+    or with a paths entry the anchor grammar refuses, at `head`."""
 
-    fault: str  # why the anchor grammar refuses its paths entry; '' when nothing is indexed
-    head: str
+    def __init__(self, fault: str, head: str) -> None:
+        super().__init__(fault or "no indexed file")
+        self.fault, self.head = fault, head
 
 
-async def _gathered(call: _Call, sf: ScopeFiles) -> tuple[_Gathered | _Skipped, str]:
-    """The document's facts, gathered and verified at a stable head, and that head. For an
-    entry another Loom instance indexes, an attempt after the first reads the scope again:
-    the shipment applied during the attempt before may have changed its files, and they
-    are read at the head the facts are gathered at."""
-    attempts = 0
+def _shipped_since(call: _Call) -> bool:
+    """Whether the call's newest state read of the trunk is not its first: a shipment was
+    applied during an attempt before (`at_stable_head` builds again)."""
+    watch = _across(call).watch
+    rnd = shipments.current(call.org)
+    return watch is not None and rnd is not None and rnd.watch(call.trunk) != watch
 
-    async def build(head: str) -> _Gathered | _Skipped:
-        nonlocal attempts
-        attempts += 1
-        files: ScopeFiles | None = sf
-        if attempts > 1 and shipments.external(call.org, call.trunk):
-            files = await draft_doc_facts.resolve_scope(
+
+async def _gathered(call: _Call, sf: ScopeFiles) -> tuple[_Gathered, str]:
+    """The document's facts, gathered and verified at a stable head, and that head. An
+    attempt after a shipment was applied reads the scope again, since its files may have
+    changed; raises `_ScopeGone` when they are gone."""
+
+    async def build(head: str) -> _Gathered:
+        files = sf
+        if _shipped_since(call):
+            found = await draft_doc_facts.resolve_scope(
                 call.repo, call.org, call.trunk, sf.scope.path
             )
-            if files is None or (fault := dd.paths_entry_fault(files.scope)):
-                return _Skipped(fault="" if files is None else fault, head=head)
-        assert files is not None
+            fault = dd.paths_entry_fault(found.scope) if found is not None else ""
+            if found is None or fault:
+                raise _ScopeGone(fault, head)
+            files = found
         facts = await draft_doc_facts.gather(call.repo, call.org, call.trunk, files, commit=head)
         cut = dd.cut(facts.facts)
         lines = [*facts.purpose, *chain.from_iterable(cut.listed.values())]
@@ -384,13 +391,11 @@ async def _gathered(call: _Call, sf: ScopeFiles) -> tuple[_Gathered | _Skipped, 
     return gathered, head
 
 
-async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow | _Skipped:
+async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     """The per-document pipeline: gather and verify at a stable head, read the decisions,
     plan the purpose, compare the digest, refuse a protected address, and only then ask
     a model and write."""
     gathered, head = await _gathered(call, sf)
-    if isinstance(gathered, _Skipped):
-        return gathered
     sf, facts, cut = gathered.sf, gathered.facts, gathered.cut
     purpose, checked, dropped = gathered.purpose, gathered.checked, gathered.dropped
     uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
@@ -872,16 +877,14 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             call.degrade("paths_refused_skipped")
         elif sg is not None:
             try:
-                row = await _one(call, sg, tree_root=scope_key)
+                rows.append(await _one(call, sg, tree_root=scope_key))
             except DraftLimitError as e:
                 stopped = _stopped(e)
                 break
             except DocumentLockedError:
                 call.degrade("protected_skipped")
-            else:
-                if not isinstance(row, _Skipped):
-                    rows.append(row)
-                elif row.fault:
+            except _ScopeGone as gone:
+                if gone.fault:
                     call.degrade("paths_refused_skipped")
         last, done = group_path, done + 1
     remaining = len(groups) - done

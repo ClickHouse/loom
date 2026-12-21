@@ -12,7 +12,6 @@ from typing import Any
 from server.code.api.models_navigation import CodeOutlineInput, CodeOutlineOutput
 from server.code.app.common import (
     as_of_watch,
-    index_as_of,
     new_trace_run_id,
     repo_relative,
     require_code_intel,
@@ -152,7 +151,7 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     kinds = tuple(dict.fromkeys(k.strip() for k in input.kinds if k.strip()))
     if not path or not kinds:
         raise ValidationError("code.outline needs a repo-relative path and at least one kind")
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
 
     with code_span("outline.symbols", paths=1) as sp:
         rows = await repo.outline_for_path(org, ns, path, kinds=kinds)

@@ -52,6 +52,7 @@ from server.code.domain.index.state import (
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
 from server.core.ch import sequential_reads
+from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -93,7 +94,10 @@ async def _repo_status_cached(
     state read for this call (`state`, else one read here), which another process's
     apply moves."""
     if externally_indexed(cfg):
-        return await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
+        async with _status_sem:
+            return await (
+                _repo_status(cfg, state=state) if state is not None else _repo_status(cfg)
+            )
     if max_age_s is None:
         max_age_s = settings.code_status_ttl_s
     key = (cfg.org, cfg.namespace)
@@ -585,18 +589,18 @@ async def _index_quality(
     from server.code.domain.index.repos import externally_indexed
     from server.workers.registry import enabled_worker_names
 
+    if externally_indexed(cfg):
+        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
+        # one gap to name is an index that has not arrived.
+        if git_head:
+            return [], []
+        return [], ["No index of this entry has been received from its indexer yet."]
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
-    if externally_indexed(cfg):
-        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
-        # one gap to name is an index that has not arrived.
-        if git_head:
-            return candidates, []
-        return candidates, ["No index of this entry has been received from its indexer yet."]
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -806,16 +810,20 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     external = externally_indexed(entry)
     read = await _state_for_status(org, ns)
     if external:
-        # the whole status of this one read: another process applies the shipments
-        st = await _repo_status(entry, state=read or {})
+        if read is None:
+            # the whole status is this one read's: no head, counts or shipment are known
+            raise BackendUnavailableError(
+                "code.index_status: the index state could not be read; retry shortly",
+                retry_after_s=1,
+            )
+        # another process applies the shipments
+        st = await _repo_status(entry, state=read)
     else:
         # The same 30 s status `code.repos` serves, on
         # a copy — the fields below are this call's, not the cached row's.
         st = (await _repo_status_cached(cfg)).model_copy()
     state = read or {}
     unfinished = shipment_unfinished(state, external=external)
-    if external and read is None:
-        _set_fast_lag(st, -1)  # unread: nothing is known of a shipment
     # The two stats fields come from the rows the
     # graph-stats pass published (a few kB of state), not from two FINAL
     # counts over the large tables; a namespace without a row counts once
@@ -855,8 +863,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
             paths=list(input.paths or []),
             gap=gap,
             unfinished=unfinished,
-            # an unread state cannot say whether a shipment is half applied
-            unread=external and read is None,
         )
         st.commit_coverage = CodeCommitCoverage(**cov)
     brief = input.brief if input.brief is not None else bool(input.commit)
@@ -872,20 +878,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         consumer=input.consumer,
     )
     return st
-
-
-def _set_fast_lag(st: CodeIndexStatusOutput, lag: int) -> None:
-    """The fast tier's lag in `st`: the headline and the row of the tier that advances
-    `git_head` alike."""
-    from server.code.domain.index import tier_health
-
-    st.fast_tier_lag = lag
-    st.tier_health = [
-        t.model_copy(update={"lag_commits": lag})
-        if tier_health.WATERMARK_FOR_TIER.get(t.tier) == "git_head"
-        else t
-        for t in st.tier_health
-    ]
 
 
 # (org, ns) -> (read at, rows, stamp, the failed read's kind or ""). The TTL is live, so a
@@ -921,8 +913,7 @@ async def _state_for_status(org: str, ns: str) -> IndexState | None:
     """The namespace's `code_index_state` rows for `code.index_status`; None
     when the read fails, noted: a commit is then judged against the cached status's
     heads, and the summaries count. For an entry another Loom instance indexes the
-    read is sequentially consistent, its status is built from it alone, and a commit's
-    coverage is unknown when it fails."""
+    read is sequentially consistent and its status is built from it alone."""
     from server.code.domain.index.repos import repo_for_namespace
 
     external = externally_indexed(repo_for_namespace(org, ns))

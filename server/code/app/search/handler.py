@@ -111,7 +111,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         )
         return not_covered
 
-    across = await as_of_watch(index_as_of, repo, org, ns)  # before the first index read
+    across = await as_of_watch(repo, org, ns)  # before the first index read
     scope = _scope_of(input)
 
     # A continuation is a point read of the pool an earlier call ranked: no thresholds, no
@@ -123,6 +123,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         )
         if page is not None:
             return page
+        across.end_window()  # the search below is a call of its own
         return await _page_by_research(input, offset=offset, reason=fallback)
 
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)

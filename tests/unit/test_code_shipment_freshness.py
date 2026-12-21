@@ -12,7 +12,7 @@ import pytest
 from server.code.app import shipments
 from server.code.app.shipments import ShipmentWatch
 from server.core import request_work
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_paths_kit import COMMIT, NOW_NS, NS, ORG, entry, serve_state, state_reads
 
@@ -146,7 +146,7 @@ async def test_recent_by_clickhouse_clock(
 async def test_window_turns_on_sequential_reads_until_after(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    from server.code.app.common import as_of_watch, index_as_of
+    from server.code.app.common import as_of_watch
     from server.core.ch import sequential_reads_var
 
     settings_override(ch_read_your_writes_window_s=20.0)
@@ -154,9 +154,33 @@ async def test_window_turns_on_sequential_reads_until_after(
     _store(monkeypatch, {NS: {"git_head": HEAD, "index_shipment": ("s1", "", NOW_NS - 10**9)}})
     _call()
     sequential_reads_var.set(False)
-    across = await as_of_watch(index_as_of, _repo(), ORG, NS)
+    across = await as_of_watch(_repo(), ORG, NS)
     assert sequential_reads_var.get() is True
     await across.after()
+    assert sequential_reads_var.get() is False
+
+
+@pytest.mark.asyncio
+async def test_a_window_inside_another_leaves_it_open(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A cursor's fallback calls code.search again inside the first call: the inner
+    answer's window ends where the outer one began."""
+    from server.code.app.common import as_of_watch
+    from server.core.ch import sequential_reads_var
+
+    settings_override(ch_read_your_writes_window_s=20.0)
+    _shipped(monkeypatch, NS)
+    _store(monkeypatch, {NS: {"git_head": HEAD, "index_shipment": ("s1", "", NOW_NS - 10**9)}})
+    _call()
+    sequential_reads_var.set(False)
+    outer = await as_of_watch(_repo(), ORG, NS)
+    inner = await as_of_watch(_repo(), ORG, NS)
+    await inner.after()
+    assert sequential_reads_var.get() is True
+    outer.end_window()  # the outer answer ends without a block
+    assert sequential_reads_var.get() is False
+    await outer.after()
     assert sequential_reads_var.get() is False
 
 
@@ -199,13 +223,13 @@ async def test_unfinished_keeps_the_published_head(monkeypatch: pytest.MonkeyPat
 async def test_a_shipment_applied_during_the_reads_makes_the_block_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.common import as_of_watch, index_as_of
+    from server.code.app.common import as_of_watch
 
     _shipped(monkeypatch, NS)
     states = {NS: dict(APPLIED)}
     ch = _store(monkeypatch, states)
     _call()
-    across = await as_of_watch(index_as_of, _repo(), ORG, NS)
+    across = await as_of_watch(_repo(), ORG, NS)
     states[NS] = {"git_head": NEXT, "index_shipment": "s2"}  # applied whole meanwhile
     block = await across.after()
     assert (block["commit"], block["stale"], block["stale_reason"]) == (
@@ -222,12 +246,12 @@ async def test_a_shipment_applied_during_the_reads_makes_the_block_stale(
 async def test_a_settled_block_is_built_from_the_read_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.common import as_of_watch, index_as_of
+    from server.code.app.common import as_of_watch
 
     _shipped(monkeypatch, NS)
     _store(monkeypatch, {NS: APPLIED})
     _call()
-    across = await as_of_watch(index_as_of, _repo(), ORG, NS)
+    across = await as_of_watch(_repo(), ORG, NS)
     block = await across.after()
     assert (block["commit"], block["stale"], block.get("stale_reason")) == (HEAD, False, None)
 
@@ -260,13 +284,13 @@ async def test_external_blocks_are_never_kept(monkeypatch: pytest.MonkeyPatch) -
 async def test_coverage_note_from_the_read_after(
     monkeypatch: pytest.MonkeyPatch, published: str | None, note: str
 ) -> None:
-    from server.code.app.common import as_of_watch, embedding_coverage_note, index_as_of
+    from server.code.app.common import as_of_watch, embedding_coverage_note
 
     _shipped(monkeypatch, NS)
     state = dict(APPLIED) | ({"table_counts": published} if published else {})
     ch = _store(monkeypatch, {NS: state})
     _call()
-    across = await as_of_watch(index_as_of, _repo(), ORG, NS)
+    across = await as_of_watch(_repo(), ORG, NS)
     assert await embedding_coverage_note(_repo(), ORG, NS) == ""  # nothing read after yet
     await across.after()
     assert await embedding_coverage_note(_repo(), ORG, NS) == note
@@ -485,8 +509,25 @@ async def test_at_stable_head_builds_again_after_a_move(
     assert len(state_reads(ch)) == 3  # before, then one after each attempt
 
 
+class _Flaky(dict):
+    """State rows whose reads fail once `down` is set."""
+
+    down = False
+
+    def get(self, *args: Any) -> Any:
+        if self.down:
+            raise ConnectionError("down")
+        return super().get(*args)
+
+
 @pytest.mark.asyncio
-async def test_at_commit_confirm_refuses_a_move(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("later", "retry_after_s"),
+    [({"git_head": HEAD, "index_shipment": "s2"}, 1), (HALF, 60)],  # applied whole, half
+)
+async def test_at_commit_confirm_refuses_a_move_with_a_retry(
+    monkeypatch: pytest.MonkeyPatch, later: dict[str, Any], retry_after_s: int
+) -> None:
     from server.code.app import at_commit
 
     _shipped(monkeypatch, NS)
@@ -496,9 +537,58 @@ async def test_at_commit_confirm_refuses_a_move(monkeypatch: pytest.MonkeyPatch)
     at = await at_commit.resolve(_repo(), ORG, NS, HEAD, op="code.symbol")
     assert at is not None and at.shipped == (ORG, NS)
     await at_commit.confirm(at, op="code.symbol")  # nothing applied: served
-    states[NS] = {"git_head": HEAD, "index_shipment": "s2"}
-    with pytest.raises(ValidationError, match="applied while this answer"):
+    states[NS] = later
+    with pytest.raises(OverloadedError) as err:
         await at_commit.confirm(at, op="code.symbol")
+    assert err.value.extra["reason"] == "shipment_unfinished"
+    assert err.value.extra["retry_after_s"] == retry_after_s
+
+
+@pytest.mark.asyncio
+async def test_at_commit_confirm_retries_a_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import at_commit
+
+    _shipped(monkeypatch, NS)
+    states = _Flaky({NS: dict(APPLIED)})
+    _store(monkeypatch, states)
+    _call()
+    at = await at_commit.resolve(_repo(), ORG, NS, HEAD, op="code.symbol")
+    states.down = True
+    with pytest.raises(BackendUnavailableError) as err:
+        await at_commit.confirm(at, op="code.symbol")
+    assert err.value.extra["retry_after_s"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", [HEAD, NEXT])
+async def test_at_commit_while_unfinished_is_a_retry(
+    monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    from server.code.app import at_commit
+
+    _shipped(monkeypatch, NS)
+    _store(monkeypatch, {NS: HALF})
+    _call()
+    with pytest.raises(OverloadedError) as err:
+        await at_commit.resolve(_repo(), ORG, NS, at, op="code.tests_for")
+    assert err.value.extra["reason"] == "shipment_unfinished"
+
+
+@pytest.mark.asyncio
+async def test_at_commit_confirm_takes_the_blocks_read_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import at_commit
+    from server.code.app.common import as_of_watch
+
+    _shipped(monkeypatch, NS)
+    ch = _store(monkeypatch, {NS: APPLIED})
+    _call()
+    across = await as_of_watch(_repo(), ORG, NS)
+    at = await at_commit.resolve(_repo(), ORG, NS, HEAD, op="code.tests_for")
+    await at_commit.confirm(at, op="code.tests_for", across=across)
+    assert (await across.after())["commit"] == HEAD
+    assert len(state_reads(ch)) == 2
 
 
 @pytest.mark.asyncio
@@ -514,3 +604,161 @@ async def test_index_status_while_unfinished(monkeypatch: pytest.MonkeyPatch) ->
     assert st.fast_tier_lag == -1
     assert not st.commit_coverage.ready
     assert st.commit_coverage.waiting_on == [SHIPMENT_UNFINISHED]
+
+
+@pytest.mark.asyncio
+async def test_index_status_with_its_state_unread_is_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index_status import handle_code_index_status
+
+    _shipped(monkeypatch, NS)
+    states = _Flaky({NS: dict(APPLIED)})
+    states.down = True
+    _store(monkeypatch, states)
+    _call()
+    with pytest.raises(BackendUnavailableError) as err:
+        await handle_code_index_status(CodeIndexStatusInput(org=ORG, namespace=NS))
+    assert err.value.extra["retry_after_s"] == 1
+
+
+@pytest.mark.asyncio
+async def test_index_status_asks_no_compiler_tier_of_a_shipped_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import producer_inference
+    from server.code.app.index_status import handle_code_index_status
+
+    async def tree_producers(*_a: Any) -> list[str]:
+        raise AssertionError("no index read for an entry another Loom instance indexes")
+
+    monkeypatch.setattr(producer_inference, "tree_producers", tree_producers)
+    _shipped(monkeypatch, NS)
+    _store(monkeypatch, {NS: APPLIED})
+    _call()
+    st = await handle_code_index_status(CodeIndexStatusInput(org=ORG, namespace=NS))
+    assert st.git_head == HEAD
+
+
+@pytest.mark.asyncio
+async def test_shipped_statuses_share_the_status_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from server.code.app import index_status
+
+    _shipped(monkeypatch, "code-a", "code-b", "code-c")
+    running, most = 0, 0
+
+    async def status(cfg: Any, *, state: Any = None) -> str:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return cfg.namespace
+
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(1))
+    monkeypatch.setattr(index_status, "_repo_status", status)
+    entries = [entry(namespace=ns, repo=f"acme/{ns}") for ns in ("code-a", "code-b", "code-c")]
+    out = await asyncio.gather(*(index_status._repo_status_cached(e) for e in entries))
+    assert out == ["code-a", "code-b", "code-c"] and most == 1
+
+
+# Fan-outs
+
+
+@pytest.mark.asyncio
+async def test_a_fan_out_member_half_applied_marks_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app.search.handler import handle_code_search
+
+    _shipped(monkeypatch, NS, "code-y")
+    _store(monkeypatch, {NS: APPLIED, "code-y": HALF})
+    _call()
+    out = await handle_code_search(
+        CodeSearchInput(org=ORG, namespaces=[NS, "code-y"], query="retry")
+    )
+    assert out.as_of["stale"] and out.as_of["stale_reason"] == "shipment_unfinished"
+    # no field added to a member's disclosure
+    assert all("stale_reason" not in row for row in out.fanout["per_namespace"].values())
+
+
+@pytest.mark.asyncio
+async def test_tests_for_at_the_head_takes_two_state_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.api.models_testing import CodeTestsForInput
+    from server.code.app.coverage import handle_code_tests_for
+
+    _shipped(monkeypatch, NS)
+    ch = _store(monkeypatch, {NS: APPLIED})
+    _call()
+    out = await handle_code_tests_for(
+        CodeTestsForInput(
+            org=ORG,
+            namespace=NS,
+            facets=[{"kind": "env_var", "name": "RETRIES"}],
+            at_commit=HEAD,
+        )
+    )
+    assert out.as_of["commit"] == HEAD
+    assert len(state_reads(ch)) == 2
+
+
+@pytest.mark.asyncio
+async def test_changed_paths_reads_no_shipment_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.api.models_hooks import CodeChangedPathsInput
+    from server.code.app.changed_paths import handle_code_changed_paths
+
+    _shipped(monkeypatch, NS)
+    ch = _store(monkeypatch, {NS: APPLIED})
+    _call()
+    out = await handle_code_changed_paths(
+        CodeChangedPathsInput(org=ORG, namespace=NS, base_commit=NEXT, as_of=HEAD)
+    )
+    assert out.reason == "no_mirror"
+    assert state_reads(ch) == []
+
+
+# The service diagram
+
+
+@pytest.mark.asyncio
+async def test_service_diagram_is_drawn_again_after_a_shipment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_diagram import CodeDiagramInput
+    from server.code.app import groups
+    from server.code.app.diagram import handler, service
+    from server.core.ttl_cache import TtlCache
+
+    _shipped(monkeypatch, NS, "code-y")
+    states = {NS: dict(APPLIED), "code-y": dict(APPLIED)}
+    ch = _store(monkeypatch, states)
+
+    async def authorize(*_a: Any, **_k: Any) -> list[str]:
+        return [NS, "code-y"]
+
+    monkeypatch.setattr(groups, "authorize", authorize)
+    monkeypatch.setattr(groups, "lead_of", lambda *_a, **_k: NS)
+    monkeypatch.setattr(handler, "SERVICE_CACHE", TtlCache(300, name="code.diagram_service"))
+    built = service.build_service
+    builds = 0
+
+    async def build(*args: Any, **kwargs: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        if builds == 1:  # a snapshot of the head's own commit, applied during the build
+            states[NS] = {"git_head": HEAD, "index_shipment": "s2"}
+        return await built(*args, **kwargs)
+
+    monkeypatch.setattr(service, "build_service", build)
+    _call()
+    inp = CodeDiagramInput(org=ORG, namespace=NS, kind="service", repo_group="g")
+    out = await handler.handle_code_diagram(inp)
+    assert builds == 2 and not out.cached
+    assert len(state_reads(ch)) == 3  # before, then one after each build
+    _call()
+    assert (await handler.handle_code_diagram(inp)).cached  # kept under the new shipment

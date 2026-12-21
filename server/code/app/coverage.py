@@ -1099,7 +1099,7 @@ def _facet_set(row: dict[str, Any]) -> set[tuple[str, str]]:
 async def handle_code_tests_for(input: Any) -> Any:
     """code.tests_for: the stateless tests whose statement records carry every named facet —
     one keyed read of `loom.code_test_facets` instead of a grep."""
-    from server.code.app.common import as_of_watch, index_as_of
+    from server.code.app.common import as_of_watch
 
     require_code_intel()
     started = time.monotonic()
@@ -1107,7 +1107,7 @@ async def handle_code_tests_for(input: Any) -> Any:
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
     closest = bool(input.closest)
-    across = await as_of_watch(index_as_of, repo, org, ns)
+    across = await as_of_watch(repo, org, ns)
     at = await at_commit.resolve(repo, org, ns, input.at_commit, op="code.tests_for")
     past = at is not None and at.past
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
@@ -1134,7 +1134,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         # carried these names: a statement removed after it matches nothing at the head
         elif not past:
             verdict = "no_match"
-    await at_commit.confirm(at, op="code.tests_for")  # after the last read of index rows
+    await at_commit.confirm(at, op="code.tests_for", across=across)  # after the last read
     paths = [str(t["path"]) for t in tests]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
