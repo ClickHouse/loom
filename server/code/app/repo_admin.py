@@ -259,7 +259,9 @@ async def _register(
         if _indexed(org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             raise ValidationError(
-                f"{repo} @ {branch} is already indexed here; join it instead", code="REPO_EXISTS"
+                f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here; "
+                "join it instead",
+                code="REPO_EXISTS",
             )
         # Checked again under the account claim sign-up and register hold: the probe took time.
         async with account_change(org, namespace):
