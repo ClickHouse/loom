@@ -2756,14 +2756,17 @@ The terminal row carries `residue_count`, `residue` (per table, and the object c
 store), and its `detail` the record of every store the run reached (`copies_reached`,
 `server/erasure/domain/receipts.py`): each census key with what is left there and the
 step that owns it, the bucket's noncurrent versions with when a lifecycle rule removes
-them, the process caches with the time by which every server cache entry that holds
-content is gone (`ttl_cache.ENTRY_LIFE_MAX_S` after the run ends), and the mirrors
-reached. The record is stamped with the run's terminal time, and `erasure.status` serves
-it only when that time is the row's `completed_at`: a build N-1 run that resumes and ends
-the saga keeps the `detail` it read, and its row answers no record rather than the earlier
-run's. An abandoned row keeps its last run's record, restamped, when the record carries
-that run's end; a record a build N-1 run kept is dropped. A resumed saga re-runs the owning
-step of any table the last census found rows in, and always re-runs `verify.residue`.
+them, the process caches with the time by which every server cache entry and memo entry
+that holds content is gone (`ttl_cache.ENTRY_LIFE_MAX_S` after the run ends, which
+`TtlCache.put` and `ttl_cache.memo` enforce; the code index's memo of the Python modules
+it reads for re-exports is the one exception, since its module is part of the extraction
+stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
+`erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
+run that resumes and ends the saga keeps the `detail` it read, and its row answers no
+record rather than the earlier run's. An abandoned row keeps its last run's record,
+restamped, when the record carries that run's end; a record a build N-1 run kept is
+dropped. A resumed saga re-runs the owning step of any table the last census found rows
+in, and always re-runs `verify.residue`.
 Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the

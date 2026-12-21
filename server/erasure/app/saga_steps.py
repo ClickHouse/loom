@@ -126,6 +126,12 @@ class ErasureStepError(RuntimeError):
         super().__init__(f"{step}: {detail}")
 
 
+def mirrors_reached(scope: _NS) -> int:
+    """The mirrors of a namespace scope `erased_scope` expanded, which a receipt names as
+    reached."""
+    return sum(1 for ns in namespaces_of(scope) if is_mirror_name(ns))
+
+
 async def _step_verify_residue(
     org: str, scope_type: str, scope_value: str | Sequence[str], holder: dict[str, Any]
 ) -> int:
@@ -142,7 +148,7 @@ async def _step_verify_residue(
     if scope_type == "namespace":
         counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
         per_table.update(counts)
-        holder["mirrors"] = sum(1 for ns in namespaces_of(scope_value) if is_mirror_name(ns))
+        holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
     holder["verified_at"] = datetime.now(UTC).replace(tzinfo=None)

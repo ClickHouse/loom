@@ -1,6 +1,6 @@
 """dev/check_erasure_bucket.py: the copies of a namespace erasure's originals left in the
 document bucket and its replica, counted against the receipt's bound: exit 0 when none is
-left past it, 1 when one is, 2 before it."""
+left past it, 1 when one is, 2 before it or when the receipt names none."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable  # noqa: E402
 
 DONE = datetime(2026, 3, 4, 10, 0, tzinfo=UTC)
 BEFORE, AFTER = datetime(2026, 3, 4, 9, 0, tzinfo=UTC), datetime(2026, 3, 4, 11, 0, tzinfo=UTC)
+# The receipt's record of the bucket's earlier versions under a one-day rule.
+RULED = [{"store": check.NONCURRENT_RESIDUE, "gone_by": "2026-03-06T00:00:00Z"}]
 
 
 class _Pages:
@@ -53,13 +55,12 @@ def _run(
     versions: dict[str, list[dict[str, Any]]],
     *,
     now: datetime,
-    gone_by: str | None = "2026-03-06T00:00:00Z",
+    reached: list[dict[str, Any]] | None = RULED,
     replica: str = "",
     held: HeldScope | Exception | None = None,
 ) -> int:
     settings_override(document_s3_bucket="originals", document_s3_prefix="loom/originals")
     monkeypatch.setenv("LOOM_API_KEY", "t")
-    reached = [] if gone_by is None else [{"store": check.NONCURRENT_RESIDUE, "gone_by": gone_by}]
     receipt = {
         "found": True,
         "org": "acme",
@@ -192,5 +193,45 @@ def test_nothing_left_passes_and_a_check_before_the_bound_waits(
     assert json.loads(capsys.readouterr().out)["replica_noncurrent_left"] is None
     early = datetime(2026, 3, 5, tzinfo=UTC)
     assert _run(monkeypatch, settings_override, {}, now=early) == 2
-    # A bucket that keeps no earlier version is bound by the completion itself.
-    assert _run(monkeypatch, settings_override, {}, now=AFTER, gone_by=None) == 0
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"residue": 0, "note": "not_versioned"},
+        # No expiry, and the census found no earlier version to wait for.
+        {"residue": 0, "note": "no_noncurrent_expiry"},
+    ],
+)
+def test_a_bucket_that_keeps_no_earlier_version_is_bound_by_the_completion(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, record: dict[str, Any]
+) -> None:
+    reached = [{"store": check.NONCURRENT_RESIDUE, **record}]
+    assert _run(monkeypatch, settings_override, {}, now=AFTER, reached=reached) == 0
+    left = {"originals": [_version(_original("docs", 1), False)]}
+    assert _run(monkeypatch, settings_override, left, now=AFTER, reached=reached) == 1
+
+
+# copies_reached null: a run of an older build ended the saga; []: a mirror's receipt read
+# by an org admin; a record that names no bound: a refused lifecycle read.
+_NO_BOUND = [
+    None,
+    [],
+    [{"store": check.NONCURRENT_RESIDUE, "residue": None, "note": "lifecycle_unreadable"}],
+]
+
+
+@pytest.mark.parametrize("reached", _NO_BOUND)
+def test_a_receipt_that_names_no_bound_measures_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+    capsys: pytest.CaptureFixture[str],
+    reached: list[dict[str, Any]] | None,
+) -> None:
+    """Not `completed_at`: on a versioned bucket the erased originals' earlier versions
+    stay until a bound the receipt does not name, so a run right after completion waits."""
+    left = {"originals": [_version(_original("docs", 1), False)]}
+    late = datetime(2026, 3, 7, tzinfo=UTC)
+    assert _run(monkeypatch, settings_override, left, now=late, reached=reached) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "names no bound" in out.err

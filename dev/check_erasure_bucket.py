@@ -18,12 +18,16 @@ prefix change). It prints:
      "replica_noncurrent_left": 0}
 
 `bound` is the receipt's `gone_by` for the bucket's earlier versions, or `completed_at`
-when the bucket keeps none (not versioned). An original a legal hold keeps stays: the
-scope's holds are read as the erasure's census reads them (`steps_held.held_scope`, on the
-server's `LOOM_CH_*` settings and, under the Postgres authority, `LOOM_PG_DSN`), each held
-original with a current version is counted in `held_left`, and none of its versions fails
-anything, as the census leaves every version of a held original out. A hold released since
-the erasure keeps nothing: the release leg erases its documents on its next pass.
+when its record says the bucket keeps none to wait for (`not_versioned`, or no expiry and
+none left at the census). A receipt without that record names no bound, and nothing is
+measured: `copies_reached` is null when a run of an older build ended the saga, and `[]`
+on a mirror's receipt read by anyone but a platform admin. An original a legal hold keeps
+stays: the scope's holds are read as the erasure's census reads them
+(`steps_held.held_scope`, on the server's `LOOM_CH_*` settings and, under the Postgres
+authority, `LOOM_PG_DSN`), each held original with a current version is counted in
+`held_left`, and none of its versions fails anything, as the census leaves every version
+of a held original out. A hold released since the erasure keeps nothing: the release leg
+erases its documents on its next pass.
 `replica_noncurrent_left` counts every version left in the replica, current or not, but
 those of held originals (null without `--replica-bucket`).
 
@@ -31,7 +35,8 @@ Exit codes:
     0   nothing left, at or after the bound
     1   a copy left at or after the bound
     2   run before the bound, bad arguments, an erasure that is not a completed
-        namespace erasure, or legal holds that could not be read
+        namespace erasure, a receipt that names no bound, or legal holds that could
+        not be read
 """
 
 from __future__ import annotations
@@ -75,6 +80,20 @@ def _now() -> datetime:
 def _when(value: str) -> datetime:
     at = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _bound(record: dict[str, Any] | None, completed: datetime) -> datetime | None:
+    """When the scope's earlier versions are gone at the latest, from the receipt's record
+    of them: its `gone_by`, or `completed` for a bucket that keeps none to wait for; None
+    when the receipt names no bound."""
+    if record is None:
+        return None
+    if record.get("gone_by"):
+        return _when(record["gone_by"])
+    note = record.get("note")
+    if note == "not_versioned" or (note == "no_noncurrent_expiry" and record.get("residue") == 0):
+        return completed
+    return None
 
 
 def _versions(
@@ -148,8 +167,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     completed = _when(receipt["completed_at"])
     reached = {r["store"]: r for r in receipt.get("copies_reached") or []}
-    gone_by = (reached.get(NONCURRENT_RESIDUE) or {}).get("gone_by")
-    bound = _when(gone_by) if gone_by else completed
+    bound = _bound(reached.get(NONCURRENT_RESIDUE), completed)
+    if bound is None:
+        print(
+            "the receipt names no bound for the bucket's earlier versions"
+            " (a mirror's receipt lists its stores to a platform admin only)",
+            file=sys.stderr,
+        )
+        return 2
     namespaces = scope_namespaces(receipt["scope_type"], receipt["scope_value"])
     try:
         held = _held(args.org, namespaces)

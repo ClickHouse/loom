@@ -891,8 +891,13 @@ document store's credential needs `s3:GetBucketVersioning`,
 `s3:GetLifecycleConfiguration` and `s3:ListBucketVersions`; a refused read fails the
 namespace erasure, which the recovery pass retries. The caches' `gone_by` is
 `completed_at` plus 30 days, the longest an entry of a server cache that expires lives in
-any server process, which is a refresh token's life. A cache that never expires holds no
-content, only ids, counts, flags, times or locks, or the dashboard's own files.
+any server process, which is a refresh token's life. A process-wide memo of names or text
+from rows or requests (a speaker's or an entity's name, a file's text) answers from no
+entry older than that either. A cache or memo that never expires holds no content, only
+ids, counts, flags, times, locks, settings or names from the code, or the dashboard's own
+files, with one exception the record does not bound: an indexing process keeps the text
+of up to 2,048 Python modules it read for re-exports, the least recently read leaving
+first, until it restarts.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -1004,7 +1009,8 @@ left. An original a legal hold keeps stays: the script reads the scope's holds a
 census does, with the server's ClickHouse settings (and `LOOM_PG_DSN` under the Postgres
 authority), counts each held original as `held_left` and fails none of its versions. It
 exits 0 when none is left at or after the bound, 1 when one is, and 2 when it runs before
-the bound:
+the bound or the receipt names none (a mirror's receipt read without a platform admin
+token, or one whose saga a run of an older build ended):
 
 ```bash
 LOOM_API_KEY=<admin token> python dev/check_erasure_bucket.py --org <org> --erasure-id <id>

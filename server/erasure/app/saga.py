@@ -65,6 +65,7 @@ from server.erasure.app.saga_steps import (
     beside_holds,
     census_spellings,
     erased_scope,
+    mirrors_reached,
     record_held_waits,
 )
 from server.erasure.domain import receipts
@@ -962,17 +963,21 @@ async def _census_tail(
     completed: set[str],
 ) -> None:
     """Run the residue census after a step failure, filling `verify` as the step does
-    (`verified_at` only when every store was counted), never raising: residue here is
-    evidence on the failed row, not a second failure. A no-op once the verify step ran."""
+    (`verified_at` only when every store was counted, and the mirrors it reached), never
+    raising: residue here is evidence on the failed row, not a second failure. A no-op once
+    the verify step ran."""
     if verify:
         return
+    mirrors = 0
     try:
         if scope_type == "speaker":
             run = await speaker_saga.start_run(org, str(row["id"]), str(scope_value), row)
             per_table: dict[str, int] = await speaker_saga.speaker_residue(run)
             unread: dict[str, Exception] = {}
         else:
-            per_table, unread = await _evidence_tail(org, scope_type, scope_value, row, completed)
+            per_table, unread, mirrors = await _evidence_tail(
+                org, scope_type, scope_value, row, completed
+            )
     except Exception as e:  # noqa: BLE001 — the step's error is the reason; this is a footnote
         log.warning("erasure: census tail failed after a step failure: %s", error_summary(e))
         return
@@ -980,6 +985,7 @@ async def _census_tail(
         log.warning("erasure: census tail could not read %s: %s", store, error_summary(error))
     verify["per_table"] = per_table
     verify["count"] = sum(per_table.values())
+    verify["mirrors"] = mirrors
     if not unread:
         verify["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
 
@@ -990,13 +996,19 @@ async def _evidence_tail(
     scope_value: str | Sequence[str],
     row: RequestRow,
     completed: set[str],
-) -> tuple[dict[str, int], dict[str, Exception]]:
-    """The census of a scope the evidence census counts: (counts, the stores unread)."""
+) -> tuple[dict[str, int], dict[str, Exception], int]:
+    """The census of a scope the evidence census counts: (counts, the stores unread, the
+    mirrors reached), over the scope `erased_scope` expands, as the verify step counts."""
     spellings = await census_spellings(org, scope_type, scope_value)
     async with erased_scope(org, scope_type, scope_value) as scope:
+        mirrors = 0
         if scope_type == "namespace":
             await _mark_mirrored(row, scope, completed)
-        return await erasure_census.evidence_census(org, scope_type, scope, spellings=spellings)
+            mirrors = mirrors_reached(scope)
+        per_table, unread = await erasure_census.evidence_census(
+            org, scope_type, scope, spellings=spellings
+        )
+    return per_table, unread, mirrors
 
 
 def verify_columns_from_output(out: ErasureRequestOutput | None) -> VerifyColumns:

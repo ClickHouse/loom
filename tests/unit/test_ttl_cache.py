@@ -1,18 +1,25 @@
 """The process cache: an entry lives its TTL, a put may name a shorter one, the least
 recently used entry goes past the bound, `evicted` counts only the live entries the
 bound drops, a drop voids the put of a read begun before it, and `clear_all` empties every
-cache."""
+cache. No entry of a cache or a `memo` answers past the entry-life bound, and a cache or a
+`functools` memo that never expires holds no content."""
 
 from __future__ import annotations
 
+import ast
+import functools
 import math
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.code.domain.extract.extractor_stamp import EXTRACTOR_MODULES
 from server.core import ttl_cache
 from server.core.ttl_cache import TtlCache, clear_all, evictions
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -384,12 +391,10 @@ def test_the_entry_life_bound_is_the_longest_ttl_of_a_cache_in_server() -> None:
     """So the bound shortens no cache's entries at the settings' defaults, and a cache
     that keeps them longer raises it, which every erasure receipt then shows."""
     import importlib
-    from pathlib import Path
 
-    root = Path(__file__).resolve().parents[2]
-    for path in sorted((root / "server").rglob("*.py")):
+    for path in sorted((ROOT / "server").rglob("*.py")):
         if "TtlCache(" in path.read_text():
-            module = path.relative_to(root).with_suffix("")
+            module = path.relative_to(ROOT).with_suffix("")
             importlib.import_module(".".join(module.parts).removesuffix(".__init__"))
     # Only the server's caches: the registry also keeps every cache a test built.
     finite = [
@@ -440,21 +445,27 @@ UNTIMED_CACHES: dict[str, str] = {
 _UNTIMED_TAGS = ("none: ", "assets: ")
 
 
+@functools.cache
+def _server_trees() -> tuple[tuple[str, ast.Module], ...]:
+    """(path from the repository root, its tree) of every module in server/, parsed once."""
+    return tuple(
+        (str(path.relative_to(ROOT)), ast.parse(path.read_text(), str(path)))
+        for path in sorted((ROOT / "server").rglob("*.py"))
+    )
+
+
 def _untimed_cache_names() -> set[str]:
     """The `name=` of each `TtlCache(` call in server/ whose TTL spells `inf`."""
-    import ast
-    from pathlib import Path
-
-    found = set()
-    for path in sorted((Path(__file__).resolve().parents[2] / "server").rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+    found: set[str] = set()
+    for _, tree in _server_trees():
+        for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "TtlCache"):
                 continue
             kw = {k.arg: k.value for k in node.keywords}
             ttl = node.args[0] if node.args else kw.get("ttl_s")
             if ttl is not None and "inf" in ast.unparse(ttl):
                 name = kw.get("name")
-                found.add(name.value if isinstance(name, ast.Constant) else ast.unparse(node))
+                found.add(str(name.value) if isinstance(name, ast.Constant) else ast.unparse(node))
     return found
 
 
@@ -463,3 +474,106 @@ def test_every_cache_that_never_expires_says_why_an_erasure_need_not_wait_for_it
     assert sorted(found - set(UNTIMED_CACHES)) == [], "classify each in UNTIMED_CACHES"
     assert sorted(set(UNTIMED_CACHES) - found) == [], "no such untimed cache"
     assert [n for n, why in UNTIMED_CACHES.items() if not why.startswith(_UNTIMED_TAGS)] == []
+
+
+def test_a_memo_answers_from_no_entry_past_the_entry_life_bound(clock: list[float]) -> None:
+    calls: list[str] = []
+
+    @ttl_cache.memo(maxsize=4)
+    def upper(name: str) -> str:
+        calls.append(name)
+        return name.upper()
+
+    assert upper("jane") == upper("jane") == "JANE" and calls == ["jane"]
+    clock[0] += ttl_cache.ENTRY_LIFE_MAX_S - 1
+    assert upper("jane") == "JANE" and calls == ["jane"]
+    clock[0] += 1
+    assert upper("jane") == "JANE" and calls == ["jane", "jane"]
+
+
+# Every `functools` memo in server/ that takes arguments, and why an erasure receipt's
+# process-cache bound need not wait for it: its arguments come from the code or the
+# deployment's configuration (`none:`), so it holds no content. A memo of what a request
+# or a stored row carries (a name, a file's text, a caller's pattern) is a
+# `ttl_cache.memo`, which answers from no entry older than the bound, unless its module's
+# code tokens are the code index's stamp (`stamped:`), where a change re-runs extraction
+# in every repository; the erasure docs name it.
+UNTIMED_MEMOS: dict[str, str] = {
+    "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
+    "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
+    "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
+    "server/clients/bedrock.py::_connection": "none: a region a setting names",
+    "server/code/app/index/shards.py::_listed": "none: a setting's value",
+    "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
+    "server/code/domain/declaration.py::parser_for": "none: a grammar",
+    "server/code/domain/extract/bounded_parse.py::_grammar": "none: a grammar",
+    "server/code/domain/extract/lang_python.py::_reexport_facts": "stamped: a Python module's text",
+    "server/code/domain/extract/lang_typescript_nodes.py::_parser": "none: a grammar",
+    "server/core/ch_names.py::_tokens": "none: the database names the settings give",
+    "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
+    "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
+    "server/core/idempotency.py::_carries_credential": "none: a model class",
+    "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
+    "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
+    "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
+    "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
+    "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
+    "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
+    "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
+    "server/live/app/engines/clickhouse.py::_decoder": "none: a column type a live source names",
+    "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
+    "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
+    "server/memory/domain/record_constraints.py::_compiled": "none: an admin's schema pattern",
+    "server/operations/arguments.py::known_fields": "none: a model class",
+    "server/operations/content.py::_holds_content": "none: a model class",
+    "server/operations/content.py::_verdicts": "none: a model class",
+    "server/settings/_describe.py::descriptions": "none: a settings class",
+    "server/settings/_env.py::json_map_items": "none: a setting's value",
+    "server/settings/_live.py::_adapter": "none: a settings class and a field",
+    "server/settings/catalog.py::_end_user_issuers": "none: a setting's value",
+    "server/settings/catalog.py::_identity_headers": "none: a setting's value",
+    "server/settings/catalog.py::_identity_refusals": "none: a setting's value",
+    "server/settings/catalog.py::parse_insecure_allowed": "none: a setting's value",
+    "server/tracker/domain/bisect.py::_bot_signature_res": "none: a setting's value",
+    "server/transport/epoch_nulls.py::_plan": "none: a model class",
+    "server/transport/lean_results.py::coverage_field": "none: a model class",
+    "server/transport/mcp_schemas.py::_generated_schema": "none: a model class",
+    "server/transport/next_render.py::continuation_places": "none: an op name",
+    "server/workers/registry.py::_docstring_sentence": "none: a module and a function of the code",
+}
+_MEMOS = frozenset({"cache", "lru_cache"})
+_UNTIMED_MEMO_TAGS = ("none: ", "stamped: ")
+
+
+def _untimed_memos() -> set[str]:
+    """`<path>::<function>` of each module-level function in server/ that takes an
+    argument and that `functools.cache` or `functools.lru_cache` wraps."""
+    found = set()
+    for path, tree in _server_trees():
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            a = node.args
+            if not (a.posonlyargs or a.args or a.kwonlyargs or a.vararg or a.kwarg):
+                continue
+            for d in node.decorator_list:
+                f = d.func if isinstance(d, ast.Call) else d
+                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in _MEMOS:
+                    found.add(f"{path}::{node.name}")
+    return found
+
+
+def test_every_memo_that_takes_arguments_says_why_an_erasure_need_not_wait_for_it() -> None:
+    found = _untimed_memos()
+    assert sorted(found - set(UNTIMED_MEMOS)) == [], (
+        "make each a ttl_cache.memo, or classify it in UNTIMED_MEMOS"
+    )
+    assert sorted(set(UNTIMED_MEMOS) - found) == [], "no such memo"
+    assert [n for n, why in UNTIMED_MEMOS.items() if not why.startswith(_UNTIMED_MEMO_TAGS)] == []
+    stamped = {
+        n.partition("::")[0] for n, why in UNTIMED_MEMOS.items() if why.startswith("stamped")
+    }
+    in_stamp = {f"server/code/domain/extract/{m}" for m in EXTRACTOR_MODULES}
+    assert stamped <= in_stamp, "a memo tagged stamped: is in a module the stamp hashes"

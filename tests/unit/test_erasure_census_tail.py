@@ -190,6 +190,24 @@ async def test_a_step_error_names_its_step_even_with_a_message(monkeypatch) -> N
     )
 
 
+async def test_a_failed_receipt_names_the_mirrors_its_tail_reached(monkeypatch) -> None:
+    """The tail counts and marks the scope `erased_scope` expands, as the verify step does,
+    so a run that failed before `verify.residue` names the mirrors it reached."""
+    from server.core.naming import new_mirror_name
+    from server.erasure.domain import receipts
+
+    mirror = new_mirror_name()
+
+    async def one_mirror(org, names, *, live_only=False, ch=None):
+        return [mirror]
+
+    monkeypatch.setattr(saga_steps, "mirrors_of", one_mirror)
+    out, _calls, checkpoints = await _run(monkeypatch, saga=_failing_external_step)
+    assert out.status == "failed" and checkpoints[-1]["row"]["mirror_marked"]
+    (record,) = [r for r in out.copies_reached or [] if r.store == receipts.MIRRORS]
+    assert (record.residue, record.rows, record.note) == (0, 1, "codes_only")
+
+
 async def test_the_tail_does_not_rerun_a_census_the_verify_step_already_did(monkeypatch) -> None:
     async def saga(org, namespace, *, completed, row, verify=None):
         # the real verify step: fills the holder and raises on residue
