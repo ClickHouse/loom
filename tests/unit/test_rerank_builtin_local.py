@@ -2359,7 +2359,7 @@ async def test_an_inference_stops_before_a_fixed_cut_less_the_reserve(
         (4_000, 3_600, 2.0, 2.0, set(), ["rerank scored no candidate in the time left"], []),
         (
             3_600,
-            10_000,
+            6_000,
             0.0,
             1.0,
             {"u0", "u1", "u2"},
@@ -2386,10 +2386,10 @@ async def test_a_code_search_fan_out_member_names_what_its_request_or_its_fan_ou
     (`search_fanout.run_all`). With 3.6 s of `deadline_ms` under a 4 s fan-out timeout, a
     member at 1 s a unit scores the three of six its budget fits, named in that budget's
     cut (`partial_reason`) and in no `degraded` entry, and a member whose checks take 2 s
-    of it, with each unit priced at 2 s, scores none, named there too. With 10 s of
-    `deadline_ms`, the 3.6 s fan-out timeout ends first, a deployment's cut: three of six
-    fit it less CUT_RESERVE_S, named `partly_reranked`, with nothing in the budget's
-    cut. Either answer is kept out of caches."""
+    of it, with each unit priced at 2 s, scores none, named there too. With 6 s of
+    `deadline_ms`, less than the 8 s rerank timeout, the 3.6 s fan-out timeout ends first,
+    a deployment's cut: three of six fit it less CUT_RESERVE_S, named `partly_reranked`,
+    with nothing in the budget's cut. Either answer is kept out of caches."""
     from server.code.app import search_fanout
     from server.code.app.search import rerank as code_rerank
     from server.code.domain import deadline as code_deadline
