@@ -1968,6 +1968,13 @@ the queue `memory_code_link_queue`. The worker's keys are rows of `code_index_st
   start.
 - `revisions`, the marker that the first pass has run.
 
+A key holds each name with `%` written `%25` and `/` written `%2F`
+(`server/core/state_keys.py`), so it names one scope whichever characters an org or a
+namespace name holds, and a name with neither character is written as it is. The worker
+takes a `seq/` or `rescan/` key only when it is the key it writes for the scope the key
+names (`code_link_keys.scope_of`): a key of another spelling is neither read nor deleted
+([rolling upgrades](rolling-upgrades.md), rule 604).
+
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a
 cursor has passed. Its pages read the revisions after each cursor, with their heads, in one

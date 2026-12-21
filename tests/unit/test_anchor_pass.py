@@ -30,7 +30,7 @@ from server.core import leases, org_registry
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.app import anchor_lag, anchor_pass
 from server.knowledge.app.anchor_pass import AnchorPassResult, _Work
-from server.knowledge.app.anchor_subject import DocumentAnchors, Edit
+from server.knowledge.app.anchor_subject import DocumentAnchors, Edit, retry_cursor
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
@@ -198,6 +198,34 @@ async def test_a_workers_pod_follows_only_the_repositories_of_its_shard(
     assert follow["order"] == ["r2"]
     assert sorted(asked[0]) == [(ORG, "r1"), (ORG, "r2"), (ORG, "r3")]
     assert set(follow["written"]) == {(ORG, "r2")}
+
+
+async def test_a_retry_cursor_brings_its_own_repository_to_the_pass(
+    follow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retry cursor brings another repository to the pass than the one it
+    is of: two repositories whose names join to one string have a cursor each."""
+
+    async def unmoved(*, mark: str) -> dict[tuple[str, str], str]:
+        return {}
+
+    async def cursors(prefix: str, *, namespace: str) -> dict[str, str]:
+        assert prefix == "retry/"
+        return {retry_cursor("a/b", "c").name: '{"all": true}'}
+
+    monkeypatch.setattr(code, "followed_trunks", lambda: {("a/b", "c"), ("a", "b/c")})
+    monkeypatch.setattr(code, "unchecked_heads", unmoved)
+    monkeypatch.setattr(code, "worker_cursors", cursors)
+    await anchor_pass.follow_all(AnchorPassResult(), until=float("inf"))
+    assert follow["order"] == ["c"]
+
+
+def test_a_gate_cursors_key_names_one_repository() -> None:
+    """Fails when the key does not name one repository, or when a name with no `/` or `%`
+    gets another key than the one a deployment holds."""
+    assert anchor_pass._gate_cursor(ORG, CNS).name == "gate/acme/acme-billing"
+    assert anchor_pass._gate_cursor("a/b", "c").name == "gate/a%2Fb/c"
+    assert anchor_pass._gate_cursor("a", "b/c").name == "gate/a/b%2Fc"
 
 
 async def test_no_mirror_records_skipped_and_takes_no_lease(

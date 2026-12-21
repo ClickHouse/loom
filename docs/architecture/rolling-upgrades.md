@@ -13235,6 +13235,60 @@ in ClickHouse as before.
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
 
+604. **A worker state key names one scope** (no migration; `server/core/state_keys.py`).
+     N writes each name of a key that joins an org and a namespace, under a worker's
+     state namespace of `loom.code_index_state`, with `%` as `%25` and `/` as `%2F`: the
+     code-link worker's `seq/` and `rescan/`, the follow engine's `recheck/`, `unparsed/`,
+     `unparsed_after/` and `seen/` under each subject's namespace, and the document
+     anchors' `retry/` and `gate/`. A name that holds neither character gives the key
+     N-1 writes, and both builds share its cursor as before. N-1 joins the names as they
+     are, so its key of a name that holds `/` or `%` does not tell which scope it is of.
+     N takes no such key and writes its own at once, an exception to rule 4, which has
+     no older format here that N could read. Each build then keeps its own cursor of
+     such a name while both serve, and a pass may recheck what the other build's pass
+     rechecked. With N alone, a recheck N-1 left cut and a catch-up start again, and a
+     held gate counts its wait from N's first pass. The paths N-1 left on an `unparsed/`
+     cursor of such a name and the documents on a `retry/` cursor are not retried: their
+     links and anchors are rechecked once a later commit changes their file.
+     The code-link worker reads its keys by prefix. N takes a `seq/` or `rescan/` key
+     only when it is the key N writes for the scope it names (`code_link_keys.scope_of`)
+     and neither reads nor deletes another. It reads a namespace of such a name from
+     seq 0, which links its revisions again or, when the first is older than the queue
+     keeps a write, rescans the namespace. N-1 reads N's `seq/` or `rescan/` key of such
+     a name as the key of a scope it has no generation for. Each N-1 pass deletes that
+     key where its first part names no live org; otherwise it moves the cursor to seq 0
+     and ends the rescan entries as empty ranges. N then reads the namespace's revisions
+     again: all of them after a delete, and after a move those stamped from an hour
+     before that pass. A revision older than that which neither build had read, and a
+     row an ended entry had still to read, are linked at the memory's next revision or
+     the namespace's next rescan.
+     A name that is what N writes for another name, as `a%2Fb` is for `a/b`, has under
+     N-1 the key N writes for the other name, and N reads that key as the other name's.
+     N's own key of the first name is another, so N reads that name from its start. The
+     code-link worker handles such a `seq/` or `rescan/` key of a scope it has no
+     generation for as N-1 handles N's above, and N-1 then reads its namespace again
+     the same way. Where a deployment holds both names, the two builds write one row
+     while both serve, and N resumes the other name from the position N-1 left for the
+     first. Such a pass rechecks or rescans, with two exceptions that leave work undone
+     until a rescan or the file's next change: a `seq/` cursor at or below the
+     namespace's generation stands for revisions the namespace's own cursor had not
+     read, and a `recheck/` cursor cut at a commit the repository's mirror holds stands
+     for paths not rechecked. Parked paths and busy documents read from such a cursor
+     are looked up among the reading repository's own rows, and the cursor is then
+     rewritten.
+     Rolled back, N-1 goes on from the keys it left and rechecks what N did since; N's
+     keys of such names in the families read by name stay unread, as N left them. An
+     erasure N-1 runs for an org or a namespace whose name holds `/` or `%` builds N-1's
+     keys and does not reach N's: a `seen/`, `retry/` or `rescan/` key N wrote keeps the
+     address it holds until a later pass of its worker over that repository or
+     namespace rewrites it. A focus item's key (`focus/{org}/{kind}/{id}`) is the one
+     N-1 writes, and each build serves the other's items.
+     `tests/unit/test_state_keys.py`,
+     `tests/unit/test_memory_code_link_cursors_pg.py`,
+     `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
+     `tests/unit/test_anchor_pass.py` and `tests/unit/test_anchor_reconcile.py` check N's
+     side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

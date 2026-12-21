@@ -283,6 +283,30 @@ async def test_cursors_are_written_under_the_subjects_namespace(state) -> None:
         ("", NAMESPACE, f"unparsed/o/{CNS}"),
     ]
     assert state.values["", NAMESPACE, f"seen/o/{CNS}"] == '{"after": ["k"]}'
+    resume = anchor_follow.unparsed_after_cursor(NAMESPACE, "o", CNS)
+    assert resume.name == f"unparsed_after/o/{CNS}"
+
+
+@pytest.mark.asyncio
+async def test_two_repositories_whose_names_join_to_one_string_keep_their_own_cursors(
+    state,
+) -> None:
+    """Fails when a cursor's key does not name one repository: each of two repositories
+    whose names join to one string resumes from its own cursor."""
+    pairs = [("a/b", "c"), ("a", "b/c")]
+    for build in (
+        anchor_follow.progress_cursor,
+        anchor_follow.unparsed_cursor,
+        anchor_follow.unparsed_after_cursor,
+    ):
+        assert len({build(NAMESPACE, org, cns).name for org, cns in pairs}) == 2
+    files, result = _files(), _Result()
+    for (org, cns), page in zip(pairs, ("k1", "k2"), strict=True):
+        subject = _Anchors()
+        subject.next_page = (page,)
+        await anchor_follow.catch_up(subject, org, cns, "h1", files, result, batch=10)
+    seen = {k: v for (_, _, k), v in state.values.items() if k.startswith("seen/")}
+    assert seen == {"seen/a%2Fb/c": '{"after": ["k1"]}', "seen/a/b%2Fc": '{"after": ["k2"]}'}
 
 
 @pytest.mark.asyncio

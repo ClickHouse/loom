@@ -332,6 +332,14 @@ async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -
     assert held == {"docs": [list(DOC)]}
 
 
+def test_a_retry_cursors_key_names_one_repository() -> None:
+    """Fails when the key does not name one repository, or when a name with no `/` or `%`
+    gets another key than the one a deployment holds."""
+    assert anchor_subject.retry_cursor(ORG, CNS).name == "retry/acme/acme-billing"
+    assert anchor_subject.retry_cursor("a/b", "c").name == "retry/a%2Fb/c"
+    assert anchor_subject.retry_cursor("a", "b/c").name == "retry/a/b%2Fc"
+
+
 def _busy_two(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """DOC and OTHER each hold one row, which a namespace read returns too."""
     world["stored"] |= {DOC: [_row()], OTHER: [_row(source_uri=OTHER[1])]}
