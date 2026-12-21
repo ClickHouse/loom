@@ -41,6 +41,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -498,7 +499,7 @@ class CatalogCard(BaseModel):
         return out
 
 
-class KnowledgeCatalogInput(ReplyChars):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is, then the repository and pushed document sets. A mirrored
     item shows only to readers its copies admit. A cut answer's `next` reads on."""

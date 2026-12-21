@@ -128,6 +128,7 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 | `limit` | `int` | `100` | At most this many messages when `include_messages` is set (1-1000). |
 | `offset` | `int` | `0` | Messages to skip from the end `order` counts from. |
 | `order` | `Literal['asc', 'desc']` | `'asc'` | Which end of the thread the page is counted from. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -196,6 +197,7 @@ Enumerate stored conversation threads for an agent / namespace.
 | `run_id` | `str \| None` | `None` | optional filter; None or "-" = every run |
 | `limit` | `int` | `100` | At most this many messages per page (1-1000). |
 | `cursor` | `str \| None` | `None` | opaque (ts, msg_id) |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -219,6 +221,7 @@ Page through the messages a user saved, newest first, with no query: the first v
 | `limit` | `int` | `50` | At most this many messages per page (1-200). |
 | `cursor` | `str \| None` | `None` | Opaque; pass the previous page's `next_cursor`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -297,6 +300,7 @@ Find past-session user and assistant turns by words, phrase or meaning.
 | `top_k` | `int` | `20` | At most this many hits (1-200). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "all_mine" also reads the caller's own namespaces, up to `memory_search_fanout_max_namespaces`. |
 | `lexical_weight` | `float` | `1.0` | Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -324,6 +328,7 @@ Hybrid search over only the messages one user saved with conversation.save_messa
 | `top_k` | `int` | `20` |  |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg and a BM25 leg over each message's whole text, fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `lexical_weight` | `float` | `1.0` | Weight of the BM25 leg in the fusion (hybrid mode); 1.0 = equal weight. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -363,6 +368,7 @@ Recent conversation threads of a namespace, newest first.
 | `limit` | `int` | `30` | At most this many threads (1-200). |
 | `offset` | `int` | `0` | Threads to skip before the page (0-100,000); default 0, the first page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

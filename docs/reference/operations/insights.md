@@ -40,6 +40,7 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sql` | `str` | required | One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. |
 | `limit` | `int` | `100` | Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

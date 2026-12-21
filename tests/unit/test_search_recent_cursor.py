@@ -11,7 +11,7 @@ import asyncio
 import base64
 import json
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -796,6 +796,7 @@ def _mirrored(
         marked=True,
         discovery_sources={(MIRROR, SID): "n"},
         stale_sources={},
+        left_out_sources={},
         searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
         failed=False,
@@ -803,9 +804,12 @@ def _mirrored(
         check=check,
         current=lambda _item: True,
         discoverable=lambda _item: True,
+        counting=nullcontext,
     )
 
-    async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return plan
 
     monkeypatch.setattr(source_access, "prepare", prepare)
