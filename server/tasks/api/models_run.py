@@ -148,7 +148,8 @@ class CheckIn(BaseModel):
     duration_ms: int = Field(default=0, ge=0, le=86_400_000)
     # The subagent that ran it; "" for the run's own agent.
     subagent: str = Field(default="", max_length=SUBAGENT_CHARS)
-    # The commit it ran against, hex; "" takes the call's `head_sha`, else the run's head.
+    # The commit it ran against, hex. "" keeps the commit a check id the run holds was
+    # stored with, else takes the call's `head_sha`, else the run's head.
     commit_sha: str = Field(default="", max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
 
 
@@ -304,7 +305,8 @@ class LinkedRequirement(BaseModel):
     # Whether such a check that a hook or CI reported ran on the run's head; on a run the
     # caller reads.
     observed_covered: bool | None = None
-    # Whether none of its covering checks ran on the run's head; on a run the caller reads.
+    # Whether it is covered and none of its covering checks ran on the run's head; on a
+    # run the caller reads.
     stale: bool | None = None
     # The commit of the covering check the answer rests on: the newest that ran on the
     # head, else the newest; on a run the caller reads, when known.

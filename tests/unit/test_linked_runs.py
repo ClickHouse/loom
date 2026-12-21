@@ -156,8 +156,7 @@ class Reads:
                 "last_ran_at": T0,
                 "reqs": ["R1"],
                 "last_fail": datetime(1970, 1, 1),
-                "req_pass": ([("R1", "a" * 40)], [(_T0_MS, "hook")]),
-                "req_seen": ([("R1", "a" * 40)], [_T0_MS]),
+                "req_pass": ([("R1", "a" * 40, "hook")], [_T0_MS]),
                 "latest_source": "hook",
                 "latest_commit_sha": "a" * 40,
             }
@@ -334,6 +333,7 @@ async def test_a_failed_head_read_keeps_the_checks_and_reads_nothing_stale(
     )
     (view,) = got.by_pr[9]
     assert got.causes == () and reads.state_pairs == []
+    assert any("code_runs: heads_unread" in n for n in degradations.current())
     assert view["requirements"][0]["covered"] is True and view["requirements"][0]["stale"] is False
     assert view["checks"][0]["stale"] is False
 

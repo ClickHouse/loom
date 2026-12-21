@@ -378,9 +378,9 @@ export function checksOf(
   }));
 }
 
-/** `checks` with the commit they ran against, `sha` (HEAD of the session's
- *  checkout), as `commit_sha`; as they are for "", and the server then takes
- *  the run's head. Sent so, a check keeps its commit in the session's log too,
+/** `checks` with the commit they ran against, `sha` (HEAD of the checkout the
+ *  call ended in, checkDir), as `commit_sha`; as they are for "", and the
+ *  server then takes the run's head. Sent so, a check keeps its commit in the session's log too,
  *  and its resend at the close names the same one. */
 export function ranOn(checks, sha) {
   return sha ? checks.map((c) => ({ ...c, commit_sha: sha })) : checks;

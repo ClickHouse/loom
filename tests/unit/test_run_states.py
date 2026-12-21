@@ -422,8 +422,7 @@ def _summary_row(**over: Any) -> dict[str, Any]:
         "failures": 3,
         "last_fail": NOW - timedelta(minutes=1),
         "reqs": ["R2", "R1"],
-        "req_pass": ([("R1", "abc")], [(_ms(NOW - timedelta(minutes=5)), "hook")]),
-        "req_seen": ([("R1", "abc")], [_ms(NOW - timedelta(minutes=5))]),
+        "req_pass": ([("R1", "abc", "hook")], [_ms(NOW - timedelta(minutes=5))]),
         "latest_result": "fail",
         "latest_source": "agent",
         "latest_commit_sha": "def",
@@ -451,7 +450,6 @@ def test_check_summaries_map_each_row_to_its_run() -> None:
         requirements=("R1", "R2"),
         last_failed_at=NOW - timedelta(minutes=1),
         passed={"R1": (CheckPass(NOW - timedelta(minutes=5), "abc", "hook"),)},
-        observed_passed={"R1": (CheckPass(NOW - timedelta(minutes=5), "abc"),)},
         latest_source="agent",
         latest_commit_sha="def",
     )
@@ -489,9 +487,6 @@ def _covering(
         last_ran_at=NOW,
         last_failed_at=None if failed is None else NOW - timedelta(minutes=failed),
         passed={rid: (CheckPass(t, commit, source),) for rid, t in at.items()},
-        observed_passed={rid: (CheckPass(t, commit),) for rid, t in at.items()}
-        if source in ("hook", "ci")
-        else {},
         latest_source=source,
         latest_commit_sha=commit,
     )
@@ -564,12 +559,6 @@ def test_a_pass_on_the_head_stands_when_the_same_name_later_passes_on_an_older_c
             "R1": (
                 CheckPass(NOW - timedelta(minutes=9), C, "ci"),
                 CheckPass(NOW - timedelta(minutes=1), B, "ci"),
-            )
-        },
-        observed_passed={
-            "R1": (
-                CheckPass(NOW - timedelta(minutes=9), C),
-                CheckPass(NOW - timedelta(minutes=1), B),
             )
         },
         latest_source="ci",

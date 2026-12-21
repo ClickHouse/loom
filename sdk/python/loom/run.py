@@ -71,7 +71,8 @@ def check(
     `summary`, the id of the run's `requirement` it checks, and who saw it run (`source`).
     `check_id` (letters, digits and `._:/-`, at most 64 characters) defaults to a new id,
     so the dict sent again is stored once; `ran_at` defaults to when the server receives
-    it; `commit_sha` (hex) to the head the call names, else the run's."""
+    it; `commit_sha` (hex) to the commit the run stored the check id with, else the head
+    the call names, else the run's."""
     out: dict[str, Any] = {
         "check_id": check_id or uuid.uuid4().hex,
         "name": name,

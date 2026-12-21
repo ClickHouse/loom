@@ -412,12 +412,11 @@ resent row whenever it lands.
 it with their `(namespace, run_id)` pairs, which `query_all_sliced` binds a slice at a
 time. It groups by run and check name, so a slice never splits a row, and answers
 `max(ran_at)`, the count of every `fail` and `error`, the newest failure
-(`maxIf`), the requirement ids named, the newest pass of each requirement on each commit
-with its source (`maxMapIf` keyed by `(requirement, commit_sha)`, over a `(ran_at,
-source)` tuple, which compares by time first), and the newest of each a hook or CI
-reported (`req_seen`, the sources in `OBSERVED_SOURCES`). Keyed by commit, a pass on the
-head stands when the same name later passes on another one, as a slower build of an
-older push does; a run's 2,000 checks bound the pairs. It folds the streaks in SQL from the name's 50 newest results
+(`maxIf`), the requirement ids named, and the newest pass of each requirement on each
+commit from each source (`maxMapIf` keyed by `(requirement, commit_sha, source)`). Keyed
+by commit, a pass on the head stands when the same name later passes on another one, as
+a slower build of an older push does, and keyed by source, a hook's or CI's pass stands
+beside the agent's; a run's 2,000 checks bound the keys. It folds the streaks in SQL from the name's 50 newest results
 (`groupArraySorted`) with `skipped` ones removed, so no result array leaves ClickHouse:
 `latest_result`, with its source and commit picked by the same order (`argMinIf`, so the
 50 results carry no commit), `streak_n` (results equal to the latest, from the newest),

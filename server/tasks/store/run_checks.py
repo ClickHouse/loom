@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
-from server.tasks.domain.run_states import CHECKS_PER_CALL, OBSERVED_SOURCES
+from server.tasks.domain.run_states import CHECKS_PER_CALL
 from server.tasks.store.rows import RunCheckRow
 
 # Every DDL column, in DDL order.
@@ -121,9 +121,9 @@ async def summaries(
     """One row per `(namespace, run_id)` pair and check name: the newest result with who
     reported it and its commit, its streak and the failing streak over the name's
     `SUMMARY_DEPTH` newest results with `skipped` ones removed, all failures, the newest
-    run and failure, the newest pass on each commit of each requirement the name covers
-    (its time and source), and the newest on each commit a hook or CI reported. A run's
-    2,000 checks bound how many pairs a name's maps hold. The streaks
+    run and failure, and the newest pass of each requirement the name covers on each
+    commit from each source; a run's 2,000 checks bound the keys of a name's map. The
+    streaks
     are folded here, so no result array leaves ClickHouse. `maxIf` over no row answers the
     epoch, which `check_summaries` reads as none. The pairs are bound a slice at a time;
     each row depends on one pair."""
@@ -131,7 +131,6 @@ async def summaries(
         ch,
         f"""
         SELECT namespace, run_id, name, last_ran_at, failures, last_fail, reqs, req_pass,
-               req_seen,
                if(empty(recent), 'skipped', recent[1].2) AS latest_result,
                if(empty(recent), '', latest_by.1) AS latest_source,
                if(empty(recent), '', latest_by.2) AS latest_commit_sha,
@@ -147,15 +146,10 @@ async def summaries(
                    maxIf(ran_at, result IN ('fail', 'error')) AS last_fail,
                    groupUniqArrayIf(requirement, requirement != '') AS reqs,
                    maxMapIf(
-                       [(requirement, commit_sha)],
-                       [(toUnixTimestamp64Milli(ran_at), toString(source))],
+                       [(requirement, commit_sha, toString(source))],
+                       [toUnixTimestamp64Milli(ran_at)],
                        result = 'pass' AND requirement != ''
                    ) AS req_pass,
-                   maxMapIf(
-                       [(requirement, commit_sha)], [toUnixTimestamp64Milli(ran_at)],
-                       result = 'pass' AND requirement != ''
-                       AND source IN {{observed:Array(String)}}
-                   ) AS req_seen,
                    arrayFilter(
                        x -> x.2 != 'skipped',
                        groupArraySorted({SUMMARY_DEPTH})((-toUnixTimestamp64Milli(ran_at), result))
@@ -173,7 +167,7 @@ async def summaries(
             LIMIT {SUMMARIES_LIMIT}
         )
         """,
-        {"org": org, "pairs": list(pairs), "observed": list(OBSERVED_SOURCES)},
+        {"org": org, "pairs": list(pairs)},
         "pairs",
         concurrency=concurrency,
     )

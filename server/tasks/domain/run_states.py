@@ -144,10 +144,9 @@ class CheckSummary:
     requirements: tuple[str, ...] = ()
     # When a check of the name last failed or errored, whatever its requirement.
     last_failed_at: datetime | None = None
-    # The passes of the name naming each requirement id: the newest on each commit.
+    # The passes of the name naming each requirement id: the newest on each commit from
+    # each source.
     passed: Mapping[str, tuple[CheckPass, ...]] = dataclasses.field(default_factory=dict)
-    # Those a hook or CI reported.
-    observed_passed: Mapping[str, tuple[CheckPass, ...]] = dataclasses.field(default_factory=dict)
     # Who reported the `latest` result and the commit it ran against; '' when not known.
     latest_source: str = ""
     latest_commit_sha: str = ""
@@ -352,11 +351,8 @@ def check_summaries(
     out: dict[tuple[str, str], list[CheckSummary]] = {}
     for row in rows:
         passed: dict[str, list[CheckPass]] = {}
-        for (rid, sha), (t, src) in zip(*row["req_pass"], strict=True):
+        for (rid, sha, src), t in zip(*row["req_pass"], strict=True):
             passed.setdefault(str(rid), []).append(CheckPass(_from_epoch_ms(t), str(sha), str(src)))
-        seen: dict[str, list[CheckPass]] = {}
-        for (rid, sha), t in zip(*row["req_seen"], strict=True):
-            seen.setdefault(str(rid), []).append(CheckPass(_from_epoch_ms(t), str(sha)))
         summary = CheckSummary(
             name=str(row["name"]),
             latest=str(row["latest_result"]),
@@ -368,7 +364,6 @@ def check_summaries(
             requirements=tuple(sorted(row["reqs"])),
             last_failed_at=_known(row["last_fail"]),
             passed={rid: tuple(ps) for rid, ps in passed.items()},
-            observed_passed={rid: tuple(ps) for rid, ps in seen.items()},
             latest_source=str(row["latest_source"]),
             latest_commit_sha=str(row["latest_commit_sha"]),
         )
@@ -408,17 +403,16 @@ def coverage(
     head ('' when not known). Covered when a check naming it passed and no later check of
     that check's name failed or errored. Stale when covered and no such pass ran on the
     head (`on_head`), so a pass on the head, of any name, clears it whatever ran after:
-    each name's newest pass on each commit is kept. Observed when such a pass on the head
-    was a hook's or CI's. The answer rests on the newest such pass on the head, else on
-    the newest such pass."""
+    each name's newest pass on each commit from each source is kept. Observed when such a
+    pass on the head was a hook's or CI's (`OBSERVED_SOURCES`). The answer rests on the
+    newest such pass on the head, else on the newest such pass."""
     out: dict[str, RequirementCoverage] = {}
     for rid in requirement_ids:
         standing = [p for c in checks for p in c.passed.get(rid, ()) if _stands(c, p)]
         fresh = [p for p in standing if on_head(p, head_sha)]
-        seen = [p for c in checks for p in c.observed_passed.get(rid, ()) if _stands(c, p)]
         out[rid] = RequirementCoverage(
             covered=bool(standing),
-            observed=any(on_head(p, head_sha) for p in seen),
+            observed=any(p.source in OBSERVED_SOURCES for p in fresh),
             stale=bool(standing) and not fresh,
             basis=max(fresh or standing, key=lambda p: p.at, default=None),
         )
