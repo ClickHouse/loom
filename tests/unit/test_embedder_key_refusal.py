@@ -15,12 +15,30 @@ from typing import Any
 import pytest
 
 from server import boot
+from server.core import pg_profile
 from server.core.provider_keys import install_provider_keys
 from server.embedding import embedder
 from server.settings import settings
 from tests.unit.lifespan_calls import lifespan_calls
 
 # A save seals the configuration's envelope under LOOM_JWT_SECRET, which opens it again.
+# The real read of ClickHouse's authority record, before `_clickhouse_records_none` stubs it.
+_RECORDED_AUTHORITY = pg_profile.recorded_authority
+
+
+@pytest.fixture(autouse=True)
+def _clickhouse_records_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the ClickHouse authority the check before enrolling reads ClickHouse's
+    authority record first (`pg_profile.recorded_authority`). The stand-in clients here
+    hold no record, so it answers as before a first boot; a test that reads a record sets
+    `_RECORDED_AUTHORITY` back."""
+
+    async def none(_ch: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg_profile, "recorded_authority", none)
+
+
 _SIGNING_SECRET = "test-signing-secret-at-least-32-chars"
 
 
@@ -874,6 +892,39 @@ async def test_under_postgres_another_deployments_postgres_refuses_before_its_ro
     with pytest.raises(pg.AuthorityMismatch, match="name different deployments"):
         await boot.require_embedder_before_enrolling(_Recorded())
     assert reads == ["authority"]
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_that_records_another_authority_refuses_before_its_rows_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check before enrolling reads ClickHouse's configuration rows under the
+    ClickHouse authority without its authority record: once the deployment has moved to
+    Postgres, those rows are a copy no server reads, and the boot would refuse for the key
+    instead of for the authority."""
+    from server.core import pg
+    from server.insights.store import provider_configuration
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(pg_profile, "recorded_authority", _RECORDED_AUTHORITY)
+    reads: list[str] = []
+
+    async def configurations(*, ch: Any = None) -> list[dict[str, Any]]:
+        reads.append("clickhouse")
+        return []
+
+    monkeypatch.setattr(provider_configuration, "configurations", configurations)
+
+    class _Recorded:
+        """ClickHouse, recording the Postgres authority."""
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            assert "loom.storage_authority" in sql
+            return {"authority": "postgres", "epoch": 1, "deployment_id": "d1"}
+
+    with pytest.raises(pg.AuthorityMismatch, match="memory authority is postgres"):
+        await boot.require_embedder_before_enrolling(_Recorded())
+    assert reads == []
 
 
 @pytest.mark.asyncio

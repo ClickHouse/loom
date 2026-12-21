@@ -272,7 +272,6 @@ def test_actual_diagnostic_closes_preserve_unhandled_native_failure(
 ):
     from server.cli import doctor, doctor_cell
     from server.code.app.index import repo_registry, tier_health
-    from server.core import settings_overrides
     from server.settings import settings
 
     first = first_class("diagnostic")
@@ -298,7 +297,6 @@ def test_actual_diagnostic_closes_preserve_unhandled_native_failure(
             monkeypatch.setattr(settings, "code_intel_enabled", True)
             monkeypatch.setattr(doctor, "_read_code_registry", lambda: None)
             monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
-            monkeypatch.setattr(settings_overrides, "refresh", _nothing)
             monkeypatch.setattr(tier_health, "refresh_failing", fail)
             doctor._doctor_tier_failures.cache_clear()
             call = doctor._doctor_tier_failures
@@ -307,6 +305,30 @@ def test_actual_diagnostic_closes_preserve_unhandled_native_failure(
     assert caught.value is first
     assert wrappers.events[-2:] == ["pg", "ch"]
     doctor._doctor_tier_failures.cache_clear()
+
+
+@pytest.mark.doctor_overrides_read
+@pytest.mark.parametrize("first_class", [asyncio.CancelledError, SystemExit, KeyboardInterrupt])
+def test_the_doctor_override_read_close_preserves_unhandled_native_failure(
+    wrappers, monkeypatch, first_class
+):
+    from server.cli import doctor
+    from server.core import pg_profile, settings_overrides
+    from server.settings import settings
+
+    first = first_class("diagnostic")
+    wrappers.errors.update(pg=OSError("pg close"), ch=RuntimeError("ch close"))
+
+    async def fail(*_, **__):
+        raise first
+
+    monkeypatch.setattr(settings, "ch_host", "inert")
+    monkeypatch.setattr(pg_profile, "check_configured", _nothing)
+    monkeypatch.setattr(settings_overrides, "refresh", fail)
+    with pytest.raises(first_class) as caught:
+        doctor._doctor_overrides()
+    assert caught.value is first
+    assert wrappers.events[-2:] == ["pg", "ch"]
 
 
 @pytest.mark.parametrize("first_class", [asyncio.CancelledError, SystemExit, KeyboardInterrupt])

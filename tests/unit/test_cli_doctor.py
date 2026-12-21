@@ -796,6 +796,26 @@ def test_the_doctor_says_why_it_cannot_tell_whether_a_saved_configuration_serves
 
 
 @pytest.mark.doctor_models_read
+def test_the_doctor_reads_no_saved_configuration_where_clickhouse_records_another_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a doctor configured for ClickHouse reads `loom.provider_configuration`
+    from a ClickHouse that records the Postgres authority: its rows are a copy no server
+    reads, so the problem lines would grade a configuration nothing serves."""
+    from server.cli import doctor
+
+    client = _ConfigurationCH([_saved_row(monkeypatch)], authority=_POSTGRES_RECORD)
+    _keyless_environment(monkeypatch, client)
+
+    assert doctor._doctor_models_served() == doctor._Served(
+        None,
+        unread="AuthorityMismatch: this deployment's memory authority is postgres (epoch 1); "
+        "set LOOM_STORAGE_AUTHORITY to match",
+    )
+    assert client.sql == [] and not client.connected
+
+
+@pytest.mark.doctor_models_read
 def test_a_read_of_the_saved_configurations_that_does_not_answer_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

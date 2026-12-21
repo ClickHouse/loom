@@ -103,7 +103,9 @@ where the migration fence does, and `loom doctor` does the same
 upgrade's one-time copy into Postgres has passed. Before that read the boot checks that
 `LOOM_PG_DSN` names the deployment ClickHouse records
 (`pg_profile.check_recorded_deployment`), so another deployment's configurations never
-decide the refusal. Where a saved configuration is committed, the doctor opens its
+decide the refusal; under the ClickHouse authority a ClickHouse that records another
+authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
+no server reads, and the doctor reports them unread. Where a saved configuration is committed, the doctor opens its
 envelope with its own `LOOM_JWT_SECRET` and grades its embedder the same way, whatever the
 environment's embedder is; the rows record no key outside the envelope.
 `boot.require_embedder` is skipped while the gateway check refuses the saved configuration

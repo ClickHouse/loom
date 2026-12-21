@@ -1421,7 +1421,8 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
     set). The read returns the rows as stored, each envelope sealed, so its errors carry
     no provider key, and `_read_failure` prints no Postgres driver text, which can quote
     LOOM_PG_DSN; `_doctor_models_served` opens the envelope and prints nothing of it.
-    Which store holds them: docs/architecture/llm-architecture.md#selection."""
+    A ClickHouse that records another authority than the configured one is unread, as the
+    boot refuses it. Which store holds them: docs/architecture/llm-architecture.md#selection."""
     import asyncio
 
     from server.boot import held_configuration_rows
@@ -1439,9 +1440,12 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
             await connect_declared(
                 client, org_free=reads("loom doctor reads the saved model configuration")
             )
+            # The record first in either mode: a ClickHouse that records another authority
+            # holds a copy of the rows no server reads.
+            recorded = await pg_profile.recorded_authority(client)
             if pg.enabled():
                 # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.
-                if await pg_profile.recorded_authority(client) is None:
+                if recorded is None:
                     return []
                 await pg_profile.check_configured(client)
             return await held_configuration_rows(client)
