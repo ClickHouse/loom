@@ -353,7 +353,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
-  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  user. Network: a host with an empty disk makes one full clone per indexed repository,
+  and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
@@ -1348,7 +1349,7 @@ working clone, and not the tree an operator passes to the upload harness. The wo
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
 names as the jvm tier's, or one at a path Loom derives for the entry:
 `LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
-`checkout-<namespace>-<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
+`checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
 org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
 was, its `.git` and packs included; the fix names the setting to change. It marks every

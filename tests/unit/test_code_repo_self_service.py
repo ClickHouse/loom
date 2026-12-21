@@ -78,7 +78,7 @@ def test_git_dir_is_one_mirror_per_repository(monkeypatch: pytest.MonkeyPatch) -
     mirror = _digest(b'["clickhouse","github.com/clickhouse/clickhouse"]')
     assert (
         reg.git_dir_for(ORG, "ClickHouse/ClickHouse", remote)
-        == f"var/code_repos/self/clickhouse-{mirror}.git"
+        == f"var/code_repos/self/clickhouse_{mirror}.git"
     )
     assert reg.git_dir_for(ORG, "ClickHouse/ClickHouse", remote) == reg.git_dir_for(
         ORG, "clickhouse/clickhouse", ""
@@ -86,8 +86,32 @@ def test_git_dir_is_one_mirror_per_repository(monkeypatch: pytest.MonkeyPatch) -
     checkout = _digest(b'["clickhouse","code-clickhouse"]')
     assert (
         reg.checkout_dir_for(ORG, "code-clickhouse")
-        == f"var/code_repos/self/checkout-code-clickhouse-{checkout}"
+        == f"var/code_repos/self/checkout-code-clickhouse_{checkout}"
     )
+
+
+def test_a_checkout_name_with_a_digest_is_no_name_without_one() -> None:
+    """The digest follows one underscore, a character no namespace holds, so
+    `checkout-<namespace>` is no checkout's name with a digest, for any namespace."""
+    checkout = os.path.basename(reg.checkout_dir_for("org-a", "code-api"))
+    digest = _digest(b'["org-a","code-api"]')
+    assert checkout.endswith(digest)
+    namespace = reg.namespace_for(f"corp/api-{digest}", "main")
+    assert namespace == f"code-api-{digest}"
+    assert f"checkout-{namespace}" != checkout
+    assert checkout == f"checkout-code-api_{digest}"
+
+
+def test_a_mirror_name_with_a_digest_is_no_name_without_one() -> None:
+    """The digest follows one underscore, a character no slug of a repository's name
+    holds, so the slugs of a name, alone or joined by two underscores, are no mirror's
+    name with a digest."""
+    remote = "https://github.com/acme/api.git"
+    mirror = os.path.basename(reg.git_dir_for("org-a", "acme/api", remote))
+    digest = _digest(b'["org-a","github.com/acme/api"]')
+    assert mirror.endswith(f"{digest}.git")
+    assert mirror not in (f"api-{digest}.git", f"corp__api-{digest}.git")
+    assert mirror == f"api_{digest}.git"
 
 
 # --- token at rest -------------------------------------------------------------------
@@ -140,11 +164,11 @@ def test_row_to_config_is_a_registry_entry(monkeypatch: pytest.MonkeyPatch) -> N
     assert cfg.source == "registry" and cfg.public is True and cfg.org_readable is False
     assert cfg.git_remote == "https://github.com/acme/acme.git"
     assert cfg.git_dir == reg.git_dir_for(ORG, "acme/acme", cfg.git_remote)
-    assert re.fullmatch(r"var/code_repos/self/acme-[0-9a-f]{32}\.git", cfg.git_dir)
+    assert re.fullmatch(r"var/code_repos/self/acme_[0-9a-f]{32}\.git", cfg.git_dir)
     # its own tree, never the operator's
     assert cfg.scip_checkout_dir == reg.checkout_dir_for(ORG, cfg.namespace)
     assert re.fullmatch(
-        r"var/code_repos/self/checkout-code-acme-[0-9a-f]{32}", cfg.scip_checkout_dir
+        r"var/code_repos/self/checkout-code-acme_[0-9a-f]{32}", cfg.scip_checkout_dir
     )
     restricted = reg.row_to_config(_row(classification="restricted", join_policy="approval"))
     assert restricted.public is False and restricted.classification == "restricted"
@@ -224,7 +248,7 @@ def test_a_mirror_name_is_bounded() -> None:
     assert len(raw) > 900
     name = os.path.basename(_added("org-a", raw).git_dir)
     assert len(name.encode()) <= 255
-    assert re.fullmatch(r"[a-z0-9-]{1,40}-[0-9a-f]{32}\.git", name)
+    assert re.fullmatch(r"[a-z0-9-]{1,40}_[0-9a-f]{32}\.git", name)
 
 
 def test_configured_repos_appends_registry_and_operator_wins(

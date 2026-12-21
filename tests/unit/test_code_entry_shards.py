@@ -529,8 +529,15 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
         git_dir=str(root / "o__kept.git"),
         scip_checkout_dir=str(root / "checkout-code-kept"),
     )
-    # The entry of a registry row: the row names the same mirror and checkout.
-    row = {"org": "o", "namespace": "code-gone", "repo": "o/gone", "active": True}
+    # The entry of a registry row: the row names the same mirror and checkout. Its remote
+    # decides its repository's key: the port is in the key and not in the name.
+    row = {
+        "org": "o",
+        "namespace": "code-gone",
+        "repo": "git.example/acme/gone",
+        "git_remote": "https://git.example:8443/acme/gone.git",
+        "active": True,
+    }
     gone = repo_registry.row_to_config(row)
     for path in (kept.git_dir, gone.git_dir, kept.scip_checkout_dir, gone.scip_checkout_dir):
         os.makedirs(path)

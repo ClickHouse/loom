@@ -60,11 +60,11 @@ The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`): one per org and Git repository, shared by the repository's
 branches in that org. Two entries index one repository when their remotes name one host,
 port and path, however the remote is written (letter case, a trailing `.git`, a URL or
-`login@host:path`). So an entry fetched from a port that is not the host's default has a
-mirror of its own, and each org that indexes a repository keeps its own mirror of it. The
-worker builds the first index `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass
-with a cursor, so a restart resumes. `code.repos` reports progress in `stage` and
-`stage_detail`:
+`login@host:path`). So an entry fetched from a port other than 22, 80 and 443, on a host
+other than GitHub, GitLab and Bitbucket, has a mirror of its own, and each org that
+indexes a repository keeps its own mirror of it. The worker builds the first index
+`LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass with a cursor, so a restart
+resumes. `code.repos` reports progress in `stage` and `stage_detail`:
 
 ```mermaid
 flowchart LR

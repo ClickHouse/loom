@@ -457,7 +457,15 @@ def _old_file(path: Any) -> None:
     os.utime(path, (t, t))
 
 
-_KEPT = {"org": "o", "namespace": "code-kept", "repo": "o/kept", "active": True}
+# A row whose remote decides its repository's key: the port is in the key and not in the
+# name.
+_KEPT = {
+    "org": "org-a",
+    "namespace": "code-api",
+    "repo": "git.example/acme/api",
+    "git_remote": "https://git.example:8443/acme/api.git",
+    "active": True,
+}
 
 
 def _kept_names() -> tuple[str, str]:
@@ -474,11 +482,14 @@ async def test_the_sweep_removes_what_no_active_entry_names(monkeypatch, tmp_pat
     monkeypatch.setattr(settings, "code_repos_root", str(root))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     mirror, checkout = _kept_names()
-    # `o__kept.git` and `checkout-code-kept` are no entry's directories: the row's own
-    # carry a digest.
-    for name in (mirror, "o__kept.git", "o__removed.git"):
+    # The row names the mirror of the remote it is fetched from and the checkout of its
+    # org and namespace. The mirror of its name with no remote, `git-example__acme__api.git`
+    # and `checkout-code-api` are no entry's directories.
+    unnamed = os.path.basename(reg.git_dir_for("org-a", "git.example/acme/api", ""))
+    assert unnamed != mirror
+    for name in (mirror, unnamed, "git-example__acme__api.git", "o__removed.git"):
         _old(root / name)
-    for name in (checkout, "checkout-code-kept", "checkout-code-gone"):
+    for name in (checkout, "checkout-code-api", "checkout-code-gone"):
         _old(root / name)
     _old(root / f"{mirror}.partial-1234-5678")  # a half-done clone
     (root / "o__young.git").mkdir()  # cloned a moment ago for an entry just added
@@ -511,9 +522,10 @@ async def test_the_sweep_removes_what_no_active_entry_names(monkeypatch, tmp_pat
     _repos(monkeypatch, [])
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
     assert removed == {
-        "o__kept.git",
+        unnamed,
+        "git-example__acme__api.git",
         "o__removed.git",
-        "checkout-code-kept",
+        "checkout-code-api",
         "checkout-code-gone",
         f"{mirror}.partial-1234-5678",
         "o__removed.git.fetch-lock",
@@ -522,7 +534,8 @@ async def test_the_sweep_removes_what_no_active_entry_names(monkeypatch, tmp_pat
     assert {p.name for p in root.iterdir() if p.is_file()} == {
         f"{mirror}.fetch-lock",
         f"{mirror}.clone-lock",
-        "o__kept.git.clone-lock",  # taken to remove the mirror: a later sweep's
+        f"{unnamed}.clone-lock",  # taken to remove the mirror: a later sweep's
+        "git-example__acme__api.git.clone-lock",
         "o__removed.git.clone-lock",
         ".sweep-lock",
     }
@@ -545,7 +558,7 @@ async def test_the_sweep_keeps_a_mirror_whose_repository_is_named_like_a_checkou
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     row = {"org": "o", "namespace": "code-checkout-api", "repo": "o/checkout-api", "active": True}
     mirror = os.path.basename(reg.row_to_config(row).git_dir)
-    assert mirror.startswith("checkout-api-")
+    assert mirror.startswith("checkout-api_")
     for name in (mirror, "checkout-code-gone"):
         _old(root / name)
 
@@ -621,10 +634,9 @@ async def test_named_paths_keep_jvm_checkout(monkeypatch, tmp_path) -> None:
     _repos(monkeypatch, [cfg])
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
     assert removed == {"checkout-code-gone.jvm"}
-    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == [
-        "checkout-code-cfg.jvm",
-        f"{checkout}.jvm",
-    ]
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == sorted(
+        ["checkout-code-cfg.jvm", f"{checkout}.jvm"]
+    )
 
 
 @pytest.mark.asyncio
