@@ -326,7 +326,7 @@ def test_a_last_pass_waits_until_every_replica_runs_this_build(
     """The last pass lands the orgs' bots with their flags, which a build before them leaves
     out of a bot's tokens: it waits for the rollout, as `instance.absorb` and its worker do
     (`absorb_ready`); an unread fleet waits too. The fleet is read without enrolling the
-    process, which may enrol once, for the announce after a landing."""
+    process, which may enroll once, for the announce after a landing."""
     from server.auth import machines
     from server.cli import _ch
     from server.core import ch as ch_core
@@ -348,7 +348,7 @@ def test_a_last_pass_waits_until_every_replica_runs_this_build(
         return None
 
     def enrolled() -> Any:
-        pytest.fail("the fleet read enrolled the process, which the announce enrols once")
+        pytest.fail("the fleet read enrolled the process, which the announce enrolls once")
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(_ch, "connect_verified", connected)

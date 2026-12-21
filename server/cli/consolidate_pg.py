@@ -142,7 +142,7 @@ LEFT_BEHIND: Mapping[str, str] = {
     "idempotency": "request replays, as in the ClickHouse copy: a retry runs again here",
     "idempotency_fences": "when an erasure last removed replays, which are not carried",
     "answer_keys": "the keys of the source's replays, which are not carried",
-    "mcp_worker_accounts": "source workers enrolled with the source's keys enrol here again",
+    "mcp_worker_accounts": "source workers enrolled with the source's keys enroll here again",
     "mcp_worker_approvals": "the approvals of the source's enrolled workers, given again here",
     "mcp_worker_source_readers": "the links of the source's enrolled workers, made again here",
     "mcp_worker_enrollment_challenges": "enrollments under way at the source",

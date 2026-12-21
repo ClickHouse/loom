@@ -196,7 +196,7 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
 
   A team on ClickHouse alone moves to ClickHouse and Postgres first
   ([`loom deployment move --to-postgres`](deployment-moves.md), into a database of its
-  own), then is absorbed. Source workers enrol here again, and their approvals are given
+  own), then is absorbed. Source workers enroll here again, and their approvals are given
   again; a compiler-tier upload or a shipped index under way is sent again.
 
 - **Revocations.** The team's revocations of the orgs' end users, org admins and bots

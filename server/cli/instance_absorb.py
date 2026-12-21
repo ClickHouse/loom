@@ -151,31 +151,23 @@ def _refuse_before_rollout() -> None:
     flags, and a build before the flags mints a bot's token without those that narrow it,
     which every replica then serves at the bot's whole roles. A pass with `--live` or
     `--dry-run` lands no bot."""
-    from server.cli._proc import run_interruptible
+    from server.auth import machines
+    from server.cli._ch import reads, run_control_connected
     from server.identity.app.instance_transfers import ABSORB_MIGRATION
 
-    if not run_interruptible(_fleet_at(ABSORB_MIGRATION)):
+    # Read without enrolling this process, which enrolls once: the announce after a
+    # landing does.
+    ready = run_control_connected(
+        lambda ch: machines.fleet_at(ch, ABSORB_MIGRATION),
+        org_free=reads("reads the replicas' schema versions"),
+    )
+    if not ready:
         raise AbsorbRefused(
             f"a live replica of this deployment runs a build before migration "
             f"{ABSORB_MIGRATION}, or no replica's heartbeat was read: the last pass lands the "
             "orgs' bots with their flags, which an earlier build leaves out of a bot's tokens. "
             "Finish the rollout, with a server of this build serving, and run it again"
         )
-
-
-async def _fleet_at(migration: int) -> bool:
-    """`machines.fleet_at` on a connection that enrols this process in no command: a
-    process enrols once, and the pass's announce does so once the orgs landed."""
-    from server.auth import machines
-    from server.cli._ch import connect_verified, disconnect
-    from server.core.ch import get_client
-
-    ch = get_client()
-    await connect_verified(ch)
-    try:
-        return await machines.fleet_at(ch, migration)
-    finally:
-        await disconnect(ch)
 
 
 def source_orgs(request: Request) -> list[str]:
