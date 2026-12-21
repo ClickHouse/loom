@@ -148,10 +148,15 @@ def _count(ch_sync: Any, sql: str, org: str, **params: Any) -> int:
 def _put_back(ch_sync: Any, org: str, table: str, rows: list[Any], columns: Any) -> None:
     """The org's rows of `table` replaced by `rows`, as the backup read them. The raw
     client reads a `DateTime` as a naive UTC time and writes a naive one as local time:
-    each is marked UTC, so the rows keep their times in any zone."""
+    each is marked UTC, so the rows keep their times in any zone. A tombstone goes after
+    the rows it replaced, as the store wrote it: one that keeps its row's version, as a
+    chunk's keeps its `created_at`, wins only so, and the backup read them in no order."""
     ch_sync.command(f"DELETE FROM loom.{table} WHERE org = {{o:String}}", parameters={"o": org})
     if rows:
         held = [[_utc(v) for v in r] for r in rows]
+        if "tombstoned_at" in columns:
+            at = list(columns).index("tombstoned_at")
+            held.sort(key=lambda r: r[at] is not None)
         ch_sync.insert(f"loom.{table}", held, column_names=columns)
 
 
@@ -1095,13 +1100,7 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     retired = "only the rows derived from the key: the copy does not hold it"
     skipped = "skipped: the copy does not hold the key"
     expected = [f"would issue, {retired}", f"issued, {retired}", skipped]
-    if again:
-        # The later write's rows stay. A chunk's tombstone keeps the chunk's `created_at`,
-        # the table's version, and the drill reads the rows in no order: its copy may hold
-        # the deleted value's chunks live again, which the apply then retires.
-        assert statuses in ([skipped] * 3, expected), statuses
-    else:
-        assert statuses == expected
+    assert statuses == ([skipped] * 3 if again else expected)
 
 
 @pytest.mark.parametrize(

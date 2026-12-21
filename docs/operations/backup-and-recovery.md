@@ -1321,65 +1321,64 @@ no row of the key, as the file's deletes of the key retired it and no later writ
 search rows below the tombstone of the one that removed the newest version, the active
 records of a kind its writer wrote below it, by the types of the rows the deletes removed,
 and its `memory.set` chunks that no live head of the copy writes and a procedure's runs,
-made by the last of them, to its second; the dry run counts them), and scrubs
-again a version the copy holds unredacted, or holds scrubbed by a redaction that may not
-have reached its derived rows and no apply has ended since, in place when it is the copy's
-head (the write that replaced it was lost with the restore), read by the head's own mark
-when the copy lacks
-its history row, which a backup that copied the tables apart can leave, unless the store's
-head still serves its text, which a redaction leaves: that head keeps its value, and loses
-its evidence, rejection reason and set-aside note, and its extracted terms, each where the
-store's head holds others, since equal values need not share them, and the typed records
-of the version (a decision's, requirement's, hypothesis's or experiment's) the store holds
-none of, since equal text need not name the same maker. The cached answers and precedents
-of its key go whether or not any of those differ, as the store's redaction deleted them,
-and a later export carries that head by the apply's audit row, with what its version holds
-as its history row keeps it, so a restore of the same backup again clears them again after
-a later write replaced the head. A head the copy holds without its history row gets one,
-as the head holds it once cleared. A record a pin copied forward with the store's head is
-the head's, which the store keeps. Of a redacted version the copy does not hold, a backup
-that copied other tables after the memory tables can hold rows of its text: what the
-store's redaction takes by the key or by the text, rather than by the version's rows, is
-scrubbed by the key and hash the record holds of the version, against the copy's head, on
-every apply, and the dry run counts it. That is the key's search, chunk and code-link
-rows that hold text the copy's heads do not, or the version's, a `memory.set` chunk
-judged by the values of the copy's heads of the key rather than by the chunks it holds
-live, which may be a later write's; the shared copies of the text promoted from the key, with their
-search rows, and those the store's redaction scrubbed, which the file names by key and
-version, where the copy holds no row of them (a backup that copied the shared tables
-before the promotion), and the link and kind suggestions bound to it, unless the copy's
-head holds the same text; the typed records of the version, told by the key's versions in
-the store that the file holds, as the store's redaction tells them, less those the store
-still holds; and the cached answers and precedents of the key and of those copies' keys.
-The corrections and drafts made from the version are not reached: the store's redaction
-finds them through the version's own row, which the copy lacks (its source trace; a
-definition's drafts by its text's hash too). A redaction may have stopped when its call
-ended after the backup started, by the store's audit row of the version or of the version
-on its key whose call gave it the same mark, else by its time; or when a failed apply's
-call marked it. The apply also writes each
-refusal fingerprint the copy does not hold for the identity that recorded it, adds a
-pattern the copy does not hold under its own id and author, and revokes a grant the copy
-holds live, skipping one an earlier entry's revoke of the same account took, which the
-dry run lists as it would issue it. The erasure runs past the steps the copy's ledger
-shows done more than the clocks' skew before the point, with the counts they saved, and
-leaves out the external backends and a pre-copy of `loom authority migrate`, which the
-restore did not bring back. An erasure the copy holds unfinished and the file does not
-carry is named: one requested before the file's erasures, which no command runs again.
-The store may have finished it after the backup copied its ledger, an abandoned one with
-`loom erasure-re-verify --resume`, so the copy may hold rows of its scope that a later
-step deleted: the apply exits 3 and names it by its own line, as above, and by its row
-here until the copy's ledger drops it with its TTL, 90 days after its request, a day
-after the export at most. Its request is older than the ledger `erasure.status` reads,
-and that row holds the scope; a speaker's in its stored form, which `erasure.request`
-refuses: run `erasure.speaker_preview` for the speaker again, and send `erasure.request`
-with the selection it previews and its `preview_sha256`. A carried delete in its scope
-fails until the ledger's TTL drops it: run the apply again then. An abandoned one, a
-session's and a speaker's fence no write, which the refusal check leaves out. A session
-saga's row older than 6 days is left out, as every reader of the ledger leaves it. A
-session's erasure the apply runs again writes its ledger rows at the apply's time, which
-a later apply of the file reads until the ledger's TTL drops them, 7 days after the
-apply: one later than that runs it again, which removes the turns written to the session
-in between.
+made by the last of them, to its second, a later write's in that second too; the dry run
+counts them), and scrubs again a version the copy holds unredacted, or holds scrubbed by a
+redaction that may not have reached its derived rows and no apply has ended since, in
+place when it is the copy's head (the write that replaced it was lost with the restore),
+read by the head's own mark when the copy lacks its history row, which a backup that
+copied the tables apart can leave, unless the store's head still serves its text, which a
+redaction leaves: that head keeps its value, and loses its evidence, rejection reason and
+set-aside note, and its extracted terms, each where the store's head holds others, since
+equal values need not share them, and the typed records of the version (a decision's,
+requirement's, hypothesis's or experiment's) the store's redaction did not keep, since
+equal text need not name the same maker. The cached answers and precedents of its key go
+whether or not any of those differ, as the store's redaction deleted them, and a later
+export carries that head by the apply's audit row, with what its version holds as its
+history row keeps it, so a restore of the same backup again clears them again after a
+later write replaced the head. A head the copy holds without its history row gets one, as
+the head holds it once cleared. A record a pin copied forward with the store's head is the
+head's, which the store keeps. Of a redacted version the copy does not hold, a backup that
+copied other tables after the memory tables can hold rows of its text: what the store's
+redaction takes by the key or by the text, rather than by the version's rows, is scrubbed
+by the key and hash the record holds of the version, against the copy's head, on every
+apply, and the dry run counts it. That is the key's search, chunk and code-link rows that
+hold text the copy's heads do not, or the version's, a `memory.set` chunk judged by the
+values of the copy's heads of the key rather than by the chunks it holds live, which may
+be a later write's; the shared copies of the text promoted from the key, with their search
+rows, and those the store's redaction scrubbed, which the file names by key and version,
+where the copy holds no row of them (a backup that copied the shared tables before the
+promotion), and the link and kind suggestions bound to it, unless the copy's head holds
+the same text; the typed records of the version, told by the key's versions in the store
+that the file holds, as the store's redaction tells them, less those it kept; and the
+cached answers and precedents of the key and of those copies' keys. The corrections and
+drafts made from the version are not reached: the store's redaction finds them through the
+version's own row, which the copy lacks (its source trace; a definition's drafts by its
+text's hash too). A redaction may have stopped when its call ended after the backup
+started, by the store's audit row of the version or of the version on its key whose call
+gave it the same mark, else by its time; or when a failed apply's call marked it. The
+apply also writes each refusal fingerprint the copy does not hold for the identity that
+recorded it, adds a pattern the copy does not hold under its own id and author, and
+revokes a grant the copy holds live, skipping one an earlier entry's revoke of the same
+account took, which the dry run lists as it would issue it. The erasure runs past the
+steps the copy's ledger shows done more than the clocks' skew before the point, with the
+counts they saved, and leaves out the external backends and a pre-copy of `loom authority
+migrate`, which the restore did not bring back. An erasure the copy holds unfinished and
+the file does not carry is named: one requested before the file's erasures, which no
+command runs again. The store may have finished it after the backup copied its ledger, an
+abandoned one with `loom erasure-re-verify --resume`, so the copy may hold rows of its
+scope that a later step deleted: the apply exits 3 and names it by its own line, as above,
+and by its row here until the copy's ledger drops it with its TTL, 90 days after its
+request, a day after the export at most. Its request is older than the ledger
+`erasure.status` reads, and that row holds the scope; a speaker's in its stored form,
+which `erasure.request` refuses: run `erasure.speaker_preview` for the speaker again, and
+send `erasure.request` with the selection it previews and its `preview_sha256`. A carried
+delete in its scope fails until the ledger's TTL drops it: run the apply again then. An
+abandoned one, a session's and a speaker's fence no write, which the refusal check leaves
+out. A session saga's row older than 6 days is left out, as every reader of the ledger
+leaves it. A session's erasure the apply runs again writes its ledger rows at the apply's
+time, which a later apply of the file reads until the ledger's TTL drops them, 7 days
+after the apply: one later than that runs it again, which removes the turns written to the
+session in between.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

@@ -245,3 +245,20 @@ async def test_a_copy_the_copy_holds_is_read_from_it_with_the_store_s_bound(
     carried = [("k-shared", 4, 9), ("k-other", 1, 0)]
     assert await _scrub(False, shared_carried=carried) == (True, {"k-shared"})
     assert taken == [[SharedCopy("k-shared", 4, 9, json.dumps(SECRET))]]
+
+
+async def test_only_the_carried_copies_the_scrub_takes_are_named_taken(
+    seen: dict[str, Any],
+) -> None:
+    """The scrub names the carried copies it takes: one the copy holds no row of, and one
+    it matches by text; not one the copy holds of another text, nor any when the copy's
+    head holds the text, which leaves every copy to a later entry of the key."""
+    other = SharedCopy("k-other", 1, 0, json.dumps({"note": "another text"}))
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET)), other]
+    carried = [("k-shared", 4, 9), ("k-other", 1, 0), ("k-carried", 2, 6)]
+    used: set[tuple[str, int]] = set()
+    await _scrub(False, shared_carried=carried, shared_used=used)
+    assert used == {("k-shared", 4), ("k-carried", 2)}
+    seen["head"], used = _head(SECRET), set()
+    await _scrub(False, shared_carried=carried, shared_used=used)
+    assert used == set()

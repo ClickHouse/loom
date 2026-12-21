@@ -1150,16 +1150,17 @@ async def retire_headless(
     apply: bool,
 ) -> bool:
     """What the deletes of `key` retired, the last of them tombstoning it at `version` and
-    `before` (naive UTC, to the second), when a restored copy holds no row of the key:
-    a backup that copied loom.memory before the key was written and the derived tables
-    after holds rows of a value the copy lacks, which search serves without a head. As
-    `_retire_derived` retires them, strictly, and none a later write made: the key's
-    search rows below `version`; its user's memory.set chunks created by `before` that no
-    live head of the copy writes (`copy_heads_chunks`: no row of the key is left to tell
-    its own by); and, by the deleted rows' `memory_types`, a kind's active records its
-    writer wrote below `version` and a procedure's runs recorded by `before`. Without
-    `apply`, counted and left. Returns whether the copy held any. `loom restore-carry`
-    runs it on the ClickHouse authority only."""
+    `before` (naive UTC, to the second), when a restored copy holds no row of the key: a
+    backup that copied loom.memory before the key was written and the derived tables after
+    holds rows of a value the copy lacks, which search serves without a head. As
+    `_retire_derived` retires them, strictly, and none a later write made but in the last
+    delete's own second, which its time names no closer: the key's search rows below
+    `version`; its user's memory.set chunks created by `before` that no live head of the
+    copy writes (`copy_heads_chunks`: no row of the key is left to tell its own by); and, by
+    the deleted rows' `memory_types`, a kind's active records its writer wrote below
+    `version` and a procedure's runs recorded by `before`. Without `apply`, counted and
+    left. Returns whether the copy held any. `loom restore-carry` runs it on the ClickHouse
+    authority only."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
