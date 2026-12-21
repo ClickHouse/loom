@@ -696,6 +696,47 @@ async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
 
 
 @pytest.mark.asyncio
+async def test_the_settle_keeps_the_row_until_the_mirror_reads_the_blob_at_the_head(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the rewind b's x.py is live, and the mirror has no blob for a's x.py though a's
+    tree lists it. The heal reads nothing and fails no file, so the row stays with a note.
+    Once the blob is back the next pass reads x.py again and clears the row."""
+    from server.code.app.index import dependents, ingest, ingest_pass, reconcile
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.git_blob import blob_sha
+    from server.settings import settings
+
+    cfg, repo, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
+    repo.file_manifest.side_effect = _manifest({"x.py": _blob(tmp_path, f"{b}:x.py")})
+    repo.all_state.return_value = {}  # nothing owed yet
+    read: list[str] = []
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        read.append(path)
+        return FileIngestStats(path=path)
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    oid = blob_sha(b"x = 1\n")
+    obj = tmp_path / ".git" / "objects" / oid[:2] / oid[2:]
+    kept = obj.read_bytes()
+    obj.unlink()
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(repo, cfg, a, result)
+    assert state[ABANDONED] == f"{a}..{b}:1"
+    assert read == [] and result.errors == []
+    assert "no blob in the mirror" in result.note
+    obj.write_bytes(kept)
+    await ingest_pass._settle_abandoned(repo, cfg, a, CodeIngestResult())
+    assert read == ["x.py"]
+    assert state[ABANDONED] == ""
+
+
+@pytest.mark.asyncio
 async def test_a_tree_that_cannot_be_read_is_not_published() -> None:
     """The mirror cannot list the commit. It has landed, so the pass goes on; the row keeps
     naming the older commit, which reads as unknown."""

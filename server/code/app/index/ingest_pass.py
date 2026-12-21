@@ -687,9 +687,10 @@ async def _settle_abandoned(
     has, is read again (`heal`); a live row of a path the head lacks or the entry's rules
     refuse is tombstoned. A heal the budget cuts leaves the row, and the next pass finds
     only what is still wrong. A failed read of the head's ignore file or `.gitattributes`
-    keeps the row too, as the paths they refuse would stay live; the next pass reads them
-    again. A commit the mirror lacks stays in the row until a full `loom code backfill` run
-    from the first file with no failed file."""
+    keeps the row too, as the paths they refuse would stay live, and so does a path whose
+    blob the mirror lacks; the next pass reads them again. A commit the mirror lacks stays in
+    the row until a full `loom code backfill` run that can clear it
+    (`code_backfill._clear_abandoned`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import under_prefixes
     from server.core.ch import own_write_reads
@@ -771,7 +772,18 @@ async def _settle_paths(
             stop_after=budget.stop_after if budget is not None else None,
         )
         result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
-        if healed.partial or healed.errors:
+        if healed.no_source:
+            result.note = (
+                f"{healed.no_source} files at {head[:12]} have no blob in the mirror: "
+                "the index settles once a pass reads them"
+            )
+            logger.warning(
+                "code_ingest: %s settle: no blob in the mirror at %s for %s",
+                cfg.label,
+                head[:12],
+                healed.no_source_paths[:5],
+            )
+        if healed.partial or healed.errors or healed.no_source:
             return False
     return len(await _tombstone_gone(repo, cfg, head, gone)) == len(gone)
 
