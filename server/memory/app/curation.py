@@ -869,6 +869,7 @@ async def redact_version_with_copies(
     scrub_head: bool = False,
     announce: bool = True,
     restored: bool = False,
+    shared_carried: Sequence[tuple[str, int, int]] = (),
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -881,9 +882,10 @@ async def redact_version_with_copies(
     redaction it carries) receivers hear of nothing: they heard of the redaction when it
     was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
-    the chunk table after the memory tables holds of a later write (`_copy_set_chunks`).
-    Returns the answer and the later versions of the key scrubbed with the named one, which
-    `loom restore-carry` ends with it."""
+    the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
+    and `shared_carried` names shared copies of the key the copy may hold no row of
+    (`_scrub_shared_copies`). Returns the answer and the later versions of the key
+    scrubbed with the named one, which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -946,6 +948,7 @@ async def redact_version_with_copies(
             redacted_by=redacted_by,
             announce=announce,
             restored=restored,
+            shared_carried=shared_carried,
         )
 
 
@@ -963,6 +966,7 @@ async def _scrub_version(
     redacted_by: str,
     announce: bool,
     restored: bool,
+    shared_carried: Sequence[tuple[str, int, int]],
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1020,7 +1024,9 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    _, shared_keys = await _scrub_shared_copies(target_key, target.content_sha256, head_now)
+    _, shared_keys = await _scrub_shared_copies(
+        target_key, target.content_sha256, head_now, restored=restored, carried=shared_carried
+    )
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
@@ -1073,14 +1079,20 @@ async def _scrub_version(
 
 
 def record_schemas(target: HistoryTarget) -> tuple[str, ...]:
-    """The record schemas a version of `target` may have a copy in: its kind's; a
-    decision's for a row tagged one; every kind's for a journal revision whose payload was
-    cleared, which names no type; none for any other memory."""
-    if target.memory_type is None:
+    """The record schemas a version of `target` may have a copy in (`schemas_of`)."""
+    return schemas_of(target.memory_type, target.tags)
+
+
+def schemas_of(memory_type: str | None, tags: Sequence[str]) -> tuple[str, ...]:
+    """The record schemas a version of a memory typed `memory_type` and tagged `tags` may
+    have a copy in: its kind's; a decision's for a row tagged one; every kind's for a
+    journal revision whose payload was cleared, which names no type (None); none for any
+    other memory."""
+    if memory_type is None:
         return tuple(sorted(spec.schema for spec in KINDS.values()))
-    if (spec := KINDS.get(target.memory_type)) is not None:
+    if (spec := KINDS.get(memory_type)) is not None:
         return (spec.schema,)
-    return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
+    return (SCHEMA_NAME,) if is_decision(memory_type, tags) else ()
 
 
 async def _purge_kind_records(
@@ -1242,14 +1254,19 @@ async def _scrub_shared_copies(
     *,
     apply: bool = True,
     restored: bool = False,
+    carried: Sequence[tuple[str, int, int]] = (),
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
     `content_sha256`, or that an earlier run scrubbed, and their search rows; return
     whether any of those rows held text, and the copies' keys. Without `apply`, counted and
     left. The namespace's write mark moves once copies are matched, or with `restored`
     (`loom restore-carry` in a restored copy, which serves no answer yet) only when a row
-    held text: a second apply writes nothing."""
+    held text: a second apply writes nothing. `carried` names, by key, version and next
+    shared version, the copies the store scrubbed, which a backup that copied the shared
+    tables before their promotion holds no row of, and their search rows it may hold: each
+    the copy holds no row of is taken as one scrubbed."""
     import server.memory.store as memory_repo
+    from server.memory.store.redaction import SharedCopy
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
         return False, set()
@@ -1258,6 +1275,10 @@ async def _scrub_shared_copies(
         c
         for c in await memory_repo.shared_copies(org, namespace, source)
         if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
+    ]
+    matched = {(c.memory_key, c.version) for c in shared}
+    shared += [
+        SharedCopy(k, v, after, REDACTED_VALUE) for k, v, after in carried if (k, v) not in matched
     ]
     if not shared:
         return False, set()
@@ -1277,6 +1298,7 @@ async def scrub_absent_version(
     derived: bool = True,
     shared: bool = True,
     suggestions: bool = True,
+    shared_carried: Sequence[tuple[str, int, int]] = (),
 ) -> tuple[bool, set[str]]:
     """What `memory.redact` scrubs of a version of `key` by the key or by its text, hashed
     `content_sha256`, rather than by its rows: `loom restore-carry apply` runs it for a
@@ -1285,7 +1307,8 @@ async def scrub_absent_version(
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
     not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
     copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
-    key that hold the version's text, and their search rows; with `suggestions`, the link
+    key that hold the version's text, and their search rows, those the store scrubbed
+    (`shared_carried`) included (`_scrub_shared_copies`); with `suggestions`, the link
     and kind suggestions bound to the version's text. The last two leave a text the head
     holds too. Without `apply`, counted and left. Returns whether any held text, and the
     keys of the shared copies matched, whose cached answers and precedents the caller
@@ -1325,7 +1348,7 @@ async def scrub_absent_version(
     keys: set[str] = set()
     if shared:
         held, keys = await _scrub_shared_copies(
-            key, content_sha256, head, apply=apply, restored=True
+            key, content_sha256, head, apply=apply, restored=True, carried=shared_carried
         )
         found = found or held
     if suggestions and content_sha256 != _live_sha(head):
@@ -1338,32 +1361,12 @@ async def scrub_absent_version(
 
 
 async def _copy_set_chunks(key: IdentityKey, head: MemoryRow | None) -> list[str]:
-    """The chunk hashes a restored copy's live heads of the memory key write: `head`, the
-    copy's head of `key`, and the rows search serves under every other identity
-    (`served_key_rows`). A backup that copied the chunk table after the memory tables holds
-    a later write's chunks live, which no head of the copy wrote: a memory.set chunk is
-    judged by the heads, as `_kept_set_chunks` judges one under Postgres. A chunk only a
-    head search does not serve writes is no live head's either."""
-    import server.memory.store as memory_repo
-    from server.memory.app.set_chunks import set_chunk_identities
+    """The chunk hashes a restored copy's live heads of the memory key write
+    (`set_chunks.copy_heads_chunks`): a memory.set chunk is judged by the heads, as
+    `_kept_set_chunks` judges one under Postgres."""
+    from server.memory.app.set_chunks import copy_heads_chunks
 
-    org, namespace, agent, user_id, session_id, memory_key = key
-    rows = await memory_repo.served_key_rows(
-        org, namespace, memory_key, besides=(agent, user_id, session_id), scope=WHOLE_NAMESPACE
-    )
-    heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
-    if head is not None:
-        heads.append((head.value, head.memory_type))
-    if not heads:
-        return []
-    reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, memory_key)
-    return sorted(
-        {
-            sha
-            for value, kind in heads
-            for _, sha in set_chunk_identities(value, kind, memory_key, at_least=reach)
-        }
-    )
+    return sorted({sha for _, sha in await copy_heads_chunks(key, head)})
 
 
 def _live_sha(head: MemoryRow | None) -> str:

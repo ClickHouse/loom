@@ -1141,6 +1141,66 @@ async def retire_tombstoned(tombstone: Any) -> None:
     await _carried_retire(tombstone, version=tombstone.version, trace=tombstone.source_trace)
 
 
+async def retire_headless(
+    key: tuple[str, str, str, str, str, str], memory_type: str, *, version: int, apply: bool
+) -> bool:
+    """What a delete that wrote its tombstone at `version` retired of `key`, a key a
+    restored copy holds no row of, strictly: a backup that copied loom.memory before the
+    key was written and the derived tables after holds rows of a value the copy lacks,
+    which search serves without a head. As `_retire_derived` retires them: the key's
+    search rows below `version`, its user's memory.set chunks that no live head of the
+    copy writes (`copy_heads_chunks`: no row of the key is left to tell its own by), a
+    kind's active records whose writer has no live row and a procedure's runs, by the
+    tombstone's `memory_type`. Without `apply`, counted and left. Returns whether the
+    copy held any. `loom restore-carry` runs it on the ClickHouse authority only."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks as _set_chunks
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    ch = get_client()
+    live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True)
+    vectors = any(int(r.get("version") or 0) < version for r in live)
+    keep = await _set_chunks.copy_heads_chunks(key, None)
+
+    async def chunks(*, apply: bool) -> int:
+        return await _set_chunks.tombstone_set_chunks(
+            org=org,
+            namespace=namespace,
+            memory_key=memory_key,
+            user_id=str(user_id or "-"),
+            keep=keep,
+            ch=ch,
+            strong=True,
+            apply=apply,
+        )
+
+    held = await chunks(apply=False) > 0
+    schema = KINDS[memory_type].schema if memory_type in KIND_TYPES else None
+    records = schema is not None and (
+        await memory_repo.kind_records_to_tombstone(
+            org, namespace, [memory_key], schema=schema, ch=ch
+        )
+        > 0
+    )
+    runs = memory_type == "procedural" and (
+        await memory_repo.procedure_runs_held(org, namespace, memory_key, ch=ch) > 0
+    )
+    if not apply:
+        return vectors or held or records or runs
+    if vectors:
+        ts = datetime.now(UTC).replace(tzinfo=None)
+        await memory_repo.tombstone_embeddings_for_key(*key, ts=ts, version=version, ch=ch)
+    if held:
+        await chunks(apply=True)
+    if records and schema is not None:
+        await memory_repo.tombstone_kind_records(
+            org, namespace, [memory_key], schema=schema, version=version, ch=ch
+        )
+    if runs:
+        await memory_repo.delete_procedure_runs_by_key(org, namespace, memory_key, ch=ch)
+    return vectors or held or records or runs
+
+
 async def _carried_retire(row: Any, *, version: int, trace: str | None) -> None:
     """`_retire_derived` of a delete `loom restore-carry` carries, strict: one whose trace
     names the version a memory.delete_version checked retires only the chunks of the

@@ -98,7 +98,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-async def _scrub(apply: bool, **flags: bool) -> tuple[bool, set[str]]:
+async def _scrub(apply: bool, **flags: Any) -> tuple[bool, set[str]]:
     return await curation.scrub_absent_version(KEY, MID, SHA, apply=apply, **flags)
 
 
@@ -193,3 +193,32 @@ async def test_what_an_earlier_entry_took_is_not_read_again(seen: dict[str, Any]
     assert await _scrub(True, derived=False) == (True, {"k-shared"})
     assert seen["derived"] == seen["runs"] == []
     assert seen["scrubbed"] == [["k-shared"]] and seen["dropped"]
+
+
+async def test_a_copy_the_store_scrubbed_is_purged_where_the_copy_holds_no_row_of_it(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backup copied the shared tables before the promotion and the search rows after
+    it: the copy holds no shared copy, and the record names the one the store scrubbed. It
+    is taken as scrubbed, by its key, version and next shared version, and a copy the copy
+    holds is read from the copy instead."""
+    seen["copies"] = []
+    carried = [("k-carried", 2, 6), ("k-shared", 4, 0)]
+    assert await _scrub(False, shared_carried=carried) == (True, {"k-carried", "k-shared"})
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
+    taken: list[list[SharedCopy]] = []
+
+    async def scrub_copies(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        taken.append(list(copies))
+        return {"loom.memory_embeddings": 1}
+
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
+    assert await _scrub(True, shared_carried=carried) == (True, {"k-carried", "k-shared"})
+    assert taken == [
+        [
+            SharedCopy("k-shared", 4, 0, json.dumps(SECRET)),
+            SharedCopy("k-carried", 2, 6, REDACTED_VALUE),
+        ]
+    ]

@@ -1711,6 +1711,20 @@ async def tombstone_by_id(
     )
 
 
+async def procedure_runs_held(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many runs `delete_procedure_runs_by_key` deletes: a dry run of `loom
+    restore-carry` counts them."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT count() AS n FROM loom.procedure_runs WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = {key:String}",
+        params={"org": org, "ns": namespace, "key": memory_key},
+    )
+    return int(rows[0]["n"]) if rows else 0
+
+
 async def delete_procedure_runs_by_key(
     org: str,
     namespace: str,

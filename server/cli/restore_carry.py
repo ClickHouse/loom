@@ -66,6 +66,8 @@ _VALUE_KEPT = "its value kept, which the store's head still serves"
 _NOT_HELD = "skipped: the copy does not hold the version"
 # A redaction of a version the copy does not hold (`_absent_version`).
 _KEY_ROWS = "only the rows its key and text select: the copy does not hold the version"
+# A delete of a key the copy holds no row of (`_headless`).
+_DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
 # The apply's exit code when nothing failed and it names an erasure it does not carry or a
 # key it leaves that the record does not prove a delete of, or the point is older than the
 # session erasures the record holds.
@@ -92,11 +94,12 @@ _REFUSALS = (
 # too: the entry of one that neither a mark nor a call proves says so (`_proofs`). So
 # does a move's, unless the row it moved to leads to a live head the store still serves
 # (`_moved_live`): `_DELETES` streams those that name no row, or that a sweep or an apply
-# wrote, and `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`).
+# wrote, and `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`). The
+# tombstone's type, the removed row's, names what was derived from it (`_headless`).
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
-    "tombstoned_at, source_trace"
+    "tombstoned_at, source_trace, memory_type"
 )
 _DELETE_MATCH = (
     " FROM loom.memory_versions WHERE org = {org:String} "
@@ -181,7 +184,7 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
+    "'' AS swept, tombstoned_at, source_trace, memory_type, {served} AS served, "
     "isNotNull(redacted_at) AS scrubbed, duplicate_of AS moved_to "
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
@@ -304,11 +307,12 @@ _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # head. When the key's head serves none, the row it moved to, which `_moved_heads`
 # follows to a live one: the last row of the memory at its key, from the history, as a
 # fresh row may have taken the key since. And when the store's `memory.redact` call that
-# marked it ended (`_REDACTION_ENDS`).
+# marked it ended (`_REDACTION_ENDS`). Its type and tags name the record schemas its
+# typed records are in (`_redaction_entry`).
 _REDACTIONS = (
     "SELECT v.namespace AS namespace, v.memory_id AS memory_id, v.version AS version, "
     "v.agent AS agent, v.user_id AS user_id, v.session_id AS session_id, "
-    "v.memory_key AS memory_key, "
+    "v.memory_key AS memory_key, v.memory_type AS memory_type, v.tags AS tags, "
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
@@ -392,6 +396,29 @@ _KEPT_HEADS = (
 )
 # The reason a kept head's entry names: the apply's row holds the caller's as a digest.
 KEPT_REASON = "restore-carry"
+# The shared versions a redaction scrubbed, every row of each in either table holding the
+# scrubbed value, with the sources each was promoted from and the next shared version of
+# its key (0 for none), as `redaction.shared_copies` reads them: a redaction purged their
+# search rows below it (`scrub_shared_copies`). A backup that copied the shared tables
+# before a promotion holds no row a copy lacking the version could select them by.
+_SCRUBBED_SHARED = (
+    "SELECT namespace, memory_key, version, next_shared_version, promoted_from FROM ("
+    "SELECT namespace, memory_key, version, scrubbed, promoted_from, "
+    "leadInFrame(version, 1, toUInt64(0)) OVER (PARTITION BY namespace, memory_key "
+    "ORDER BY version ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) "
+    "AS next_shared_version FROM (SELECT namespace, memory_key, version, "
+    "min(value = {redacted:String}) AS scrubbed, "
+    "groupUniqArrayArray(promoted_from) AS promoted_from FROM ("
+    "SELECT namespace, memory_key, version, value, promoted_from FROM loom.shared "
+    "WHERE org = {org:String} UNION ALL "
+    "SELECT namespace, memory_key, version, value, promoted_from FROM loom.shared_versions "
+    "WHERE org = {org:String}) WHERE (namespace, memory_key) IN ("
+    "SELECT namespace, memory_key FROM loom.shared WHERE org = {org:String} "
+    "AND value = {redacted:String} UNION ALL "
+    "SELECT namespace, memory_key FROM loom.shared_versions WHERE org = {org:String} "
+    "AND value = {redacted:String}) GROUP BY namespace, memory_key, version)) "
+    "WHERE scrubbed ORDER BY namespace, memory_key, version"
+)
 # The copy's versions of the entries, each as its newest row holds it: a row written again
 # without the mark serves its text again, which any() over the rows would read as marked.
 _COPY_VERSIONS = (
@@ -439,6 +466,25 @@ _CARRIED_BY_APPLY = (
     "{keys:Array(Tuple(String, String, String, String, String, String, String))} "
     "GROUP BY event_type, namespace, agent, user_id, session_id, memory_key, pattern_id"
 )
+# Of the keys the copy holds no row of, those with a live search row, by the oldest's
+# version, and those whose memory.set chunks hold a live row, by its user: a backup that
+# copied loom.memory before a key was written holds them (`_headless`). The sort-key
+# columns go in PREWHERE, before FINAL; `tombstoned_at` after it.
+_HEADLESS_VECTORS = (
+    "SELECT namespace, agent, user_id, session_id, memory_key, min(version) AS lowest "
+    "FROM loom.memory_embeddings FINAL PREWHERE org = {org:String} "
+    "AND (namespace, agent, user_id, session_id, memory_key) IN "
+    "{keys:Array(Tuple(String, String, String, String, String))} "
+    "WHERE tombstoned_at IS NULL "
+    "GROUP BY namespace, agent, user_id, session_id, memory_key"
+)
+_HEADLESS_CHUNKS = (
+    "SELECT DISTINCT namespace, parent_memory_key AS memory_key, user_id "
+    "FROM loom.memory_chunks FINAL PREWHERE org = {org:String} "
+    "AND (namespace, session_id, parent_memory_key) IN "
+    "{keys:Array(Tuple(String, String, String))} WHERE tombstoned_at IS NULL"
+)
+_HEADLESS_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 _CARRIED_KEY = (
     "event_type",
     "namespace",
@@ -912,14 +958,19 @@ async def _entries(
 
 
 async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
-    """The redaction entries of `org`, an earlier apply's kept heads among them, those whose
-    store's head may serve the version's value with the ids of that head's typed records."""
+    """The redaction entries of `org`, an earlier apply's kept heads among them, each with
+    the shared copies of its key a redaction scrubbed (`_scrubbed_shared`). Those whose
+    store's head may serve the version's value carry the ids of the typed records the
+    store holds of the key, and so do those of a version a typed record may copy, with the
+    key's history in the store (`_key_history`): the apply tells the records a redaction
+    deleted by them in a copy that lacks the version."""
     from server.core.ch_stream import stream_rows
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
         ANONYMIZED_STORED,
     )
+    from server.memory.domain.promotion_source import promotion_source
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
@@ -932,9 +983,16 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     sql = _REDACTIONS.format(
         served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
     )
-    # The entries whose store's head may serve the version's value, with the key their
-    # records are read under once the stream ended (`_head_records`).
-    serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
+    shared = await _scrubbed_shared(ch, org)
+
+    def full(entry: dict[str, Any], key: tuple[str, str, str, str]) -> dict[str, Any]:
+        source = promotion_source(org, str(entry["namespace"]), *key)
+        return entry | {"shared": shared.get((str(entry["namespace"]), source), [])}
+
+    # The entries that carry the key's records, or its history too, with the key they are
+    # read under once the stream ended (`_head_records`): those whose store's head may serve
+    # the version's value, and those of a version a typed record may copy.
+    later: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
     # Those whose key's head is a tombstone that names a row, read once the stream ended:
     # a move's leads to the head it moved to (`_moved_live`).
     moved: list[tuple[dict[str, Any], tuple[_KeyVersion, str]]] = []
@@ -944,46 +1002,83 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
             moved.append((r, (_key_version(r, at), str(to))))
             continue
         entry, key = _redaction_entry(org, r)
-        if entry["head_keeps"] or entry["head_value"]:
-            serving.append((entry, key))
+        if entry["head_keeps"] or entry["head_value"] or entry["record_schemas"]:
+            later.append((full(entry, key), key))
         else:
-            yield entry
+            yield full(entry, key)
     moved_heads = await _moved_live(ch, org, [t for _, t in moved])
     for r, (at, _) in moved:
         if (head := moved_heads.get(at)) is not None:
             r |= {"head_sha": head["sha"], "head_served": head["served"]}
             r |= {"head_quotes": head["quotes"], "head_terms": head["terms"]}
         entry, key = _redaction_entry(org, r)
-        if entry["head_keeps"] or entry["head_value"]:
-            serving.append((entry, key))
+        if entry["head_keeps"] or entry["head_value"] or entry["record_schemas"]:
+            later.append((full(entry, key), key))
         else:
-            yield entry
+            yield full(entry, key)
     heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
     async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
         key = _record_key(r)
-        serving.append((_kept_head_entry(org, r), key))
+        later.append((full(_kept_head_entry(org, r), key), key))
     # A version and its copies on the key are entries of their own: one read a key.
     records: dict[tuple[str, ...], list[str]] = {}
-    for entry, key in serving:
+    histories: dict[tuple[str, ...], list[tuple[int, str]]] = {}
+    for entry, key in later:
         record_key = (entry["namespace"], *key)
         if record_key not in records:
             records[record_key] = await _head_records(ch, org, entry["namespace"], key)
-        yield entry | {"head_records": records[record_key]}
+        entry |= {"head_records": records[record_key]}
+        if entry.get("record_schemas"):
+            if record_key not in histories:
+                histories[record_key] = await _key_history(ch, org, entry["namespace"], key)
+            entry |= {"key_history": histories[record_key]}
+        yield entry
+
+
+async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list[Any]]]:
+    """The shared copies of `org` a redaction scrubbed (`_SCRUBBED_SHARED`), by namespace
+    and each source they were promoted from: (key, version, next shared version)."""
+    from server.memory.store.redaction import REDACTED_VALUE
+
+    by_source: dict[tuple[str, str], list[list[Any]]] = {}
+    params = {"org": org, "redacted": REDACTED_VALUE}
+    for r in await ch.query_all(_SCRUBBED_SHARED, params=params):
+        copy = [str(r["memory_key"]), int(r["version"]), int(r["next_shared_version"])]
+        for source in r["promoted_from"]:
+            by_source.setdefault((str(r["namespace"]), str(source)), []).append(copy)
+    return by_source
+
+
+async def _key_history(
+    ch: Any, org: str, namespace: str, key: tuple[str, str, str, str]
+) -> list[tuple[int, str]]:
+    """Every version of a key the store holds, with its content hash (`key_versions`): the
+    stamps a kind's records are matched to (`records_of_versions`), which a copy that lacks
+    the version lacks too."""
+    import server.memory.store as memory_repo
+
+    versions = await memory_repo.key_versions((org, namespace, *key), [], ch=ch)
+    return sorted({(v.version, v.content_sha256) for v in versions})
 
 
 def _redaction_entry(
     org: str, r: dict[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, str, str, str]]:
     """A `_REDACTIONS` row's entry, with its key less its org and namespace
-    (`_record_key`)."""
+    (`_record_key`), and the record schemas its version's typed records are in, by its
+    type and tags, which the entry does not keep."""
+    from server.memory.app.curation import schemas_of
+
     at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
     ended, ended_at = r.pop("ended"), r.pop("ended_at")
+    schemas = list(schemas_of(str(r.pop("memory_type")), [str(t) for t in r.pop("tags")]))
     key = _record_key(r)
     entry = (
         {"kind": "redaction", "at": _when(at), "org": org, **r}
         | _head_keeps(r["sha"], head_sha, head_served, beside)
         | {"ended_at": _when(ended_at) if ended else "", "head_records": []}
+        | {"record_schemas": schemas}
     )
     return entry, key
 
@@ -2475,10 +2570,11 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """The copy's head of each entry's key, tombstoned ones included, or None, and whether
-    an apply of the record finished the entry's carry since the head's tombstone
+    """The copy's head of each entry's key, tombstoned ones included, and whether an apply
+    of the record finished the entry's carry since the head's tombstone
     (`_CARRIED_BY_APPLY`), read for each entry whose head is an earlier apply's tombstone
-    of it (`_own_tombstone`)."""
+    of it (`_own_tombstone`); or None, and whether the copy may hold rows derived from the
+    key (`_derived_held`)."""
     import server.memory.store as memory_repo
     from server.core.repo_base import query_all_sliced
 
@@ -2494,10 +2590,49 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
         params = {"org": org, "exported": to_naive_utc(run.exported), "keys": asked}
         for r in await query_all_sliced(run.ch, _CARRIED_BY_APPLY, params, "keys"):
             carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
+    headless = [e for e, h in zip(entries, heads, strict=True) if h is None]
+    derived = await _derived_held(run, headless)
     return [
         (h, h is not None and _row_since_tombstone(carried.get(_carry_key(e)), h))
+        if h is not None
+        else (None, memory_repo.identity_key(e) in derived)
         for e, h in zip(entries, heads, strict=True)
     ]
+
+
+async def _derived_held(run: _Apply, entries: list[dict[str, Any]]) -> set[tuple[str, ...]]:
+    """Of the keys of `entries`, which the copy holds no row of, those it may hold rows
+    derived from (`_headless`): a live search row below the tombstone that bounds the
+    entry's retirement, a live memory.set chunk of its user or of none, or, by its type, a
+    kind's record or a procedure's runs, which `retire_headless` reads itself."""
+    from server.core.repo_base import query_all_sliced
+    from server.memory.domain.memory_types import KIND_TYPES
+    from server.memory.domain.set_chunk_session import set_chunk_session_id
+    from server.memory.store.rows import identity_key
+
+    held: set[tuple[str, ...]] = set()
+    proven = [e for e in entries if not e.get("unproven")]
+    for org, part in _by_org(proven):
+        keys = sorted({identity_key(e)[1:] for e in part})
+        lowest: dict[tuple[str, ...], int] = {}
+        params = {"org": org, "keys": keys}
+        for r in await query_all_sliced(run.ch, _HEADLESS_VECTORS, params, "keys"):
+            lowest[(org, *(str(r[c]) for c in _HEADLESS_KEY))] = int(r["lowest"])
+        sessions = sorted({(k[0], set_chunk_session_id(k[4]), k[4]) for k in keys})
+        params = {"org": org, "keys": sessions}
+        chunked = {
+            (str(r["namespace"]), str(r["memory_key"]), str(r["user_id"]))
+            for r in await query_all_sliced(run.ch, _HEADLESS_CHUNKS, params, "keys")
+        }
+        for e in part:
+            key = identity_key(e)
+            below = key in lowest and lowest[key] < run.newest[key][0]
+            ns, user, memory_key = key[1], key[3], key[5]
+            chunks = any((ns, memory_key, u) in chunked for u in ("-", user or "-"))
+            typed = str(e.get("memory_type")) in (*KIND_TYPES, "procedural")
+            if below or chunks or typed:
+                held.add(key)
+    return held
 
 
 def _row_since_tombstone(last: datetime | None, head: Any) -> bool:
@@ -2589,8 +2724,8 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     from server.memory.store.rows import identity_key
 
     head, carried = held
-    if head is None:
-        return "skipped: the copy does not hold the key"
+    if head is None:  # `carried` says whether the copy may hold rows derived from the key
+        return await _headless(run, e, derived=carried)
     if identity_key(e) in run.failed_keys:  # its head may have moved since the batch's read
         return "failed: an earlier entry of the key failed; run again"
     if identity_key(e) in run.tombstoned:
@@ -2617,6 +2752,31 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         )
     over = " over the copy's lock" if lock.effective_mode(head) else ""
     return await _carried(run, e, head, finish=False) + over
+
+
+async def _headless(run: _Apply, e: dict[str, Any], *, derived: bool) -> str:
+    """A delete of a key the copy holds no row of: what a backup that copied loom.memory
+    before the key was written holds derived from it, retired below the tombstone of the
+    record's delete of the key that removed the newest version (`retire_headless`), as
+    that delete retired it, when the batch's read found any may be held (`derived`). Once
+    a key: a later entry of it finds that done, in the dry run as in the apply. An entry
+    the record does not prove leaves them, as it leaves a head."""
+    from server.memory.app import handlers
+    from server.memory.store.rows import identity_key
+
+    key = identity_key(e)
+    if key in run.failed_keys:
+        return "failed: an earlier entry of the key failed; run again"
+    if e.get("unproven") or not derived or key in run.tombstoned:
+        return "skipped: the copy does not hold the key"
+    version, _ = run.newest[key]
+    found = await handlers.retire_headless(
+        key, str(e["memory_type"]), version=version, apply=run.apply
+    )
+    run.tombstoned.add(key)
+    if not found:
+        return "skipped: the copy does not hold the key"
+    return f"{ISSUED if run.apply else WOULD}, {_DERIVED_ROWS}"
 
 
 async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
@@ -2800,6 +2960,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         scrub_head=held["head"],
         announce=False,
         restored=True,
+        shared_carried=_shared_carried(e),
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -2889,8 +3050,9 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     text that the store's redaction scrubbed: those `memory.redact` takes by the key or by
     the text rather than by the version's rows, which the entry's identity and hash select
     (`scrub_absent_version`: the key's search, chunk and code-link rows, the shared copies
-    of the text promoted from it, the suggestions bound to the text), and the cached answers
-    and precedents of the key and of those copies' keys. On every apply; the dry run counts
+    of the text promoted from it and those the record names, the suggestions bound to the
+    text), the typed records it deleted (`_absent_records`), and the cached answers and
+    precedents of the key and of those copies' keys. On every apply; the dry run counts
     them. What an earlier entry of this run took, or would have, is not counted again."""
     from server.memory.app.curation import scrub_absent_version
 
@@ -2906,13 +3068,54 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
             derived=derived,
             shared=shared,
             suggestions=suggestions,
+            shared_carried=_shared_carried(e),
         )
         run.taken.update(_taken_by(e))
+    found = await _absent_records(run, e) or found
     for key in [memory_key, *sorted(keys - {memory_key})]:
         found = await _key_caches(run, org, key) or found
     if not found:
         return _NOT_HELD
     return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS}"
+
+
+def _shared_carried(e: dict[str, Any]) -> list[tuple[str, int, int]]:
+    """The shared copies of the entry's key the store scrubbed, as the record names them:
+    (key, version, next shared version)."""
+    return [(str(k), int(v), int(after)) for k, v, after in e.get("shared", [])]
+
+
+async def _absent_records(run: _Apply, e: dict[str, Any]) -> bool:
+    """The typed records the copy holds of a version it lacks that the version's redaction
+    deleted, deleted, or in a dry run counted: whether there were any. A backup that copied
+    the memory tables before the version was written and the record tables after holds a
+    record its own history cannot tie to the version, which `records_of_versions` ties by
+    the key's history in the store the entry carries (`key_history`), less those the store
+    holds (`head_records`). A record an earlier entry of this run took, or would have, is
+    not counted again."""
+    import server.memory.store as memory_repo
+    from server.core import namespace_write_marks
+    from server.memory.domain.redaction_lineage import Version, records_of_versions
+
+    schemas = list(e.get("record_schemas") or [])
+    history = [Version(int(v), str(sha)) for v, sha in e.get("key_history") or []]
+    if not schemas or not history:
+        return False
+    key = _entry_key(e)
+    records = await memory_repo.kind_records(key, schemas, ch=run.ch)
+    kept = set(e["head_records"])
+    ids = [
+        r
+        for r in records_of_versions(history, [int(e["version"])], records, live=None)
+        if r not in kept and ("record", *key, r) not in run.taken
+    ]
+    run.taken.update(("record", *key, r) for r in ids)
+    if ids and run.apply:
+        org, namespace = key[0], key[1]
+        await memory_repo.purge_kind_records(org, namespace, key[5], ids, schemas, ch=run.ch)
+        # A delete moves no write mark: a record read answered before the purge is not reused.
+        await namespace_write_marks.bump(org, namespace, "record", ch=run.ch)
+    return bool(ids)
 
 
 def _entry_key(e: dict[str, Any]) -> IdentityKey:

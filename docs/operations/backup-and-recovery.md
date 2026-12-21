@@ -1171,10 +1171,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   reason, set-aside note and extracted terms that head holds when it may serve the
   version's value, which give away a short or guessable value to anyone who hashes the
   candidates, and in clear the keys, the ids of the typed records the store holds of such
-  a key, user ids, erasure scopes and the reference (ticket id) a request named, blacklist
-  patterns, grant subjects, the actors and requesters of the removals and the reasons
-  given for redactions and patterns: keep it as you keep the blacklist, off the machine
-  with the backup.
+  a key or of a redacted version's key that a typed record may copy, with that key's
+  versions and their content hashes, the keys and versions of the shared copies a
+  redaction scrubbed, user ids, erasure scopes and the reference (ticket id) a request
+  named, blacklist patterns, grant subjects, the actors and requesters of the removals and
+  the reasons given for redactions and patterns: keep it as you keep the blacklist, off
+  the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
@@ -1313,10 +1315,15 @@ and the tombstone, which copies its text and names that head's version in its tr
 the redaction scrubs it on every run, past a later version of other text the copy's
 history holds when the backup copied it after the head, and under a placeholder hash),
 finishes a tombstone an earlier apply of the file wrote and stopped after (it retires the
-rows derived from the value and writes the audit row), and scrubs again a version the copy
-holds unredacted, or holds scrubbed by a redaction that may not have reached its derived
-rows and no apply has ended since, in place when it is the copy's head (the write that
-replaced it was lost with the restore), read by the head's own mark when the copy lacks
+rows derived from the value and writes the audit row), retires what a backup that copied
+`loom.memory` before a deleted key was written holds derived from it, when the copy holds
+no row of the key (its search rows below the tombstone of the file's last delete of the
+key, its `memory.set` chunks that no live head of the copy writes, a kind's active records
+and a procedure's runs, by the tombstone's type; the dry run counts them), and scrubs
+again a version the copy holds unredacted, or holds scrubbed by a redaction that may not
+have reached its derived rows and no apply has ended since, in place when it is the copy's
+head (the write that replaced it was lost with the restore), read by the head's own mark
+when the copy lacks
 its history row, which a backup that copied the tables apart can leave, unless the store's
 head still serves its text, which a redaction leaves: that head keeps its value, and loses
 its evidence, rejection reason and set-aside note, and its extracted terms, each where the
@@ -1336,14 +1343,18 @@ every apply, and the dry run counts it. That is the key's search, chunk and code
 rows that hold text the copy's heads do not, or the version's, a `memory.set` chunk
 judged by the values of the copy's heads of the key rather than by the chunks it holds
 live, which may be a later write's; the shared copies of the text promoted from the key, with their
-search rows, and the link and kind suggestions bound to it, unless the copy's head holds
-the same text; and the cached answers and precedents of the key and of those copies'
-keys. The version's typed records, and the corrections and drafts made from it, are not
-reached: the store's redaction finds them through the version's own row, which the copy
-lacks (its type, source trace and tags; a definition's drafts by its text's hash too). A
-redaction may have stopped when its call ended after the backup started, by the store's
-audit row of the version or of the version on its key whose call gave it the same mark,
-else by its time; or when a failed apply's call marked it. The apply also writes each
+search rows, and those the store's redaction scrubbed, which the file names by key and
+version, where the copy holds no row of them (a backup that copied the shared tables
+before the promotion), and the link and kind suggestions bound to it, unless the copy's
+head holds the same text; the typed records of the version, told by the key's versions in
+the store that the file holds, as the store's redaction tells them, less those the store
+still holds; and the cached answers and precedents of the key and of those copies' keys.
+The corrections and drafts made from the version are not reached: the store's redaction
+finds them through the version's own row, which the copy lacks (its source trace; a
+definition's drafts by its text's hash too). A redaction may have stopped when its call
+ended after the backup started, by the store's audit row of the version or of the version
+on its key whose call gave it the same mark, else by its time; or when a failed apply's
+call marked it. The apply also writes each
 refusal fingerprint the copy does not hold for the identity that recorded it, adds a
 pattern the copy does not hold under its own id and author, and revokes a grant the copy
 holds live, skipping one an earlier entry's revoke of the same account took, which the

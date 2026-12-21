@@ -152,12 +152,14 @@ async def tombstone_set_chunks(
     only: set[tuple[int, str]] | frozenset[tuple[int, str]] | None = None,
     now: datetime | None = None,
     strong: bool = False,
+    apply: bool = True,
 ) -> int:
     """Tombstone `user_id`'s live memory.set chunks of the key (and the '-'
     ones) except those in `keep` (`(chunk_index, content_sha256)` pairs the
     caller is about to re-insert live), or only those in `only` when given. `strong`
     reads them with sequential consistency. Each tombstone is a replacing row
-    (`_chunk_state_row`). Returns the number of tombstones written."""
+    (`_chunk_state_row`). Returns the number of tombstones written, or without `apply`
+    the number it would write."""
     if ch is None:
         from server.core.ch import get_client
 
@@ -172,7 +174,7 @@ async def tombstone_set_chunks(
         if ident in keep or (only is not None and ident not in only):
             continue
         tombstones.append(_chunk_state_row(r, org=org, namespace=namespace, stamp=stamp))
-    if tombstones:
+    if tombstones and apply:
         await _insert_chunk_states(ch, tombstones)
     return len(tombstones)
 
@@ -275,6 +277,33 @@ async def tombstone_row_chunks(row: Any, *, ch: Any = None, only_its_own: bool =
     """`tombstone_row_chunks_fail_open` with a chunk failure raised: `loom restore-carry`
     fails the entry, and its next run finishes the delete."""
     return await tombstone_set_chunks(**_row_chunks(row, only_its_own), ch=ch, strong=True)
+
+
+async def copy_heads_chunks(key: tuple[str, ...], head: Any) -> frozenset[tuple[int, str]]:
+    """The `(chunk_index, content_sha256)` of the chunks a restored copy's live heads of
+    the memory key write: `head`, the copy's head of `key` (None for none), and the rows
+    search serves under every other identity (`served_key_rows`). A backup that copied the
+    chunk table after the memory tables holds a later write's chunks live, which no head
+    of the copy wrote: `loom restore-carry` judges a memory.set chunk by the heads. A
+    chunk only a head search does not serve writes is no live head's either."""
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await memory_repo.served_key_rows(
+        org, namespace, memory_key, besides=(agent, user_id, session_id), scope=WHOLE_NAMESPACE
+    )
+    heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
+    if head is not None:
+        heads.append((head.value, head.memory_type))
+    if not heads:
+        return frozenset()
+    reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, memory_key)
+    return frozenset(
+        ident
+        for value, kind in heads
+        for ident in set_chunk_identities(value, kind, memory_key, at_least=reach)
+    )
 
 
 def set_chunk_identities(

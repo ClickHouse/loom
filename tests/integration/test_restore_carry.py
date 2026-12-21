@@ -995,6 +995,94 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     assert not await o.served("u", "k")
 
 
+@pytest.mark.parametrize("history", ["copied after the write", "copied before it"])
+async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    history: str,
+) -> None:
+    """The backup copied loom.memory before the key was written, and its search rows and
+    chunks once a long value was, with loom.memory_versions either way: the copy holds no
+    row of the key, and rows search serves without one. After the backup the store
+    deleted the key. The apply retires them as the delete did, which `memory.search_trace`
+    then no longer returns; the dry run counts them and leaves them, and a second apply
+    finds none left."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"deleted-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    early = ("memory", "memory_versions") if history == "copied before it" else ("memory",)
+    backup = {t: _rows(ch_client, o.org, t) for t in early}  # before the key is written
+    # Longer than a search row's excerpt: it is chunked too.
+    value = f"the first head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
+    written = await o.call("memory.set", {**k, "value": value})
+    late = (*_TABLES, "memory_chunks")
+    backup |= {t: _rows(ch_client, o.org, t) for t in late if t not in early}
+    ended = datetime.now(UTC)
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    live = {
+        "search": "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND position(content_excerpt, {s:String}) > 0",
+        "chunks": "SELECT count() FROM loom.memory_chunks FINAL WHERE org = {o:String} "
+        "AND parent_memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND position(content, {s:String}) > 0",
+    }
+
+    def held() -> dict[str, int]:
+        return {t: _count(ch_client, sql, o.org, k=key, s=_HEAD_SECRET) for t, sql in live.items()}
+
+    async def traced() -> list[str]:
+        body = {**k, "query": _HEAD_SECRET, "top_k": 20}
+        hits = (await o.call("memory.search_trace", body))["results"]
+        return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
+
+    copied = held()
+    assert all(copied.values()) and not await o.served("u", key), copied
+    assert await traced()
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        assert written["memory_id"] in line, line
+        statuses.append(line.split(": ", 1)[1])
+        assert held() == ({"search": 0, "chunks": 0} if apply else copied), out
+        assert bool(await traced()) is not apply, out
+    retired = "only the rows derived from the key: the copy does not hold it"
+    skipped = "skipped: the copy does not hold the key"
+    assert statuses == [f"would issue, {retired}", f"issued, {retired}", skipped]
+
+
 @pytest.mark.parametrize(
     "shape", ["hashed", "placeholder hash", "a copy at the head", "redacted after the apply"]
 )
@@ -1083,6 +1171,7 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     assert not await o.served("u", "k")
 
 
+@pytest.mark.parametrize("shared", ["copied after the redaction", "copied before the write"])
 async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1091,16 +1180,19 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    shared: str,
 ) -> None:
     """The backup copied the memory tables before the first version was written, and the
     search and cache tables once its search row was written, it was promoted to a shared
     copy with its own search row, and an answer and a precedent quoting it were stored, the
     key in their windows. After the backup the store replaced the version and redacted it,
-    which scrubbed all of them; the backup copied the shared copies after that. The copy
-    does not hold the version: the apply scrubs the key's search row holding its text,
-    which `memory.search_trace` reads directly, and the shared copy's, whose value the copy
-    holds scrubbed, and deletes the cached answer and the precedent of its key; the dry run
-    counts them and leaves them, and a second apply finds nothing left."""
+    which scrubbed all of them. The backup copied the shared copies after that, or before
+    the write, when the copy holds no promotion of the key. The copy does not hold the
+    version: the apply scrubs the key's search row holding its text, which
+    `memory.search_trace` reads directly, and the shared copy's, which the record names
+    when the copy holds no row of it, and deletes the cached answer and the precedent of
+    its key; the dry run counts them and leaves them, and a second apply finds nothing
+    left."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1119,8 +1211,11 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     late = ("memory_embeddings", "llm_response_cache", "memory_ask_precedents")
+    promotions = ("shared", "shared_versions")
     # The memory tables before the key is written; the rest once it is.
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in late}
+    if shared == "copied before the write":
+        backup |= {t: _rows(ch_client, o.org, t) for t in promotions}
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     await o.call("memory.promote", k)
@@ -1166,8 +1261,8 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
     assert not any(held(t) for t in texts), {t: held(t) for t in texts}  # the store's scrub
-    shared = ("shared", "shared_versions")
-    backup |= {t: _rows(ch_client, o.org, t) for t in shared}  # copied after the redaction
+    if shared == "copied after the redaction":
+        backup |= {t: _rows(ch_client, o.org, t) for t in promotions}
     assert _count(
         ch_client,
         "SELECT count() FROM loom.shared WHERE org = {o:String} AND memory_key = {k:String} "
@@ -1205,6 +1300,93 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
         assert {t: held(t) for t in texts} == ({t: 0 for t in texts} if apply else copied), out
         assert bool(await traced()) is not apply, out
+
+
+async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backup copied the memory tables before a decision was recorded, and the record
+    tables once it was. After the backup the store revised the decision's row without a
+    new record and redacted the version it was recorded with, which deleted the record.
+    The copy holds the record and not the version: the apply deletes it, matched by the
+    key's history the record carries, and `memory.record.history` no longer serves it; the
+    dry run leaves it, and a second apply finds nothing left."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    early = ("memory", "memory_versions")
+    backup = {t: _rows(ch_client, o.org, t) for t in early}  # before the decision
+    fields = {
+        "category": "storage",
+        "scenario": f"which store holds {_HEAD_SECRET}",
+        "reasoning": "a single table fits the read path",
+        "outcome": "a single table",
+        "alternatives": ["one table per tenant"],
+    }
+    written = await o.call("decision.record", {"agent": "decider", **fields})
+    key, record_id = written["memory_key"], written["record_id"]
+    records = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+    )
+    backup |= {t: _rows(ch_client, o.org, t) for t in (*_TABLES, *records) if t not in early}
+    ended = datetime.now(UTC)
+    rows = (await o.call("memory.history", {"agent": "decider", "memory_key": key}))["rows"]
+    first = min(rows, key=lambda r: int(r["version"]))
+    async with httpx.AsyncClient(base_url=o.url, timeout=60) as c:
+        body = {"org": o.org, "memory_id": first["memory_id"], "value": "moved to a view"}
+        revised = await c.post("/v1/memory.update_by_id", json=body, headers=o.headers)
+    assert revised.status_code == 200, revised.text
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["records_deleted"] == 1
+
+    async def record_history() -> list[Any]:
+        rows = await o.call("memory.record.history", {"record_id": record_id})
+        return list(rows["rows"])
+
+    assert await record_history() == []
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, held in backup.items():
+        _put_back(ch_client, o.org, t, held.result_rows, held.column_names)
+    assert await record_history()
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v{first['version']}" in x]
+        statuses.append(line.split(": ", 1)[1])
+        assert bool(await record_history()) is not apply, out
+    cleared = "only the rows its key and text select: the copy does not hold the version"
+    skipped = "skipped: the copy does not hold the version"
+    assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", skipped]
 
 
 @pytest.mark.parametrize("older", ["kept", "redacted"])

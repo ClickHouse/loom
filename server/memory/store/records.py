@@ -105,6 +105,13 @@ def _close_kind_records(writers: str) -> str:
 
 # Retires each key's record unless its writer still has a live row of the kind under the key.
 _TOMBSTONE_KIND_RECORDS = _close_kind_records(_LIVE_WRITERS)
+# The records it retires, counted.
+_KIND_RECORDS_TO_TOMBSTONE = f"""
+SELECT count() AS n FROM loom.memory_records FINAL
+WHERE {_ACTIVE}
+  AND memory_key IN {{keys:Array(String)}}
+  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
+{_SEQUENTIAL}"""
 # Supersedes it unless that row still stands: a superseded row keeps no record.
 _SUPERSEDE_KIND_RECORDS = _close_kind_records(_STANDING_WRITERS)
 
@@ -532,6 +539,17 @@ async def supersede_active_record(
             **_writer(identity),
         },
     )
+
+
+async def kind_records_to_tombstone(
+    org: str, namespace: str, keys: list[str], *, schema: str, ch: _CHClient | None = None
+) -> int:
+    """How many records `tombstone_kind_records` closes on the ClickHouse authority: a
+    dry run of `loom restore-carry` counts them."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "schema": schema, "keys": keys}
+    rows = await ch.query_all(_KIND_RECORDS_TO_TOMBSTONE, params=params)
+    return int(rows[0]["n"]) if rows else 0
 
 
 async def tombstone_kind_records(

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import stat
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -140,6 +141,9 @@ def _store(
     calls: Answer | None = None,
     late: Answer | None = None,
     ledger_late: Answer | None = None,
+    shared: Answer | None = None,
+    redaction: dict[str, Any] | None = None,
+    history: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -152,8 +156,11 @@ def _store(
     rows after its one completed erasure; `kept` the heads an earlier apply kept with what
     it cleared beside their value; `records` the typed records of a redacted version's key
     (`kind_records`); `calls` the `memory.delete` calls that asked for its tombstones, its
-    delete's by default (`_proofs`); `late` the receipts of erasures but a session's, and
-    `ledger_late` the completed ledger rows past the live ledger (`_late_erasures`)."""
+    delete's by default (`_proofs`); `late` the receipts of erasures but a session's,
+    `ledger_late` the completed ledger rows past the live ledger (`_late_erasures`),
+    `shared` the shared copies a redaction scrubbed (`_scrubbed_shared`), `redaction`
+    overrides columns of the redacted version's, and `history` the versions of its key
+    (`key_versions`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
@@ -213,6 +220,8 @@ def _store(
         "memory_id": "m-0",
         "version": 2,
         **_KEY,
+        "memory_type": "semantic",  # no typed record
+        "tags": [],
         "redaction_reason": "leak|human:erin",
         "redacted_at": "2000-01-01T00:00:00Z",
         "sha": "c" * 64,
@@ -225,8 +234,10 @@ def _store(
         "ended_at": "2000-01-01 00:00:03.000",
         "moved_to": "",
         "moved_at": 0,
-    }
+    } | (redaction or {})
     ch.on("redacted_at IS NOT NULL", [redacted])
+    ch.on("AS next_shared_version", shared or [])
+    ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
     ch.on("GROUP BY namespace, mid, v", kept or [])
     ch.on("FROM loom.memory_record_versions", records or [])
     ch.on(
@@ -243,6 +254,7 @@ def _store(
                 "swept": "",
                 "tombstoned_at": "2000-01-01T00:00:00Z",
                 "source_trace": "",
+                "memory_type": "semantic",
                 "sha": "a" * 64,
             }
             | (tombstone or {})
@@ -739,6 +751,9 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("max(last_checkpoint_at)", [])
     ch.on("FROM loom.audit_log", [])
     ch.on("FROM loom.memory FINAL", [])
+    # The search rows and chunks of the keys it holds no row of (`_derived_held`).
+    ch.on("min(version) AS lowest", [])
+    ch.on("parent_memory_key AS memory_key", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
     ch.on("memory_type = 'profile'", [])  # the profile versions built from a memory
     ch.on(
@@ -959,6 +974,69 @@ def test_a_carried_delete_tombstones_only_an_older_live_head(
         assert copy.history == [(("o", "n", "a", "u1", "-", "k1"), "m-k1", 3, [])]
     else:
         assert copy.issued == copy.history == []
+
+
+_RETIRED = "issued, " + restore_carry._DERIVED_ROWS
+_NO_KEY = "skipped: the copy does not hold the key"
+
+
+@pytest.mark.parametrize(
+    ("vectors", "chunks", "memory_type", "held", "status"),
+    [
+        ([], [], "semantic", None, _NO_KEY),
+        ([{"lowest": 12}], [], "semantic", None, _NO_KEY),  # a later write's
+        ([], [{"user_id": "u2"}], "semantic", None, _NO_KEY),  # another user's
+        ([{"lowest": 3}], [], "semantic", False, _NO_KEY),
+        ([{"lowest": 3}], [], "semantic", True, _RETIRED),
+        ([], [{"user_id": "-"}], "semantic", True, _RETIRED),
+        ([], [], "decision", True, _RETIRED),
+        ([], [], "procedural", True, _RETIRED),
+    ],
+)
+def test_a_delete_of_a_key_the_copy_holds_no_row_of_retires_what_was_derived_from_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    vectors: list[dict[str, Any]],
+    chunks: list[dict[str, Any]],
+    memory_type: str,
+    held: bool | None,
+    status: str,
+) -> None:
+    """The copy holds no row of k1, which the store deleted at version 10. When the batch's
+    read finds a live search row of the key below that tombstone, a live memory.set chunk
+    of its user or of none, or the key is a kind's or a procedure's, whose records or runs
+    `retire_headless` reads itself, the apply retires them below the tombstone (`held`
+    None: it is not asked), and says so when it held any; the key's older delete finds that
+    done, in the dry run as in the apply."""
+    from server.memory.app import handlers
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def retire(key: Any, kind: str, *, version: int, apply: bool) -> bool:
+        asked.append((key, kind, version, apply))
+        return bool(held)
+
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = _copy(
+        RecordingCH()
+        .on("min(version) AS lowest", [key | v for v in vectors])
+        .on("parent_memory_key AS memory_key", [key | c for c in chunks])
+    )
+    copy = _Copy(monkeypatch, ch)
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    newest = _delete(AFTER, "k1", version=10) | {"memory_type": memory_type}
+    path = _record(tmp_path, newest | {"version": 8}, newest)
+    for apply in (False, True):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        shown = status.replace("issued", "would issue", 1) if not apply else status
+        assert f"v8 at {_iso(AFTER)}: {shown}\n" in out, out
+        assert f"v10 at {_iso(AFTER)}: {_NO_KEY}\n" in out, out
+    identity = ("o", "n", "a", "u1", "-", "k1")
+    calls = [(identity, memory_type, 10, apply) for apply in (False, True)]
+    assert asked == ([] if held is None else calls)
+    assert copy.issued == [] and copy.audits == []
 
 
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
@@ -1469,6 +1547,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
 
     ch.on("event_type = 'memory.delete'", delete_calls)
     ch.on("content_sha256 IN ('', '0')", page)
+    ch.on("AS next_shared_version", [])
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
     ch.on("FROM loom.blacklist FINAL", [])
@@ -2567,6 +2646,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             # Receivers heard of the redaction the record carries.
             "announce": False,
             "restored": True,
+            "shared_carried": [],
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -2620,7 +2700,7 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     skipped = "skipped: the copy does not hold the version\n"
     # One read of each key a run: the entry's own, then the shared copy's.
     each = [(name, "o", k) for k in ("k", "shared-k") for name in held]
-    flags = {"derived": True, "shared": True, "suggestions": True}
+    flags = {"derived": True, "shared": True, "suggestions": True, "shared_carried": []}
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"{line}would issue, {only}\n" in out and f"{copied}{skipped}" in out
@@ -2636,6 +2716,98 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
         out = capsys.readouterr().out
         assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
     assert len(copy.absent) == 4 and copy.audits == [] and copy.issued == []
+
+
+def test_a_redaction_entry_carries_its_key_s_scrubbed_shared_copies_and_a_kind_s_history(
+    tmp_path: Path,
+) -> None:
+    """A redaction entry names the shared copies promoted from its key, in its namespace,
+    that a redaction scrubbed, by key, version and the next shared version of the copy's
+    key: a copy promoted from another key is that key's. One of a version a typed record
+    may copy, a decision's here, carries the key's history in the store and the ids of the
+    records the store holds of the key; neither its type nor its tags."""
+    source = "o/n/a/u1/-/k"
+    shared = [
+        {"namespace": "n", "memory_key": "s1", "version": 3, "next_shared_version": 5},
+        {"namespace": "n", "memory_key": "s2", "version": 1, "next_shared_version": 0},
+        {"namespace": "m", "memory_key": "s3", "version": 1, "next_shared_version": 0},
+    ]
+    sources = [[source, "o/n/a/u1/-/other"], ["o/n/a/u1/-/other"], [source]]
+    shared = [c | {"promoted_from": f} for c, f in zip(shared, sources, strict=True)]
+    record = {"rid": str(uuid.UUID(int=4)), "first_version": 2, "fields": "{}"}
+    history = [{"version": 3, "sha": "e" * 64}, {"version": 2, "sha": "c" * 64}]
+    ch = _store(
+        shared=shared,
+        redaction={"memory_type": "decision", "head_sha": "", "head_served": ""},
+        history=history,
+        records=[record | {"schema": "decision"}],
+    )
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(ch, out)) == 0
+    entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
+    (redaction,) = [e for e in entries if e["kind"] == "redaction"]
+    assert redaction["shared"] == [["s1", 3, 5]]
+    assert redaction["record_schemas"] == ["decision"]
+    assert redaction["key_history"] == [[2, "c" * 64], [3, "e" * 64]]
+    assert redaction["head_records"] == [str(uuid.UUID(int=4))]
+    assert "memory_type" not in redaction and "tags" not in redaction
+    (read,) = ch.statements("AS next_shared_version")
+    assert read.params == {"org": "o", "redacted": '"[REDACTED]"'}
+
+
+def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy holds no row of the decision's v4, and three records of its key: r1 first
+    stamped at 5, between v4 and v6 in the store's history the entry carries, r2 at 7,
+    v6's, and r3 at 5, which the store still holds. The apply deletes r1 alone, and moves
+    the namespace's record mark, or in a dry run counts it; a later entry of the key, v5,
+    finds r1 taken, and a second apply finds nothing left."""
+    import server.memory.store as memory_repo
+    from server.core import namespace_write_marks
+    from server.memory.domain.redaction_lineage import RecordStamp
+
+    held = [RecordStamp(f"r{i}", at, "{}", "decision") for i, at in ((1, 5), (2, 7), (3, 5))]
+    purged: list[tuple[Any, ...]] = []
+    bumped: list[tuple[str, str, str]] = []
+
+    async def records(key: Any, schemas: Any, **_: Any) -> list[RecordStamp]:
+        assert key == ("o", "n", "a", "u1", "-", "k") and list(schemas) == ["decision"]
+        return list(held)
+
+    async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any, **_: Any) -> None:
+        purged.append((org, ns, key, list(ids), list(schemas)))
+        held[:] = [r for r in held if r.record_id not in ids]
+
+    async def bump(org: str, ns: str, kind: str, **_: Any) -> None:
+        bumped.append((org, ns, kind))
+
+    async def none(*_: Any, **__: Any) -> int:
+        return 0
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+    monkeypatch.setattr(memory_repo, "kind_records", records)
+    monkeypatch.setattr(memory_repo, "purge_kind_records", purge)
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, none)
+    kind = {"record_schemas": ["decision"], "head_records": ["r3"]}
+    entry = _redaction(AFTER) | kind | {"key_history": [[4, "c" * 64], [6, "e" * 64]]}
+    path = _record(tmp_path, entry, entry | {"version": 5})
+    only = "only the rows its key and text select: the copy does not hold the version"
+    skipped = "skipped: the copy does not hold the version\n"
+    for apply, first in ((False, "would issue"), (True, "issued"), (True, "")):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        shown = f"{first}, {only}\n" if first else skipped
+        assert f"v4 at {_iso(AFTER)}: {shown}" in out and f"v5 at {_iso(AFTER)}: {skipped}" in out
+    assert purged == [("o", "n", "k", ["r1"], ["decision"])]
+    assert bumped == [("o", "n", "record")]
+    assert [r.record_id for r in held] == ["r2", "r3"]
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -3155,6 +3327,7 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
         "head_quotes": "d" * 64,
         "head_terms": "f" * 64,
         "ended_at": "2000-01-02T00:00:00+00:00",
+        "shared": [],
         "head_records": [str(uuid.UUID(int=8)), str(uuid.UUID(int=9))],
     }
     (read,) = ch.statements("GROUP BY namespace, mid, v")
@@ -3312,7 +3485,8 @@ def test_a_kept_head_the_copy_held_without_its_history_row_is_kept_again_by_a_se
     assert head["holds_terms"] and head["terms"] != entry["head_terms"]
 
 
-_TABLES = ("memory", "memory_versions", "audit_log")
+_SHARED = ("shared", "shared_versions")  # the shared copies a redaction scrubbed
+_TABLES = ("memory", "memory_versions", "audit_log", *_SHARED)
 
 
 @pytest.mark.skipif(
@@ -5941,7 +6115,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     refusal |= {"scope_kind": "identity", "scope_value": "ns1", "actor": "human:alice"}
     refusal |= {"kind": "value", "units": 0, "digest": "e" * 64}
     tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
-    setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
+    setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants", *_SHARED)]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
     setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], tenth, moved)]
     setup += [_insert("memory_versions", r) for r in left]
@@ -6133,7 +6307,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     refusal |= {"kind": "value", "units": 0}
     digests = (beta, restore_carry._value_sha(json.dumps("text g")))
     tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
-    setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
+    setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants", *_SHARED)]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
     setup += [_insert("memory_versions", r) for r in versions]
     setup += [_insert("memory", r) for r in heads]
