@@ -1,16 +1,19 @@
 """The gate under an audience: a namespace the caller reads and the audience does not is
-refused in the words of one that does not exist, the cached gate agrees, and an
-authority Loom keeps for an owner (`claims_reach`) is decided for the owner alone.
-Pure unit: no grant is held, nothing is restricted, and ClickHouse is unreachable."""
+refused in the words of one that does not exist, the cached gate agrees, an authority
+Loom keeps for an owner (`claims_reach`) is decided for the owner alone, and a repository
+branch that takes its trunk's readers is decided for the audience as for the caller, on
+its trunk. Pure unit: no grant is held, nothing is restricted, and ClickHouse is
+unreachable."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
 import server.auth.authz as authz
-from server.auth import reach
+from server.auth import aliases, reach, sharing
 from server.auth.jwt import AuthInfo
 from server.core.grant_cache import GrantMap
 from server.operations.base import Role
@@ -20,6 +23,8 @@ ORG = "acme"
 READ = "team-notes"
 CUT = "shared-notes"
 GHOST = "ghost-notes"
+# The audience's reach as `reach` computes it, before the fixture below fakes it.
+_AUDIENCE_NAMESPACES = reach._namespaces
 
 
 def _scoped(*namespaces: str) -> AuthInfo:
@@ -143,3 +148,96 @@ async def test_a_personal_collection_is_withheld_under_any_audience(
         with pytest.raises(reach.AudienceWithheld):
             await authz.check_authorized(_scoped(READ), Role.VIEWER, ORG, personal)
         assert reach.withheld_namespaces() == {personal}
+
+
+# ── repository branches that take their trunk's readers ───────────────────
+
+TRUNK, BRANCH = "code-api", "code-api-dev"
+OPEN, OPEN_BRANCH = "code-docs", "code-docs-next"
+# A branch of TRUNK set restricted: it takes no reader of its trunk.
+STRICT = "code-api-secret"
+
+
+class _Directory:
+    """TRUNK and the org-readable entry OPEN, each with a branch that takes its readers,
+    and STRICT, a branch of TRUNK that does not."""
+
+    trunks = {BRANCH: TRUNK, OPEN_BRANCH: OPEN}
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return self.trunks.get(namespace, "")
+
+    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+        return tuple(b for b, t in self.trunks.items() if t == trunk)
+
+    def org_readable_code_namespaces(self, org: str) -> set[str]:
+        return {OPEN}
+
+
+@pytest.fixture
+def repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller reads TRUNK, OPEN and STRICT on their own checks, and a branch through
+    its trunk (`_check_caller`); the person `pat` holds a direct grant on TRUNK alone."""
+    from server.core import grant_cache
+
+    found = _Directory()
+    monkeypatch.setattr(authz, "directory", lambda: found)
+    monkeypatch.setattr("server.auth.directory.directory", lambda: found)
+    monkeypatch.setattr(reach, "_namespaces", _AUDIENCE_NAMESPACES)
+
+    async def _own_check(auth: Any, role: Role, org: Any, namespace: Any, **kw: Any) -> None:
+        if namespace not in {TRUNK, OPEN, STRICT}:
+            raise PermissionError(f"no {role.name.lower()} access to {org}/{namespace}")
+
+    async def _no_collections(org: str, principals: Any) -> set[str]:
+        return set()
+
+    async def _no_groups(org: str, subject: str) -> list[str]:
+        return []
+
+    async def _spellings(org: str, handle: str) -> list[str]:
+        return [handle]
+
+    async def _map(org: str, subject: str) -> GrantMap:
+        return GrantMap(ranks={TRUNK: 1} if subject == "pat" else {})
+
+    monkeypatch.setattr(authz, "_check_branch_claims", _own_check)
+    monkeypatch.setattr(sharing, "audience_collections", _no_collections)
+    monkeypatch.setattr(sharing, "groups_of", _no_groups)
+    monkeypatch.setattr(aliases, "verified_spellings", _spellings)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+
+
+async def _admitted(audience: reach.Audience, namespace: str) -> bool:
+    """Whether the gate admits the caller on `namespace` under `audience`; a refusal
+    other than the audience's fails the test."""
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        try:
+            await authz.check_authorized(_scoped(TRUNK), Role.VIEWER, ORG, namespace)
+        except reach.AudienceWithheld:
+            return False
+    return True
+
+
+@pytest.mark.parametrize(
+    ("audience", "reads"),
+    [
+        (reach.Audience("user", name="pat", sent="user:pat"), {TRUNK, BRANCH, OPEN, OPEN_BRANCH}),
+        (reach.Audience("group", name="g", sent="group:g"), {OPEN, OPEN_BRANCH}),
+        (reach.SELF, {TRUNK, BRANCH, OPEN, OPEN_BRANCH, STRICT}),
+    ],
+    ids=["a person with a grant on the trunk", "a group", "the caller alone"],
+)
+@pytest.mark.usefixtures("repositories")
+async def test_a_branch_is_decided_for_the_audience_on_its_trunk(
+    audience: reach.Audience, reads: set[str]
+) -> None:
+    """A person who reads a trunk by a direct grant reads its inheriting branch, a group
+    reads the branch of an org-readable entry, and a branch set restricted is withheld
+    under both: the caller's check and the audience's agree on every branch."""
+    admitted = {
+        ns for ns in (TRUNK, BRANCH, OPEN, OPEN_BRANCH, STRICT) if await _admitted(audience, ns)
+    }
+    assert admitted == reads
+    assert (BRANCH in admitted) == (TRUNK in admitted)
+    assert (OPEN_BRANCH in admitted) == (OPEN in admitted)

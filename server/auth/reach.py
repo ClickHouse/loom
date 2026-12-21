@@ -41,18 +41,25 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
+from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
     AuthInsufficientError,
     LoomServerError,
     ValidationError,
 )
-from server.core.principals import EVERYONE, PUBLIC, SERVICE_ACCOUNT, is_principal_id
+from server.core.principals import (
+    EVERYONE,
+    PRINCIPAL_PREFIXES,
+    PUBLIC,
+    SERVICE_ACCOUNT,
+    is_principal_id,
+)
 from server.core.read_envelope import AUDIENCE_MAX_CHARS
 from server.operations.base import Role
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthorizationClaims
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +74,10 @@ _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 
 AudienceKind = Literal["self", "user", "group", "everyone", "public"]
 Mode = Literal["own", "delegated", "strict", "attribution"]
+# The audiences a bare word names.
+_NAMED: Final[dict[str, AudienceKind]] = {EVERYONE: "everyone", PUBLIC: "public"}
+# The query tag of the reads that resolve an audience and what it reads.
+_QUERY_TAG: Final = "auth.audience"
 
 # The words of a request whose audience does not resolve, by what it names; one
 # wording whether the name is unknown, held by another org or could not be read.
@@ -166,8 +177,8 @@ def parse_audience(text: str) -> Audience:
         return SELF
     if len(value) > AUDIENCE_MAX_CHARS:
         raise _unresolved()
-    if value in (EVERYONE, PUBLIC):
-        return Audience(value, sent=value)  # type: ignore[arg-type]
+    if named := _NAMED.get(value):
+        return Audience(named, sent=value)
     kind, _, name = value.partition(":")
     if kind == "group" and is_principal_id(name):
         return Audience("group", name=name, sent=value)
@@ -179,15 +190,13 @@ def parse_audience(text: str) -> Audience:
     raise _unresolved()
 
 
-def _is_person(subject: str, auth: AuthorizationClaims) -> bool:
-    from server.core.principals import PRINCIPAL_PREFIXES
-
+def _is_person(subject: str, auth: AuthInfo) -> bool:
     return not auth.is_service_account and not subject.startswith(
         (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
     )
 
 
-def _base(auth: AuthorizationClaims | None, org: str) -> Reach:
+def _base(auth: AuthInfo | None, org: str) -> Reach:
     """Whom the request reads as, from the token alone."""
     from server.auth.reader_identity import reader_subject
 
@@ -206,12 +215,12 @@ def _base(auth: AuthorizationClaims | None, org: str) -> Reach:
         bot=bot,
         person=auth.subject if _is_person(auth.subject, auth) else "",
         delegation_id=auth.delegation_id,
-        reader=reader_subject(auth),  # type: ignore[arg-type]
+        reader=reader_subject(auth),
     )
 
 
 async def resolve(
-    auth: AuthorizationClaims | None,
+    auth: AuthInfo | None,
     org: str,
     *,
     field: str | None,
@@ -264,21 +273,22 @@ async def _resolved(base: Reach, audience: Audience) -> Reach:
 
     org = base.org
     try:
-        if audience.kind == "group":
-            if f"group:{audience.name}" not in await sharing.groups_with_members(org):
-                raise _refused(_unresolved(_NO_GROUP))
-        elif audience.kind == "user":
-            handle = await aliases.verified_owner(org, audience.name)
-            if handle is None:
-                raise _refused(_unresolved(_NO_PERSON))
-            audience = dataclasses.replace(audience, name=handle)
-            person = base.person
-            if person and "@" in person:
-                person = await aliases.canonical_subject(org, person)
-            base = dataclasses.replace(base, person=person)
+        with query_tag(_QUERY_TAG):
+            if audience.kind == "group":
+                if f"group:{audience.name}" not in await sharing.groups_with_members(org):
+                    raise _refused(_unresolved(_NO_GROUP))
+            elif audience.kind == "user":
+                handle = await aliases.verified_owner(org, audience.name)
+                if handle is None:
+                    raise _refused(_unresolved(_NO_PERSON))
+                audience = dataclasses.replace(audience, name=handle)
+                person = base.person
+                if person and "@" in person:
+                    person = await aliases.canonical_subject(org, person)
+                base = dataclasses.replace(base, person=person)
     except ValidationError:
         raise
-    except Exception as e:
+    except Exception as e:  # an unreadable membership refuses as an absent audience
         from server.observability.metrics import record_read_audience
 
         record_read_audience("unreadable")
@@ -370,12 +380,13 @@ async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
 
     if audience.kind == "self":
         raise ValueError("the caller alone reads what the caller reads")
-    if audience.kind == "user":
-        found = await _person_reach(org, audience.name)
-    else:
-        found = await sharing.audience_collections(org, audience.principals())
-        if audience.kind != "public":
-            found |= directory().org_readable_code_namespaces(org)
+    with query_tag(_QUERY_TAG):
+        if audience.kind == "user":
+            found = await _person_reach(org, audience.name)
+        else:
+            found = await sharing.audience_collections(org, audience.principals())
+            if audience.kind != "public":
+                found |= directory().org_readable_code_namespaces(org)
     for trunk in list(found):
         found.update(directory().inheriting_branches(org, trunk))
     return frozenset(found)

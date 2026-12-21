@@ -637,9 +637,10 @@ rows held. A rollback does not restore the revoked rows.
 
 While a replica of the previous build serves, a read sent with `audience` may reach it:
 that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
-header, and answers for the caller alone, with no `audience` echo. `ops.capabilities` reports `audience: pending` until every live process
-runs this release, then `enforced`. A client that posts answers to an audience waits for
-`enforced`, or checks the echo on every answer.
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
 
 ## The speaker erasure request
 

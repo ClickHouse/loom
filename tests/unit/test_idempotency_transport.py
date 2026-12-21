@@ -341,6 +341,28 @@ def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) 
     assert stamped.body_hash == asked.body_hash
 
 
+class _Read(_In):
+    audience: str | None = None
+
+
+def test_the_audience_a_call_reads_for_is_part_of_the_hash(reads: list[Any]) -> None:
+    """An audience the header or the token's claim names is outside the input, so the
+    one the call was resolved for stands in the `audience` field: a retry of the key for
+    another audience is another request, and one sent by field or by header the same."""
+    from server.auth import reach
+
+    def _for(audience: str, inp: _Read) -> str | None:
+        name = audience.partition(":")[2]
+        resolved = reach.Reach(org="acme", audience=reach.Audience("group", name, audience))
+        with reach.bound(resolved):
+            return _decide(_op(), None, "k", inp).body_hash
+
+    alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
+    by_header = _for("group:g", _Read(text="x"))
+    assert by_header not in (alone, _for("group:h", _Read(text="x")))
+    assert by_header == _for("group:g", _Read(text="x", audience="Group:G"))
+
+
 def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     """Its answer names the person (emails, sample turns, titles): a stored replay would
     keep that in `loom.idempotency`, which no erasure reaches."""

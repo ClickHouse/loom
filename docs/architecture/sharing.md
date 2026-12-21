@@ -238,7 +238,8 @@ counts.
 Under any other audience a read also leaves out:
 
 - personal collections, and the rows of any one user: it reads the rows of no user
-  (`user_id` `-`), as every reader of the namespace does;
+  (`user_id` `-`), as every reader of the namespace does. A document's end user records
+  who wrote it, so a document is read as its namespace is;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`.
 

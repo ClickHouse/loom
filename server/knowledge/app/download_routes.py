@@ -25,7 +25,6 @@ from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError, LoomServerError
-from server.core.naming import SENTINEL
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -64,8 +63,9 @@ async def knowledge_download(
 
     An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows the
     download as it does a content op: a namespace the audience does not read answers as
-    one the caller cannot read, a user's document as no document, and a served download
-    echoes the audience in `X-Loom-Audience`.
+    one the caller cannot read, a document mirrored under one person's access as no
+    document, and a served download echoes the audience in `X-Loom-Audience`. A
+    document's end user records who wrote it, as on `knowledge.get`, and cuts nothing.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
@@ -163,8 +163,7 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
             return source_downloads.CheckedDownload(
                 plan, checked, source_uri, inline=inline, person=person
             )
-    if doc is None or (reach.narrowed() and doc.user_id != SENTINEL):
-        # A user's document is no document to an audience other than the reading person.
+    if doc is None:
         raise HTTPException(
             status_code=404,
             detail={

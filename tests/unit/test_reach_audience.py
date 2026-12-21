@@ -5,6 +5,7 @@ shares with its own tasks and with no other request."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -253,6 +254,44 @@ def test_a_person_audience_names_the_login_handle(members: dict[str, Any]) -> No
 def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, Any]) -> None:
     assert _resolve("group:nobody", content=False).audience is reach.SELF
     assert _resolve().audience is reach.SELF
+
+
+@pytest.mark.parametrize("audience", ["group:g", "group:nobody", "user:bob", "user:nobody"])
+def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
+    monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """The op gate reads no group or person of an org the token may not act in: it
+    reads for the caller alone, whether the name exists there or not, and the
+    authorization that follows refuses the org. A token of the org reads them."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    reads: list[str] = []
+
+    async def _groups(o: str) -> set[str]:
+        reads.append(o)
+        return {"group:g"}
+
+    async def _owner(o: str, name: str) -> str | None:
+        reads.append(o)
+        return "bob" if name == "bob" else None
+
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    payload = SimpleNamespace(org=ORG, audience=audience)
+
+    def _audience(org: str) -> reach.Reach:
+        caller = principal("viewer", org=org)
+        op = OPERATIONS_BY_NAME["search.query"]
+        return asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+
+    resolved = _audience("other")
+    assert resolved.audience is reach.SELF and resolved.org == ORG and not reads
+    try:
+        _audience(ORG)
+    except ValidationError:
+        pass
+    assert reads == [ORG]
 
 
 # ── the withheld state ────────────────────────────────────────────────────

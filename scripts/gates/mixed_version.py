@@ -75,6 +75,11 @@ Then it writes from each build and reads from the other, and checks:
   `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
   reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
   delegation is off by default (skipped where N-1 carries the delegation gate migration);
+- a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
+  served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
+  narrows it to the audience, which reads no ordinary namespace, and answers the
+  namespace as one the caller cannot read; while N-1 serves, N reports
+  `audience: pending` (skipped where N-1 carries the audience gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -709,6 +714,7 @@ class Scenario:
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.delegation_waits_for_the_fleet()
+        self.audience_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1907,6 +1913,50 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def audience_across(self) -> None:
+        """A `knowledge.search` sent for the audience `everyone`, in the field or the
+        `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
+        in `ignored_args`, the header is not read, and neither answer echoes an audience.
+        N narrows it: `everyone` reads no ordinary namespace, so the gate's namespace is
+        refused as one the caller cannot read. While N-1 serves, N reports
+        `audience: pending`. A base build that carries the gate migration is no such
+        replica."""
+        if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")):
+            print("  skip  audience: N-1 carries the audience gate")
+            return
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("audience") == "pending", "N reports the audience pending")
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version audience",
+        }
+        sent = {"X-Loom-Audience": "everyone"}
+        try:
+            field = self.call("N-1", "knowledge.search", {**body, "audience": "everyone"})
+            header = self.builds["N-1"].call(self.token, "knowledge.search", body, headers=sent)
+        except AssertionError as e:
+            print(f"  {e}")
+            field, header = {}, {}
+        self.check(
+            "audience" in (field.get("ignored_args") or []) and "audience" not in field,
+            "N-1 serves a read sent with audience for the caller alone, naming the field",
+        )
+        self.check(
+            bool(header) and "audience" not in header,
+            "N-1 serves a read sent with X-Loom-Audience for the caller alone",
+        )
+        for how, extra, headers in (
+            ("field", {"audience": "everyone"}, None),
+            ("header", {}, sent),
+        ):
+            try:
+                self.new.call(self.token, "knowledge.search", {**body, **extra}, headers=headers)
+                refused = False
+            except AssertionError as e:
+                refused = "knowledge.search: 403 " in str(e)
+            self.check(refused, f"N narrows a read sent with the audience in the {how}")
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

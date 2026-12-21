@@ -473,7 +473,11 @@ async def audience(
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
     an op that answers content; the caller alone for any other op, which names the field
     in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
-    `AuthInsufficientError` counted in `loom.auth.refusals` too."""
+    `AuthInsufficientError` counted in `loom.auth.refusals` too. A token that may not act
+    in the call's org reads for itself: `authorize` refuses it next, and no group or
+    person of an org it has no standing in is looked up, so the answer never tells
+    whether one exists there."""
+    from server.auth.authz import may_act_in_org
     from server.operations.content import returns_content
 
     org = resolve_org(op, getattr(payload, "org", None), auth) or ""
@@ -483,7 +487,7 @@ async def audience(
             org,
             field=getattr(payload, "audience", None),
             header=header,
-            content=returns_content(op),
+            content=returns_content(op) and (auth is None or may_act_in_org(auth, org)),
         )
     except AuthInsufficientError as e:
         record_auth_refusal(e, transport=transport, surface="op")
@@ -1199,8 +1203,9 @@ async def idempotency_check(
     (its answer must not outlive what it names), so neither costs a lookup or an
     in-progress claim. Otherwise the key scoped to the verified caller, the end user
     its token is pinned to included (an anonymous call to the target's org), and the op, the
-    validated input's hash — `unset` names fields the transport filled for the caller — and
-    what the replay cache holds for them. The row is filed under the org the call acted in
+    validated input's hash — `unset` names fields the transport filled for the caller, and
+    the audience the call reads for stands in its `audience` field — and what the replay
+    cache holds for them. The row is filed under the org the call acted in
     (`target.org`), and under the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
@@ -1231,7 +1236,10 @@ async def idempotency_check(
         pinned_user=pinned_user(auth),
         filed_under=target.org or keyed_org,
     )
-    body_hash = idempotency.request_hash(input_obj, unset=unset)
+    bound = reach.current()
+    body_hash = idempotency.request_hash(
+        input_obj, unset=unset, audience=bound.audience.sent if bound is not None else ""
+    )
     with request_work.gate_wait():
         try:
             if pg.enabled():
