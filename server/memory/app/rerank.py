@@ -438,8 +438,8 @@ async def _rerank_with_builtin_local(
     caller that cuts at it is not judged by a later time. The checks before the inference
     can wait on a store read; when they leave a free slot's inference too little time for
     its first pair, where the time from this call to its end would have been enough, none
-    starts (`Spent`). A timeout that cuts an inference counts a provider failure, as memory
-    search's does, unless `own_deadline` says it is the caller's own deadline
+    starts (`Spent`). A timeout that cuts an inference counts a provider failure (memory
+    search, code.search) unless `own_deadline` says it is the caller's own deadline
     (knowledge.search's). A cut at `left_s` is the caller's: its timer, started first,
     cancels this call.
 
@@ -452,7 +452,8 @@ async def _rerank_with_builtin_local(
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
     timeout or an inference error keeps the input order; a deadline passed before the
-    inference, or one it starts none for, keeps it with no provider failure."""
+    inference, or one the checks left too short for it (`Spent`), keeps it with no provider
+    failure."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
