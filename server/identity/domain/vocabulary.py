@@ -11,15 +11,15 @@ from typing import Final
 # stored only once every live replica runs it. tests/unit/test_schema_baseline.py ties
 # the constant to the file, so a renumber that misses it fails.
 VOCABULARY_MIGRATION: Final = 315
-USAGE_NOTES_MAX: Final = 300
-CODE_REFS_MAX: Final = 8
+USAGE_NOTES_MAX: Final = 300  # not a setting: the wire's bound on an entry's usage notes
+CODE_REFS_MAX: Final = 8  # not a setting: the wire's bound on an entry's code refs
 # A new or changed description, checked against the stored row: one stored before the
 # bound is accepted back unchanged, so a status write that re-sends it never fails.
-DESCRIPTION_WIRE_MAX: Final = 4_000
+DESCRIPTION_WIRE_MAX: Final = 4_000  # not a setting: the wire's bound on a description
 # The characters of an entity type's description extraction is shown, and the most a
 # drafted definition keeps. Not a setting: it bounds the prompt.
 DESCRIPTION_CHARS: Final = 160
-NAMES_FILTER_MAX: Final = 50
+NAMES_FILTER_MAX: Final = 50  # not a setting: the wire's bound on a names filter
 # The register fields an older build ignores, beside an entity type's aliases.
 VOCABULARY_FIELDS: Final = ("usage_notes", "code_refs", "transitive")
 
