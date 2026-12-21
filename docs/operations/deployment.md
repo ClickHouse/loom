@@ -1016,13 +1016,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   limit its tokenizer files state; `jina-v1-turbo` takes about one and a half times as
   long (9.4 s at that limit), and four threads under a third of the time. So on one
   thread `jina-v1-turbo` cannot score 30 mostly dense excerpts within knowledge.search's
-  8 s rerank timeout: the first search after the alias loads stops before a candidate it
+  8 s rerank timeout. The first search after the alias loads stops before a candidate it
   expects to end past it, with as few as about 25 scored, and later ones score the head
-  the last inference's rate fits; either names `partly_reranked` in `degraded`. A
+  the last inference's rate fits. Either names `partly_reranked` in `degraded`. A
   candidate slower than expected can still pass the timeout, and the search then serves
   its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
-  `degraded`: knowledge.search, whose own deadline that timeout is, counts no provider
-  failure, and memory search counts one, as code.search does unless its `deadline_ms`
+  `degraded`. That timeout is knowledge.search's own deadline, so it counts no provider
+  failure there. Memory search counts one, as code.search does unless its `deadline_ms`
   cuts the stage first, which names `rerank cut at the deadline` in `partial_reason`
   instead. To score every candidate, give each web process more threads (fewer web
   workers per pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.

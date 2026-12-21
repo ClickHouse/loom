@@ -224,7 +224,7 @@ class Spent(Exception):
     the inference took (`_Turns.admit` says when): a kept order, not a failed call."""
 
     def __init__(self, alias: str) -> None:
-        super().__init__(f"builtin:local:{alias} has too little of its timeout left")
+        super().__init__(f"builtin:local:{alias} has too little time left before its end")
 
 
 @dataclass(eq=False)
