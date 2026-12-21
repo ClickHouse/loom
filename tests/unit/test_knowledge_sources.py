@@ -1050,6 +1050,75 @@ def test_remove_retracts_the_links_before_it_takes_the_lease(
     assert fake.rows[key].active is False
 
 
+def test_a_removal_refused_after_its_retraction_leaves_the_items_to_derive_again(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal refused once its links were retracted, here by its journal entry after
+    the source was added again, marks the `current` records of every source it retracted
+    `pending`, so an item a racing wave wrote `current` over tombstoned rows is derived
+    again; the refusal answers as it was raised, and the source stays."""
+    from server.core.errors import OverloadedError
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    first = fake.rows[key]
+    steps: list[str] = []
+
+    async def retract(src: KnowledgeSource) -> int:
+        steps.append(f"retract {src.source_id}")
+        return 0
+
+    async def mark(src: KnowledgeSource) -> int:
+        steps.append(f"pending {src.source_id}")
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def readded(org: str, namespace: str) -> AsyncIterator[None]:
+        fake.rows[key] = dataclasses.replace(first, source_id="another")
+        yield
+
+    @contextlib.asynccontextmanager
+    async def refused(*_: Any, **__: Any) -> AsyncIterator[list[str]]:
+        raise OverloadedError("the journal is busy; retry")
+        yield []
+
+    monkeypatch.setattr(app.item_links_write, "retract_source", retract)
+    monkeypatch.setattr(app.item_links_write, "mark_source_pending", mark)
+    monkeypatch.setattr(app, "sources_lease", readded)
+    monkeypatch.setattr(app.governance_journal, "removal", refused)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with pytest.raises(OverloadedError, match="the journal is busy"):
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert steps == [
+        f"retract {first.source_id}",
+        "retract another",
+        f"pending {first.source_id}",
+        "pending another",
+    ]
+    assert fake.rows[key].active is True
+
+
+def test_a_retraction_error_no_retry_passes_is_not_answered_as_retryable(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a store failure turns into the retryable 503: an error no retry passes, such
+    as an access this build does not know, raises as it is and removes nothing."""
+
+    async def unknown(src: Any) -> int:
+        raise ValueError("unknown access")
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(app.item_links_write, "retract_source", unknown)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with pytest.raises(ValueError, match="unknown access"):
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert fake.rows[(ORG, NS, "design-decks")].active is True
+
+
 def test_a_late_retraction_cut_in_the_leases_block_leaves_every_other_step(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

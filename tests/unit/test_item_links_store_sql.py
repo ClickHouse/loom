@@ -6,15 +6,17 @@ current records it wrote `pending`, tombstones the live rows of its asserter cla
 every alias of those items, the end rows and the owner-keyed aliases with them, then
 marks the records still pending retracted, last: a declarer's rows, another source's
 items and another org's or namespace's rows stay, a failed statement leaves the records
-pending for the retry, a record a wave wrote `current` meanwhile stays for the next run,
-and a second run writes nothing.
+pending for the retry, whose link statement sends again the tombstones a cut attempt
+wrote past the item's pending record, a record a wave wrote `current` meanwhile stays for
+the next run, and a second run writes nothing.
 
 A defect these fail on: a read that keeps an older version of a key or another owner's
 rows; a tombstone that skips its end rows or loses its owner's identity; a filter that
 reads a replacement's column (`SELECT * REPLACE`); a class term that owns `board:o/70`
 for `board:o/7`; a record statement that runs before the rows it selects owners for; a
 failure that leaves a record `current` over tombstoned links; a record statement that
-retracts an item whose rows landed after the tombstones read.
+retracts an item whose rows landed after the tombstones read; a retry that leaves the end
+rows of a cut attempt's tombstone live.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -317,6 +319,51 @@ async def test_the_records_go_last_so_a_retry_finds_the_items_left(tmp_path: Pat
     assert {a.removed for a in aliases[D].values()} == {1}
     records = await derivation_records(ORG, "pub", [D, E], ch=ch)
     assert {r.state for r in records.values()} == {"retracted"}
+
+
+async def test_a_retry_sends_again_the_link_tombstones_a_cut_attempt_wrote(
+    tmp_path: Path,
+) -> None:
+    """A cut attempt whose link tombstone reached `item_links` but whose view block was
+    lost leaves the end rows live. The retry sends that tombstone again, as it is past the
+    item's pending record, so its end rows read removed; an older tombstone, which went
+    with its view block, is not written again."""
+    ch = item_link_rows.kept(tmp_path)
+    await _source_world(ch)
+    params = {"org": ORG, "d": D}
+    # the cut attempt: the records marked pending, then one tombstone whose ends are lost
+    await ch.execute(
+        "INSERT INTO loom.item_derivations SELECT * REPLACE ('pending' AS state, "
+        f"toUInt64({NOW_NS}) AS version) FROM loom.item_derivations FINAL "
+        "WHERE org = {org:String} AND namespace = 'pub' AND source_uri = {d:String}",
+        params,
+    )
+    await _seed(
+        ch,
+        "item_links",
+        [link(D, "kb://docs/x.md", asserter="field:refs", version=NOW_NS, removed=True)],
+    )
+    await ch.execute(
+        "ALTER TABLE loom.item_link_ends DELETE WHERE org = {org:String} "
+        "AND owner_uri = {d:String} AND asserter = 'field:refs' AND removed = 1 "
+        "SETTINGS mutations_sync = 2",
+        params,
+    )
+    ends = "SELECT removed FROM loom.item_link_ends WHERE org = {org:String} " + (
+        "AND namespace = 'pub' AND owner_uri = {d:String} AND asserter = 'field:refs' "
+        "ORDER BY direction, version DESC LIMIT 1 BY direction"
+    )
+    assert [r["removed"] for r in await ch.query_all(ends, params)] == [0, 0]
+    await retract_source_rows(
+        ORG, "pub", "docs", SOURCE_ASSERTERS, actor=REMOVER, now_ns=NOW_NS + 100, ch=ch
+    )
+    assert [r["removed"] for r in await ch.query_all(ends, params)] == [1, 1]
+    links = {r.to_address: r for r in (await live_owned(ORG, "pub", [D], ch=ch))[D].values()}
+    assert (links["kb://docs/x.md"].removed, links["kb://docs/x.md"].version) == (
+        1,
+        NOW_NS + 100,
+    )
+    assert links["kb://docs/z.md"].version == 2  # tombstoned before the record: not again
 
 
 class _WaveAfter:

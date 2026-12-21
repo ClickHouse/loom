@@ -74,9 +74,9 @@ from server.knowledge.domain.item_links import (
     statements,
     stored_address,
 )
+from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
-    SOURCE_TAG_PREFIX,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     has_home,
@@ -108,9 +108,6 @@ log = logging.getLogger("loom.knowledge.item_links_write")
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
 # The prefix of every asserter `asserter_kind` accepts: what an owner's deletion retracts.
 EVERY_ASSERTER: Final = (*SOURCE_ASSERTERS, "board:", "person:", "agent:")
-# The digest classes only the document write path brings current (it rewrites the
-# stored chunks); a derive from stored text copies their stamp.
-WRITE_PATH_CLASSES: tuple[str, ...] = ()
 # The writers a derive runs over each stored source item, in rule order.
 _CONTRIBUTORS: tuple[Contributor, ...] = ()
 # not a setting: the copies one catch-up wave derives
@@ -137,16 +134,6 @@ _REGISTRY: ContextVar[dict[str, tuple[str, str]] | None] = ContextVar("link_regi
 def owned_classes() -> tuple[str, ...]:
     """The asserter prefixes the registered contributors write: what a derive owns."""
     return tuple(dict.fromkeys(p for c in _CONTRIBUTORS for p in c.asserters))
-
-
-def derive_classes() -> tuple[str, ...]:
-    """The digest classes a derive brings current: its contributors'."""
-    return tuple(dict.fromkeys(c.cls for c in _CONTRIBUTORS))
-
-
-def applied_classes() -> tuple[str, ...]:
-    """`derive_classes()` and the classes only the write path brings current."""
-    return (*derive_classes(), *WRITE_PATH_CLASSES)
 
 
 async def links_open() -> bool:
@@ -493,8 +480,9 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
     """Store `p`: with `records`, first a `pending` record for each owner with rows to
     write, then the link rows and the alias rows in statements of whole owners (each
     owner's new versions before its tombstones), then the final records, versioned when
-    they are written, so a record a source's removal wrote while the rows went in never
-    hides one that follows them. With `recorded_only`, an owner with no record gets none.
+    they are written, so, while the replicas' clocks agree, a record a source's removal
+    wrote while the rows went in does not hide one that follows them. With
+    `recorded_only`, an owner with no record gets none.
     A failed statement raises: the owners before it are on their new set, those after it
     on their old one, and each keeps its pending record, which the next write of it reads
     as a rewrite."""
@@ -612,11 +600,9 @@ async def assert_aliases(
 
 
 def _source_tag(row: DocumentRow) -> str:
-    """The name in the row's `source:<name>` tag, '' with none."""
-    names = sorted(
-        t.removeprefix(SOURCE_TAG_PREFIX) for t in row.tags if t.startswith(SOURCE_TAG_PREFIX)
-    )
-    return names[0] if names else ""
+    """The name in the row's `source:<name>` tag, the first by sort order of several, ''
+    with none."""
+    return min(source_names_of(row.tags), default="")
 
 
 def _sourced(row: DocumentRow) -> bool:
@@ -900,25 +886,32 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
             log.warning(
                 "links of %d documents in %s deferred: %s", len(ctxs), org, type(e).__name__
             )
-            await _mark_pending(org, ctxs)
+            for ns, group in _by_namespace(ctxs).items():
+                failed = [(c.source_uri, c.row, c.prior, c.actor) for c in group]
+                await _mark_pending(org, ns, failed)
 
 
-async def _mark_pending(org: str, ctxs: Sequence[WriteContext]) -> None:
-    """A `pending` record for every document of a failed wave, so a repair finds it; a
-    document no source wrote under source name ''. Best effort: its own failure is
-    logged."""
+# A document of a failed wave: its address, its stored row (None once deleted), the row
+# before it, and who wrote it.
+type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str]
+
+
+async def _mark_pending(org: str, namespace: str, failed: Sequence[_Failed]) -> None:
+    """A `pending` record for every document of a failed wave, so a sync that marks copies
+    behind or a repair finds it: named by its stored row or, deleted, the row before it,
+    and a stored row no source wrote under source name ''. Best effort: its own failure
+    is logged."""
     try:
         now_ns = time.time_ns()
-        for ns, group in _by_namespace(ctxs).items():
-            stored = await store.derivation_records(org, ns, [c.source_uri for c in group])
-            rows = []
-            for c in group:
-                e = _entry_of(org, ns, c.source_uri, c.row or c.prior, c.actor)
-                if c.row is not None and not _sourced(c.row):
-                    e = replace(e, item=replace(e.item, source_name=""))
-                at = passing(now_ns, r.version) if (r := stored.get(c.source_uri)) else now_ns
-                rows.append(_record_row(e, WriteCounts(), "pending", at))
-            await store.insert_derivations(rows)
+        stored = await store.derivation_records(org, namespace, [uri for uri, *_ in failed])
+        rows = []
+        for uri, row, prior, actor in failed:
+            e = _entry_of(org, namespace, uri, row or prior, actor)
+            if row is not None and not _sourced(row):
+                e = replace(e, item=replace(e.item, source_name=""))
+            at = passing(now_ns, r.version) if (r := stored.get(uri)) else now_ns
+            rows.append(_record_row(e, WriteCounts(), "pending", at))
+        await store.insert_derivations(rows)
     except Exception as e:  # noqa: BLE001 — the mark is best effort; the documents are stored and the next derive of each reads its text
         log.warning("links of documents in %s not marked pending: %s", org, type(e).__name__)
 
@@ -938,23 +931,29 @@ async def _home_of(src: KnowledgeSource) -> str:
     return await live_mirror(src.org, src.namespace)
 
 
+async def _records_of(src: KnowledgeSource) -> tuple[str, str] | None:
+    """Where the derivation records of the source's copies live and the source key they
+    carry; None when no row may exist (`may_hold_rows`) or the source holds no copy."""
+    if not await may_hold_rows():
+        return None
+    namespace = await _home_of(src)
+    if not namespace:
+        return None
+    return namespace, src.source_id if src.access == MIRRORED_ACCESS else src.name
+
+
 async def retract_source(src: KnowledgeSource) -> int:
     """Tombstone every live link of the source classes and every alias the source's items
     own, between marking their records `pending` and `retracted`
     (`store.retract_source_rows`), so a retry after a failure selects the items left and
     a second call writes nothing. 0 when no row may exist (`may_hold_rows`). The rows
     written; raises on a store error."""
-    if not await may_hold_rows():
+    if (records := await _records_of(src)) is None:
         return 0
-    namespace = await _home_of(src)
-    if not namespace:
-        return 0
-    source_key = src.source_id if src.access == MIRRORED_ACCESS else src.name
     with query_tag("knowledge.links.retract_source"):
         written = await store.retract_source_rows(
             src.org,
-            namespace,
-            source_key,
+            *records,
             SOURCE_ASSERTERS,
             actor=writer_actor(),
             now_ns=time.time_ns(),
@@ -962,6 +961,20 @@ async def retract_source(src: KnowledgeSource) -> int:
     if written:
         log.info("links of a removed source in %s retracted: %d rows", src.org, written)
     return written
+
+
+async def mark_source_pending(src: KnowledgeSource) -> int:
+    """Mark `pending` every `current` record of the source's items, once a removal is
+    refused after `retract_source` ran: a wave that wrote one while the retraction ran
+    may hold it over tombstoned rows, and a pending record reads behind, so the source's
+    next turn derives the item again. 0 when no row may exist. The rows written; raises
+    on a store error."""
+    if (records := await _records_of(src)) is None:
+        return 0
+    with query_tag("knowledge.links.retract_source"):
+        return await store.mark_source_pending(
+            src.org, *records, actor=writer_actor(), now_ns=time.time_ns()
+        )
 
 
 async def retract_late(src: KnowledgeSource, *, share: float) -> int:
@@ -1005,8 +1018,9 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
     head was deleted or is absent. A wave whose claims are busy is left for a later pass,
     and so is every copy past the turn's waves or once `exhausted()`. The copies derived.
     Re-raises `ClaimNested`, which a caller that already holds a claim gets: a
-    programming error. Any other failure is logged, and a later pass marks the copies
-    left behind again."""
+    programming error. Any other failure is logged; a wave that fails once its heads are
+    read marks its copies `pending`, as a failed document wave does, and a later pass
+    marks the copies left behind again."""
     if not uris or not await links_open():
         return 0
     unique = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
@@ -1035,14 +1049,21 @@ async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:
             org, namespace, uris, include_superseded=True, own_write=True
         )
         live = {r.source_uri: r for r in heads if r.superseded_at is None}
-        derived = await _derive(org, [(r, r.actor) for r in live.values() if _sourced(r)])
-        if rows := [r for r in live.values() if not _sourced(r)]:
-            await unsourced(org, namespace, rows)
         prior = {r.source_uri: r for r in heads}
-        if gone := [u for u in uris if u not in live]:
-            entries = [_entry_of(org, namespace, u, prior.get(u), SYNC_WORKER_ACTOR) for u in gone]
-            await _retract(org, namespace, entries, EVERY_ASSERTER)
-        await _after_removal(org, derived)
+        try:
+            derived = await _derive(org, [(r, r.actor) for r in live.values() if _sourced(r)])
+            if rows := [r for r in live.values() if not _sourced(r)]:
+                await unsourced(org, namespace, rows)
+            if gone := [u for u in uris if u not in live]:
+                entries = [
+                    _entry_of(org, namespace, u, prior.get(u), SYNC_WORKER_ACTOR) for u in gone
+                ]
+                await _retract(org, namespace, entries, EVERY_ASSERTER)
+            await _after_removal(org, derived)
+        except Exception:  # as a failed document wave's, every copy's record reads pending
+            failed = [(u, live.get(u), prior.get(u), SYNC_WORKER_ACTOR) for u in uris]
+            await _mark_pending(org, namespace, failed)
+            raise
     return len(live)
 
 

@@ -10670,7 +10670,7 @@ export interface KnowledgeSourceSync {
   links_written?: number;
   /** The links the last sync pass tombstoned: no longer stated by their item, or their item went. */
   links_retracted?: number;
-  /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type. */
+  /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type, or their asserter was outside the writer's clas */
   links_invalid?: number;
   /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
   links_capped?: number;

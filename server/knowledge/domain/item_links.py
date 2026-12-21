@@ -750,10 +750,9 @@ class Contribution:
 
 @dataclass(frozen=True, slots=True)
 class Contributor:
-    """One writer of a derive: its digest class, the asserter prefixes it writes, and the
-    pure step that reads an item. A derive owns only its contributors' prefixes, so a
-    build never tombstones rows another build's contributors wrote."""
+    """One writer of a derive: the asserter prefixes it writes and the pure step that
+    reads an item. A derive owns only its contributors' prefixes, so a build never
+    tombstones rows another build's contributors wrote."""
 
-    cls: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]

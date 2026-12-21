@@ -989,7 +989,8 @@ class KnowledgeSourceSync(BaseModel):
     links_invalid: int = Field(
         default=0,
         description="The links the last sync pass did not store because an attribute, an "
-        "address or the validity was not of its type.",
+        "address or the validity was not of its type, or their asserter was outside the "
+        "writer's classes or of no known kind.",
     )
     links_capped: int = Field(
         default=0,

@@ -415,20 +415,26 @@ _PENDING_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
 SELECT * REPLACE ('pending' AS state, {{actor:String}} AS actor,
                   greatest(version + 1, {{now_ns:UInt64}}) AS version)
 FROM (SELECT * {_OF_SOURCE} AND state = 'current')"""
-# Each tombstone copies the newest version of a live row and passes its version; the
-# filter reads that version in its own query, since beside the REPLACE `removed` would
-# be the replacement's.
+# Each tombstone copies the newest version of a row and passes both its version and its
+# owner's record's (`marked`). It is written for a live row, and written again for one
+# already tombstoned at or past that record, which only a cut attempt of this statement
+# or a wave racing it wrote: the tombstone reaches `item_link_ends` again, should the
+# view's block of its first write have been lost. The filter reads the row's own version
+# in its own query, since beside the REPLACE `removed` would be the replacement's.
 _RETRACT_LINKS: Final = f"""INSERT INTO {LINK_TABLE}
-SELECT * REPLACE (1 AS removed, now64(3, 'UTC') AS removed_at, {{actor:String}} AS actor,
-                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+SELECT * EXCEPT (marked) REPLACE (
+    1 AS removed, now64(3, 'UTC') AS removed_at, {{actor:String}} AS actor,
+    greatest(version + 1, marked, {{now_ns:UInt64}}) AS version)
 FROM (
-    SELECT * FROM (
+    SELECT l.*, r.version AS marked
+    FROM (
         SELECT * FROM {LINK_TABLE}
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND owner_uri IN ({_SOURCE_OWNERS})
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
-        LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key)
-    WHERE removed = 0
-      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p), asserter = p),
+        LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
+    INNER JOIN (SELECT source_uri, version {_SOURCE_RECORDS}) AS r ON l.owner_uri = r.source_uri
+    WHERE (l.removed = 0 OR l.version >= r.version)
+      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
                       {{prefixes:Array(String)}}))"""
 # Every alias the items own, read by owner and written to the alias-keyed table, whose
 # view copies the tombstones back; named column by column, as the two tables differ.
@@ -484,8 +490,10 @@ async def retract_source_rows(
     with no wave between writes no row. Each tombstone keeps its owner's identity
     columns, so it goes with the owner's user, and takes `actor`. Decision statements:
     they choose what a removal retracts. Sent with no deduplication token
-    (`dedup=False`): each selects only what is still live, so its retry after a cut
-    attempt writes the rest. The rows written, the views' copies included."""
+    (`dedup=False`): each selects what is still live, and the link statement also each
+    tombstone a cut attempt wrote at or past its item's pending record, whose end rows
+    it writes again, so a retry writes what the cut attempt left. The rows written, the
+    views' copies included."""
     client = ch or _default_client()
     params = {
         "org": org,
@@ -500,3 +508,23 @@ async def retract_source_rows(
         for sql in (_PENDING_RECORDS, _RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_RECORDS):
             written += await client.execute(sql, params, settings=_RETRACT_BLOCKS, dedup=False)
     return written
+
+
+async def mark_source_pending(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    actor: str,
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> int:
+    """Mark `pending` every `current` record `source_name` wrote, as the first statement
+    of `retract_source_rows` does, for a removal refused once its retraction ran: a
+    record a wave wrote `current` meanwhile may stand over rows the retraction
+    tombstoned, and a pending one reads behind. The rows written."""
+    params = {"org": org, "ns": namespace, "src": source_name, "actor": actor, "now_ns": now_ns}
+    with decision_reads():
+        return await (ch or _default_client()).execute(
+            _PENDING_RECORDS, params, settings=_RETRACT_BLOCKS, dedup=False
+        )

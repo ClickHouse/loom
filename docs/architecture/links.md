@@ -516,11 +516,12 @@ aliases live. A document with no record gets none.
 
 Each write takes its statements in this order: a `pending` derivation record for every
 item whose rows change, the link rows, the alias rows, then the items' final records
-(`current`, or `retracted` after a retraction), versioned when they are written, so a
-record a source's removal wrote meanwhile never hides them. A statement holds whole
-items, new versions before tombstones, and at most 100,000 rows and 64 MiB. A write cut
-between two statements leaves its records `pending`, so the next write states the item's
-whole set again; a reader in between sees more links than the item states, never fewer.
+(`current`, or `retracted` after a retraction), versioned when they are written, so,
+while the replicas' clocks agree, a record a source's removal wrote meanwhile does not
+hide them. A statement holds whole items, new versions before tombstones, and at most
+100,000 rows and 64 MiB. A write cut between two statements leaves its records `pending`,
+so the next write states the item's whole set again; a reader in between sees more links
+than the item states, never fewer.
 
 A source's removal retracts what the source's items own before the removal is recorded
 (`retract_source`), in four `INSERT … SELECT` statements over the items whose
@@ -531,15 +532,25 @@ leaves the records `pending`, so the retry selects the same items, and a removal
 already ran writes no row; while the source stays, its syncs derive those items again as
 they do a failed wave's. A record a wave wrote `current` while the statements ran stays
 `current`, since the wave's rows may have landed after the tombstones read, so the next
-pass selects it. Each statement selects only the rows still live, so it goes with no
-deduplication token and its retry writes what a cut attempt left. These statements and a
-deletion's reads of the rows it tombstones are decision statements: they run with the
-query condition cache off, and each forms its parts at about 100,000 rows rather than the
-server's million, which bounds its memory. When a statement fails, the removal is refused
-(`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. The retraction runs before the removal takes the namespace's sources
-lease, whose bound on one write a large source's retraction outlasts, so a removal
-refused after it, for a busy lease among others, also leaves the items to the source's
-next syncs. A second pass, the last step under the lease, tombstones what a write
+pass selects it. The statements go with no deduplication token, and the retry writes what
+a cut attempt left: each selects the rows still live, and the link statement also every
+tombstone at or past its item's `pending` record, which only a cut attempt or a racing
+wave wrote, so the end rows of one whose view block was lost are written. The alias
+statement reads the view's target, where such a tombstone still reads live. These
+statements and a deletion's reads of the rows it tombstones are decision statements: they
+run with the query condition cache off, and each forms its parts at about 100,000 rows
+rather than the server's million, which bounds its memory. When a statement fails on the
+store, the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and the source
+stays; any other error raises as it is.
+
+The retraction runs before the removal takes the namespace's sources lease, whose bound
+on one write a large source's retraction outlasts. A removal refused or failed after it,
+for a busy lease among others, marks the source's `current` records `pending` again
+(`mark_source_pending`). A wave that read its rows before the retraction and wrote its
+record after it holds a `current` record over tombstoned rows, and the mark leaves it to
+the source's next syncs with the other items. Only a wave whose record lands after that
+mark leaves such an item `current` without its links, until it changes upstream or the
+removal is retried. A second pass, the last step under the lease, tombstones what a write
 racing the removal stored, and a wave that derives after the removal reads the source
 retired and retracts the source's rows itself, as its last step, once its other
 documents are written and its deleted ones retracted. Both read every derivation record
@@ -561,20 +572,22 @@ fetch. The catch-up runs after the turn's revalidation pass, on what the pass's 
 leaves, so it never takes the bound from the source's own freshness, and it derives at
 most 2,000 copies a turn, so one source's backlog is bounded per turn. A wave whose
 claims are busy, and every copy past the turn's 2,000 or the pass's bound, waits for a
-later pass. A `slack` or `linear` source, a mirrored source and a worker
+later pass. A wave that fails once its heads are read marks its copies `pending`, as a
+failed document wave does. A `slack` or `linear` source, a mirrored source and a worker
 source mark no copy behind: an item of theirs left `pending` is derived again when it
 changes upstream.
 
-Every write counts the rows it stored and tombstoned, the links refused as invalid
-(an attribute, an address or the validity), refused by the registry by reason, and cut
-at the cap. The metrics are `loom.links.written` by relation and authority (a relation
-outside the seed vocabulary counts as `other`) and `loom.links.refused` by reason. A
-sync turn sums its writes into the source's sync state (`links_written`,
-`links_retracted`, `links_invalid`, `links_capped`, `links_refused`), which
-`knowledge.source.list`, `knowledge.source.inspect` and `loom knowledge source list`
-show, and the dashboard's source page shows to the namespace's administrators. A
-mirrored, worker or connected source's answer leaves its counts at their zero defaults
-(`sync_shown`), and the dashboard shows no block for it.
+Every write counts the rows it stored and tombstoned, the links refused as invalid (an
+attribute, an address, the validity, or an asserter outside the writer's classes or of no
+known kind), refused by the registry by reason, and cut at the cap. The metrics are
+`loom.links.written` by relation and authority (a relation outside the seed vocabulary
+counts as `other`) and `loom.links.refused` by reason. A sync turn sums its writes into
+the source's sync state (`links_written`, `links_retracted`, `links_invalid`,
+`links_capped`, `links_refused`), which `knowledge.source.list`,
+`knowledge.source.inspect` and `loom knowledge source list` show, and the dashboard's
+source page shows to the namespace's administrators. A mirrored, worker or connected
+source's answer leaves its counts at their zero defaults (`sync_shown`), and the
+dashboard shows no block for it.
 
 ## Erasure
 

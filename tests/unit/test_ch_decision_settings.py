@@ -607,12 +607,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
     ),
-    # A source's removal and a deleted item's retraction choose the link rows they retract.
+    # A source's removal, a refused one's records and a deleted item's retraction choose
+    # the link rows they retract or leave to derive again.
     "removed source's link retraction": lambda c: item_links.retract_source_rows(
         "acme",
         "docs",
         "notes",
         ("field:",),
+        actor="ops@example.com",
+        now_ns=1,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "refused removal's records marked pending": lambda c: item_links.mark_source_pending(
+        "acme",
+        "docs",
+        "notes",
         actor="ops@example.com",
         now_ns=1,
         ch=c,  # type: ignore[arg-type]

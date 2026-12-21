@@ -157,9 +157,7 @@ def test_turn_counters_reach_the_sync_state(world: _World, monkeypatch: pytest.M
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_write, "load_relations", registry)
-    monkeypatch.setattr(
-        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), _refs),)
-    )
+    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), _refs),))
     monkeypatch.setattr(settings, "knowledge_links_per_item_max", 100)
     stored = writes.handle_knowledge_upsert
 

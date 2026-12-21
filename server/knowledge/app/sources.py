@@ -38,6 +38,8 @@ from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequenc
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from clickhouse_connect.driver.exceptions import ClickHouseError
+
 from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.personal_namespace import is_own_namespace
@@ -51,6 +53,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
+    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     BadConfigError,
@@ -3167,11 +3170,13 @@ async def handle_knowledge_source_remove(
         await source_rules.require_privacy_fleet()
     # The links go first, outside the lease: a large source's retraction outlasts the
     # lease's bound on one write. It is idempotent, and a removal refused after it leaves
-    # the items to the source's next syncs, as a failed retraction does.
+    # the items to the source's next syncs (`_links_left`), as a failed retraction does.
     with sequential_reads():
         first = await _source_to_remove(input, name)
-    await _retract_links(first)
-    async with sources_lease(input.org, input.namespace):
+    async with (
+        _links_retracted(first) as retracted,
+        sources_lease(input.org, input.namespace),
+    ):
         with sequential_reads():
             src = await _source_to_remove(input, name)
             worker = domain.is_worker_source(src)
@@ -3185,7 +3190,8 @@ async def handle_knowledge_source_remove(
                 else 0
             )
         if src.source_id != first.source_id:
-            await _retract_links(src)  # removed and added again since the first read
+            retracted.append(src)  # removed and added again since the first read
+            await _retract_links(src)
         async with governance_journal.removal(
             "knowledge.source.remove",
             org=src.org,
@@ -3267,21 +3273,57 @@ async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> Kno
     return src
 
 
+@contextlib.asynccontextmanager
+async def _links_retracted(src: KnowledgeSource) -> AsyncIterator[list[KnowledgeSource]]:
+    """A removal's block once `src`'s links are retracted (`_retract_links`), with the
+    list of the sources retracted, which the block extends. When the retraction or the
+    block raises, the `current` records of each are marked `pending` again
+    (`_links_left`) before the error goes on."""
+    retracted = [src]
+    try:
+        await _retract_links(src)
+        yield retracted
+    except Exception:
+        await _links_left(retracted)
+        raise
+
+
+# What a retraction meets when the store cannot answer now: a retry may pass.
+_STORE_FAILURES = (*BACKEND_NOT_NOW, ClickHouseError, OSError)
+
+
 async def _retract_links(src: KnowledgeSource) -> None:
     """Before anything of a removal is written: the links and aliases the source's items
-    own, tombstoned. A failure answers 503 and leaves the source active; the items whose
-    links it reached read `pending`, so the retry finishes them. Until then a sync that
-    marks copies behind (`item_links_write.behind`) derives them again at its next turn,
-    and any other sync an item that changes upstream."""
+    own, tombstoned. A store failure answers 503 and leaves the source active; the items
+    whose links it reached read `pending`, so the retry finishes them. Until then a sync
+    that marks copies behind (`item_links_write.behind`) derives them again at its next
+    turn, and any other sync an item that changes upstream. Any other error raises as
+    it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
-    except Exception as e:  # any store failure refuses the removal: the source stays active
+    except _STORE_FAILURES as e:  # the source stays active
         log.warning("links of a removed source in %s not retracted: %s", src.org, type(e).__name__)
         raise BackendUnavailableError(
             "the source's links could not be retracted, so the source was not removed. "
             "Retry the call.",
             retry_after_s=5,
         ) from e
+
+
+async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
+    """A removal refused or failed once its retraction may have run: every `current`
+    record of each source it reached marked `pending`
+    (`item_links_write.mark_source_pending`). A wave that wrote one while the retraction
+    ran may hold it over tombstoned rows, and a pending record reads behind, so the
+    source's next syncs derive the item again. A failure is logged: the removal's own
+    error answers."""
+    for src in reached:
+        try:
+            await item_links_write.mark_source_pending(src)
+        except Exception as e:  # noqa: BLE001 — the removal's own error answers; an item left current is derived again when it changes upstream
+            log.warning(
+                "links of a source left in %s not marked pending: %s", src.org, type(e).__name__
+            )
 
 
 # The share of what is left of the sources lease's block the removal's late retraction

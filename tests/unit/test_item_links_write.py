@@ -85,6 +85,7 @@ class Store:
             "live_aliases",
             "derivation_records",
             "retract_source_rows",
+            "mark_source_pending",
             "insert_links",
             "insert_aliases",
             "insert_derivations",
@@ -170,6 +171,26 @@ class Store:
             if (r["org"], r["namespace"]) == (org, namespace) and r["source_uri"] in uris
         }
 
+    def _source_records(
+        self, org: str, namespace: str, source_name: str, *states: str
+    ) -> dict[str, dict[str, Any]]:
+        """The newest record of each item `source_name` wrote, of `states`, by item."""
+        return {
+            r["source_uri"]: r
+            for r in self.newest_records().values()
+            if (r["org"], r["namespace"], r["source_name"]) == (org, namespace, source_name)
+            and r["state"] in states
+        }
+
+    def _restated(
+        self, scope: tuple[str, str, str], state: str, of: str, actor: str, now_ns: int
+    ) -> list[dict[str, Any]]:
+        """The records of `scope` (org, namespace, source name) in state `of`, as `state`."""
+        return [
+            {**r, "state": state, "actor": actor, "version": max(r["version"] + 1, now_ns)}
+            for r in self._source_records(*scope, of).values()
+        ]
+
     async def retract_source_rows(
         self,
         org: str,
@@ -184,48 +205,48 @@ class Store:
         """The four statements as the store runs them, each reading what the ones before
         it left (their SQL is checked on clickhouse-local in
         test_item_links_store_sql.py); one writing no row is not recorded."""
-        owners = {
-            r["source_uri"]
-            for r in self.newest_records().values()
-            if (r["org"], r["namespace"], r["source_name"]) == (org, namespace, source_name)
-            and r["state"] in ("pending", "current")
-        }
 
-        def held(r: dict[str, Any]) -> bool:
-            return (r["org"], r["namespace"]) == (org, namespace) and r["owner_uri"] in owners
-
-        def gone(r: dict[str, Any]) -> dict[str, Any]:
-            passed = max(r["version"] + 1, now_ns)
+        def gone(r: dict[str, Any], marked: int = 0) -> dict[str, Any]:
+            passed = max(r["version"] + 1, marked, now_ns)
             return {**r, "removed": 1, "removed_at": NOW, "actor": actor, "version": passed}
 
-        def records(state: str, *, of: tuple[str, ...]) -> list[dict[str, Any]]:
+        scope = (org, namespace, source_name)
+
+        def links() -> list[dict[str, Any]]:
+            held = self._source_records(*scope, "pending", "current")
+            marked = {uri: r["version"] for uri, r in held.items()}
             return [
-                {**r, "state": state, "actor": actor, "version": max(r["version"] + 1, now_ns)}
-                for r in self.newest_records().values()
+                gone(r, marked[r["owner_uri"]])
+                for r in self.newest_links().values()
                 if (r["org"], r["namespace"]) == (org, namespace)
-                and r["source_uri"] in owners
-                and r["state"] in of
+                and r["owner_uri"] in marked
+                and (not r["removed"] or r["version"] >= marked[r["owner_uri"]])
+                and owns(r["asserter"], tuple(prefixes))
+            ]
+
+        def aliases() -> list[dict[str, Any]]:
+            held = self._source_records(*scope, "pending", "current")
+            return [
+                gone(r)
+                for r in self.newest_aliases().values()
+                if (r["org"], r["namespace"]) == (org, namespace)
+                and r["owner_uri"] in held
+                and not r["removed"]
             ]
 
         statements = (
-            ("records", self.records, lambda: records("pending", of=("current",))),
             (
-                "links",
-                self.links,
-                lambda: [
-                    gone(r)
-                    for r in self.newest_links().values()
-                    if held(r) and not r["removed"] and owns(r["asserter"], tuple(prefixes))
-                ],
+                "records",
+                self.records,
+                lambda: self._restated(scope, "pending", "current", actor, now_ns),
             ),
+            ("links", self.links, links),
+            ("aliases", self.aliases, aliases),
             (
-                "aliases",
-                self.aliases,
-                lambda: [
-                    gone(r) for r in self.newest_aliases().values() if held(r) and not r["removed"]
-                ],
+                "records",
+                self.records,
+                lambda: self._restated(scope, "retracted", "pending", actor, now_ns),
             ),
-            ("records", self.records, lambda: records("retracted", of=("pending",))),
         )
         written = 0
         for table, into, rows_of in statements:
@@ -233,6 +254,15 @@ class Store:
                 self._insert(table, into, rows)
                 written += len(rows)
         return written
+
+    async def mark_source_pending(
+        self, org: str, namespace: str, source_name: str, *, actor: str, now_ns: int, **_: Any
+    ) -> int:
+        """The first of `retract_source_rows`' statements alone."""
+        rows = self._restated((org, namespace, source_name), "pending", "current", actor, now_ns)
+        if rows:
+            self._insert("records", self.records, rows)
+        return len(rows)
 
     # What a reader sees.
 
@@ -338,7 +368,7 @@ def refs_of(i: DeriveInput) -> Contribution:
     )
 
 
-REFS = Contributor("links", ("field:",), refs_of)
+REFS = Contributor(("field:",), refs_of)
 
 
 @pytest.fixture
@@ -815,9 +845,7 @@ async def test_contributors_run_off_the_loop_past_the_threshold(
         ran_on.append(threading.get_ident())
         return Contribution()
 
-    monkeypatch.setattr(
-        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), step),)
-    )
+    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), step),))
     await on_wave([stored(doc("kb://docs/big.md", content="x" * 20_000))])
     await on_wave([stored(doc("kb://docs/small.md", content="x" * 1_000))])
     loop_thread = threading.get_ident()
@@ -861,9 +889,7 @@ async def test_pushed_documents_are_not_derived(
         called.append(i.item.owner_uri)
         return Contribution()
 
-    monkeypatch.setattr(
-        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), spy),)
-    )
+    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), spy),))
     await on_wave([stored(doc("kb://docs/p.md", actor="agent:bot"))])
     await on_wave([stored(doc("kb://docs/q.md", tags=()))])
     assert called == []
@@ -1103,8 +1129,10 @@ async def test_retract_source_tombstones_the_source_items_once(
     # the records read pending, so the retry selects the same items
     assert {links.record(r.source_uri)["state"] for r in rows} == {"pending"}
     mark = links.mark()
-    assert await retract_source(_source()) == 4  # two aliases and two records
-    assert links.since(mark) == ["aliases", "records"]
+    # the link tombstones the failed call wrote go again, should their end rows be lost;
+    # then two aliases and two records
+    assert await retract_source(_source()) == 6
+    assert links.since(mark) == ["links", "aliases", "records"]
     assert all(
         links.live(r.source_uri) == {} == links.live_alias_reasons(r.source_uri) for r in rows
     )
@@ -1219,6 +1247,40 @@ async def test_a_wave_writing_after_a_removals_first_pass_is_left_to_its_second(
     assert links.record(uri)["state"] == "retracted"
 
 
+async def test_a_refused_removal_leaves_a_racing_waves_item_to_derive_again(
+    links: Store, contributing: None, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wave that read its unchanged item before the removal's first pass and wrote its
+    `current` record after it stands over tombstoned rows. The removal, refused, marks
+    the source's `current` records pending, so the source's next turn marks the item
+    behind and derives it again."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(doc(uri, refs=["kb://docs/x.md"]))])
+    read_records = store.derivation_records
+
+    async def then_the_first_pass(*args: Any, **kw: Any) -> dict[str, DerivationRecord]:
+        monkeypatch.setattr(store, "derivation_records", read_records)
+        read = await read_records(*args, **kw)  # the wave's last read
+        await retract_source(_source())  # the removal's first pass runs whole meanwhile
+        return read
+
+    monkeypatch.setattr(store, "derivation_records", then_the_first_pass)
+    row = doc(uri, refs=["kb://docs/x.md"], revision=2)
+    await on_wave([stored(row)])
+    assert (links.live(uri), links.record(uri)["state"]) == ({}, "current")
+    copies = [{"source_uri": uri, "revision": "2"}]
+    await item_links_write.behind(_source(), copies)
+    assert "links_behind" not in copies[0]  # current at its revision: nothing derives it
+    await item_links_write.mark_source_pending(_source())  # the removal is refused
+    await item_links_write.behind(_source(), copies)
+    assert copies[0].get("links_behind") == "1"
+    heads[uri] = row
+    assert await catch_up(_source(), [uri], lambda: False) == 1
+    assert list(links.live(uri)) == [("field:refs", "references", "kb://docs/x.md")]
+    assert links.live_alias_reasons(uri) == {uri: "lookup_form"}
+    assert links.record(uri)["state"] == "current"
+
+
 def _retired_past_any_block(monkeypatch: pytest.MonkeyPatch) -> None:
     """The source `docs` retired, and a retraction of it that outlasts any claim's block,
     which a wave cuts at a share of 5 ms of a 5 s block."""
@@ -1320,10 +1382,9 @@ async def test_a_catch_ups_cut_late_retraction_runs_after_its_gone_heads(
     async with asyncio.timeout(5):  # the claim's block
         with rmt_carry.under_lease(time.monotonic() + 5):
             assert await catch_up(_source(), list(heads), lambda: False) == 0
-    assert (links.live(gone.source_uri), links.record(gone.source_uri)["state"]) == (
-        {},
-        "retracted",
-    )
+    assert links.live(gone.source_uri) == {}
+    # as a failed document wave's, every copy's record reads pending
+    assert {links.record(r.source_uri)["state"] for r in (live, gone)} == {"pending"}
     assert deferred == [2]
 
 
