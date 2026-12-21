@@ -3787,6 +3787,12 @@ class LiveSettings(BaseModel):
     # call reads cut_off: bytes. A call also stops at its process's bound on the live rows
     # it holds, a 32nd of the process's memory share.
     live_result_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1024 * 1024)
+    # Seconds the stored rest of a live result cut to its reply budget can be paged; a
+    # request may ask for less with handle_ttl_s, whose wire bound is this maximum.
+    live_handle_ttl_s: Annotated[int, LIVE] = Field(default=900, ge=60, le=86_400)
+    # Most bytes of row JSON one organization's unexpired live handles hold; past it, a
+    # cut call stores no handle and answers its cut with no next.
+    live_handle_max_bytes_per_org: Annotated[int, LIVE] = Field(default=1024**3, ge=1024 * 1024)
     # Run the live_registration_check worker, which runs each live source's checklist again.
     # Off, no source is checked again, so each stops serving at its check's maximum age.
     live_registration_check_enabled: bool = True

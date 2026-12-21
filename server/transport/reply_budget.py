@@ -49,7 +49,6 @@ from server.auth.jwt import AuthInfo
 from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
-    Applied,
     BoundBy,
     Cut,
     CutReason,
@@ -57,6 +56,7 @@ from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
     current_budget,
+    with_clamp,
 )
 from server.observability import metrics
 from server.operations.base import Operation
@@ -327,7 +327,7 @@ async def fit_reply(
     if budget.chars is None:
         return Fitted(payload)
     if budget.clamped_from is not None:
-        payload = _with_clamp(payload, budget)
+        payload = with_clamp(payload, budget)
     size = measure.whole(payload)
     if size <= budget.chars:
         return Fitted(payload)
@@ -384,23 +384,6 @@ def _merged_cut(own: Any, cut: Cut, *, stale: tuple[str, ...]) -> dict[str, Any]
         if merged.get(count) is not None or count in out:
             merged[count] = (merged.get(count) or 0) + (out.get(count) or 0)
     return merged
-
-
-def _with_clamp(payload: dict[str, Any], budget: ReplyBudget) -> dict[str, Any]:
-    """`payload` with the call's clamped `reply_chars` named in `applied`, with the
-    setting that clamped it when the transport ceiling did."""
-    if budget.bound_by == "transport_ceiling":
-        applied = Applied(
-            field="reply_chars",
-            requested=budget.clamped_from,
-            served=budget.chars,
-            setting="mcp_reply_max_chars",
-        )
-    else:
-        applied = Applied(field="reply_chars", requested=budget.clamped_from, served=budget.chars)
-    held = payload.get("applied")
-    entries = held if isinstance(held, list) else []
-    return {**payload, "applied": [*entries, applied.model_dump(exclude_none=True)]}
 
 
 # ------------------------------------------------------------------------- items and rows

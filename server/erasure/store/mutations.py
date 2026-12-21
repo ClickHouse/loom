@@ -508,6 +508,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_facet_items",
         "loom.item_derivations",
         "loom.link_audit_labels",
+        "loom.live_handles",  # wide rows of upstream rows, no projection
     }
 )
 

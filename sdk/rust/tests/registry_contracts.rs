@@ -7970,7 +7970,7 @@ fn live_source_approve() {
 #[test]
 fn live_query() {
     let value: clickhouse_loom::LiveQueryInput =
-        serde_json::from_str("{\"org\":\"sample\",\"calls\":[]}").unwrap();
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::LiveQueryOutput =

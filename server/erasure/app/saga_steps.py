@@ -207,6 +207,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_live_handles_by_user(org: str, user_id: str) -> int:
+    """The user's stored live result pages: those filed under the user id, and those
+    stored with a token of any of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_live_handles_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_link_suggestions_by_user(org: str, user_id: str) -> int:
     """The suggestions naming a row of the user, or that the user decided or captured under
     any of the user's spellings, and the jobs and rejections of the user."""
@@ -1311,6 +1319,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
+    ("live_handles.delete", ledger_steps.delete_live_handles_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
@@ -1352,6 +1361,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
+    ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),

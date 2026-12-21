@@ -25082,7 +25082,12 @@ class LearningsReviewOutput(TypedDict, total=False):
 class LiveQueryInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
-    calls: Required[list["LiveCallIn"]]
+    calls: NotRequired[Optional[list["LiveCallIn"]]]
+    handle: NotRequired[Optional[str]]
+    offset: NotRequired[int]
+    limit: NotRequired[int]
+    format: NotRequired[Literal["objects", "table", "csv"]]
+    handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
 
@@ -25097,12 +25102,19 @@ class LiveCallIn(TypedDict, total=False):
     ]
     fields: NotRequired[Optional[list[str]]]
     estimate_only: NotRequired[bool]
+    max_rows: NotRequired[Optional[int]]
+    format: NotRequired[Literal["objects", "table", "csv"]]
 
 
 class LiveQueryBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
-    calls: Required[list["LiveCallIn"]]
+    calls: NotRequired[Optional[list["LiveCallIn"]]]
+    handle: NotRequired[Optional[str]]
+    offset: NotRequired[int]
+    limit: NotRequired[int]
+    format: NotRequired[Literal["objects", "table", "csv"]]
+    handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
 
@@ -25140,11 +25152,14 @@ class LiveCallResult(TypedDict, total=False):
     reason: NotRequired[Optional[str]]
     retry_after_s: NotRequired[Optional[float]]
     columns: NotRequired[Optional[list[tuple[str, str]]]]
-    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    rows: NotRequired[Union[list[Any], str, None]]
+    constants: NotRequired[Optional[dict[str, Any]]]
     row_count: NotRequired[int]
     rows_total: NotRequired[Optional[int]]
     rows_total_at_least: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    handle: NotRequired[Optional["LiveHandleRef"]]
     as_of: NotRequired[Optional[str]]
     complete_through: NotRequired[Optional[str]]
     provisional: NotRequired[bool]
@@ -25153,6 +25168,7 @@ class LiveCallResult(TypedDict, total=False):
     hint: NotRequired[Optional[str]]
     operation_digest: NotRequired[Optional[str]]
     rewrite: NotRequired[Optional[dict[str, Any]]]
+    receipt: NotRequired[Optional["LiveReceipt"]]
 
 
 class LiveCallSource(TypedDict, total=False):
@@ -25163,6 +25179,16 @@ class LiveCallSource(TypedDict, total=False):
     engine: Required[str]
     credential_mode: Required[str]
     mode: NotRequired[Literal["live"]]
+
+
+class LiveHandleRef(TypedDict, total=False):
+    "Where the rest of a cut result is stored, readable by the caller alone until"
+
+    id: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    bytes: Required[int]
+    rows_total: NotRequired[Optional[int]]
+    rows_total_at_least: NotRequired[Optional[int]]
 
 
 class LiveCallStats(TypedDict, total=False):
@@ -25184,6 +25210,16 @@ class LiveCallEstimate(TypedDict, total=False):
     ceiling: Required[int]
     estimable: Required[bool]
     counts_withheld: NotRequired[bool]
+
+
+class LiveReceipt(TypedDict, total=False):
+    "What identifies a call's full result, however much of it the reply carries: a"
+
+    digest: Required[str]
+    op: Required[str]
+    params: Required[dict[str, Any]]
+    params_digest: Required[str]
+    rows: Required[int]
 
 
 class LiveSourceAddInput(TypedDict, total=False):

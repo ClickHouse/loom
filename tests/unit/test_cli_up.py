@@ -599,26 +599,18 @@ def test_the_install_command_of_the_connect_block_names_the_stack_it_wires(
 
 
 def test_the_single_user_line_names_the_servers_default_not_the_snippets_namespace(
-    capsys: pytest.CaptureFixture[str],
+    root: Path, stack, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `loom up --namespace work` on a single-user stack says a call that
     names no namespace uses `work`: the server fills one from its .env, and the flag
     changes only the snippets, which name `work` themselves."""
-    env = {"LOOM_DEFAULT_NAMESPACE": "team"}
-    args = argparse.Namespace(subject="you", org=None, namespace="work")
-    _, org, namespace = up._resolve_identity(args, env)
-    up.print_connect(
-        base_url="http://localhost:7777",
-        mode="single-user",
-        org=org,
-        namespace=namespace,
-        token="",
-        build_commit="a",
-        filled="/".join(up._server_scope(env)),
-    )
+    with (root / ".env.example").open("a") as f:
+        f.write("LOOM_DEFAULT_NAMESPACE=team\n")
+    stack([(0, None), (0, None), (200, OK_BODY)])
+    assert up._cmd_up(_args(root, namespace="work")) == 0
     out = capsys.readouterr().out
     assert "names no namespace uses dev/team." in out
-    assert "work" in out.split("Dashboard:")[1]
+    assert '"namespace": "work"' in out
 
 
 def _empty_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

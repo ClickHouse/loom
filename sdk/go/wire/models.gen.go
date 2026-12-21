@@ -12651,30 +12651,36 @@ type LiveCallIn struct {
 	Params       *map[string]json.RawMessage `json:"params,omitempty"`
 	Fields       Optional[[]string]          `json:"fields,omitempty"`
 	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
+	MaxRows      Optional[int64]             `json:"max_rows,omitempty"`
+	Format       *string                     `json:"format,omitempty"`
 }
 
 // LiveCallResult is a model used by Loom operations.
 type LiveCallResult struct {
-	ID               string                                 `json:"id"`
-	Op               string                                 `json:"op"`
-	Source           Optional[LiveCallSource]               `json:"source,omitempty"`
-	Status           string                                 `json:"status"`
-	Reason           Optional[string]                       `json:"reason,omitempty"`
-	RetryAfterS      Optional[float64]                      `json:"retry_after_s,omitempty"`
-	Columns          Optional[[][2]string]                  `json:"columns,omitempty"`
-	Rows             Optional[[]map[string]json.RawMessage] `json:"rows,omitempty"`
-	RowCount         *int64                                 `json:"row_count,omitempty"`
-	RowsTotal        Optional[int64]                        `json:"rows_total,omitempty"`
-	RowsTotalAtLeast Optional[int64]                        `json:"rows_total_at_least,omitempty"`
-	Truncated        *bool                                  `json:"truncated,omitempty"`
-	AsOf             Optional[string]                       `json:"as_of,omitempty"`
-	CompleteThrough  Optional[string]                       `json:"complete_through,omitempty"`
-	Provisional      *bool                                  `json:"provisional,omitempty"`
-	Stats            Optional[LiveCallStats]                `json:"stats,omitempty"`
-	Estimate         Optional[LiveCallEstimate]             `json:"estimate,omitempty"`
-	Hint             Optional[string]                       `json:"hint,omitempty"`
-	OperationDigest  Optional[string]                       `json:"operation_digest,omitempty"`
-	Rewrite          Optional[map[string]json.RawMessage]   `json:"rewrite,omitempty"`
+	ID               string                               `json:"id"`
+	Op               string                               `json:"op"`
+	Source           Optional[LiveCallSource]             `json:"source,omitempty"`
+	Status           string                               `json:"status"`
+	Reason           Optional[string]                     `json:"reason,omitempty"`
+	RetryAfterS      Optional[float64]                    `json:"retry_after_s,omitempty"`
+	Columns          Optional[[][2]string]                `json:"columns,omitempty"`
+	Rows             json.RawMessage                      `json:"rows,omitempty"`
+	Constants        Optional[map[string]json.RawMessage] `json:"constants,omitempty"`
+	RowCount         *int64                               `json:"row_count,omitempty"`
+	RowsTotal        Optional[int64]                      `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64]                      `json:"rows_total_at_least,omitempty"`
+	Truncated        *bool                                `json:"truncated,omitempty"`
+	Cut              Optional[Cut]                        `json:"cut,omitempty"`
+	Handle           Optional[LiveHandleRef]              `json:"handle,omitempty"`
+	AsOf             Optional[string]                     `json:"as_of,omitempty"`
+	CompleteThrough  Optional[string]                     `json:"complete_through,omitempty"`
+	Provisional      *bool                                `json:"provisional,omitempty"`
+	Stats            Optional[LiveCallStats]              `json:"stats,omitempty"`
+	Estimate         Optional[LiveCallEstimate]           `json:"estimate,omitempty"`
+	Hint             Optional[string]                     `json:"hint,omitempty"`
+	OperationDigest  Optional[string]                     `json:"operation_digest,omitempty"`
+	Rewrite          Optional[map[string]json.RawMessage] `json:"rewrite,omitempty"`
+	Receipt          Optional[LiveReceipt]                `json:"receipt,omitempty"`
 }
 
 // LiveCallSource is a model used by Loom operations.
@@ -12710,6 +12716,15 @@ type LiveCheckItem struct {
 type LiveColumnIn struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+// LiveHandleRef is a model used by Loom operations.
+type LiveHandleRef struct {
+	ID               string          `json:"id"`
+	ExpiresAt        string          `json:"expires_at"`
+	Bytes            int64           `json:"bytes"`
+	RowsTotal        Optional[int64] `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64] `json:"rows_total_at_least,omitempty"`
 }
 
 // LiveHeaderChange is a model used by Loom operations.
@@ -12772,11 +12787,16 @@ type LiveParamIn struct {
 
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput struct {
-	ReplyChars Optional[int64]   `json:"reply_chars,omitempty"`
-	Org        string            `json:"org"`
-	Calls      []LiveCallIn      `json:"calls"`
-	DeadlineMs Optional[int64]   `json:"deadline_ms,omitempty"`
-	MaxAgeS    Optional[float64] `json:"max_age_s,omitempty"`
+	ReplyChars Optional[int64]        `json:"reply_chars,omitempty"`
+	Org        string                 `json:"org"`
+	Calls      Optional[[]LiveCallIn] `json:"calls,omitempty"`
+	Handle     Optional[string]       `json:"handle,omitempty"`
+	Offset     *int64                 `json:"offset,omitempty"`
+	Limit      *int64                 `json:"limit,omitempty"`
+	Format     *string                `json:"format,omitempty"`
+	HandleTTLS Optional[int64]        `json:"handle_ttl_s,omitempty"`
+	DeadlineMs Optional[int64]        `json:"deadline_ms,omitempty"`
+	MaxAgeS    Optional[float64]      `json:"max_age_s,omitempty"`
 }
 
 // LiveQueryOutput is the response from live.query.
@@ -12793,6 +12813,15 @@ type LiveQueryOutput struct {
 	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
 	RequestID             string             `json:"request_id"`
 	Calls                 []LiveCallResult   `json:"calls"`
+}
+
+// LiveReceipt is a model used by Loom operations.
+type LiveReceipt struct {
+	Digest       string                     `json:"digest"`
+	Op           string                     `json:"op"`
+	Params       map[string]json.RawMessage `json:"params"`
+	ParamsDigest string                     `json:"params_digest"`
+	Rows         int64                      `json:"rows"`
 }
 
 // LiveSearchHit is a model used by Loom operations.

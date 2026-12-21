@@ -58,6 +58,10 @@ TRANSIENT_TABLES = {
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
     ),
+    "live_handles": (
+        "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
+        " minutes of it; the upstream remains the record"
+    ),
 }
 
 # Objects that are gone and must not come back.
@@ -379,6 +383,7 @@ def test_the_journal_files() -> None:
         "315_ontology_vocabulary.sql",
         "316_ontology_code_refs.sql",
         "317_item_links.sql",
+        "318_live_handles.sql",
     ]
 
 
