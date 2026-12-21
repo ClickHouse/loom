@@ -28,9 +28,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.auth import authz, org_scim_tokens, scim
-from server.auth.bearer import bearer_token
-from server.auth.bot_flags import NOT_ON_ROUTE, BotFlagRefusal
+from server.auth import authz, bot_flags, org_scim_tokens, scim
+from server.auth.bearer import bearer_token, unavailable_reason
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
@@ -105,15 +104,17 @@ async def _caller(request: Request) -> _Caller:
         return _Caller(org="", actor="scim")
     try:
         auth: AuthInfo = await authenticate_token(token)
-    except AuthUnavailable as e:  # the revocation list or keyring is not loaded yet
-        raise ScimError(503, "tokens cannot be checked yet; retry") from e
+    except AuthUnavailable as e:
+        # The revocation list or keyring is not loaded yet, or the bot's flags are not
+        # enforced here (its own words and wait): retried after the wait it names.
+        record_auth_refusal(e, transport="scim")
+        said = str(e) if unavailable_reason(e) else "tokens cannot be checked yet; retry"
+        raise ScimError(503, said, headers={"Retry-After": str(e.retry_after_s)}) from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
-    if auth.bot_flags.grants_only:  # its grants change through the grant ops alone
-        flagged = BotFlagRefusal(NOT_ON_ROUTE, reason="grants_only")
-        record_auth_refusal(flagged, transport="scim")
-        raise ScimError(403, NOT_ON_ROUTE)
+    if bot_flags.refuses(auth):  # its grants change through the grant ops alone
+        raise ScimError(403, str(bot_flags.route_refusal(transport="scim")))
     # Groups decide who holds a group's grants: only an org admin's token its principal
     # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
     if not authz.org_reach(auth, auth.org) or is_end_user(auth):

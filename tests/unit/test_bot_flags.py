@@ -212,6 +212,28 @@ def test_a_grants_only_bots_other_op_is_refused_with_its_reason(op: str) -> None
     assert str(refused) == f"{op} is not open to a grants-only bot"
 
 
+@pytest.mark.parametrize("method", ["prompts/get", "resources/read"])
+async def test_a_grants_only_bots_prompt_or_resource_is_refused_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Fails when a grants-only bot reads an MCP prompt or resource, which serve memory
+    routing and the caller's profile, or is refused without its reason or uncounted."""
+    from server.transport import mcp
+
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        bot_flags,
+        "record_auth_refusal",
+        lambda e, *, transport, surface: counted.append((e.reason, transport)),
+    )
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+    out = await mcp._dispatch_request(request, _bot(BotFlags(grants_only=True)))
+    assert out is not None
+    data = out["error"]["data"]
+    assert (data["code"], data["reason"]) == ("AUTH_INSUFFICIENT", "grants_only")
+    assert counted == [("grants_only", "mcp")]
+
+
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
     assert bot_flags.refuses(_bot(BotFlags(grants_only=True)))
     for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):

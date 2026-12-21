@@ -21,6 +21,7 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
+from server.core.principals import PUBLIC
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -89,7 +90,8 @@ async def handle_namespace_join(
     join decides over every live row of the caller's, stored under any of their spellings
     (`_caller_rows`), and writes over one of them rather than file a second one under the
     spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller.
+    replaces, then the highest active grant, then the row spelled as the caller. A join
+    that would write over a row stored under the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -256,6 +258,13 @@ async def _join(
     standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
+    if subject.lower() == PUBLIC:
+        # A row an account made before `public` was reserved holds under that handle.
+        raise ValidationError(
+            f"your row on {quoted_name(input.namespace)} is held under the reserved name "
+            "public, so the join writes no grant over it",
+            reason="public_reserved",
+        )
 
     if gated:
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)

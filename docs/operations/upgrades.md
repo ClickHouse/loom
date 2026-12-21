@@ -577,8 +577,9 @@ is already `public` signs in to nothing: its tokens are refused as a token for `
 is. Its subject stays revocable by name (`loom revoke-token --subject public`,
 `POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
 still serves. A new grant to its verified email is refused, since it would be written
-under the handle, and the grants it holds keep serving its email, read through the
-directory as before. An instance import and a snapshot restore leave out a grant they would write under
+under the handle, and so is that person's `namespace.join` where it would write over a row
+the handle holds; the grants it holds keep serving its email, read through the directory
+as before. An instance import and a snapshot restore leave out a grant they would write under
 `public` and count it as `grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an

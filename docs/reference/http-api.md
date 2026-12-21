@@ -48,7 +48,8 @@ carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only
 `require_audience` and `unknown`. A bot token with a flag this server does not enforce, or
 a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
-always empty in a whoami answer.
+always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
+`detail` names the flags, with the same `Retry-After`.
 
 ### Health and keys
 

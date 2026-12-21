@@ -18,6 +18,7 @@ import re
 import uuid
 from typing import Any
 
+from server.auth import bot_flags
 from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
 from server.code.domain.scope import current_code_scope
@@ -334,6 +335,12 @@ def _fenced(text: str) -> str:
     return f"{fence}\n{text}\n{fence}"
 
 
+def _reads_nothing(auth: Any) -> bool:
+    """Whether the caller is a grants-only bot, whose every read the gate refuses: its
+    handshake reads nothing for it."""
+    return isinstance(auth, AuthorizationClaims) and bot_flags.refuses(auth)
+
+
 async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer; ""
     when the default workspace has none or the render fails. Inlined because a "call
@@ -342,9 +349,7 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     user's sections and the namespace's own, and one whose scope needs a user or a
     session the handshake cannot name gets none. A grants-only bot reads no memory, so
     it gets none either."""
-    if not (defaults and defaults["namespace"]):
-        return ""
-    if isinstance(auth, AuthorizationClaims) and auth.bot_flags.grants_only:
+    if not (defaults and defaults["namespace"]) or _reads_nothing(auth):
         return ""
     try:
         from server.auth.context import current_auth_var
@@ -887,7 +892,10 @@ async def _mentor_line(
     ``toolset`` listing does, only when its profile is already cached — never a
     ledger read on the handshake. "" otherwise, on any failure, and for a token
     narrowed to one user or session, which starts no profile read either: the
-    profile counts every user's calls under the agent."""
+    profile counts every user's calls under the agent. A grants-only bot reads no
+    memory, so it gets none and starts no read."""
+    if _reads_nothing(auth):
+        return ""
     try:
         from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor

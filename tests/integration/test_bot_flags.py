@@ -4,7 +4,8 @@ authority) and gets its token from `/oauth/token`, which copies the row's narrow
 into the token's claim (`server/auth/bot_flags.py`):
 
 - a token carrying a flag this build does not enforce is refused 503 `bot_flags_pending`
-  with a 30-second retry before anything is read, on HTTP and MCP;
+  with a 30-second retry before anything is read or any ledger row written, on HTTP and
+  MCP;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, and its ledger row names the refusal; every other
   call is refused 403 `grants_only`;
@@ -126,9 +127,15 @@ def _claim(token: str) -> object:
     return pyjwt.decode(token, options={"verify_signature": False}).get(bot_flags.CLAIM)
 
 
-def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+def _post(
+    base: str, token: str, op: str, body: dict[str, Any], *, request_id: str = ""
+) -> httpx.Response:
+    """`op` called with `token`; `request_id`, the id its ledger row would carry."""
+    headers = {"Authorization": f"Bearer {token}"}
+    if request_id:
+        headers["X-Request-Id"] = request_id
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+        return c.post(f"/v1/{op}", json=body, headers=headers)
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> httpx.Response:
@@ -148,10 +155,11 @@ def _whoami(base: str, token: str) -> httpx.Response:
 
 @pytest.mark.parametrize("flags", list(_PENDING.values()), ids=list(_PENDING))
 def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
-    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, flags: BotFlags
+    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any, flags: BotFlags
 ) -> None:
     """Fails when a bot whose flag this build cannot enforce is served, wider than its
-    flag allows, or refused in a way a client drops its token for."""
+    flag allows, refused in a way a client drops its token for, or refused after a
+    handler ran: a handler's call writes a ledger row."""
     base, org, ns = control_plane_url, unique_org("bot-flags"), f"team-{_hex()}"
 
     async def seed(ch: Any) -> str:
@@ -164,12 +172,14 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     at = {"org": org, "namespace": ns}
     fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT}
     assert _post(base, writer, "memory.set", fact).status_code == 200
+    refused: list[str] = []
     for op, body in (
         ("memory.search", {"query": "launch"}),
         ("search.query", {"query": "launch"}),
         ("assistant.ask", {"question": "when is the launch?"}),
     ):
-        r = _post(base, token, op, {**at, **body})
+        refused.append(f"flags-{uuid.uuid4().hex}")
+        r = _post(base, token, op, {**at, **body}, request_id=refused[-1])
         assert r.status_code == 503, r.text[:300]
         assert r.headers["Retry-After"] == "30"
         detail = r.json()["detail"]
@@ -181,6 +191,21 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
     who = _whoami(base, token)
     assert who.status_code == 503 and who.headers["Retry-After"] == "30"
+
+    def ledgered(ids: list[str]) -> list[str]:
+        rows = ch_client.query(
+            "SELECT request_id FROM loom.agent_events WHERE request_id IN {ids:Array(String)}",
+            parameters={"ids": ids},
+        ).result_rows
+        return [r[0] for r in rows]
+
+    # The server writes ledger rows in the order its calls end, so once a later call's
+    # row is in, a row a refused call wrote would be too.
+    later = f"flags-{uuid.uuid4().hex}"
+    read = {**at, "agent": "itest", "memory_key": "fact/1"}
+    assert _post(base, writer, "memory.get", read, request_id=later).status_code == 200
+    wait_until(lambda: ledgered([later]) or None, max_wait=30, description="a later row")
+    assert ledgered(refused) == []
 
 
 def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(

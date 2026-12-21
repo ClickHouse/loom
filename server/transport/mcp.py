@@ -42,6 +42,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
 
+from server.auth import bot_flags
 from server.auth.context import caller_org
 from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
@@ -386,7 +387,7 @@ async def _dispatch_request(
             classify_tool_errors(_with_op_detail(called, op)), _client_name_to_agent(client_name)
         )
 
-    if method in ("prompts/get", "resources/read") and auth and auth.bot_flags.grants_only:
+    if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
 
     if method == "prompts/get":
@@ -406,14 +407,9 @@ async def _dispatch_request(
 def _grants_only_err(req_id: Any) -> dict[str, Any]:
     """A grants-only bot's refusal of a prompt or a resource, which serve memory routing
     and the caller's profile: the HTTP routes' 403 `grants_only`, counted alike."""
-    from server.auth.bot_flags import NOT_ON_ROUTE, BotFlagRefusal
-    from server.observability.metrics import record_auth_refusal
-
-    refused = BotFlagRefusal(NOT_ON_ROUTE, reason="grants_only")
-    record_auth_refusal(refused, transport="mcp")
-    said = {"code": "AUTH_INSUFFICIENT", "message": NOT_ON_ROUTE, "reason": "grants_only"}
-    data = classified(said, 403)
-    return _err(req_id, SERVER_ERROR, NOT_ON_ROUTE, data)
+    refused = bot_flags.route_refusal(transport="mcp")
+    said = {"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason}
+    return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
 
 
 async def _list_result(

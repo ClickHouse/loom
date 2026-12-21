@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from server.auth.bot_flags import NOT_ON_ROUTE, BotFlagRefusal
+from server.auth import bot_flags
 from server.auth.context import quota_key_for
 from server.auth.gateway import is_end_user
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
@@ -96,7 +96,7 @@ async def verify_bearer_header(
         )
     if info is not None and not acts_for_end_users and is_end_user(info):
         raise gateway_refused()
-    if info is not None and not op_gate and info.bot_flags.grants_only:
+    if info is not None and not op_gate and bot_flags.refuses(info):
         raise grants_only_refused(surface=surface)
     return info
 
@@ -118,12 +118,10 @@ def gateway_refused() -> HTTPException:
 def grants_only_refused(*, surface: str = "other") -> HTTPException:
     """The 403 for a grants-only bot's token on a route outside the op endpoint,
     counted in `loom.auth.refusals` as `grants_only`."""
-    record_auth_refusal(
-        BotFlagRefusal(NOT_ON_ROUTE, reason="grants_only"), transport="http", surface=surface
-    )
+    refused = bot_flags.route_refusal(transport="http", surface=surface)
     return HTTPException(
         status_code=403,
-        detail={"code": "AUTH_INSUFFICIENT", "message": NOT_ON_ROUTE, "reason": "grants_only"},
+        detail={"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason},
     )
 
 

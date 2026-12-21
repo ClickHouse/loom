@@ -277,8 +277,8 @@ async def _create_grant(
     if "@" in input.subject and subject.lower() == PUBLIC:
         # An account made before `public` was reserved may hold it as its login handle.
         raise _public_reserved(
-            f"the account of {input.subject!r} signs in under the reserved name public, "
-            "so no grant is written for it"
+            f"the account of {quoted_name(input.subject)} signs in under the reserved name "
+            "public, so no grant is written for it"
         )
     now = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":

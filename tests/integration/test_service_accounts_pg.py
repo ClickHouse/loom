@@ -510,11 +510,15 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
 
 
 async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
-    """A flagged ClickHouse row reads back flagged once the upgrade's step copied it."""
+    """A flagged ClickHouse row reads back flagged once the upgrade's step copied it, and
+    the token `/oauth/token`'s client-credentials grant issues the copied bot carries its
+    narrowing flags."""
+    from server.auth import claims, oauth
     from server.operations.base import Role
 
     org = unique_org("bot-flag-copy")
     name = f"bot-{uuid.uuid4().hex[:8]}"
+    private, public = machines.generate_key()
     flags = {
         "read_only": 1,
         "grants_only": 1,
@@ -522,7 +526,8 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         "reads_as": ["support"],
         "redirect_uris": ["https://bot.example.com/back"],
     }
-    row = {**_bot(org, name), **flags, "version": time.time_ns()}
+    keyed = _bot(org, name, public_keys=machines.public_jwks(public))
+    row = {**keyed, **flags, "version": time.time_ns()}
     await ch.insert("loom.machine_identities", [row], settings={"async_insert": 0})
     assert await _boot(ch, machines) >= 1
     copied = await machines.get(name)
@@ -534,7 +539,24 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         reads_as=("support",),
         redirect_uris=("https://bot.example.com/back",),
     )
-    assert bot_flags.to_claim(bot_flags.from_row(copied)) == {
+
+    # The bot's namespace is active, so the grant names it in the token, and the sign-in
+    # state is copied, as on a booted replica: the grant spends the assertion's id there.
+    ns_row = {"org": org, "namespace": "triage", "owner_email": "", "tags": [], "active": True}
+    await register_rows(ch, [ns_row])
+    await admin.execute(
+        "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", claims.STEP
+    )
+    endpoint, now = "https://loom.example.com/oauth/token", int(time.time())
+    proof = {"iss": name, "sub": name, "aud": endpoint, "iat": now, "exp": now + 120}
+    form = {
+        "client_id": name,
+        "client_assertion_type": machines.ASSERTION_TYPE,
+        "client_assertion": jwt.encode({**proof, "jti": uuid.uuid4().hex}, private, "ES256"),
+    }
+    issued = await oauth._client_credentials_grant(form, [endpoint])
+    minted = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    assert minted[bot_flags.CLAIM] == {
         "read_only": True,
         "grants_only": True,
         "grants_only_max_role": "writer",

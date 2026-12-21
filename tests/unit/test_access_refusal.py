@@ -3,6 +3,7 @@ in, and that retrying on another connection will not help."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -537,8 +538,11 @@ def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {who}"})
 
     def over_mcp(who: str, tool: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The answer a `/mcp` connection gives: the namespace screen, then the call."""
         params = {"name": tool, "arguments": dict(body)}
-        out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        screened = asyncio.run(mcp_auth._screen_tool_call(call, tokens[who]))
+        out = screened or asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
         return dict(out["result"])
 
     return {"http": over_http, "mcp": over_mcp, "ledger": ledger, "reached": reached}
@@ -563,14 +567,19 @@ def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
     two_bots: dict[str, Any], op: str, tool: str, body: dict[str, Any]
 ) -> None:
     """Fails when a grants-only bot's content read tells a namespace it holds a grant on
-    apart from one that does not exist, on either transport: its body carries a reason,
-    a join hint or a next step of its own, or differs from the gate's for a missing name."""
+    apart from one that does not exist: over HTTP its body carries a reason, a join hint
+    or a next step of its own, or differs from the gate's for a missing name; over MCP,
+    screen and call, it answers a namespace it holds otherwise than a missing one."""
     granter = two_bots["http"]("granter", op, body)
     plain = two_bots["http"]("plain", op, body)
     assert granter.status_code == plain.status_code == 403
     assert granter.json() == plain.json()
     assert granter.json()["detail"].get("reason") != "grants_only"
-    assert two_bots["mcp"]("granter", tool, body) == two_bots["mcp"]("plain", tool, body)
+    held, missing = (
+        json.dumps(two_bots["mcp"]("granter", tool, {**body, "namespace": ns})).replace(ns, "<ns>")
+        for ns in ("code-loom", "code-gone")
+    )
+    assert held == missing and '"isError": true' in held
     # The grants-only bot is refused before the role gate reads anything for it.
     assert set(two_bots["reached"]) == {"plain"}
 

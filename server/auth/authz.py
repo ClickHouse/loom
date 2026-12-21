@@ -53,6 +53,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.machines import Machine
     from server.core.errors import AuthInsufficientError
     from server.core.grant_cache import GrantMap
     from server.operations.base import Operation
@@ -478,15 +479,22 @@ async def _scim_deactivated(email: str, org: str) -> bool:
 
 async def _bot_ended(name: str) -> bool:
     """Whether no active bot holds `name`: it is disabled, or no bot ever held it."""
+    return await bot_row(name) is None
+
+
+async def bot_row(name: str) -> Machine | None:
+    """The row of the active bot `name`, None when no active bot holds it. A store error
+    keeps its own code; any other failed read refuses (BackendUnavailableError, 503), as
+    the grant read does."""
     from server.auth import machines
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await machines.get(name) is None
+        return await machines.get(name)
     except LoomServerError:
         raise
     except Exception as e:  # an unread bot row refuses, as the grant read does
-        raise BackendUnavailableError("cannot read whether the bot is active") from e
+        raise BackendUnavailableError("cannot read the bot's row") from e
 
 
 @marks_unverified

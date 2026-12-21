@@ -5,7 +5,6 @@ the `expires_in` asked up to the bot's maximum), once, and nothing else does."""
 from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 import uuid
 from typing import Any
@@ -455,17 +454,43 @@ def test_one_flagged_bot_reads_the_same_from_either_store() -> None:
     assert from_ch == from_pg == _FLAGGED
 
 
-def test_both_stores_list_and_write_every_flag_column() -> None:
-    """The listings `loom bot list` and `bots.list` read, and the Postgres writes and the
-    upgrade's copy, name each flag column."""
+def _selected(sql: str, row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as a store answers `sql`: the columns its SELECT list names, each by its
+    alias where it has one."""
+    listed = sql.split("SELECT", 1)[1].split(" FROM ", 1)[0]
+    names = {part.split()[-1] for part in listed.split(",")}
+    return {k: v for k, v in row.items() if k in names}
+
+
+def test_both_stores_list_every_flag_and_write_every_flag_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the listing `loom bot list` and `bots.list` read, from either store,
+    leaves a flag out, which would show a flagged bot as unflagged, or when the Postgres
+    writes and the upgrade's copy leave a flag column out."""
+    from server.auth import bot_flags
     from tests.unit.schema_ddl import column_names
 
     flags = set(pg_machines.FLAG_COLUMNS)
     assert len(flags) == 11 and flags <= set(column_names("machine_identities"))
     assert flags <= set(pg_machines.COLUMNS)
+
+    class _CH:
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return [_selected(sql, _ch_row(_FLAGGED))]
+
+    async def fetch(sql: str, *_: Any) -> list[dict[str, Any]]:
+        return [_selected(sql, pg_machines._columns({**_ch_row(_FLAGGED), "updated_at": 0}))]
+
+    async def ready(_step: str) -> None:
+        return None
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    monkeypatch.setattr(pg_machines.pg, "fetch", fetch)
+    monkeypatch.setattr(pg_machines.mode_steps, "ready", ready)
     for listing in (machines.listed, pg_machines.listed):
-        sql = inspect.getsource(listing)
-        assert "FLAG_COLUMNS" in sql, listing.__module__
+        [row] = asyncio.run(listing())
+        assert bot_flags.from_row(row) == bot_flags.from_row(_FLAGGED), listing.__module__
 
 
 def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:

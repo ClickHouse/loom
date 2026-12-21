@@ -1707,24 +1707,12 @@ class Scenario:
 
     def bot_token(self, build: str, name: str, key_pem: str) -> str:
         """The token `build` issues bot `name` for a client assertion signed with its
-        key."""
-        import jwt
+        key, as the Python SDK's bot login asks for it."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom.machine import MachineLogin
 
-        url = self.builds[build].url
-        meta = httpx.get(f"{url}/.well-known/oauth-authorization-server", timeout=CALL_TIMEOUT_S)
-        now = int(time.time())
-        claims = {"iss": name, "sub": name, "aud": meta.json()["token_endpoint"], "iat": now}
-        claims |= {"exp": now + 120, "jti": uuid.uuid4().hex}
-        form = {
-            "grant_type": "client_credentials",
-            "client_id": name,
-            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-            "client_assertion": jwt.encode(claims, key_pem.encode(), algorithm="ES256"),
-        }
-        r = httpx.post(f"{url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
-        if r.status_code != 200:
-            raise AssertionError(f"{build} /oauth/token: {r.status_code} {r.text[:400]}")
-        return str(r.json()["access_token"])
+        login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
+        return login.token()
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

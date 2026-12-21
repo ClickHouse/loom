@@ -10,7 +10,8 @@ MCP handshake.
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
 `read_scope`, and a scope that does not resolve. The handshake serves no request, so
-there the token alone decides.
+there the token alone decides; a grants-only bot, whose every read the gate refuses, gets
+neither the mentor line nor its profile there.
 
 The first cases run the real router, MCP dispatch and role gate up to stub handlers
 (`tests.unit.test_op_transport_contract`); the others call the transports' mentor
@@ -1090,6 +1091,22 @@ def test_the_handshake_of_a_narrowed_token_has_no_mentor_line_and_starts_no_prof
     if cached:
         _cache(_profile(_KEY))
     assert _mentor_line(_NARROWED_TOKENS[token], bound) == ""
+    assert warmed == []
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["profile_cached", "nothing_cached"])
+def test_the_handshake_of_a_grants_only_bot_reads_nothing_for_it(
+    cached: bool, warmed: list[tuple[str, ...]]
+) -> None:
+    """Fails when a grants-only bot, whose every read the gate refuses, is shown a hint
+    read from the ledger or its profile, or starts a profile read."""
+    from server.auth.bot_flags import BotFlags
+
+    if cached:
+        _cache(_profile(_KEY))
+    bot = _token(bot_flags=BotFlags(grants_only=True))
+    assert _mentor_line(bot, "no_scope_bound") == ""
+    assert asyncio.run(mcp_primer._profile_section(bot, dict(_HERE))) == ""
     assert warmed == []
 
 

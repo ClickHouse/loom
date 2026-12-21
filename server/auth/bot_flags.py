@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import authz
+from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -190,6 +191,8 @@ def unenforced(flags: BotFlags) -> frozenset[str]:
 def check_enforced(auth: AuthorizationClaims) -> None:
     """Refuse a token whose flags this build cannot enforce (503 `bot_flags_pending`),
     on every surface, before anything is read for it."""
+    if auth.bot_flags is NO_FLAGS:  # every token without the claim
+        return
     if names := unenforced(auth.bot_flags):
         from server.auth.jwt import BotFlagsPending
 
@@ -197,9 +200,18 @@ def check_enforced(auth: AuthorizationClaims) -> None:
 
 
 def refuses(auth: AuthorizationClaims) -> bool:
-    """Whether the gate refuses every op `auth` calls, without reading anything for it: a
-    grants-only bot's (`refusal` words it)."""
+    """Whether every op `auth` calls and every route outside the op endpoint refuse it,
+    without reading anything for it: a grants-only bot's (`refusal` words an op's,
+    `route_refusal` a route's)."""
     return auth.bot_flags.grants_only
+
+
+def route_refusal(*, transport: str, surface: str = "other") -> BotFlagRefusal:
+    """A grants-only bot's refusal on a route outside the op endpoint, counted in
+    `loom.auth.refusals` as `grants_only`."""
+    refused = BotFlagRefusal(NOT_ON_ROUTE, reason="grants_only")
+    record_auth_refusal(refused, transport=transport, surface=surface)
+    return refused
 
 
 def refusal(
@@ -275,15 +287,7 @@ async def for_subject(org: str, name: str) -> BotFlags:
 
 
 async def _row_flags(name: str) -> tuple[str, BotFlags]:
-    from server.auth import machines
-    from server.core.errors import BackendUnavailableError, LoomServerError
-
-    try:
-        m = await machines.get(name)
-    except LoomServerError:
-        raise
-    except Exception as e:  # an unread bot row refuses, as the grant read does
-        raise BackendUnavailableError("cannot read the bot's flags") from e
+    m = await authz.bot_row(name)
     return ("", NO_FLAGS) if m is None else (m["org"], from_row(m))
 
 

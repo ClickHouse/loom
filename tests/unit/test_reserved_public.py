@@ -5,6 +5,7 @@ person's grant, tied to their verified email as on every other path."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -16,7 +17,11 @@ from server.auth import aliases
 from server.auth.jwt import mint_token
 from server.core import principals
 from server.core.errors import ValidationError
-from server.identity.api.models import NamespaceRegisterInput
+from server.identity.api.models import (
+    NamespaceJoinInput,
+    NamespaceJoinOutput,
+    NamespaceRegisterInput,
+)
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -24,7 +29,9 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import grants, invites
 from server.identity.app import namespace as registry
+from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from tests.unit.join_fake import JoinCH, directory_row, wire_join
 
 # An account made before `public` was reserved: its login handle is `public` and its
 # verified contact is this address.
@@ -293,3 +300,69 @@ async def test_reads_keep_the_tie_of_an_account_named_public(
     assert found == [("public", live)] and unheld is False
     assert "public" in await aliases.subject_aliases("acme", _ADDRESS)
     assert "public" in await aliases.spellings("acme", _ADDRESS)
+
+
+@pytest.fixture
+def over_public(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, GrantState], JoinCH]:
+    """Wires `namespace.join` as `_ADDRESS` on `team`, a memory namespace joined by a
+    policy, where their older account's handle `public` holds their one row there; the
+    fake's `inserted` collects the rows the join writes."""
+
+    def wire(policy: str, row: GrantState) -> JoinCH:
+        async def tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+            return [_ADDRESS, "public"], False
+
+        async def find(org: str, namespace: str, subject: str) -> GrantState | None:
+            return row if subject == "public" else None
+
+        ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy=policy))
+        monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: _ADDRESS)
+        monkeypatch.setattr(aliases, "verified_tie", tie)
+        monkeypatch.setattr(grants_repo, "find_any_grant", find)
+        return ch
+
+    return wire
+
+
+async def _join(role: str) -> NamespaceJoinOutput:
+    from server.identity.app.namespace_membership import handle_namespace_join
+
+    return await handle_namespace_join(NamespaceJoinInput(org="acme", namespace="team", role=role))
+
+
+def _row(role: str, status: str = "active") -> GrantState:
+    return GrantState(
+        role=role, granted_by="ops", status=status, pending_role=None, pending_since=None
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "row", "role"),
+    [
+        ("open", _row("writer", "pending"), "viewer"),  # the request becomes a grant
+        ("approval", _row("viewer"), "writer"),  # a request for more joins the grant
+    ],
+    ids=["viewer_over_a_request", "request_over_a_grant"],
+)
+async def test_a_join_writes_no_row_under_it(
+    over_public: Callable[[str, GrantState], JoinCH], policy: str, row: GrantState, role: str
+) -> None:
+    """Fails when a person whose older account holds a row under the handle `public` joins
+    over it: a row a later build would read as the public principal, and a request no
+    admin could approve."""
+    ch = over_public(policy, row)
+    with pytest.raises(ValidationError) as e:
+        await _join(role)
+    _refused(e)
+    assert ch.inserted == []
+
+
+async def test_a_join_that_writes_nothing_is_answered_over_it(
+    over_public: Callable[[str, GrantState], JoinCH],
+) -> None:
+    """Fails when a join at or below the role the row under `public` holds, which writes
+    nothing, is refused rather than answered with that role."""
+    ch = over_public("open", _row("writer"))
+    joined = await _join("viewer")
+    assert (joined.joined, joined.role) == (False, "writer")
+    assert ch.inserted == []
