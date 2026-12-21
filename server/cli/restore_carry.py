@@ -3196,8 +3196,8 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
             derived=derived,
             shared=shared,
             suggestions=suggestions,
-            shared_carried=_shared_left(run, e) if shared else [],
-            shared_bounds=run.shared.get(_entry_key(e), []) if shared else [],
+            shared_carried=_shared_left(run, e),
+            shared_bounds=run.shared.get(_entry_key(e), []),
             shared_used=used,
         )
         run.taken.update(_taken_by(e))
@@ -3213,9 +3213,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
 def _shared_left(run: _Apply, e: dict[str, Any]) -> list[tuple[str, int, int]]:
     """The shared copies of the entry's key the store scrubbed, as the record names them,
     (key, version, next shared version), less those an earlier entry of this run took, or
-    would have: they are the key's, which each of its entries reaches. Each entry still
-    bounds a copy it finds scrubbed by the store's next version, the record's whole list
-    (`shared_bounds`): the copy may lack the later promotion that set it."""
+    would have: they are the key's, which each of its entries reaches."""
     return [c for c in run.shared.get(_entry_key(e), []) if _copy_taken(e, c[:2]) not in run.taken]
 
 

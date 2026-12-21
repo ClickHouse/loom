@@ -2919,8 +2919,9 @@ def test_a_held_version_s_call_bounds_a_copy_an_earlier_entry_took_as_the_store_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The copy lacks v4 of k and holds v5. v4's scrub takes the shared copy the store
-    scrubbed; v5's redaction call takes none, and still bounds the copy, which it finds
-    scrubbed, by the store's next shared version, in the dry run as in the apply."""
+    scrubbed, in the dry run as in the apply; the apply's redaction call of v5 takes none,
+    and still bounds the copy, which it finds scrubbed, by the store's next shared
+    version."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 

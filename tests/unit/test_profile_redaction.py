@@ -468,23 +468,32 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkeypatch) -> None:
-    """`loom restore-carry`'s call of a version the copy holds hands the shared scrub the
-    copies it takes and every copy of the key the record names, whose store's bound a copy
-    an earlier entry took keeps."""
+    """`loom restore-carry`'s call of a version the copy holds scrubs a shared copy an
+    earlier entry took, which the copy holds scrubbed with no later promotion, under the
+    store's next shared version, and the copy it takes that the copy lacks as one
+    scrubbed."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.store.redaction import SharedCopy
 
     _redact_setup(monkeypatch)
-    seen: list[dict[str, Any]] = []
+    scrubbed: list[list[SharedCopy]] = []
 
-    async def scrub(key: Any, sha: str, head: Any, **kwargs: Any) -> tuple[bool, set[str]]:
-        seen.append(kwargs)
-        return False, set()
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return [SharedCopy("s1", 3, 0, REDACTED_VALUE)]
+
+    async def scrub(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        scrubbed.append(list(copies))
+        return {"loom.memory_embeddings": 0}
 
     async def no_chunks(key: Any, head: Any) -> list[str]:
         return []
 
-    monkeypatch.setattr(curation, "_scrub_shared_copies", scrub)
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub)
     monkeypatch.setattr(curation, "_copy_set_chunks", no_chunks)
     target = await memory_repo.find_history_target("o", _SECRET, 1)
     assert target is not None
@@ -501,9 +510,9 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
         shared_carried=[("s2", 2, 0)],
         shared_bounds=[("s1", 3, 5), ("s2", 2, 0)],
     )
-    ((kwargs),) = seen
-    assert kwargs["carried"] == [("s2", 2, 0)]
-    assert kwargs["bounds"] == [("s1", 3, 5), ("s2", 2, 0)]
+    assert scrubbed == [
+        [SharedCopy("s1", 3, 5, REDACTED_VALUE), SharedCopy("s2", 2, 0, REDACTED_VALUE)]
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
