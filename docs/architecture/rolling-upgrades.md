@@ -13377,6 +13377,34 @@ in ClickHouse as before.
      N-1, started again beside it, lists it and the runbook's rollback check counts it
      (`person_sources_wait_for_the_fleet`).
 
+608. **Qualification turns on request and nightly, and the leak probe** (no migration;
+     `features` on `knowledge.source.worker.claim`, `qualify.canary` and the reasons
+     `request` and `nightly` in its answer, `canary_put` on
+     `knowledge.source.worker.commit`, `qualify` on `knowledge.source.sync_now`; the
+     sync-state keys `qualify_requested_at`, `qualify_turn` and `requalify`; the `contract`
+     kind of `loom.knowledge_source_stats`). N-1 names `features`, `canary_put` and
+     `qualify` in `ignored_args`, and none is a close match of a field N-1 declares, so
+     N-1 never refuses one as a misspelling. A `sync_now` with `qualify` that N-1 serves
+     records a plain sync request; `APPLIED_FIELDS` lists the field, so each SDK raises
+     its not-applied error. A claim N-1 answers names neither reason nor a `canary`, so a
+     request N recorded waits until a replica of N answers the source's claim. A worker
+     of N-1 sends no `features`, so N names no `canary` and keeps `document_permissions`
+     held as before, and it reads no reason, so it runs a `request` or `nightly` turn as
+     any other. A worker of N against N-1 reads no `canary` and puts nothing. A claim N
+     answered whose last commit an N-1 replica serves: N-1 stores the
+     report with the pass held `leak_probe_pending`, neither probes nor retires the
+     access probe, and leaves `qualify_turn`; N's next claim of the source finds that
+     entry stale, retires its access probe and records its own. Every N-1 writer of a
+     source's sync state carries the keys it does not know, as rule 575 says, so a
+     request N recorded waits through N-1's turns. N-1 never reads a `contract` row: its
+     catalogue reads the kinds it knows, and its namespace erasure deletes the rows with
+     the namespace's others. A rollback leaves the keys and rows, which the reverted build
+     never reads; the table's TTL removes the rows.
+     `tests/unit/test_claim_qualify_turn.py`, `tests/unit/test_leak_probe.py`,
+     `tests/unit/test_requalify.py` and `tests/unit/test_sync_now_qualify.py` check N's
+     side, and `tests/unit/test_source_state_round_trip.py` classifies the new write; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

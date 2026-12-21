@@ -80,7 +80,7 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -133,6 +133,7 @@ from server.knowledge.app import (
     coverage_sources,
     document_effects,
     document_gate,
+    leak_probe,
     mirrors,
     private_sync,
     screening,
@@ -166,6 +167,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.source_contract import WordResult
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -205,6 +207,9 @@ ACCESS_LISTS_FEATURE = "access_lists"
 # The word a claim adds beside it once every live process reads a list's
 # `discoverability`, which an older build's wire model refuses as an unknown key.
 DISCOVERABILITY_FEATURE = "discoverability"
+# The attention status of a mirrored source whose per-document permissions wait for a
+# person: a worker that puts the access probe, or a fix after a probe that failed.
+QUALIFICATION_REQUIRED = "qualification_required"
 
 # A turn's secret policy, by source and holder: its puts read the source's controls and
 # compile its allow patterns once, and screen under a policy at most 30 s old.
@@ -260,8 +265,9 @@ def _lost() -> ClaimLostError:
 
 class _Offer(NamedTuple):
     """One of the caller's sources as a poll weighs it: its key, the row version read,
-    its registration, its turn state and who reads its copies (`access`). It holds no
-    item."""
+    its registration, its turn state, who reads its copies (`access`) and, for a mirrored
+    source, its stored `document_permissions` (`conformance.permissions_state`). It holds
+    no item."""
 
     namespace: str
     name: str
@@ -269,6 +275,14 @@ class _Offer(NamedTuple):
     config: AssignedSourceConfig
     state: schedule.TurnState
     access: str
+    permissions: str = ""
+
+
+def _permissions(access: str, detail: Mapping[str, Any], config: AssignedSourceConfig) -> str:
+    """A mirrored source's stored `document_permissions`; '' for any other source."""
+    if access != MIRRORED_ACCESS:
+        return ""
+    return conformance.permissions_state(detail, config.profile_digest)
 
 
 class _Due(NamedTuple):
@@ -276,10 +290,19 @@ class _Due(NamedTuple):
     config: AssignedSourceConfig
     items: tuple[AssignedItem, ...]
     state: schedule.TurnState
+    permissions: str = ""
 
     def offer(self) -> _Offer:
         src = self.src
-        return _Offer(src.namespace, src.name, src.version, self.config, self.state, src.access)
+        return _Offer(
+            src.namespace,
+            src.name,
+            src.version,
+            self.config,
+            self.state,
+            src.access,
+            self.permissions,
+        )
 
 
 def _poll_slot() -> Slot:
@@ -303,7 +326,13 @@ async def _rows_at_home(org: str, home: str, subject: str) -> dict[tuple[str, st
         except AssignedSourceRefused:
             continue
         detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
-        found[(src.namespace, src.name)] = _Due(src, config, items, schedule.turn_state(detail))
+        found[(src.namespace, src.name)] = _Due(
+            src,
+            config,
+            items,
+            schedule.turn_state(detail),
+            _permissions(src.access, detail, config),
+        )
     return found
 
 
@@ -323,8 +352,12 @@ async def _offers_across(org: str, subject: str) -> list[_Offer]:
         except AssignedSourceRefused:
             continue
         stored = states.get((row.namespace, row.name)) or {}
-        state = schedule.turn_state(domain.json_object(stored.get("detail", "")))
-        offers.append(_Offer(row.namespace, row.name, row.version, config, state, row.access))
+        detail = domain.json_object(stored.get("detail", ""))
+        state = schedule.turn_state(detail)
+        permissions = _permissions(row.access, detail, config)
+        offers.append(
+            _Offer(row.namespace, row.name, row.version, config, state, row.access, permissions)
+        )
     return offers
 
 
@@ -363,7 +396,7 @@ async def _row_of(
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return None
-    return _Due(src, config, items, offer.state)
+    return _Due(src, config, items, offer.state, offer.permissions)
 
 
 async def handle_knowledge_source_worker_claim(
@@ -442,15 +475,16 @@ async def _claim(
             return False
         return True
 
-    due = [
+    runs = [
         offer
         for offer in offers
         if not offer.config.paused
         and offer.config.reader in input.readers
         and offer.config.profile_digest in input.profile_digests
-        and claimable(offer)
     ]
+    due = [offer for offer in runs if claimable(offer)]
     may_write = _writer_gate(input.org)
+    features = frozenset(input.features)
     # The turn that ended longest ago first, so a busy source hides no other.
     for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
         key = (offer.namespace, offer.name)
@@ -464,7 +498,9 @@ async def _claim(
         # Another replica of the caller may have ended the source's turn between the
         # read above and the lease: the state read under the lease decides whether a
         # turn starts, and is the one the answer is built from.
-        started = await _under_lease(found, claim, claimable, waiting, input.budget_want_rps)
+        started = await _under_lease(
+            found, claim, claimable, waiting, input.budget_want_rps, features
+        )
         if started is not None:
             source_context.note(src.source_id)
             return _claimed(claim, now, started)
@@ -477,9 +513,29 @@ async def _claim(
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
+    attention = [*waiting, *_unqualified(runs, features)]
     return KnowledgeSourceWorkerClaimOutput(
-        status="none", retry_after_s=retry, attention=waiting[:ATTENTION_MAX]
+        status="none", retry_after_s=retry, attention=attention[:ATTENTION_MAX]
     )
+
+
+def _unqualified(
+    offers: Sequence[_Offer], features: Collection[str]
+) -> list[KnowledgeSourceWorkerAttention]:
+    """The mirrored sources among `offers` whose `document_permissions` a person must
+    see to: unproven while the calling worker puts no access probe, or failed by the
+    leak probe. Their turns go on; each copy is read through its own access list."""
+    canary = conformance.QUALIFY_CANARY in features
+    return [
+        KnowledgeSourceWorkerAttention(
+            namespace=offer.namespace, name=offer.name, status=QUALIFICATION_REQUIRED
+        )
+        for offer in offers
+        if not schedule.needs_person(offer.state, offer.version)
+        and (
+            offer.permissions == "probe_failed" or (offer.permissions == "unproven" and not canary)
+        )
+    ]
 
 
 class _Started(NamedTuple):
@@ -493,6 +549,8 @@ class _Started(NamedTuple):
     copies: int
     excluded: list[str]
     budget: KnowledgeSourceWorkerBudget | None
+    # The qualification the turn runs, None for none.
+    qualify: KnowledgeSourceWorkerQualify | None = None
 
 
 async def _under_lease(
@@ -501,13 +559,17 @@ async def _under_lease(
     claimable: Callable[[_Offer], bool],
     waiting: list[KnowledgeSourceWorkerAttention],
     want_rps: float | None,
+    features: Collection[str] = (),
 ) -> _Started | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
     excluded documents are retired, the upstream ids of the exclusion list read here,
-    and the share of `want_rps` reserved for the turn; None when that state is not
+    the share of `want_rps` reserved for the turn, and the qualification it runs, which
+    the worker's `features` say whether to probe; None when that state is not
     `claimable`, and for a source whose exclusion list cannot be read, which joins
-    `waiting`. Nobody was told the claim yet, so a read that fails or is cancelled gives
+    `waiting`. A qualification with an access probe is recorded in the sync state first
+    (`_qualify_noted`).
+    Nobody was told the claim yet, so a read or a write that fails or is cancelled gives
     the lease back, to the end, before it raises."""
     src = found.src
     try:
@@ -535,17 +597,88 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
+        qualify = _qualify_turn(src, found.config, detail, features)
+        canary = qualify.canary if qualify is not None else None
+        if canary is not None or conformance.TURN_KEY in detail:
+            await _qualify_noted(src, claim, detail.get(conformance.TURN_KEY), qualify)
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, detail, copies, excluded, budget)
+        return _Started(fresh, detail, copies, excluded, budget, qualify)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
             name="knowledge.source.worker.claim.release",
         )
         raise
+
+
+def _qualify_turn(
+    src: KnowledgeSource,
+    config: AssignedSourceConfig,
+    detail: Mapping[str, Any],
+    features: Collection[str],
+) -> KnowledgeSourceWorkerQualify | None:
+    """The qualification a turn of `src` runs (`conformance.qualify_due`), with an access
+    probe for a mirrored source whose worker puts one; None when none is due."""
+    reason = conformance.qualify_due(detail, config.profile_digest, now=utc_now())
+    if reason is None:
+        return None
+    probed = src.access == MIRRORED_ACCESS and conformance.QUALIFY_CANARY in features
+    return KnowledgeSourceWorkerQualify(
+        reason=reason, canary=leak_probe.canary() if probed else None
+    )
+
+
+def _turn_qualify(detail: Mapping[str, Any], holder: str) -> Mapping[str, Any]:
+    """The qualification the claim of `holder` handed out, as its claim recorded it; empty
+    for none and for another claim's."""
+    held = detail.get(conformance.TURN_KEY)
+    return held if isinstance(held, Mapping) and held.get("holder") == holder else {}
+
+
+def _canary_id(entry: object) -> str:
+    """The document id of the access probe a recorded qualification names; '' for none."""
+    canary = entry.get("canary") if isinstance(entry, Mapping) else None
+    document_id = canary.get("document_id") if isinstance(canary, Mapping) else None
+    return document_id if isinstance(document_id, str) and document_id else ""
+
+
+async def _qualify_noted(
+    src: KnowledgeSource,
+    claim: str,
+    stale: object,
+    qualify: KnowledgeSourceWorkerQualify | None,
+) -> None:
+    """Record in the sync state the qualification `qualify` the new turn `claim` runs when
+    it names an access probe, in place of the `stale` one an earlier claim recorded and
+    no last commit cleared, whose access probe is retired first: a claim that was lost,
+    or a turn that timed out. One write under the sources lease, on the state read again
+    there, which a commit writes under the same lease, so neither loses the other's
+    keys."""
+    if stale_id := _canary_id(stale):
+        turn = await current(src.org, src.namespace, src.name, claim)
+        await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
+    async with source_ops.sources_lease(src.org, src.namespace):
+        stored = await source_ops._read_state(src)
+        after = domain.json_object(stored.get("detail", ""))
+        after.pop(conformance.TURN_KEY, None)
+        if qualify is not None and qualify.canary is not None:
+            after[conformance.TURN_KEY] = {
+                "holder": _holder(claim),
+                "reason": qualify.reason,
+                "canary": qualify.canary.model_dump(),
+                "issued_at": utc_now().replace(microsecond=0).isoformat(),
+            }
+        await store.write_state(
+            src.org,
+            src.namespace,
+            src.name,
+            source_id=src.source_id,
+            state_value=stored.get("state_value", ""),
+            detail=after,
+        )
 
 
 async def _take(src: KnowledgeSource) -> str:
@@ -568,12 +701,12 @@ async def _take(src: KnowledgeSource) -> str:
 
 
 def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWorkerClaimOutput:
-    src, config, items, state = started.found
+    found = started.found
+    src, config, items, state = found.src, found.config, found.items, found.state
     copies = started.copies
     mirrored = src.access == MIRRORED_ACCESS
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
-    reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -600,7 +733,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             excluded=started.excluded,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
-            qualify=KnowledgeSourceWorkerQualify(reason=reason) if reason else None,
+            qualify=started.qualify,
         ),
         budget=started.budget,
     )
@@ -825,6 +958,7 @@ async def _commit(
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails fails the commit.
         answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
+        qualified, probe = await _canary_probed(turn, input)
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
@@ -860,9 +994,7 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        after, answer.qualification = _conformance_recorded(
-            after, input, turn.config.profile_digest, now
-        )
+        after, answer.qualification = _turn_qualified(turn, input, after, now, qualified, probe)
         await store.write_state(
             src.org,
             src.namespace,
@@ -872,7 +1004,7 @@ async def _commit(
             detail=after,
         )
         if answer.qualification == "stored":
-            _qualified(src, after[conformance.REPORT_KEY])
+            _qualified(src, after, before=detail, digest=turn.config.profile_digest)
         _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
@@ -883,15 +1015,85 @@ async def _commit(
     return turn, answer
 
 
+async def _canary_probed(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput
+) -> tuple[Mapping[str, Any], WordResult | None]:
+    """The access probe the turn's claim recorded, read on its last commit (`{}` for any
+    other commit, and for a turn whose claim recorded none), and the leak probe of it,
+    run when the report that commit carries passes `document_permissions`: failed
+    `not_put` when the worker did not store it. The access probe is retired either way,
+    through the steps that retire an observed copy. No probe for a report that does not
+    pass the word."""
+    qualified = _turn_qualify(turn.detail, turn.holder) if input.done else {}
+    document_id = _canary_id(qualified)
+    if not document_id:
+        return qualified, None
+    uri = copy_uri(turn.src, document_id)
+    probe = None
+    report = input.qualification
+    if report is not None and conformance.proves_permissions(report):
+        probe = (
+            await leak_probe.probe(turn.src, uri, qualified["canary"])
+            if input.canary_put
+            else leak_probe.failed("not_put")
+        )
+    await _retire_uris(turn, [uri])
+    return qualified, probe
+
+
+def _turn_qualified(
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    after: dict[str, Any],
+    now: datetime,
+    qualified: Mapping[str, Any],
+    probe: WordResult | None,
+) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
+    """`after` with what the commit carries of the qualification recorded
+    (`_conformance_recorded`), with the leak probe's outcome `probe`, and without the
+    record of the turn's access probe `qualified`, which its last commit ends."""
+    reason = _qualify_reason(turn, qualified) if input.qualification and input.done else ""
+    after, status = _conformance_recorded(
+        after, input, turn.config.profile_digest, now, probe=probe, reason=reason
+    )
+    if qualified:
+        after.pop(conformance.TURN_KEY, None)
+    return after, status
+
+
+def _qualify_reason(turn: Turn, qualified: Mapping[str, Any]) -> str:
+    """Why the turn qualified: as its claim recorded it with an access probe, or as the
+    rule read at its claim answers, its sync state's qualification keys unchanged since."""
+    reason = qualified.get("reason")
+    if isinstance(reason, str) and reason:
+        return reason
+    claimed_at = turn.claimed_at or utc_now()
+    return conformance.qualify_due(turn.detail, turn.config.profile_digest, now=claimed_at) or ""
+
+
 def _conformance_recorded(
-    after: dict[str, Any], input: KnowledgeSourceWorkerCommitInput, digest: str, now: datetime
+    after: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    digest: str,
+    now: datetime,
+    *,
+    probe: WordResult | None = None,
+    reason: str = "",
 ) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
     """`after` with the qualification report and the declared contract the commit carries
-    recorded for the assigned `digest`, and what became of the report ('' for none)."""
+    recorded for the assigned `digest`, the report's `document_permissions` pass the leak
+    `probe`'s outcome, and what became of the report ('' for none). `reason` is why the
+    turn qualified, which a lost word's `requalify` names."""
     outcome: conformance.Status | Literal[""] = ""
     if input.qualification is not None:
         after, outcome = conformance.recorded(
-            after, input.qualification, profile_digest=digest, done=input.done, now=now
+            after,
+            input.qualification,
+            profile_digest=digest,
+            done=input.done,
+            now=now,
+            probe=probe,
+            reason=reason,
         )
     after = conformance.contract_recorded(
         after, input.contract, profile_digest=digest, done=input.done
@@ -929,9 +1131,18 @@ def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None
     )
 
 
-def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
-    """Count and log the results of the report as stored, a held `document_permissions`
-    pass as failed: words and codes, never a value."""
+def _qualified(
+    src: KnowledgeSource, after: Mapping[str, Any], *, before: Mapping[str, Any], digest: str
+) -> None:
+    """Count and log the results of the report `after` stores, a held
+    `document_permissions` pass as failed, and a change of its `requalify` from `before`'s:
+    words and codes, never a value."""
+    stored = after[conformance.REPORT_KEY]
+    conformance.log_requalify(
+        src,
+        before=conformance.requalify_of(before, digest),
+        after=conformance.requalify_of(after, digest),
+    )
     outcomes = [result["outcome"] for result in stored["results"]]
     for result in stored["results"]:
         metrics.record_source_qualification(stored["stage"], result["word"], result["outcome"])
@@ -1094,16 +1305,23 @@ async def _retire_observed(
     first. With `absent_held` the `absent` ones are left out: over the share nothing a
     listing lacks is retired. A document the source holds no copy of is ignored. How
     many were retired."""
-    src = turn.src
     uris = [
-        copy_uri(src, seen.document_id)
+        copy_uri(turn.src, seen.document_id)
         for seen in input.observations
         if not (absent_held and seen.kind == observations.ABSENT)
     ]
+    return await _retire_uris(turn, uris)
+
+
+async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
+    """Retire the turn's copies at the addresses `uris`: one bulk delete under the turn's
+    lease, proved again first. An address the source holds no copy at is ignored. How
+    many were retired."""
     if not uris or not turn.home:
         return 0
+    src = turn.src
     item = _retirement(turn, _REPORTED)
-    held = await source_retirements.copies_at(item, uris)
+    held = await source_retirements.copies_at(item, list(uris))
     if not held:
         return 0
     await _still_current(turn)

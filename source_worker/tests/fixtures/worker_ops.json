@@ -15,6 +15,14 @@
           ],
           "default": null
         },
+        "features": {
+          "items": {
+            "pattern": "^[a-z0-9_]{1,32}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "org": {
           "type": "string"
         },
@@ -90,6 +98,25 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerCanary": {
+          "properties": {
+            "document_id": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "document_id",
+            "member",
+            "group"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerItem": {
           "properties": {
             "id": {
@@ -103,10 +130,23 @@
         },
         "KnowledgeSourceWorkerQualify": {
           "properties": {
+            "canary": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/KnowledgeSourceWorkerCanary"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "reason": {
               "enum": [
                 "first",
-                "retry"
+                "retry",
+                "request",
+                "nightly"
               ],
               "type": "string"
             },
@@ -717,6 +757,10 @@
             }
           ],
           "default": null
+        },
+        "canary_put": {
+          "default": false,
+          "type": "boolean"
         },
         "checkpoint": {
           "default": "",

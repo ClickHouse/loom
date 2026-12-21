@@ -6,7 +6,8 @@ answer it from this module, so none can disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
-digest it judged and why a word is unproven.
+digest it judged, why a word is unproven, whether a run lost a word (`requalify`) and a
+qualification asked for that no turn ran yet.
 """
 
 from __future__ import annotations
@@ -128,9 +129,10 @@ def view(
         mode = mode_view(dataclasses.replace(found, admin_choice=choice))
         data_sets.append(DataSetView(name=ds.name, mode=mode))
     caps = contract.capabilities
+    digest = caps.spec_digest if admin and contract.engine == "worker" else ""
     return ContractView(
         engine=contract.engine,
-        spec_digest=caps.spec_digest if admin and contract.engine == "worker" else "",
+        spec_digest=digest,
         words=word_views(caps if admin else conformance.shown(caps)),
         lag_bounds=LagBoundsView(
             content_s=bounds.content_s,
@@ -143,11 +145,15 @@ def view(
         data_sets=data_sets,
         qualification=(
             QualificationView(
-                stage=report.stage, api_version=report.api_version, ran_at=report.ran_at
+                stage=report.stage,
+                api_version=report.api_version,
+                ran_at=report.ran_at,
+                requalify=conformance.requalify_of(detail, report.spec_digest) is not None,
             )
             if admin and report is not None
             else None
         ),
+        qualify_requested_at=conformance.requested(detail, digest) if digest else None,
     )
 
 

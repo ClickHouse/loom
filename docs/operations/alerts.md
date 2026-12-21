@@ -373,6 +373,38 @@ Causes and remedies:
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
 
+## LoomSourceRequalifyFailed
+
+One or more active worker sources lost a capability word: their last qualification run
+no longer proves a word an earlier run under the same spec proved (gauge
+`loom.source.requalify_sources`, read by the census holder from each source's newest
+catalogue `contract` row). The source's mode drops with the word at once, so its reads
+take the safer path; the alert says a person must look
+([requalify](../architecture/source-contract.md#requalify)).
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `requalify_failed` and the words it lost. `knowledge.source.inspect`, as a
+namespace admin, shows the stored report's reason for each word.
+
+Causes and remedies:
+
+- **The upstream changed.** A live check now fails, such as a removal the upstream no
+  longer reports. Fix the upstream or the reader's profile; a changed profile is another
+  spec and starts its own proof.
+- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`: the read
+  path served the access probe to a reader its list does not admit, or served it past
+  the source's bound on a list's age. Every copy stays read through its own access list;
+  report it as a defect with the case.
+- **The worker stopped putting the access probe.** `document_permissions` reads
+  `leak_probe_pending` or `leak_probe:not_put`: upgrade the worker, or find why its put
+  was not stored.
+
+Once fixed, run the qualification again with `knowledge.source.sync_now` and
+`qualify: true`. A run that proves every lost word clears the incident at the
+catalogue's next pass, and the alert within five minutes more. A removed source stops
+counting at once, and under the Postgres authority once its last contract row is two
+days old.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across

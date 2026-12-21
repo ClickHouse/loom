@@ -39,6 +39,11 @@ written. The lane then publishes how many active sources a probe flags
 as a plain reader of its namespace, which is admitted to none of the mirror's private
 items.
 
+After the refresh phase, the leg writes the `contract` row of each source assigned to a
+worker subject whose qualification lost a word, or proves it again
+(`catalog_stats.write_contracts`): one read of their states, one of their newest contract
+rows and one insert.
+
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
 nothing of a mirror leaves it, so the governance pass, whose figures are public, never
@@ -355,6 +360,21 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
     await bounded_gather(CATALOG_CONCURRENCY, [visit(*d) for d in due])
 
 
+async def contract_phase(reads: PassReads, refused: Collection[str] | None) -> None:
+    """The `contract` rows of the active sources assigned to a worker subject, of the orgs
+    that take work, in active namespaces (`catalog_stats.write_contracts`). Nothing is
+    read until every live replica runs the stats table's migration; a failed read or
+    write is noted, and the next pass writes what this one did not."""
+    try:
+        if not await catalog_stats.require_stats_fleet():
+            return
+        srcs = await probe_sources(reads, refused)
+        with query_tag(catalog_stats.ROUTE), sequential_reads():
+            await catalog_stats.write_contracts(srcs)
+    except Exception as e:  # noqa: BLE001 — a failed contract row must not stop the retags
+        pass_context.note_failure(e, "catalog contract")
+
+
 ProbeKey = tuple[str, str, str]  # (org, namespace, source id)
 
 
@@ -420,8 +440,9 @@ async def probe_sources(reads: PassReads, refused: Collection[str] | None) -> li
 
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the leg over every card owner it takes of an org that takes work: the
-    due sources' catalogue rows until `refresh_stop_at` (`refresh_phase`), then the
-    retags and beside them the due probes (`probe_lane`), none started past `stop_at`.
+    due sources' catalogue rows until `refresh_stop_at` (`refresh_phase`), the worker
+    sources' contract rows (`contract_phase`), then the retags and beside them the due
+    probes (`probe_lane`), none started past `stop_at`.
     The states and wanted tags read at the start order the retags and pass over the owners
     with nothing to do; a visit reads its owner's again under the lease."""
     tally = Tally()
@@ -429,6 +450,7 @@ async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) 
     refused = await org_registry.work_refused()
     found = list(org_registry.taken(await owners(reads), refused, lambda o: o.org))
     await refresh_phase(found, stop_at=refresh_stop_at, tally=tally)
+    await contract_phase(reads, refused)
     budget = PassBudget(time.monotonic(), stop_at)
     states = await _states(found)
     wanted = await catalog_tags.wanted_of(found)

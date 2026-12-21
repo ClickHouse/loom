@@ -108,6 +108,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    # A server a release behind records a plain sync request in place of a qualification,
+    # and names `qualify` in `ignored_args`.
+    "knowledge.source.sync_now": {"qualify": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`.

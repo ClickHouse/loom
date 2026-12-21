@@ -143,11 +143,26 @@ place of the one before. The card reads the stored report fail closed:
 - no report, or one that does not parse, proves nothing;
 - a report for another digest proves none of its words (`other_digest`);
 - an offline report proves none (`live_pending`);
-- a `document_permissions` pass is stored as failed, `leak_probe_pending`, since the
+- a `document_permissions` pass is stored as the [leak probe](#the-leak-probe) of the
+  turn judged it, and as failed, `leak_probe_pending`, when no probe ran, since the
   worker alone never proves who may read a copy.
 
 A worker of the release before reads no `qualify` and sends no report, so the source's
 words stay unproven until the worker is upgraded.
+
+**Qualification turns.** Two more reasons name `qualify` on a claim. `request`: a
+namespace admin asked with `knowledge.source.sync_now` and `qualify: true`, and no turn
+has reported on the digest since. A request comes before every other rule, the day's
+wait and the stop after two timed-out runs included. `nightly`: the stored report ran
+live and the last turn reported on the digest a day ago or more, so a word the upstream
+stops meeting is found within a day. A qualification turn is an ordinary turn: the worker runs the
+harness, then lists, so no source loses a turn to it. The request waits in the
+source's sync state as `qualify_requested_at`, and the contract view shows it to a
+namespace admin until a turn reports on it. A worker that runs no qualification turns
+leaves it there until it is upgraded. `sync_now` with `qualify` also asks for a turn, as
+a plain `sync_now` does, so the worker's next claim runs it. It refuses a source no
+worker is assigned (`qualify_not_applicable`: a native kind's release proves its words),
+a call that also sends `full` or `accept_absent` (`qualify_alone`), and a paused source.
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures
@@ -160,6 +175,60 @@ changes either is another spec.
 
 Each stored report adds one to the counter `loom.source.qualification` a word, by stage,
 word and outcome ([telemetry](../features/observability/telemetry.md)).
+
+### The leak probe
+
+The harness checks that a reader carries each recorded grant, not that Loom serves a copy
+only to the readers its list admits. The leak probe checks the second through the read
+path a search takes (`source_access.probe_plan`, then `ReadPlan.check`), never through
+the list check alone. A claim lists the worker's `features`; for a mirrored source whose
+worker lists `qualify_canary`, a qualification turn's `qualify` names a `canary`: a
+document id, a member's email and a group, from one random nonce, at the reserved
+`.invalid` domain so that no reader holds them. The worker puts that document after the
+harness and before the listing, its access list naming the member and the group, keeps
+its id out of the listing's absence check, and says on the turn's last commit whether the
+put was stored (`canary_put`). When that commit's report passes `document_permissions`,
+the server reads the copy as three readers:
+
+| Case         | Reader                                      | Served |
+| ------------ | ------------------------------------------- | ------ |
+| `non_member` | a reader on no list, of the member's domain | no     |
+| `unmapped`   | a reader named like the probe group         | no     |
+| `member`     | the member                                  | yes    |
+
+Then it judges the member's copy one second past the source's bound on a list's age,
+which must not be served (`stale_served`). Each answer as the table says proves the word.
+The first case that answers otherwise fails it `leak_probe:<case>`, as does a copy the
+mirror does not hold (`not_stored`), a copy outside a mirror (`namespace_wide`), a read
+that bound no source or failed (`unread`), since its refusals prove nothing, or a commit
+without `canary_put` (`not_put`). The probe replaces only the worker's pass: a
+word the worker failed stays failed. The server retires the copy once the commit lands,
+and a turn that ends with no last commit has its copy retired at the source's next
+claim. A probe that fails logs `source leak probe failed` with its case, under the
+query tag `source_leak_probe`.
+
+A claim answered `none` lists, among its attention, each mirrored source whose
+`document_permissions` the probe failed, or that no probe has proven while the worker
+lists no `qualify_canary`, as `qualification_required`. Its turns go on, each copy read
+through its own access list.
+
+### Requalify
+
+A stored report that no longer proves a word that the report it replaced proved, under
+the same digest and live, sets `requalify` in the source's sync state: the digest, the
+words owed, when and the run's reason. A later report keeps it, adding any word it lost
+too, until one proves every owed word, which clears it; a report of another digest owes
+nothing. `capabilities_for` reads the newest report, so a lost word is unproven at once
+and the mode it held drops with it. A change logs `source requalify failed` with the
+words at warning, and `source requalify passed` at info once it clears.
+
+The contract view shows a namespace admin `requalify` on the stored report. The
+catalogue leg copies it into a `contract` row of `loom.knowledge_source_stats` for each
+source a worker is assigned, rewritten on a change and daily while it is set. From that
+row `ops.incidents` names the source as a `source_contract` incident with the reason
+`requalify_failed` and the words, and the census gauge `loom.source.requalify_sources`
+counts the sources whose newest row has it set, which
+[`LoomSourceRequalifyFailed`](../operations/alerts.md#loomsourcerequalifyfailed) alerts on.
 
 ## Terms
 
@@ -305,14 +374,15 @@ disagree; the card's `mode` is its lowest data set's (`card_mode`), so it never 
 than every data set serves. A stored `cache` choice is cut to the permissions bound
 before the mode is computed (`within_bound`), so a bound tightened after the choice also
 shortens the cache. A namespace admin alone is shown the spec digest of a worker source,
-the stored qualification report (`qualification`) and why a word is unproven; anyone
-else gets `''` for the digest. The terms' note is `''` while the card's lint refuses it,
-so a note a later lint rule catches, or one a spec declares, is never shown unchecked.
-The catalogue fills `contract` only when `fields` names it, since it repeats the card's
-mode, words and data sets. When the cards cannot be read, list and inspect answer no
-`contract` and note the answer partial (`contract_unread`) rather than show a mode
-without the admin's choice. The clocks on a card are judged against the deployment's
-bounds.
+the stored qualification report (`qualification`, with `requalify` while it is set), a
+requested run no turn has reported on yet (`qualify_requested_at`) and why a word is
+unproven; anyone else gets `''` for the digest. The terms' note is `''` while the card's
+lint refuses it, so a note a later lint rule catches, or one a spec declares, is never
+shown unchecked. The catalogue fills `contract` only when `fields` names it, since it
+repeats the card's mode, words and data sets. When the cards cannot be read, list and
+inspect answer no `contract` and note the answer partial (`contract_unread`) rather than
+show a mode without the admin's choice. The clocks on a card are judged against the
+deployment's bounds.
 
 ## The four clocks
 

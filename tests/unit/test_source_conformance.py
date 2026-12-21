@@ -246,11 +246,17 @@ def test_a_turn_qualifies_first_while_no_report_holds_for_the_digest(
     assert conformance.qualify_due(detail, DIGEST, now=NOW) == due
 
 
-def test_a_stored_report_asks_again_only_for_another_digest() -> None:
+def test_a_stored_live_report_asks_again_nightly_and_another_digest_from_the_start() -> None:
+    """Fails when a stored live report is run again within a day, or not after one, or
+    when another digest is not qualified from the start."""
     detail = _stored(_report(**_LIVE))
+    assert conformance.qualify_due(detail, DIGEST, now=NOW + timedelta(hours=23)) is None
     later = NOW + timedelta(days=3)
-    assert conformance.qualify_due(detail, DIGEST, now=later) is None
+    assert conformance.qualify_due(detail, DIGEST, now=later) == "nightly"
     assert conformance.qualify_due(detail, OTHER, now=later) == "first"
+    # An offline report waits for its live run, never for the night.
+    offline = _stored(_report(stage="offline", **_LIVE))
+    assert conformance.qualify_due(offline, DIGEST, now=later) is None
 
 
 @pytest.mark.parametrize(
@@ -263,11 +269,12 @@ def test_a_stored_report_asks_again_only_for_another_digest() -> None:
         ("deadline", "retry"),
         ("fixtures_missing", "retry"),
         ("harness_error", "retry"),
-        # A criterion's verdict on the recording stands until the spec changes.
-        ("duplicate_id", None),
-        ("transient_gone:timeout", None),
-        ("no_criterion", None),
-        ("deadline:lookup", None),
+        # A criterion's verdict on the recording stands until the spec changes: only the
+        # nightly run reads the upstream again.
+        ("duplicate_id", "nightly"),
+        ("transient_gone:timeout", "nightly"),
+        ("no_criterion", "nightly"),
+        ("deadline:lookup", "nightly"),
     ],
 )
 def test_a_stored_report_that_failed_on_what_a_later_run_may_not_meet_asks_again(

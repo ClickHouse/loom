@@ -1,0 +1,310 @@
+"""A qualification turn of a mirrored source, from a worker that lists `qualify_canary`:
+the claim names an access probe and records it, the turn's last commit has the leak probe
+read it and retires it, a turn lost before its last commit has its probe retired at the
+next claim, and a `none` answer names each mirrored source whose per-document permissions
+wait for a person. The registry, the leases and the sync states are in memory; the leak
+probe's own reads are `test_leak_probe.py`'s."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerClaimInput,
+    KnowledgeSourceWorkerCommitInput,
+)
+from server.knowledge.app import conformance
+from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.domain import source_contract
+from server.knowledge.domain.assigned_source import copy_uri
+from server.knowledge.domain.source_contract import WordResult
+from server.transport import arg_check
+from tests.unit import test_source_worker_ops as ops
+from tests.unit.test_source_worker_mirrored import _mirrored
+from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
+from tests.unit.test_source_worker_ops import world as world  # the fixture
+
+CANARY = ["qualify_canary"]
+_PERMISSIONS = source_contract.WORDS.index("document_permissions")
+
+
+class _Probe:
+    """The leak probe and the retirements of the commit, as recorded calls."""
+
+    def __init__(self, outcome: WordResult) -> None:
+        self.outcome = outcome
+        self.probed: list[tuple[str, str, dict[str, str]]] = []
+        self.retired: list[list[str]] = []
+
+
+@pytest.fixture
+def probe(monkeypatch: pytest.MonkeyPatch) -> _Probe:
+    fake = _Probe(WordResult("document_permissions", "proven", "", ""))
+
+    async def run(src: Any, uri: str, canary: dict[str, str]) -> WordResult:
+        fake.probed.append((src.name, uri, dict(canary)))
+        return fake.outcome
+
+    async def retire(turn: Any, uris: list[str]) -> int:
+        if uris:  # a commit with no observation retires none
+            fake.retired.append(list(uris))
+        return 0
+
+    monkeypatch.setattr(turns.leak_probe, "probe", run)
+    monkeypatch.setattr(turns, "_retire_uris", retire)
+    return fake
+
+
+def _passing(**changes: Any) -> dict[str, Any]:
+    """A live report whose worker passed `listing` and `document_permissions`."""
+    report = ops._qualification(**changes)
+    report["results"][_PERMISSIONS] = {"word": "document_permissions", "outcome": "proven"}
+    return report
+
+
+def _permissions(world: ops._World) -> tuple[str, str]:
+    stored = world.detail()[conformance.REPORT_KEY]["results"][_PERMISSIONS]
+    return stored["outcome"], stored["reason"]
+
+
+def test_a_mirrored_turn_names_an_access_probe_and_records_it(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a mirrored qualification turn of a worker that puts the access probe
+    names none, names one no reader could hold, or is not recorded before the answer."""
+    src = _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    qualify = answer.source.qualify
+    assert qualify is not None and qualify.reason == "first" and qualify.canary is not None
+    canary = qualify.canary
+    nonce = canary.document_id.removeprefix("loom-canary-")
+    assert len(nonce) == 16 and int(nonce, 16) >= 0
+    assert canary.member == f"canary-{nonce}@probe.invalid"
+    assert canary.group == f"probe-unmapped-{nonce}"
+    recorded = world.detail()[conformance.TURN_KEY]
+    assert recorded == {
+        "holder": turns._holder(answer.claim),
+        "reason": "first",
+        "canary": canary.model_dump(),
+        "issued_at": world.now.isoformat(),
+    }
+    assert answer.claim not in str(recorded)  # the claim is a secret; its holder is not
+    assert src.access == "mirrored"
+
+
+def test_no_access_probe_for_a_worker_that_puts_none_or_a_namespace_source(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a worker that does not list `qualify_canary` is asked to put a probe, or
+    a namespace source is; neither turn writes the sync state at its claim."""
+    _mirrored(world)
+    answer = ops._claim()
+    assert answer.source.qualify is not None and answer.source.qualify.canary is None
+    assert world.state_writes == 0
+    world.rows.clear()
+    world.assign("guide")
+    answer = ops._claim(features=CANARY)
+    assert answer.source.name == "guide"
+    assert answer.source.qualify is not None and answer.source.qualify.canary is None
+    assert world.state_writes == 0
+
+
+def test_the_last_commit_probes_the_access_probe_and_retires_it(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when the probe does not read the copy the claim named, when its outcome is
+    not the stored `document_permissions`, when the probe is not retired, or when the
+    record of the turn's probe outlives its last commit. A commit that does not end the
+    turn probes nothing."""
+    src = _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    ops._commit(answer.claim, qualification=_passing())
+    assert probe.probed == [] and probe.retired == []
+    ops._done(answer.claim, 2, qualification=_passing(), canary_put=True)
+    uri = copy_uri(world.rows[src.name], canary.document_id)
+    assert probe.probed == [(src.name, uri, canary.model_dump())]
+    assert probe.retired == [[uri]]
+    assert _permissions(world) == ("proven", "")
+    assert conformance.TURN_KEY not in world.detail()
+
+
+@pytest.mark.parametrize(
+    ("put", "report", "stored"),
+    [
+        (False, "passing", ("failed", "leak_probe:not_put")),
+        (True, "failing", ("failed", "grant_missing")),
+        (True, "none", None),
+    ],
+)
+def test_a_probe_runs_only_on_a_put_probe_and_a_passing_report(
+    world: ops._World,
+    mirror: Any,
+    probe: _Probe,
+    put: bool,
+    report: str,
+    stored: tuple[str, str] | None,
+) -> None:
+    """Fails when a probe the worker did not store is read as proven, when a probe runs
+    for a report that does not pass the word, or when the probe is left in the mirror."""
+    _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    sent: dict[str, Any] = {"canary_put": put}
+    if report == "passing":
+        sent["qualification"] = _passing()
+    elif report == "failing":
+        failing = ops._qualification()
+        failing["results"][_PERMISSIONS] = {
+            "word": "document_permissions",
+            "outcome": "failed",
+            "reason": "grant_missing",
+        }
+        sent["qualification"] = failing
+    ops._done(answer.claim, **sent)
+    assert probe.probed == []
+    assert len(probe.retired) == 1
+    if stored is None:
+        assert conformance.REPORT_KEY not in world.detail()
+    else:
+        assert _permissions(world) == stored
+
+
+def test_a_probe_failure_is_stored_and_owes_a_word_an_earlier_probe_proved(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when the leak probe's failure does not replace the worker's pass, or does not
+    set `requalify` once an earlier run proved the word."""
+    _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert _permissions(world) == ("proven", "")
+    world.tick(2 * 86_400)
+    probe.outcome = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
+    answer = ops._claim(features=CANARY)
+    assert answer.source.qualify is not None and answer.source.qualify.reason == "nightly"
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert _permissions(world) == ("failed", "leak_probe:non_member")
+    owed = conformance.requalify_of(world.detail(), ops.DIGEST)
+    assert owed is not None and owed["words"] == ["document_permissions"]
+    assert owed["reason"] == "nightly"
+
+
+def test_a_lost_turns_probe_is_retired_at_the_next_claim(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when the access probe of a turn that ended without its last commit stays in
+    the mirror, or its record is not replaced by the next claim's."""
+    src = _mirrored(world)
+    first = ops._claim(features=CANARY)
+    stale = first.source.qualify.canary  # type: ignore[union-attr]
+    world.tick(ops.BOUND + 1)  # the turn's lease ends; no last commit came
+    second = ops._claim(features=CANARY)
+    assert second.status == "claimed"
+    assert probe.retired == [[copy_uri(world.rows[src.name], stale.document_id)]]
+    recorded = world.detail()[conformance.TURN_KEY]
+    assert recorded["holder"] == turns._holder(second.claim)
+    assert recorded["canary"] == second.source.qualify.canary.model_dump()  # type: ignore[union-attr]
+    # A turn that ends with no probe still drops a stale record.
+    world.tick(ops.BOUND + 1)
+    third = ops._claim()
+    assert third.status == "claimed" and conformance.TURN_KEY not in world.detail()
+    assert len(probe.retired) == 2
+
+
+def test_a_none_answer_names_mirrored_sources_whose_permissions_wait(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a `none` answer leaves out a mirrored source whose permissions no probe
+    proved while the calling worker puts no probe, or one a probe failed; or names one
+    the calling worker can still prove."""
+    _mirrored(world)
+    held = ops._claim(features=CANARY)
+    assert held.status == "claimed"
+    unproven = ops._claim()
+    assert unproven.status == "none"
+    assert [(a.name, a.status) for a in unproven.attention] == [
+        ("notes", turns.QUALIFICATION_REQUIRED)
+    ]
+    assert ops._claim(features=CANARY).attention == []
+    probe.outcome = WordResult("document_permissions", "failed", "leak_probe:member", "")
+    ops._done(held.claim, qualification=_passing(), canary_put=True)
+    world.tick(60)
+    ops._claim()  # the next turn holds the source
+    failed = ops._claim(features=CANARY)
+    assert [(a.name, a.status) for a in failed.attention] == [
+        ("notes", turns.QUALIFICATION_REQUIRED)
+    ]
+
+
+def test_a_claim_keeps_every_key_it_does_not_set_and_an_unknown_word_asks_nothing(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a claim that records its probe drops a stored report, a `requalify` or
+    a key a later build adds, or when a word of `features` this build does not know is
+    refused or read as `qualify_canary`."""
+    _mirrored(world)
+    kept = {
+        conformance.REPORT_KEY: {"spec_digest": "ef" * 32, "stage": "live", "results": []},
+        conformance.REQUALIFY_KEY: {"digest": "ef" * 32, "words": ["listing"]},
+        "a_later_key": {"n": 1},
+    }
+    world.states["notes"] = {"state_value": "", "detail": json.dumps(kept)}
+    answer = ops._claim(features=["qualify_canary", "later_word"])
+    after = world.detail()
+    assert {key: after[key] for key in kept} == kept
+    assert set(after) - set(kept) == {conformance.TURN_KEY}
+    assert answer.source.qualify.canary is not None  # type: ignore[union-attr]
+    world.tick(ops.BOUND + 1)
+    unknown = ops._claim(features=["later_word"])
+    assert unknown.status == "claimed" and unknown.source.qualify.canary is None  # type: ignore[union-attr]
+
+
+def test_a_failed_record_gives_the_lease_back_and_starts_no_turn(
+    world: ops._World, mirror: Any, probe: _Probe, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mirrored(world)
+    written = world.write_state
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise OSError("state write refused")
+
+    monkeypatch.setattr(world, "write_state", refused)
+    with pytest.raises(OSError):
+        ops._claim(features=CANARY)
+    assert world.leases == {}
+    monkeypatch.setattr(world, "write_state", written)
+    assert ops._claim(features=CANARY).status == "claimed"
+
+
+def test_a_commit_of_another_claims_turn_probes_nothing(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a last commit probes, or clears, a probe another claim recorded: one an
+    older build's claim left, which the next claim retires."""
+    _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    detail = world.detail()
+    other = {**detail[conformance.TURN_KEY], "holder": "ws:" + "0" * 64}
+    world.states["notes"]["detail"] = json.dumps({**detail, conformance.TURN_KEY: other})
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert probe.probed == [] and probe.retired == []
+    assert _permissions(world) == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert world.detail()[conformance.TURN_KEY] == other
+
+
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        (KnowledgeSourceWorkerClaimInput, "features"),
+        (KnowledgeSourceWorkerCommitInput, "canary_put"),
+    ],
+)
+def test_the_new_fields_read_as_no_misspelling_to_the_build_before(model: Any, field: str) -> None:
+    """Fails when a field a worker sends is a close match of one the build before
+    declares: a replica of that build would refuse the call as a misspelling rather than
+    name the field in `ignored_args`."""
+    before = sorted(set(model.model_fields) - {field})
+    assert arg_check.closest_field(field, before) is None

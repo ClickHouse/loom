@@ -119,6 +119,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    conformance,
     contract_admin,
     contract_view,
     copy_bounds,
@@ -3708,6 +3709,8 @@ async def handle_knowledge_source_sync_now(
     input: KnowledgeSourceSyncNowInput,
 ) -> KnowledgeSourceSyncNowOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if input.qualify:
+        return await _request_qualification(input, src)
     if domain.is_assigned(src):
         return await _request_assigned_sync(input, src)
     if domain.is_worker_source(src):
@@ -3815,6 +3818,50 @@ async def _request_assigned_sync(
             await _update_state(fresh, state, {**asked, "full_again": False})
         elif not domain.json_object(state.get("detail", "")).get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
+
+
+_QUALIFY_NOT_APPLICABLE = (
+    "only a source assigned to a worker runs a qualification turn; a native kind is "
+    "qualified by its release's conformance run; read its words with "
+    "knowledge.source.inspect"
+)
+
+
+async def _request_qualification(
+    input: KnowledgeSourceSyncNowInput, src: KnowledgeSource
+) -> KnowledgeSourceSyncNowOutput:
+    """Record a namespace admin's request that the worker's next turn of `src`, a source
+    assigned to a worker subject, qualify its spec (`conformance.REQUESTED_KEY`): it
+    waits until a turn reports on the assigned digest after it. A plain sync request is
+    recorded beside it when none waits, so the worker's next claim starts that turn. A
+    resend records the qualification again. Refused for anyone but a namespace admin,
+    for any other source, which no qualification turn reaches, beside `full` or
+    `accept_absent`, and for a paused source, which no turn reaches."""
+    await _require_source_admin(
+        input.org, input.namespace, "a namespace administrator asks for a qualification"
+    )
+    if not domain.is_assigned(src):
+        raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable")
+    if input.full or input.accept_absent:
+        raise BadConfigError(
+            "qualify goes alone: ask for a full sync pass in a request of its own",
+            reason="qualify_alone",
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        try:
+            config, _items = decode_assigned_source(fresh)
+        except AssignedSourceRefused:
+            raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable") from None
+        if config.paused:
+            raise _paused(fresh)
+        state = await _read_state(fresh)
+        stamp = _request_stamp()
+        asked: dict[str, Any] = {conformance.REQUESTED_KEY: stamp}
+        if not domain.json_object(state.get("detail", "")).get("requested_at"):
+            asked |= {"requested_at": stamp, "full": False}
+        await _update_state(fresh, state, asked)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 

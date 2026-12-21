@@ -24,6 +24,10 @@ own. A source with more than STATS_ROWS_MAX item and access-list groups gets no 
 at all (`too_many`), never a partial figure, and is not counted again for STATS_REWRITE_S.
 Nothing is written until every live replica runs the table's migration
 (`require_stats_fleet`).
+
+The pass also writes a `contract` row for each source assigned to a worker subject whose
+qualification lost a word (`write_contracts`), in the source's own namespace, which
+`catalog_store.contract_incidents` and the `loom.source.requalify_sources` gauge read.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ from server.auth import machines
 from server.core import ch
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_tags, slack_sources
+from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
 from server.knowledge.domain import catalog_card, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -54,6 +58,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
     follow_item,
+    is_assigned,
     is_worker_source,
     item_key,
     json_object,
@@ -636,6 +641,64 @@ def deletion_incident_at(
     if since is None or modes.deletion_incident(since, bound, now):
         return now
     return as_aware_utc(since) + timedelta(seconds=2 * bound)
+
+
+# The body of a contract row of a source whose qualification lost no word.
+NO_REQUALIFY = json.dumps({"requalify": None})
+
+
+def contract_body(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """A contract row's body: the `requalify` of the source's assigned spec, the words a
+    qualification run lost, or null."""
+    held = conformance.requalify_of(detail, conformance.spec_digest(src))
+    return json.dumps({"requalify": dict(held) if held is not None else None}, sort_keys=True)
+
+
+def contract_due(newest: catalog_store.Clocked | None, body: str, now: datetime) -> bool:
+    """Whether a contract row of `body` is written over the source's `newest` one: the
+    body changed, no row reading as NO_REQUALIFY, or one that sets `requalify` is
+    STATS_REWRITE_S old, so the table's TTL never takes the row of a source still owed."""
+    if body != (newest[1] if newest is not None else NO_REQUALIFY):
+        return True
+    aged = newest is not None and now - as_aware_utc(newest[0]) >= timedelta(
+        seconds=STATS_REWRITE_S
+    )
+    return aged and body != NO_REQUALIFY
+
+
+async def write_contracts(srcs: Sequence[KnowledgeSource]) -> int:
+    """A `contract` row for each source among `srcs` assigned to a worker subject whose
+    `requalify` changed since its newest one, or is set on one STATS_REWRITE_S old
+    (`contract_due`), in its own namespace: the words a run lost hold nothing of a
+    mirror. One read of their sync states and one of their newest contract rows, across
+    orgs, and one insert; the rows it wrote. The caller waits for `require_stats_fleet`."""
+    workers = [s for s in srcs if is_assigned(s)]
+    if not workers:
+        return 0
+    states = await source_store.read_states_across(
+        {(s.org, s.namespace, s.name): s.source_id for s in workers}
+    )
+    newest = await catalog_store.newest_contracts(sorted({s.org for s in workers}))
+    now = to_whole_ms(utc_now())
+    rows = []
+    for s in workers:
+        detail = json_object((states.get((s.org, s.namespace, s.name)) or {}).get("detail", ""))
+        body = contract_body(s, detail)
+        if contract_due(newest.get((s.org, s.namespace, s.source_id)), body, now):
+            rows.append(
+                stat_row(
+                    s.org,
+                    s.namespace,
+                    s.source_id,
+                    home_namespace=s.namespace,
+                    source_name=s.name,
+                    kind="contract",
+                    computed_at=now,
+                    body=body,
+                )
+            )
+    await catalog_store.write_stats(rows)
+    return len(rows)
 
 
 async def refresh(

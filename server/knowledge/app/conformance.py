@@ -8,6 +8,12 @@ no report, an unreadable one, one for another digest and an offline one prove no
 A native kind's words are proven by the release (`native_proof`). The report's reasons
 are shown to the namespace's admins alone.
 
+A turn qualifies on a namespace admin's request, then while no report holds for the
+digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
+held until the server's leak probe of the turn's access probe confirms it
+(`leak_probe`). A run that no longer proves a word an earlier run under the same digest
+proved sets `requalify` until a later run proves it again.
+
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
 another digest, or none, declares one data set and no bound tighter than the
@@ -17,6 +23,7 @@ it proves nothing either way, since only the report proves words.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -24,6 +31,7 @@ from typing import Any, Final, Literal
 
 import pydantic
 
+from server.core.logging_config import log_value
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerQualification,
@@ -44,6 +52,7 @@ from server.knowledge.domain.source_contract import (
     QualificationReport,
     Terms,
     Word,
+    WordResult,
     WordState,
     capabilities_from,
     parse_report,
@@ -51,6 +60,8 @@ from server.knowledge.domain.source_contract import (
 )
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
+
+log = logging.getLogger(__name__)
 
 # The word of a claim answer's `server_features` that says the server stores the report a
 # turn's last commit carries.
@@ -87,8 +98,25 @@ TIMED_OUT_RUNS: Final = 2
 # The rule a `document_permissions` pass is held on until the server's leak probe confirms
 # it: the worker alone never proves the word.
 LEAK_PROBE_PENDING: Final = "leak_probe_pending"
+# When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
+# `qualify`): it waits until a turn reports on the assigned digest after it.
+REQUESTED_KEY: Final = "qualify_requested_at"
+# {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
+# turn's last commit or the source's next claim, which retires the canary it names.
+TURN_KEY: Final = "qualify_turn"
+# {digest, words, at, reason}: the words the stored report no longer proves that an
+# earlier report under the same digest proved.
+REQUALIFY_KEY: Final = "requalify"
+# not a setting: a live report is run again once a day, so a word the upstream stopped
+# keeping is found within a day.
+REQUALIFY_INTERVAL_S: Final = 86_400
+# The word of a claim's `features` that says the worker puts the access probe a
+# qualification turn names.
+QUALIFY_CANARY: Final = "qualify_canary"
+PERMISSIONS: Final[Word] = "document_permissions"
 
 Status = Literal["stored", "other_digest", "not_last_commit"]
+Reason = Literal["first", "retry", "request", "nightly"]
 
 
 def _retried(report: QualificationReport) -> bool:
@@ -115,47 +143,113 @@ def _timed_out_runs(tried: Mapping[str, Any]) -> int:
     return runs if type(runs) is int else 0
 
 
-def qualify_due(
-    detail: Mapping[str, Any], profile_digest: str, *, now: datetime
-) -> Literal["first", "retry"] | None:
-    """Why a turn of the source on `profile_digest` should qualify its spec: `first`
-    while no report is stored for the digest, `retry` while the stored one failed a word
-    on what a later run may not meet; None otherwise, within RETRY_AFTER_S of a turn
-    that reported on the digest, and once TIMED_OUT_RUNS of its reports in a row ran out
-    of time."""
+def requested(detail: Mapping[str, Any], profile_digest: str) -> datetime | None:
+    """When a namespace admin asked for a qualification that no turn has reported on
+    under `profile_digest` since; None when none waits."""
+    at = parsed_time(detail.get(REQUESTED_KEY))
+    if at is None:
+        return None
+    tried = parsed_time(_tried(detail, profile_digest).get("at"))
+    return at if tried is None or at > tried else None
+
+
+def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime) -> Reason | None:
+    """Why a turn of the source on `profile_digest` should qualify its spec: `request`
+    while a namespace admin's request waits (`requested`), whatever else holds; `first`
+    while no report is stored for the digest; `retry` while the stored one failed a word
+    on what a later run may not meet; `nightly` while the stored one ran live, once
+    REQUALIFY_INTERVAL_S passed since a turn reported on the digest. None otherwise,
+    within RETRY_AFTER_S of that turn, and for `first` and `retry` once TIMED_OUT_RUNS
+    of its reports in a row ran out of time."""
+    if requested(detail, profile_digest) is not None:
+        return "request"
     report = parse_report(detail.get(REPORT_KEY))
     if report is not None and report.spec_digest != profile_digest:
         report = None
-    if report is not None and not _retried(report):
-        return None
     tried = _tried(detail, profile_digest)
+    at = parsed_time(tried.get("at"))
+    if report is not None and not _retried(report):
+        # The last try is the server's own time, never older than the stored report.
+        aged = at is None or now - at >= timedelta(seconds=REQUALIFY_INTERVAL_S)
+        return "nightly" if report.stage == "live" and aged else None
     if _timed_out_runs(tried) >= TIMED_OUT_RUNS:
         return None
-    at = parsed_time(tried.get("at"))
     if at is not None and now - at < timedelta(seconds=RETRY_AFTER_S):
         return None
     return "first" if report is None else "retry"
 
 
-def _held(result: KnowledgeSourceWorkerWordResult) -> dict[str, str]:
-    """The stored form of a result; a `document_permissions` pass is held as failed
-    until the leak probe confirms it."""
-    if result.word == "document_permissions" and result.outcome == "proven":
-        return {"word": result.word, "outcome": "failed", "reason": LEAK_PROBE_PENDING}
+def proves_permissions(report: KnowledgeSourceWorkerQualification) -> bool:
+    """Whether the worker's harness passed `document_permissions`, which only the leak
+    probe confirms."""
+    return any(r.word == PERMISSIONS and r.outcome == "proven" for r in report.results)
+
+
+def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> dict[str, str]:
+    """The stored form of a result; a `document_permissions` pass is the leak probe's
+    outcome, held as failed while no probe ran."""
+    if result.word == PERMISSIONS and result.outcome == "proven":
+        if probe is None:
+            return {"word": result.word, "outcome": "failed", "reason": LEAK_PROBE_PENDING}
+        return {"word": result.word, "outcome": probe.outcome, "reason": probe.reason}
     return {"word": result.word, "outcome": result.outcome, "reason": result.reason}
 
 
-def report_json(report: KnowledgeSourceWorkerQualification, *, now: datetime) -> dict[str, Any]:
-    """The report as the sync detail stores it."""
+def report_json(
+    report: KnowledgeSourceWorkerQualification, *, now: datetime, probe: WordResult | None = None
+) -> dict[str, Any]:
+    """The report as the sync detail stores it, with the leak probe's outcome `probe`."""
     return {
         "spec_digest": report.spec_digest,
         "stage": report.stage,
         "api_version": report.api_version,
-        "results": [{**_held(r), "fixture": r.fixture} for r in report.results],
+        "results": [{**_held(r, probe), "fixture": r.fixture} for r in report.results],
         "checks": [c.model_dump() for c in report.checks],
         "ran_at": report.ran_at.isoformat(),
         "stored_at": now.replace(microsecond=0).isoformat(),
     }
+
+
+def proven_words(raw: object, profile_digest: str) -> frozenset[str]:
+    """The words a stored report proves under `profile_digest` from the live stage; none
+    for no report, an unreadable one, another digest's and an offline one."""
+    report = parse_report(raw)
+    if report is None or report.spec_digest != profile_digest or report.stage != "live":
+        return frozenset()
+    return frozenset(r.word for r in report.results if r.outcome == "proven")
+
+
+def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str, Any] | None:
+    """The stored `requalify` of `profile_digest`; None for none and another digest's."""
+    held = detail.get(REQUALIFY_KEY)
+    if isinstance(held, Mapping) and held.get("digest") == profile_digest:
+        return held
+    return None
+
+
+def _requalified(
+    before: Mapping[str, Any],
+    after: dict[str, Any],
+    profile_digest: str,
+    *,
+    now: datetime,
+    reason: str,
+) -> None:
+    """Set `after`'s `requalify` to the words the new report does not prove that the
+    report it replaced proved, or that a `requalify` of the digest still owed; drop it
+    once the new report proves them all. A `requalify` that still owes a word keeps when
+    it was set and why."""
+    held = requalify_of(before, profile_digest)
+    owed = set(held.get("words") or ()) if held is not None else set()
+    owed |= proven_words(before.get(REPORT_KEY), profile_digest)
+    owed -= proven_words(after[REPORT_KEY], profile_digest)
+    if not owed:
+        after.pop(REQUALIFY_KEY, None)
+        return
+    started: dict[str, Any] = {"at": now.replace(microsecond=0).isoformat(), "reason": reason}
+    if held is not None:
+        started = {"at": held.get("at"), "reason": held.get("reason")}
+    after[REQUALIFY_KEY] = {"digest": profile_digest, "words": sorted(owed), **started}
 
 
 def recorded(
@@ -165,12 +259,16 @@ def recorded(
     profile_digest: str,
     done: bool,
     now: datetime,
+    probe: WordResult | None = None,
+    reason: str = "",
 ) -> tuple[dict[str, Any], Status]:
     """The sync detail with the report a commit carried applied, and the commit answer's
-    status: stored for the assigned digest on the turn's last commit; another digest's
-    is not stored. Either counts as the turn's try, so the next turn does not ask again
-    before RETRY_AFTER_S. A stored report whose run ran out of time extends the digest's
-    run of such reports; any other report ends it."""
+    status: stored for the assigned digest on the turn's last commit, its
+    `document_permissions` pass the leak probe's outcome `probe`; another digest's is not
+    stored. Either counts as the turn's try, so the next turn does not ask again before
+    RETRY_AFTER_S, and answers a request made before it. A stored report whose run ran
+    out of time extends the digest's run of such reports; any other report ends it. A
+    stored report also sets or clears `requalify`, naming the qualification's `reason`."""
     if not done:
         return detail, "not_last_commit"
     stored = report.spec_digest == profile_digest
@@ -180,8 +278,47 @@ def recorded(
     after = {**detail, TRIED_KEY: tried}
     if not stored:
         return after, "other_digest"
-    after[REPORT_KEY] = report_json(report, now=now)
+    after[REPORT_KEY] = report_json(report, now=now, probe=probe)
+    _requalified(detail, after, profile_digest, now=now, reason=reason)
     return after, "stored"
+
+
+def permissions_state(
+    detail: Mapping[str, Any], profile_digest: str
+) -> Literal["proven", "probe_failed", "unproven"]:
+    """`document_permissions` as the stored live report of `profile_digest` holds it:
+    proven, failed by the leak probe (`leak_probe:<case>`), or neither."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is None or report.spec_digest != profile_digest or report.stage != "live":
+        return "unproven"
+    for result in report.results:
+        if result.word == PERMISSIONS and result.outcome == "proven":
+            return "proven"
+        if result.word == PERMISSIONS and result.reason.startswith("leak_probe:"):
+            return "probe_failed"
+    return "unproven"
+
+
+def log_requalify(
+    src: KnowledgeSource, *, before: Mapping[str, Any] | None, after: Mapping[str, Any] | None
+) -> None:
+    """Log a change of the source's `requalify`, read before and after `recorded`, which
+    stays pure: the words lost, or that the source proves them again. Words only."""
+    if after is not None and after != before:
+        log.warning(
+            "source requalify failed org=%s namespace=%s source=%s words=%s",
+            log_value(src.org),
+            log_value(src.namespace),
+            log_value(src.name),
+            ",".join(str(w) for w in after.get("words") or ()),
+        )
+    elif before is not None and after is None:
+        log.info(
+            "source requalify passed org=%s namespace=%s source=%s",
+            log_value(src.org),
+            log_value(src.namespace),
+            log_value(src.name),
+        )
 
 
 def spec_digest(src: KnowledgeSource) -> str:

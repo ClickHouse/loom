@@ -131,6 +131,10 @@ class ReadPlan:
     # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
     # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
+    # A leak probe's synthetic reader (`probe_plan`): `_prepare` takes it in place of the
+    # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
+    # None for every plan `prepare` builds.
+    _fixed_reader: ReaderIdentity | None = field(default=None, repr=False)
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -164,11 +168,11 @@ class ReadPlan:
         """Recheck retained time bounds without discarding independent permission arms."""
         return self.current_evidence(AccessEvidence.from_admitted(item))
 
-    def current_evidence(self, item: AccessEvidence) -> bool:
-        """Evaluate retained permission evidence against the latest shared reader view. A
-        copy a worker uploaded is current while its own list was read within its source's
-        bound."""
-        at = now()
+    def current_evidence(self, item: AccessEvidence, *, at: datetime | None = None) -> bool:
+        """Evaluate retained permission evidence against the latest shared reader view, as
+        of `at` (now by default). A copy a worker uploaded is current while its own list
+        was read within its source's bound."""
+        at = at or now()
         if not self.listing_current(item.namespace, item.source_id, at=at):
             return False
         bound = self.document_bounds.get((item.namespace, item.source_id))
@@ -362,6 +366,7 @@ class ReadPlan:
         )
         snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale)
         snapshot._auth = self._auth
+        snapshot._fixed_reader = self._fixed_reader
         snapshot._scope_frozen = True
         snapshot._connected_pins = self._connected_pins
         snapshot._crawl_pins = self._crawl_pins
@@ -675,6 +680,25 @@ async def prepare(
     return plan
 
 
+async def probe_plan(src: KnowledgeSource, reader: ReaderIdentity) -> ReadPlan:
+    """The plan a search of `src.namespace` binds for `src` alone, read as `reader`: a leak
+    probe's synthetic identity, never one a request names. It starts from the source's own
+    registration in its namespace, as `prepare` starts from the registrations of the
+    namespaces it is asked, and `_prepare` maps it to the mirror. The calling request's
+    auth is the plan's: a worker's commit, whose writer role on the namespace admits the
+    source as a reader there is admitted."""
+    plan = ReadPlan(src.org)
+    plan._auth = current_auth()
+    plan._fixed_reader = reader
+    with sequential_reads():
+        rows = await store.active_sources(src.org, [src.namespace], workers=_worker_copies())
+    with sequential_reads(), private_work():
+        await _prepare(plan, [r for r in rows if r["source_id"] == src.source_id], "")
+    plan.discovery_reader = plan.reader
+    plan._bindings = tuple(sorted((m, s, o) for (m, s), o in plan.sources.items()))
+    return plan
+
+
 async def _eligible_sources(
     plan: ReadPlan,
     sources: list[dict[str, Any]],
@@ -885,7 +909,10 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # An assigned source's copies carry their own list's time: no listing is read.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])
-    plan.reader = await resolve_reader(plan.org, subject) if subject else None
+    if plan._fixed_reader is not None:
+        plan.reader = plan._fixed_reader
+    else:
+        plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
         # A listing of a paired source; a crawl's must be of its current generation.
