@@ -781,7 +781,7 @@ def test_approve_refusal_names_the_place_and_the_command() -> None:
     assert op.refused_instead == APPROVE_INSTEAD
     assert APPROVE_INSTEAD == (
         "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
-        "the CLI's `loom call` with this operation."
+        "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`."
     )
     assert mcp_op._INSTEAD["live.source.approve"].startswith(f"{mcp_op.PERSON_DECISION}: ")
     assert OPERATIONS_BY_NAME["live.source.set_spec"].required_role == Role.ADMIN

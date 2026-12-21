@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_errors, pg, pg_lease, shielded
+from server.core import ch_errors, content_keys, pg, pg_lease, shielded
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
@@ -34,7 +34,7 @@ from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import pg_content_keys, pg_memory
+from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
 from tests.unit._pg_tables import migrated_sql
@@ -8439,7 +8439,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return None
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            if sql == pg_content_keys._READ_KEYS:
+            if sql == content_keys._READ_KEYS:
                 return [
                     {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
                     for o, n, k in zip(*args, strict=True)
@@ -8505,7 +8505,7 @@ class _JudgedConn:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
         if sql == pg_memory._GAP:
             return [_gap_row(args[3], f"m{args[3]}")]
-        if sql == pg_content_keys._READ_KEYS:
+        if sql == content_keys._READ_KEYS:
             return [
                 {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
                 for o, n, k in zip(*args, strict=True)
@@ -9240,7 +9240,6 @@ def test_the_worker_and_the_cli_wire_the_commits_writer(monkeypatch: pytest.Monk
     assert pg_publish._writer is provenance.writer_actor
 
     monkeypatch.setattr(dispatch, "_dispatch", lambda args: 0)
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", lambda: None)
     monkeypatch.setattr(pg_publish, "_writer", None)
     assert app.main(["period-digest", "--org", "o", "--namespace", "n"]) == 0
     assert pg_publish._writer is provenance.writer_actor

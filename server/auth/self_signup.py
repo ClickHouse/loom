@@ -57,6 +57,7 @@ from server.core import (
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
+from server.core.principals import is_public
 from server.settings import settings
 
 router = APIRouter()
@@ -400,8 +401,9 @@ def claimable_namespace(name: str) -> str:
     shared namespace shape — so it can never spell an email, a service-account
     `sa:` subject or a wildcard that grants under that subject would honour.
     `personal-*` is reserved for per-subject auto-provisioning and a collection name for
-    `collection.create`, as `namespace.register` refuses it. (SSO's `u-`
-    names need no check here: self-signup is closed whenever SSO is on.)"""
+    `collection.create`, as `namespace.register` refuses it, and `public` is a reserved
+    subject no token carries. (SSO's `u-` names need no check here: self-signup is closed
+    whenever SSO is on.)"""
     from server.auth.sharing import is_collection
     from server.core.naming import validate_namespace_name
 
@@ -425,6 +427,15 @@ def claimable_namespace(name: str) -> str:
             detail={
                 "code": "VALIDATION_FAILED",
                 "message": "'personal-' names are reserved for auto-provisioned namespaces",
+            },
+        )
+    if is_public(namespace):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "reason": "public_reserved",
+                "message": "'public' is a reserved name: pick a different one",
             },
         )
     return namespace

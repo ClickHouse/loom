@@ -1309,6 +1309,9 @@ automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
 enableServiceLinks: false
 {{- if not .Values.sandbox.hostUsers }}
 hostUsers: false
+# The pause container is PID 1 and reaps the `bwrap` each sandboxed job leaves; the server
+# would not, and a zombie keeps its user namespace.
+shareProcessNamespace: true
 {{- else if eq (dig "procMount" "" .Values.sandbox.securityContext) "Unmasked" }}
 {{- fail "sandbox.securityContext.procMount: Unmasked needs sandbox.hostUsers: false" }}
 {{- end }}

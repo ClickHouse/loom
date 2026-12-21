@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from server.identity.api.models_namespace_catalog import _OntologyKind, _OntologyRef
 from server.identity.domain.vocabulary import CODE_REFS_MAX
 
-# what the confirmation's note holds at most
+# not a setting: the wire's bound on a confirmation's note
 CONFIRM_NOTE_MAX = 300
 
 

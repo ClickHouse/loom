@@ -23,6 +23,7 @@ Run approved live operations and get current rows from a namespace's live source
 | `offset` | `int` | `0` | The page's first row in the stored result, 0 when unset; with handle only. |
 | `limit` | `int` | `1000` | The page's rows at most, 1000 when unset; with handle only. |
 | `format` | `Literal['objects', 'table', 'csv']` | `'objects'` | How the page's rows are written, as a call's format; with handle only. |
+| `reduce` | `ReducePlan \| None` | `None` | Answer groups over every row of handle, reduced in Loom's store, instead of a page; with handle only, and not with offset or limit. |
 | `handle_ttl_s` | `int \| None` | `None` | Seconds a result this request stores stays readable, with calls only; live_handle_ttl_s when unset, and never longer. |
 | `deadline_ms` | `int \| None` | `None` | Most milliseconds the request waits for its calls, with calls only; live_query_deadline_s when unset, and at most live_query_deadline_max_s. |
 | `max_age_s` | `float \| None` | `None` | The oldest cached result, in seconds, a call may be answered from, with calls only; 0 reads the upstream. |
@@ -65,6 +66,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `attested_objects` | `list[str] \| None` | `None` | Tables an admin attests no row policy restricts, so their counts and sampled values may be shown to every reader. |
 | `value_columns` | `list[str] \| None` | `None` | `<db>.<table>.<column>` columns whose values the table's card lists; the table must be one of `objects`. |
 | `required_filters` | `dict[str, str] \| None` | `None` | `{table: column}` every statement over the table must filter on; the table must be one of `objects`. |
+| `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -83,6 +85,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
+| `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -94,6 +97,8 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
+| `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 
 ## `live.source.approve`
 
@@ -125,6 +130,7 @@ Approve a live source's pending spec by its digest.
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
+| `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -136,6 +142,8 @@ Approve a live source's pending spec by its digest.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
+| `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 
 ## `live.source.check`
 
@@ -166,6 +174,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
+| `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -177,6 +186,8 @@ Run a live source's checklist again with its stored credential, and store what i
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
+| `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 
 ## `live.source.list`
 
@@ -248,6 +259,7 @@ Replace a live source's credential.
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
+| `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -259,6 +271,8 @@ Replace a live source's credential.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
+| `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 
 ## `live.source.set_spec`
 
@@ -283,6 +297,6 @@ Set a live source's spec, its named operations, for approval.
 | `removed` | `list[str]` |  |
 | `changes` | `list[LiveOpChange]` | What approving the digest would change, field by field. |
 | `header` | `LiveHeaderChange \| None` |  |
-| `hosts_added` | `list[str]` | The source's hosts that approving the digest lets the org's live calls reach and the outbound host allowlist does not list, sorted (none under `enforce`, where an approval adds no host): read for each answer, never stored. |
+| `hosts_added` | `list[str]` | The source's hosts that approving the digest adds to those listed for the org's live calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when an approval lists none): read for each answer, never stored. |
 
 <!-- prettier-ignore-end -->

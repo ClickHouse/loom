@@ -159,6 +159,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reply_offset": "",
         "turns_cursor": "",
     },
+    # A server a release behind answers the first page again for a continuation's
+    # `cursor`, and names it in `ignored_args`.
+    "knowledge.catalog": {"cursor": ""},
     "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {

@@ -708,7 +708,8 @@ answers when its own cache misses. The entry is served only when the caller may 
 source, both namespaces share one restriction and one visibility, and every cited and shown
 file hashes the same in the branch; a copy is then stored in the branch. A branch added from
 the Repositories page takes the namespace it was added from as its vector source
-(`code_repos.base_namespace`) and never reads that namespace's cached answers.
+(`code_repos.base_namespace`), and its first index the nearest indexed sibling of the
+repository instead (`bootstrap.reuse_source`); it never reads that namespace's cached answers.
 
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted

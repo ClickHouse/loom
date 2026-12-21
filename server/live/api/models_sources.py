@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
@@ -40,7 +40,9 @@ SPEC_MAX_BYTES: Final = 256 * 1024
 APPROVE_PLACE: Final = (
     "over HTTP or an SDK, where a namespace admin approves a live source's spec by its digest"
 )
-APPROVE_COMMAND: Final = "the CLI's `loom call` with this operation"
+APPROVE_COMMAND: Final = (
+    "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`"
+)
 
 
 def _spelled_host(host: str) -> str:
@@ -164,6 +166,13 @@ class LiveSourceAddInput(BaseModel):
         description="`{table: column}` every statement over the table must filter on; the "
         "table must be one of `objects`.",
     )
+    ad_hoc_sql: bool | None = Field(
+        default=None,
+        description="Let readers run read-only SQL on the source; left out keeps the stored "
+        "value, null turns it off.",
+    )
+    # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
+    _ad_hoc_stored: int | None = PrivateAttr(default=None)
 
     @field_validator("required_filters")
     @classmethod
@@ -191,6 +200,8 @@ class LiveSourceRotateInput(BaseModel):
         max_length=128,
         description="Another database user to log in as; default the stored one.",
     )
+    # Not on the wire: the ad hoc switch the rotate stored (0, 30 or 40), for its audit row.
+    _ad_hoc_stored: int | None = PrivateAttr(default=None)
 
 
 class LiveSourceRemoveInput(BaseModel):
@@ -274,6 +285,9 @@ class LiveSourceRow(ProjectedRow):
     # The approved spec's operations: in a list, those the caller may call; in the
     # answer to an add, rotate, check or approval, every one.
     operations: list[LiveOperationCard] = Field(default_factory=list)
+    # Whether a reader may send the source ad hoc SQL now: the deployment's switch and the
+    # source's are both on.
+    ad_hoc_sql: bool = False
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None
     host: str | None = None
@@ -286,6 +300,12 @@ class LiveSourceRow(ProjectedRow):
     attested_objects: list[str] | None = None
     value_columns: list[str] | None = None
     required_filters: dict[str, str] | None = None
+    # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
+    # whatever live_sql_enabled says.
+    ad_hoc_sql_stored: bool | None = None
+    # Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or
+    # role (it needs an org admin); null when the caller can.
+    ad_hoc_sql_off: Literal["deployment", "role"] | None = None
 
 
 class LiveSourceListInput(ReplyChars):
@@ -374,9 +394,10 @@ class LiveSourceSetSpecOutput(BaseModel):
     # What approving the digest would change, field by field.
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
-    # The source's hosts that approving the digest lets the org's live calls reach and
-    # the outbound host allowlist does not list, sorted (none under `enforce`, where an
-    # approval adds no host): read for each answer, never stored.
+    # The source's hosts that approving the digest adds to those listed for the org's live
+    # calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when
+    # an approval lists none): read for each answer, never stored. A host approved while
+    # the listing is off is listed for the org once the listing is on, shown by no answer.
     hosts_added: list[str] = Field(default_factory=list)
 
 

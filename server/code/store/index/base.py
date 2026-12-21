@@ -444,7 +444,8 @@ class CodeRepoBase:
 
     async def delete_state_keys(self, org: str, ns: str, keys: list[str]) -> None:
         """Every version of those state rows: a cursor that named an address leaves no
-        older version behind."""
+        older version behind. It enters no removal path: a worker's cursors go through
+        `memory_links.delete_worker_cursors`, and any other caller runs inside its own."""
         for part in chunks(sorted(keys)):
             with _fenced():
                 await self._ch.execute(

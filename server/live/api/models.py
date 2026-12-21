@@ -22,6 +22,7 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Cut, Envelope
 from server.live.domain.formats import Format
+from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -32,6 +33,11 @@ _ParamName = Annotated[str, Field(max_length=64)]
 
 # not a setting: the most calls the wire takes, the maximum of `live_query_max_calls`
 CALLS_WIRE_MAX = 256
+# not a setting: the longest ad hoc statement the wire takes
+SQL_WIRE_MAX = 65_536
+# The refusal of a call that names neither an operation nor a live source with a
+# statement, or both.
+CALL_SHAPE = "Send op, or source with sql."
 # not a setting: the longest deadline the wire takes, the maximum of
 # `live_query_deadline_max_s`
 DEADLINE_MS_WIRE_MAX = 600_000
@@ -47,22 +53,78 @@ OFFSET_WIRE_MAX: Final = 2**53 - 1
 # A handle id: `lh_`, its expiry in base 36 and 32 random hex.
 HANDLE_ID_PATTERN: Final = r"^lh_([0-9a-z]{1,10})_[0-9a-f]{32}$"
 _HandleId = Annotated[str, StringConstraints(pattern=HANDLE_ID_PATTERN)]
-# The fields only a page read takes, and those only a run of calls takes.
-_PAGE_FIELDS: Final = ("offset", "limit", "format")
+# The fields only a read of a handle takes, those only a run of calls takes, and those a
+# reduction of a handle leaves out: it reads every row.
+_PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
 _CALL_FIELDS: Final = ("handle_ttl_s", "deadline_ms", "max_age_s")
+_WINDOW_FIELDS: Final = ("offset", "limit")
+# not a setting: the groups a reduction answers when its plan sends no limit
+REDUCE_LIMIT_DEFAULT: Final = 1_000
+# not a setting: the group columns and the aggregates one plan names at most, a wire bound
+_REDUCE_COLUMNS_MAX: Final = 16
+# not a setting: the order items one plan names at most, a wire bound
+_REDUCE_ORDER_MAX: Final = 4
+_ColumnName = Annotated[str, Field(min_length=1, max_length=256)]
 
 CallStatus = Literal[
     "ok", "partial", "cut_off", "rate_limited", "refused", "unavailable", "not_found", "skipped"
 ]
 
 
+class ReduceAggregate(ClosedModel):
+    """One aggregate of a reduction, named in its result `count` for count() and
+    `<fn>_<column>` otherwise."""
+
+    # count, sum, min, max, avg or uniq (distinct values): sum and avg read numbers, min
+    # and max numbers or text, count and uniq any column.
+    fn: Literal["count", "sum", "min", "max", "avg", "uniq"]
+    # The column it reads; count without one counts rows, with one its non-null values.
+    column: _ColumnName | None = None
+
+
+class ReduceOrder(ClosedModel):
+    """One sort key of a reduction's groups."""
+
+    # A group_by column or an aggregate's output name.
+    column: _ColumnName
+    # Largest first.
+    desc: bool = False
+
+
+class ReducePlan(ClosedModel):
+    """Group and aggregate every row of a result in Loom's store, without reading its
+    rows into the reply or the upstream again."""
+
+    # The columns whose values make a group; none: one row over every row.
+    group_by: list[_ColumnName] = Field(
+        default_factory=list, max_length=_REDUCE_COLUMNS_MAX, fail_fast=True
+    )
+    # What each group answers.
+    aggregates: list[ReduceAggregate] = Field(
+        default_factory=list, max_length=_REDUCE_COLUMNS_MAX, fail_fast=True
+    )
+    # How the groups are sorted, before every group column ascending.
+    order: list[ReduceOrder] = Field(
+        default_factory=list, max_length=_REDUCE_ORDER_MAX, fail_fast=True
+    )
+    # The most groups answered, 1000 when unset; more answer truncated, with a cut.
+    limit: int = Field(default=REDUCE_LIMIT_DEFAULT, ge=1, le=REDUCE_GROUPS_MAX)
+
+
 class LiveCallIn(ClosedModel):
-    """One call of an approved operation."""
+    """One call: an approved operation, or one ad hoc statement on a live source.
+
+    A statement runs only on a live source whose admin turned ad hoc SQL on."""
 
     # A label echoed on the call's answer; c<position> when unset.
     id: Annotated[str, Field(max_length=64)] | None = None
     # The operation as a catalogue hit shows it: <namespace>/<live source>/<operation>.
-    op: Annotated[str, Field(min_length=5, max_length=256)]
+    op: Annotated[str, Field(min_length=5, max_length=256)] | None = None
+    # The live source an ad hoc statement runs on: <namespace>/<live source>.
+    source: Annotated[str, Field(min_length=3, max_length=256)] | None = None
+    # One read-only statement (SELECT, WITH, DESCRIBE, SHOW or EXPLAIN ESTIMATE) over the
+    # source's tables, with its values written in, sent with `source` instead of `op`.
+    sql: Annotated[str, Field(min_length=1, max_length=SQL_WIRE_MAX)] | None = None
     # The operation's typed parameters, checked against its declaration: a JSON number for
     # an int, a time as now, now-1h or ISO 8601 with Z or an offset.
     params: dict[
@@ -81,6 +143,21 @@ class LiveCallIn(ClosedModel):
     # How the rows are written: objects (the default, one object per row), table (one
     # array per row, the columns every row shares in constants) or csv (one text).
     format: Format = "objects"
+    # Answer groups over the whole result, stored as the call's handle and reduced in
+    # Loom's store, instead of its rows; not with max_rows, fields or estimate_only.
+    reduce: ReducePlan | None = None
+
+    @property
+    def address(self) -> str:
+        """What the call names: its operation, or an ad hoc call's live source."""
+        return self.op or self.source or ""
+
+    @model_validator(mode="after")
+    def _one_target(self) -> LiveCallIn:
+        sent = (self.op is not None, self.source is not None, self.sql is not None)
+        if sent not in ((True, False, False), (False, True, True)):
+            raise ValueError(CALL_SHAPE)
+        return self
 
 
 class LiveQueryInput(ReplyChars):
@@ -98,6 +175,9 @@ class LiveQueryInput(ReplyChars):
     limit: int = Field(default=PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX)
     # How the page's rows are written, as a call's format; with handle only.
     format: Format = "objects"
+    # Answer groups over every row of handle, reduced in Loom's store, instead of a page;
+    # with handle only, and not with offset or limit.
+    reduce: ReducePlan | None = None
     # Seconds a result this request stores stays readable, with calls only;
     # live_handle_ttl_s when unset, and never longer.
     handle_ttl_s: int | None = Field(
@@ -121,6 +201,8 @@ class LiveQueryInput(ReplyChars):
         if extra := [f for f in wrong if f in sent]:
             kind = "calls" if self.handle is not None else "handle"
             raise ValueError(f"{', '.join(extra)} goes only with {kind}")
+        if self.reduce is not None and (extra := [f for f in _WINDOW_FIELDS if f in sent]):
+            raise ValueError(f"reduce reads every row of the handle: drop {', '.join(extra)}")
         return self
 
 
@@ -199,7 +281,8 @@ class LiveCallResult(BaseModel):
     """One call's answer, in the request's order."""
 
     id: str
-    # The address the call named, as it was sent.
+    # The address the call named, as it was sent: the operation's, or an ad hoc call's
+    # live source.
     op: str
     # None when the address names nothing the caller can read.
     source: LiveCallSource | None = None
@@ -226,7 +309,8 @@ class LiveCallResult(BaseModel):
     truncated: bool = False
     # Where the rows were cut: `next` reads the rest from the handle.
     cut: Cut | None = None
-    # The stored rest of a result cut to the reply budget.
+    # The stored rest of a result cut to the reply budget, or the stored result a
+    # reduction read.
     handle: LiveHandleRef | None = None
     # When the live source read the rows.
     as_of: datetime | None = None
@@ -241,8 +325,13 @@ class LiveCallResult(BaseModel):
     hint: str | None = None
     # The digest of the operation and its bound parameters.
     operation_digest: str | None = None
-    # How to fix a refusal: fixed keys per reason, and a `text` sentence for a person.
-    rewrite: dict[str, Any] | None = None
+    # An ad hoc call's: the digest of its statement, whitespace collapsed.
+    statement_digest: str | None = None
+    # The call sent a statement the caller wrote instead of an operation.
+    generated: bool = False
+    # How to fix a refusal: fixed keys per reason, and a `text` sentence for a person. An
+    # ad hoc refusal's `excerpt` holds the target's own table and column names and comments.
+    rewrite: Annotated[dict[str, Any] | None, CONTENT] = None
     # What identifies the full result, in any format and however much of it is carried.
     receipt: LiveReceipt | None = None
 

@@ -257,8 +257,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
-    # The boot seal over its fixed list of tables that hold memory rows.
-    "server/memory/store/pg_content_keys.py": {("_write_sealed", "UPDATE", "loom.{table}"): 1},
+    # The boot's seal of the rows stored plain, over the tables whose writers seal.
+    "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {

@@ -1,13 +1,14 @@
 """Under the Postgres authority a commit stores its rows sealed under content keys Postgres
-makes (`server.memory.store.pg_content_keys`), an erasure rewrites its org's key partition
-after the steps that delete keys (`server.core.key_rewrite`), and a boot seals
-the rows stored plain once (`server.memory.app.content_seal`). Under ClickHouse alone
-none of it runs."""
+makes (`server.core.content_keys`), an erasure rewrites its org's key partition after the
+steps that delete keys (`server.core.key_rewrite`), and a boot seals the rows stored plain
+once (`content_keys.seal_at_boot`). Under ClickHouse alone none of it runs."""
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextlib
+import contextvars
 import inspect
 import itertools
 import os
@@ -15,19 +16,22 @@ import re
 import stat
 import textwrap
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import pytest
 
-from server.core import key_rewrite, pg
+from server import boot
+from server.core import content_keys, election_fence, key_rewrite, pg
+from server.core.seal import SEALED
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_pg
 from server.memory import store
-from server.memory.app import content_seal
-from server.memory.domain.content_keys import SEALED, open_row
-from server.memory.store import pg_content_keys, pg_memory
+from server.memory.domain import sealed_memory
+from server.memory.domain.sealed_memory import open_row
+from server.memory.store import pg_memory
 from tests.unit.lifespan_calls import lifespan_calls
 from tests.unit.test_memory_verify import _row
 
@@ -38,7 +42,7 @@ KEY = os.urandom(32)
 def test_postgres_alone_makes_a_content_key() -> None:
     """Fails when a statement writes a key's bytes from a parameter, or when another
     statement than the commit's inserts or changes a key."""
-    insert = pg_content_keys._INSERT_KEYS
+    insert = content_keys._INSERT_KEYS
     assert "gen_random_bytes(32)" in insert and "ON CONFLICT DO NOTHING" in insert
     assert set(re.findall(r"\$\d+::(\w+\[\])", insert)) == {"text[]", "uuid[]"}
     writers = [
@@ -48,7 +52,23 @@ def test_postgres_alone_makes_a_content_key() -> None:
             r"(INSERT INTO|UPDATE|COPY)\s+loom\.content_keys\b", path.read_text(), re.IGNORECASE
         )
     ]
-    assert writers == ["server/memory/store/pg_content_keys.py"]
+    assert writers == ["server/core/content_keys.py"]
+
+
+def test_postgres_alone_makes_an_answer_key() -> None:
+    from server.core import idempotency
+
+    insert = idempotency._MAKE_ANSWER_KEYS
+    assert "gen_random_bytes(32)" in insert and "ON CONFLICT (org, day) DO NOTHING" in insert
+    assert set(re.findall(r"\$\d+::(\w+\[\])", insert)) == {"text[]"}
+    writers = [
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "server").rglob("*.py")
+        for _ in re.finditer(
+            r"(INSERT INTO|UPDATE|COPY)\s+loom\.answer_keys\b", path.read_text(), re.IGNORECASE
+        )
+    ]
+    assert writers == ["server/core/idempotency.py"]
 
 
 class _Conn:
@@ -60,7 +80,7 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append((sql, args))
-        if sql == pg_content_keys._READ_KEYS:
+        if sql == content_keys._READ_KEYS:
             return [
                 {"org": o, "namespace": n, "key_id": k, "key": KEY}
                 for o, n, k in zip(*args, strict=True)
@@ -103,11 +123,11 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
     await pg_memory.commit_versions([row], [{}], writer="human:alice", rules={})
     assert (
         conn.first(pg_memory._JUDGE)
-        < conn.first(pg_content_keys._INSERT_KEYS)
-        < conn.first(pg_content_keys._READ_KEYS)
+        < conn.first(content_keys._INSERT_KEYS)
+        < conn.first(content_keys._READ_KEYS)
         < conn.first(pg_memory._WRITE)
     )
-    org, namespace, memory_id = conn.args(pg_content_keys._INSERT_KEYS)
+    org, namespace, memory_id = conn.args(content_keys._INSERT_KEYS)
     assert (org, namespace, memory_id) == (["o"], ["ns"], [UUID(str(row["memory_id"]))])
     write = pg_memory._WriteArgs(*conn.args(pg_memory._WRITE)[: len(pg_memory._WriteArgs._fields)])
     for stored in (write.head_rows, write.journal_rows):
@@ -143,16 +163,16 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
         sources={},
         lease_s=1.0,
     )
-    assert conn.args(pg_content_keys._INSERT_KEYS) == (["o"], ["ns"], [memory_id])
-    assert conn.first(pg_content_keys._READ_KEYS) < conn.first(pg_shared._SET_HEAD)
+    assert conn.args(content_keys._INSERT_KEYS) == (["o"], ["ns"], [memory_id])
+    assert conn.first(content_keys._READ_KEYS) < conn.first(pg_shared._SET_HEAD)
     stored = conn.args(pg_shared._SET_HEAD)[5]
     assert SEALED in stored and "value" not in stored
     assert open_row(stored, KEY)["value"] == "the shared value"
 
 
 class _SealSession:
-    """The boot seal's session: no mark yet, and one plain row in each table that holds
-    memory rows."""
+    """The boot seal's session: no mark yet, one plain row in each table that holds memory
+    rows, and none in the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -164,16 +184,18 @@ class _SealSession:
         return False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        if sql == pg_content_keys._READ_KEYS:
+        if sql == content_keys._READ_KEYS:
             return [
                 {"org": o, "namespace": n, "key_id": k, "key": KEY}
                 for o, n, k in zip(*args, strict=True)
             ]
-        (table,) = [t for t in pg_content_keys.STORED if f" FROM loom.{t.table} " in sql]
-        if len(args) > 1:  # past the first page
+        tables = [t for t in _MEMORY_TABLES if f" FROM loom.{t.table} " in sql]
+        if not tables:
             return []
-        key = {c: f"{c}-1" for c in table.names} | {"org": "o", "namespace": "ns"}
-        return [key | {"memory_id": UUID(int=1), "row": {"value": "plain", "version": 1}}]
+        key = {c: f"{c}-1" for c, _ in tables[0].key} | {"org": "o", "namespace": "ns"}
+        if "pg_column_size" in sql:  # a page's keys: one row, then none past it
+            return [] if len(args) > 1 else [key | {"size": 10}]
+        return [key | {"memory_id": UUID(int=1), "stored": {"value": "plain", "version": 1}}]
 
     def transaction(self) -> Any:
         return _no_transaction()
@@ -184,11 +206,18 @@ async def _no_transaction() -> AsyncIterator[None]:
     yield None
 
 
+_MEMORY_TABLES = (
+    sealed_memory.HEADS,
+    sealed_memory.JOURNAL,
+    sealed_memory.SHARED_HEADS,
+)
+
+
 async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The heads, the journal's payload rows and the shared heads; then one `VACUUM FULL`
-    of the three, then the mark."""
+    of every table it seals, then the mark."""
     session = _SealSession()
 
     @contextlib.asynccontextmanager
@@ -197,32 +226,33 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "migration_session", migration_session)
-    assert await content_seal.seal_at_boot() == len(pg_content_keys.STORED) == 3
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == len(_MEMORY_TABLES)
     updates = [(sql, args) for sql, args in session.sent if sql.startswith("UPDATE")]
-    assert [sql.split()[1] for sql, _ in updates] == [
-        f"loom.{t.table}" for t in pg_content_keys.STORED
-    ]
+    assert [sql.split()[1] for sql, _ in updates] == [f"loom.{t.table}" for t in _MEMORY_TABLES]
     for _, args in updates:
         (sealed,) = args[-1]
         assert SEALED in sealed and open_row(sealed, KEY)["value"] == "plain"
-    journal = pg_content_keys._write_sealed(pg_content_keys.STORED[1])
-    assert "SET payload = jsonb_set(t.payload, '{row}', s.row)" in journal
+    journal = content_keys._update(sealed_memory.JOURNAL)
+    assert "SET payload = jsonb_set(t.payload, '{row}', s.sealed)" in journal
     statements = [sql for sql, _ in session.sent]
+    tables = ", ".join(f"loom.{t.table}" for t in boot.sealed_tables())
     assert statements[-2:] == [
-        "VACUUM FULL loom.memory_current, loom.memory_journal, loom.shared_current",
+        f"VACUUM FULL {tables}",
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
 
 
 class _Session:
-    """The rewrite's session: partition 7 (oid 700), the partition's file before and after
-    each `pg_repack`, and how many tries of the partition's lock find it taken."""
+    """The rewrite's session: partition 7 (oid 700), or `table`, the table's file before and
+    after each `pg_repack`, and how many tries of the rewrite's lock find it taken."""
 
-    def __init__(self, files: list[int], *, busy: int = 0) -> None:
-        self.files, self.busy = files, busy
-        # The partition's count of key deletes and the count its last finished rewrite
-        # covered, as the caller asks; that covered count once the lock is taken; and the
-        # count of key deletes, one more at each run's start.
+    def __init__(
+        self, files: list[int], *, busy: int = 0, table: str = "loom.content_keys_7"
+    ) -> None:
+        self.files, self.busy, self.table = files, busy, table
+        # The table's count of key deletes and the count its last finished rewrite covered,
+        # as the caller asks; that covered count once the lock is taken; and the count of
+        # key deletes, one more at each run's start.
         self.ask = (3, 0)
         self.covered = 0
         self.deletes = itertools.count(3)
@@ -240,8 +270,8 @@ class _Session:
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.statements.append(sql)
-        if "pg_try_advisory_lock($1, $2)" in sql:
-            assert args == (key_rewrite._LOCK_CLASS, 7)
+        if sql == key_rewrite._TRY_REWRITE_LOCK:
+            assert args == (key_rewrite._LOCK_CLASS, self.table)
             self.busy -= 1
             return self.busy < 0
         if sql == key_rewrite._TRY_REPACK_LOCK:
@@ -258,12 +288,12 @@ class _Session:
         if "::regclass::oid" in sql:
             return 700
         if sql == key_rewrite._COVERED:
-            assert args == (7,)
+            assert args == (self.table,)
             return self.covered
         if sql == key_rewrite._DELETES:
-            assert args == (7,)
+            assert args == (self.table,)
             return next(self.deletes)
-        assert sql == key_rewrite._FILENODE and args == ("loom.content_keys_7",)
+        assert sql == key_rewrite._FILENODE and args == (self.table,)
         return self.files.pop(0)
 
     async def execute(self, sql: str, *args: Any) -> None:
@@ -313,9 +343,12 @@ def rewriting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _on(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
-    async def fetchrow(sql: str, *args: Any) -> tuple[int, int, int]:
-        assert sql == key_rewrite._COUNTS and args == ("o",)
-        return 7, *session.ask
+    async def fetchrow(sql: str, *args: Any) -> tuple[str, int, int]:
+        if session.table == key_rewrite.ANSWER_KEYS:
+            assert sql == key_rewrite._ANSWER_KEY_COUNTS and args == ()
+        else:
+            assert sql == key_rewrite._COUNTS and args == ("o",)
+        return session.table, *session.ask
 
     @contextlib.asynccontextmanager
     async def dedicated(**_kw: Any) -> AsyncIterator[_Session]:
@@ -337,7 +370,7 @@ async def test_a_rewrite_runs_pg_repack_and_records_the_count_it_read(
     _on(monkeypatch, session)
     await key_rewrite.rewrite("o")
     assert rewriting == ["loom.content_keys_7"]
-    assert session.recorded == [(7, 3)]
+    assert session.recorded == [("loom.content_keys_7", 3)]
     # Nothing was left on the partition: no exclusive lock, nothing dropped.
     assert not any("LOCK TABLE" in s or "DROP" in s for s in session.statements)
 
@@ -351,8 +384,8 @@ async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
     _on(monkeypatch, session)
     monkeypatch.setattr(key_rewrite, "_LOCK_RETRY_S", 0)
     await key_rewrite.rewrite("o")
-    tries = [s for s in session.statements if "advisory_lock($1, $2)" in s]
-    assert tries == ["SELECT pg_try_advisory_lock($1, $2)"] * 3
+    tries = [s for s in session.statements if "advisory_lock($1" in s]
+    assert tries == [key_rewrite._TRY_REWRITE_LOCK] * 3
     assert rewriting == ["loom.content_keys_7"]
 
 
@@ -449,7 +482,7 @@ async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
     assert ran == ["loom.content_keys_7"] * 3
     assert session.dropped() == 1
     # The count is read at each run's start: the third's is recorded.
-    assert session.recorded == [(7, 5)]
+    assert session.recorded == [("loom.content_keys_7", 5)]
 
 
 async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
@@ -501,7 +534,7 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
     assert ran == ["loom.content_keys_7"]
     assert not any(s.startswith(("LOCK TABLE", "DROP TRIGGER")) for s in session.statements)
     assert session.dropped() == 1 and session.left == []
-    assert session.recorded == [(7, 3)]
+    assert session.recorded == [("loom.content_keys_7", 3)]
 
 
 async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewrite(
@@ -637,10 +670,15 @@ async def test_a_cut_off_pg_repack_is_interrupted_and_waited_for(
 def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only(
     steps: tuple[tuple[str, Any], ...],
 ) -> None:
-    # One statement deletes a key by name (`DELETE_CONTENT_KEYS_SQL`): the erasure page runs
-    # it in step `pg_memory.delete`, and the decision purge in
+    # The statements that delete a key by name. A memory's (`DELETE_CONTENT_KEYS_SQL`): the
+    # erasure page runs it in step `pg_memory.delete`, and the decision purge in
     # `pg_memory.delete_pg_memory_keys`, whose caller rewrites the partition before it
-    # confirms the purge. A new caller names its step in KEY_DELETING_STEPS.
+    # confirms the purge. A source's (`DROP_KEYS`): step `pg_knowledge.delete` runs it, and
+    # so do a writer's take-back, the drop of an unbacked head and a document purge
+    # (`delete_pg_knowledge_by_uris`), which `document_purge.purge_documents` alone calls
+    # and follows with the partition's rewrite, whichever erasure, worker or sync runs it. A
+    # new caller an erasure runs names its step in KEY_DELETING_STEPS. A replay answer's key
+    # is not among them: its step rewrites `loom.answer_keys` itself.
     def files(text: str) -> list[str]:
         return sorted(
             p.relative_to(ROOT).as_posix()
@@ -648,7 +686,10 @@ def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only
             if text in p.read_text()
         )
 
-    assert files("DELETE FROM loom.content_keys") == ["server/memory/domain/pg_followers.py"]
+    assert files("DELETE FROM loom.content_keys") == [
+        "server/knowledge/domain/sealed_documents.py",
+        "server/memory/domain/pg_followers.py",
+    ]
     assert files("execute(DELETE_CONTENT_KEYS_SQL") == [
         "server/erasure/store/steps_pg.py",
         "server/memory/store/pg_memory.py",
@@ -657,7 +698,15 @@ def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only
         "server/memory/app/decision_purge.py",
         "server/memory/store/pg_memory.py",
     ]
-    assert saga_steps.KEY_DELETING_STEPS == {"pg_memory.delete"}
+    assert files("execute(DROP_KEYS") == [
+        "server/erasure/store/steps_pg.py",
+        "server/knowledge/store/pg_documents.py",
+    ]
+    assert files("delete_pg_knowledge_by_uris(") == [
+        "server/knowledge/store/document_purge.py",
+        "server/knowledge/store/pg_documents.py",
+    ]
+    assert saga_steps.KEY_DELETING_STEPS == {"pg_memory.delete", "pg_knowledge.delete"}
     names = [n for n, _ in steps]
     rewrite = names.index("content_keys.rewrite")
     for deletes in saga_steps.KEY_DELETING_STEPS:
@@ -752,11 +801,16 @@ async def test_a_census_that_reopens_a_key_deleting_step_reopens_the_rewrite(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_ledger, "unmark_steps", unmark)
-    done = {"pg_memory.delete", "memory.refusals.delivered", "content_keys.rewrite", "x"}
+    done = {
+        *saga_steps.KEY_DELETING_STEPS,
+        "memory.refusals.delivered",
+        "content_keys.rewrite",
+        "x",
+    }
     completed = await saga._reopen_checkpointed_steps(
         "o", "e1", done, {"pg:loom.memory_current": 1}, "user_id"
     )
-    assert completed == {"x"}
+    assert completed == {"pg_knowledge.delete", "x"}
     assert unmarked == [["pg_memory.delete"], ["content_keys.rewrite"]]
     # A census that reopens no key-deleting step leaves the rewrite done.
     unmarked.clear()
@@ -836,18 +890,19 @@ def test_the_boot_seals_after_every_copy_of_plain_rows() -> None:
     assert [c for c in lifespan_calls() if c in wanted] == wanted
     (carry,) = ast.parse(textwrap.dedent(inspect.getsource(boot.carry_clickhouse_only_rows))).body
     assert isinstance(carry, ast.AsyncFunctionDef)
-    assert ast.unparse(carry.body[-1]) == "await content_seal.seal_at_boot()"
+    assert ast.unparse(carry.body[-1]) == "await content_keys.seal_at_boot(sealed_tables())"
 
 
 def test_an_org_deletion_deletes_its_keys_after_every_table_a_sealed_row_lives_in() -> None:
     """Fails when a sealed table's batch comes after the keys': a deletion cancelled
     between the two would leave its rows sealed under keys that are gone."""
+    from server.core import idempotency
     from server.erasure.store import org_scope
 
     order = [b.table for b in org_scope.PG_ORG_BATCHES]
-    keys = order.index("loom.content_keys")
-    for t in pg_content_keys.STORED:
-        assert order.index(f"loom.{t.table}") < keys, t.table
+    for t in boot.sealed_tables():
+        keys = "loom.answer_keys" if t is idempotency.ANSWERS else "loom.content_keys"
+        assert order.index(f"loom.{t.table}") < order.index(keys), t.table
 
 
 async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -856,7 +911,7 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg, "migration_session", no_session)
-    assert await content_seal.seal_at_boot() == 0
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
 def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
@@ -883,3 +938,300 @@ def test_health_names_a_pg_repack_its_erasures_cannot_run() -> None:
     assert "pg_repack_unusable" not in codes(HealthState())
     found = codes(HealthState(pg_repack_unusable="pg_repack is not on the PATH"))
     assert found["pg_repack_unusable"] == "error"
+
+
+class _AnswerConn:
+    """A Postgres connection that stores and replays answers under the key of their claims,
+    `key` (None: the claim has none, or no row)."""
+
+    def __init__(self, key: bytes | None = KEY) -> None:
+        self.key = key
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append((sql, args))
+        return "UPDATE 1"
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        from server.core import idempotency
+
+        self.sent.append((sql, args))
+        assert sql == idempotency._READ_ANSWER_KEYS
+        if self.key is None:
+            return []
+        return [{"org": o, "key_hash": k, "key": self.key} for o, k in zip(*args, strict=True)]
+
+
+# The columns of a stored answer's row a replay reads besides its body.
+_STORED_ROW = {
+    "status_code": 200,
+    "response_headers": None,
+    "row_namespace": None,
+    "handler_checks": None,
+}
+
+
+def _owner() -> Any:
+    """The claim `answers` binds."""
+    from server.core import idempotency
+
+    return idempotency.Scope(key="k", org="o", subject="s")
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The answer store's transaction on a `_AnswerConn`."""
+    from server.core import idempotency
+
+    box: dict[str, Any] = {"conn": _AnswerConn()}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[_AnswerConn]:
+        yield box["conn"]
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(idempotency, "_bound", contextvars.ContextVar("b", default=("o", "k", 3)))
+    return box
+
+
+async def test_a_stored_answer_is_sealed_under_its_orgs_key_after_the_claim_lock(
+    answers: dict[str, Any],
+) -> None:
+    """The store holds the org's claim lock shared before it makes or reads the key, so an
+    erasure's fence waits for it, and stores only on a claim made after the org's last
+    fence."""
+    from server.core import idempotency
+    from server.core.seal import unseal_content
+
+    body = {"memory_id": "m", "value": "the written value"}
+    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {})
+    conn = answers["conn"]
+    (lock, lock_args), (make, make_args), (read, read_args), (update, args) = conn.sent
+    assert "pg_advisory_xact_lock_shared(hashtextextended('loom.idempotency/'" in lock
+    assert lock_args == ("o",)
+    assert (make, make_args) == (idempotency._MAKE_ANSWER_KEYS, (["o"], ["k"]))
+    assert (read, read_args) == (idempotency._READ_ANSWER_KEYS, (["o"], ["k"]))
+    assert "AND created_at > COALESCE((SELECT fenced_at FROM loom.idempotency_fences" in update
+    assert args[:4] == ("o", "k", 3, 200)
+    stored = args[4]
+    assert set(stored) == {SEALED} and "written" not in str(stored)
+    assert unseal_content(stored[SEALED], KEY) == body
+    # A replay opens it with its claim's key, read in a statement of its own.
+    row = {**_STORED_ROW, "response_body": stored, "response_headers": {"X-H": "1"}}
+    hit = await idempotency._done_hit(conn, _owner(), row)
+    assert hit is not None and (hit.body, hit.headers) == (body, {"X-H": "1"})
+    assert conn.sent[-1] == (idempotency._READ_ANSWER_KEYS, (["o"], ["k"]))
+
+
+async def test_a_claim_with_no_key_stores_nothing(answers: dict[str, Any]) -> None:
+    """The claim's row went between the key's make and its read (an erasure deleted it, or a
+    retry took it over on another day): no key, and no answer."""
+    from server.core import idempotency
+
+    answers["conn"] = conn = _AnswerConn(None)
+    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {})
+    assert [sql for sql, _ in conn.sent][1:] == [
+        idempotency._MAKE_ANSWER_KEYS,
+        idempotency._READ_ANSWER_KEYS,
+    ]
+
+
+@pytest.mark.parametrize("key", [None, bytes(32)], ids=["no key", "a later key"])
+async def test_an_answer_the_orgs_key_does_not_open_replays_as_erased(key: bytes | None) -> None:
+    """An erasure's fence deleted the key it was sealed under: none is left, or the org has
+    the one a later store made for the claim's day."""
+    from server.core import idempotency
+    from server.core.seal import seal_content
+
+    row = {**_STORED_ROW, "response_body": {SEALED: seal_content({"value": "v"}, KEY)}}
+    assert await idempotency._done_hit(_AnswerConn(key), _owner(), row) is None
+
+
+async def test_the_expiry_sweep_deletes_the_answer_keys_of_past_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the expired answers: the keys of the days before the one a day ago began, whose
+    answers, each expiring a day after its claim, have all expired."""
+    from server.core import idempotency
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        return (0, None)
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "DELETE 0"
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "execute", execute)
+    assert await idempotency.sweep_expired(10) == (0, None)
+    assert "DELETE FROM loom.idempotency" in sent[0][0]
+    ttl = idempotency.TTL.total_seconds()
+    assert sent[1] == (idempotency._DROP_PAST_ANSWER_KEYS, (ttl, *election_fence.fence_args()))
+
+
+def test_a_plain_answer_replays_as_stored() -> None:
+    from server.core import idempotency
+
+    row = {**_STORED_ROW, "response_body": {"value": "v"}, "status_code": 201}
+    conn = _AnswerConn()
+    hit = asyncio.run(idempotency._done_hit(conn, _owner(), row))
+    assert hit is not None and (hit.status_code, hit.body) == (201, {"value": "v"})
+    assert conn.sent == []
+
+
+@pytest.mark.parametrize("keys", [1, 0])
+async def test_an_answers_erasure_deletes_the_orgs_key_in_its_fence_then_rewrites(
+    monkeypatch: pytest.MonkeyPatch, keys: int
+) -> None:
+    """The keys go in the fence's transaction, under the org's claim lock alone, their
+    delete counted last when one went, and the table of answer keys is rewritten after the
+    answers' delete on every run: one cut off before its rewrite left its count owed."""
+    done: list[str] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> str:
+            done.append(sql)
+            return f"DELETE {keys}" if "answer_keys" in sql else ""
+
+        async def fetchval(self, sql: str, *args: Any) -> Any:
+            done.append(sql)
+            return datetime(2026, 1, 1) if "idempotency_fences" in sql else 0
+
+    @contextlib.asynccontextmanager
+    async def session(**_kw: Any) -> AsyncIterator[_Conn]:
+        done.append("session")
+        yield _Conn()
+
+    async def rewrite() -> None:
+        done.append("rewrite")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", session)
+    monkeypatch.setattr(pg, "dedicated", session)
+    monkeypatch.setattr(key_rewrite, "rewrite_answer_keys", rewrite)
+    assert await steps_pg.delete_pg_idempotency("o") == 0
+    lock, tokens, fence, key = done[1:5]
+    assert "pg_advisory_xact_lock(hashtextextended('loom.idempotency/'" in lock
+    assert tokens.startswith("UPDATE loom.idempotency SET lease_token")
+    assert "INSERT INTO loom.idempotency_fences" in fence
+    assert key == "DELETE FROM loom.answer_keys WHERE org = $1"
+    rest = done[5:]
+    if keys:
+        assert rest.pop(0) == key_rewrite._COUNT_ANSWER_KEY_DELETE
+    assert rest[0] == "session" and "DELETE FROM loom.idempotency" in rest[1]
+    assert rest[2:] == ["rewrite"]
+
+
+@pytest.mark.parametrize("covered", [0, 3])
+async def test_the_answer_keys_table_is_rewritten_as_a_key_partition_is(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str], covered: int
+) -> None:
+    """pg_repack, its count recorded under the table's name, while the table's count of key
+    deletes is above the count its last finished rewrite covered."""
+    session = _Session([10, 11], table=key_rewrite.ANSWER_KEYS)
+    session.ask = (3, covered)
+    _on(monkeypatch, session)
+    await key_rewrite.rewrite_answer_keys()
+    if covered:
+        assert not session.opened and rewriting == [] and session.recorded == []
+        return
+    assert rewriting == ["loom.answer_keys"]
+    assert session.recorded == [("loom.answer_keys", 3)]
+
+
+def _sealed_table_name(call: ast.Call, path: Path) -> str:
+    """The table a `SealedTable(...)` call names (`table=`)."""
+    arg = next((k.value for k in call.keywords if k.arg == "table"), None)
+    assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), (
+        f"{path}:{call.lineno} names its SealedTable's table by no string literal"
+    )
+    return arg.value
+
+
+_SEALING = {"seal_content", "seal_fields"}
+
+
+def _uses_seal_primitives(tree: ast.AST) -> bool:
+    """Whether a module imports `seal_content` or `seal_fields` from server.core.seal, or
+    calls them on the module (`from server.core import seal`, then
+    `seal.seal_content(...)`)."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "server.core.seal":
+            if {a.name for a in n.names} & _SEALING:
+                return True
+        if (
+            isinstance(n, ast.Attribute)
+            and n.attr in _SEALING
+            and isinstance(n.value, ast.Name)
+            and n.value.id == "seal"
+        ):
+            return True
+    return False
+
+
+def test_the_seal_check_sees_each_way_to_reach_the_primitives() -> None:
+    for source in (
+        "from server.core.seal import seal_content",
+        "from server.core.seal import KeyRef, seal_fields",
+        "from server.core import seal\nseal.seal_content(x, k)",
+        "from server.core import seal\nseal.seal_fields(r, f, k)",
+    ):
+        assert _uses_seal_primitives(ast.parse(source)), source
+    for source in (
+        "from server.core.seal import unseal_content",
+        "from server.core import seal\nseal.unseal_content(x, k)",
+    ):
+        assert not _uses_seal_primitives(ast.parse(source)), source
+
+
+def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
+    """A module that uses the seal primitives (`seal_content`, `seal_fields`) declares the
+    tables it seals for the boot (`SealedTable`), and the boot seals every table declared. A
+    store that seals through such a module's helpers (`seal_document`, `sealed_rows`) is not
+    checked itself: that module's declared tables stand for it."""
+    declared: set[str] = set()
+    for path in (ROOT / "server").rglob("*.py"):
+        if path == ROOT / "server/core/seal.py":
+            continue
+        tree = ast.parse(path.read_text())
+        seals = _uses_seal_primitives(tree)
+        tables = {
+            _sealed_table_name(n, path)
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "SealedTable"
+        }
+        assert tables or not seals, f"{path} seals, and declares no table for the boot"
+        declared |= tables
+    assert {t.table for t in boot.sealed_tables()} == declared
+    assert len(declared) == 6
+
+
+async def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
+    """The page's keys come from their stored sizes alone, and past its first row it takes
+    rows only while those before them store under the byte bound; whether a row is sealed,
+    which reads the whole value, is asked only of the rows the bound let in."""
+    from server.knowledge.domain import sealed_documents
+
+    table = sealed_documents.HEADS
+    page = content_keys._page(table, None)
+    assert table.sealed_sql not in page
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _PageConn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            if sql == page:
+                return [{"org": "o", "namespace": "n", "source_uri": u, "size": 10} for u in "abc"]
+            return []  # both rows let in are sealed already
+
+    assert await content_keys.seal_plain(_PageConn(), table, None, 1000, 15) == (
+        0,
+        ("o", "n", "b"),
+    )
+    assert sent[0][1] == (1000,)
+    assert sent[1][1] == (["o", "o"], ["n", "n"], ["a", "b"])

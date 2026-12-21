@@ -496,8 +496,10 @@ while the namespace owns the inbox, a link to its task.
 
 On the Tasks page a reminder's panel shows the objective, the counts above zero under
 **When posted** with the time the task was posted, the accounts that should act with
-their number of items, and a link to the Stewardship tab. The counts are those of the
-moment the task was posted and are not refreshed. While it is blocked a reminder offers
+their number of items, and a link to the Stewardship tab. Each count the objective has
+words for is labelled in words, in the objective's order, and `findings_not_stored` is a
+sentence under the counts, not a number. The counts are those of the moment the task was
+posted and are not refreshed. While it is blocked a reminder offers
 two moves: **Dismiss**, which is `task.wont_do` with the reason `dismissed` and asks
 for none, and **Cancel task**. A drag onto Closed dismisses it. The page offers no
 Unblock and no Reopen, which would move the task to To do where an agent's `task.pull`

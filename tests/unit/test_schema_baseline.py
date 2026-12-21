@@ -388,7 +388,10 @@ def test_the_journal_files() -> None:
         "318_live_handles.sql",
         "319_code_paths_staging.sql",
         "320_slack_private_channels_gate.sql",
-        "321_code_chunk_members.sql",
+        "321_bot_flags.sql",
+        "322_egress_implicit_gate.sql",
+        "323_bot_flags_gate.sql",
+        "324_code_chunk_members.sql",
     ]
 
 

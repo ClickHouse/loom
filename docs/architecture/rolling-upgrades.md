@@ -10296,9 +10296,11 @@ in ClickHouse as before.
      override and check nothing, and an N process still live raises `egress_pending`.
      `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
      check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
-     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). It
-     does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
-     on the shared processes.
+     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). That
+     case does not save `enforce` once N-1 stops: left stored, the mode would refuse the
+     other cases' calls on the shared processes.
+     `egress_implicit_off_waits_for_the_fleet` saves it then and clears it before it
+     ends.
 
 492. **A registry row or a grant for a new name of another alphabet answers 422** (no
      migration, no stored form; wire change): N answers `VALIDATION_FAILED` to
@@ -12988,6 +12990,178 @@ in ClickHouse as before.
      `tests/unit/test_slack_private_options.py` checks the gate; the mixed-version gate
      does not check this rule.
 
+595. **The catalogue's document sets, its followed and waiting channels, and its
+     cursor** (no migration; the kinds `sets`, `pushed` and `repo_set` and the
+     followed channels' item rows of `loom.knowledge_source_stats`; the
+     `knowledge.catalog` field `cursor`): N counts a namespace's document sets into rows
+     of no source (`source_id` `''`) of the three new kinds, written only past rule
+     541's fleet gate. N-1 reads the table by the ids of its own sources, so it never
+     reads them, and its namespace erasure deletes them with the namespace's other rows,
+     since that statement selects by namespace alone. N's refresh also writes a follow
+     item's channels as item rows: each one it reads, and each one waiting for its
+     notice with `confirmation` `pending_notice` and `pending_since`. While both builds
+     refresh, a source's standing item generation is the one its last refresh wrote,
+     whichever build's governance leader ran it, and each build rewrites the other's,
+     since their item digests differ. N-1 lists N's rows as plain items: the followed
+     channels one by one, and a waiting channel among them: in full to a platform admin
+     and by name to a namespace admin who may read the source's listing
+     (`access.admin_reads_listing`, never for a connected source) where the source is
+     mirrored (no count row admits another reader) or reads private channels (N marks
+     such a channel's row private), and in full to every reader where the source is shown
+     to every reader of the namespace and reads no private channels. N
+     reading a generation N-1 wrote finds no followed or waiting channel, so the card
+     has no `pending_notice` and no follow line until N's next refresh of the source, at
+     most one refresh period (`catalog_stats.REFRESH_AFTER_S`) after the leader runs N.
+     N-1 names `cursor` in `ignored_args` and answers the first page again, and
+     `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error rather
+     than loop. A cursor holds a position, the first page's time and two digests,
+     nothing of the replica that made it, so any replica of N reads on from it. A
+     rollback leaves the set rows, which the reverted build never reads, and lists the
+     followed and waiting channels of a standing generation as plain items until its
+     next refresh replaces the generation; the table's TTL removes the rest.
+     `tests/unit/test_catalog_sets.py`, `tests/unit/test_catalog_stats.py` and
+     `tests/unit/test_catalog_cards.py` check N's side; the mixed-version gate checks a
+     catalogue chain read on by the other replica of N, and N-1's answer to N's cursor.
+596. **Vocabulary plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send
+     `vocabulary_manifest` on the startup `context.pack`, and `include_vocabulary`,
+     `vocabulary_seen` and `vocabulary_query` on a prompt's or a subagent's recall pack
+     when the session holds a match file. A server that predates entry 590 names them in
+     `ignored_args` and answers no manifest and no vocabulary meta: the session start
+     writes no file, so no prompt or file read is matched and no later request carries
+     the fields. Its `namespace.try_ontology` answers 404, which removes a stub match
+     file (a start that got no answer), never one built from a manifest. While N-1 and
+     N serve side by side, a start that N answers keeps its manifest: a prompt whose
+     recall N-1 answers is matched from it on the machine, and N-1's 404 to a
+     subagent's or a cut manifest's `namespace.try_ontology` counts as no answer. The
+     session files and the terms told are the plugin's own state (`lib/vocabulary.mjs`),
+     so a rollback of either side leaves nothing behind.
+     `integrations/claude-code-plugin/tests/vocabulary.test.mjs` and
+     `vocabulary-hooks.test.mjs` check the plugin's side; the mixed-version gate does
+     not check this rule.
+
+597. **Reductions of live results** (no migration, no stored form; wire change on
+     `live.query`): N reduces a call's result, or a stored handle, in Loom's store when
+     the request sends `reduce`, storing the call's rows as a handle under rule 591's
+     gate and writing `live.reduce` audit rows, which N-1 does not write. N-1 refuses a
+     call's `reduce` as an unknown key of the call, with a 422. It serves `reduce` sent
+     beside `handle` as an unknown field, named in `ignored_args`, and answers a page of
+     the handle's raw rows; a client that finds `reduce` in `ignored_args` reads no
+     groups.
+     Until every replica runs migration 318 N stores no handle, so a call with `reduce`
+     answers `unavailable` with `reason: budget` and is not reduced. Nothing else is
+     stored, so a rollback leaves only the handles rule 591 covers.
+     `tests/unit/test_live_query_reduce.py` checks N's answer while the fleet is behind;
+     the mixed-version gate does not check this rule.
+
+598. **A bot's flags are stored, copied into its tokens and refused where they are not
+     enforced** (`321_bot_flags.sql` and `pg_migrations/142_bot_flags.sql`): the
+     migrations add the flag columns of `loom.machine_identities` in ClickHouse and
+     Postgres, each defaulting to "no flag", so a row N-1 writes reads as an unflagged
+     bot, its state before flags existed. N carries the columns on every write of a bot
+     row and refuses to replace a bot whose row carries one, which no input of N sets.
+     N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
+     when one is set, so an unflagged bot's token is the same on both builds and either
+     serves the other's. N serves a grants-only token (`grants_only`) by refusing its
+     content reads as missing namespaces and every other call, and refuses a token with
+     any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
+     (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
+     `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
+     columns. Under the Postgres authority its save updates only the columns it knows,
+     so a flag survives it, but its move of a bot to another org writes the defaults.
+     Under ClickHouse every N-1 write of a bot row (a namespace's release, a disable, a
+     replace) inserts the whole row, which returns its flags to their defaults. Both are
+     safe because no build sets a flag before every replica enforces it, so no flag is
+     set while N-1 serves. A build without these columns must never serve while a
+     flagged bot exists, so a rollback past N waits until no bot row carries a flag. N
+     also reserves the grant subject `public` for writes: it writes no grant under it,
+     refuses it as a token's or an acted-for subject, and gives no new account that
+     handle. N-1 may still store a grant under `public` during the rollout; both builds
+     read such a row as its account's own grant through the directory tie, so the gate,
+     a revoke and erasure agree on it whichever build serves.
+     `tests/unit/test_bot_flags.py` and `tests/integration/test_bot_flags.py` check the
+     refusals; the mixed-version gate checks that the base's bot rows read unflagged.
+     Rule 600 sets the flags.
+
+599. **The outbound host check can list the allowlist alone**
+     (`322_egress_implicit_gate.sql`, no statement; `hosts.EGRESS_IMPLICIT_MIGRATION`;
+     the live setting `outbound_hosts_implicit`). With the setting false N lists only
+     `outbound_hosts_allowlist` and loopback, and loads `enforce` with an empty
+     allowlist ([the allowlist alone](security.md#the-allowlist-alone)). N-1 ignores the
+     setting, stored or in its startup settings (the environment or the settings file,
+     which N-1 and N pods may share), and keeps listing the hosts of the endpoint
+     settings, the inference gateway's and an approved live source's. So N's
+     `settings.set outbound_hosts_implicit=false` answers 409 `PRECONDITION_FAILED`,
+     reason `fleet_not_ready`, storing no override and no `setting.changed` row, until
+     `machines.fleet_at` says every live process runs the gate migration. `true` reads
+     no fleet, and a reset reads it only where it leaves the listing off under `enforce`
+     with no allowlist entry (below): the process that takes it started with the listing
+     off. `settings.set outbound_hosts_mode=enforce` waits for the same
+     migration, and not for the check's (rule 491), while the listing is off: stored,
+     which the N process that takes the save reads again before it answers, or off in
+     that process's startup settings (`hosts.egress_gate_migration`). Beside it N-1
+     would enforce with those hosts listed. A save or a reset of any of the three
+     settings (the mode, the allowlist, the listing) that leaves `enforce` in force with
+     no allowlist entry waits for that migration too, whichever setting it names
+     (`setting_gates.ENFORCE_ALONE`): the allowlist emptied under `enforce` is refused
+     as `enforce` saved beside an empty allowlist is, and a reset is judged on the value
+     the process that takes it started with. An allowlist save that keeps an entry is
+     not held. False set in the startup settings is not gated: set it there only once
+     every process runs N, and in every process alike. While an N-1 process is live
+     beside an N process that runs `enforce` with the listing off, N's
+     `ops.capabilities` answers `egress: pending` and its Health raises
+     `egress_pending`, whose message says a process runs no check or still lists
+     endpoint hosts. With an empty allowlist N-1 cannot hold `enforce`: it refuses to
+     start on `enforce` from its own startup settings, and it ignores a stored
+     `enforce`, which does not hold beside its own values, and runs the mode it started
+     with. That mode is `off` unless its startup settings set one, so a process rolled
+     back to N-1 beside a stored `enforce` and an empty allowlist checks no host. A
+     stored `enforce` with an empty allowlist is thus one a build before N leaves out.
+     So before a rollback to N-1, either reset `outbound_hosts_mode`, after which no
+     process enforces, or add an entry to `outbound_hosts_allowlist`, with which
+     `enforce` loads on N-1 and the rolled-back processes enforce with the endpoint
+     hosts listed, and then reset a stored `outbound_hosts_implicit`, so that the N
+     processes still running list the same hosts, but for one: with `code_git_proxy_url`
+     set, N lists the proxy's host for every sender and asks the check for it before a
+     git job on a host without the sandbox, and N-1 does neither. An N process leaves a
+     stored `enforce` out the same way where its own listing and allowlist do not admit
+     it, and its Health raises `egress_mode_ignored`
+     ([a stored mode a process leaves out](security.md#a-stored-mode-a-process-leaves-out)).
+     No wire field changes. `tests/unit/test_setting_gates.py`,
+     `tests/unit/test_observability_egress.py`, `tests/unit/test_egress_allowlist.py`
+     and `tests/unit/test_settings_overrides.py` check N's side. The mixed-version gate
+     checks that N refuses false while N-1 serves and stores nothing, and that it stores
+     false, and `enforce` with an empty allowlist beside it, once N-1 has stopped. N-1
+     is then started beside both rows: it answers ready, logs that it ignores each and
+     enforces nothing, while N answers `egress: pending`, raises `egress_pending` and
+     refuses the allowlist saved empty with the same 409
+     (`egress_implicit_off_waits_for_the_fleet`, `rolled_back_beside_the_listing_off`).
+     N+1 enforces beside both rows, and nothing once both overrides are cleared, which
+     the gate does before the next case.
+
+600. **A read-only, grants-only or strict bot is registered once every replica enforces
+     it** (`323_bot_flags_gate.sql`, no statement; `bot_flags.BOT_FLAGS_MIGRATION`). N
+     enforces `read_only`, `grants_only` and `acting_for: strict` (rule 598 refuses the
+     rest). A replica without the migration serves such a bot's token wider than its
+     flags, or refuses it 503, so N sets a narrowing flag only once `machines.fleet_at`
+     says every live replica runs the migration: until then `bots.create` answers 422
+     naming the migration, `loom bot create` exits 2, and `ops.capabilities.bot_flags`
+     and `/v1/whoami` answer `pending`; then `enforced`, each read kept 30 s. A replace
+     changes a bot's flags only when it names every flag and row attribute the bot keeps,
+     or sends `clear_flags`, and it ends the bot's earlier tokens. N mints the
+     `ceiling_bound` claim only for a strict bot's call, whose token N-1 refuses for its
+     `acting_for: strict` claim. N-1 mints a read-only bot's token with the `read_only`
+     claim beside the bot's registered roles, and N reads every role of a token that
+     carries the claim at viewer (`jwt.verify_token`), whichever build minted it, so a
+     rollback to N-1 needs no check: N-1 refuses the read-only and strict bots' tokens
+     503 and a grants-only bot's calls itself, and N serves the tokens N-1 mints within
+     their flags. A rollback past N-1 first disables every flagged bot (rule 598), as
+     `docs/operations/upgrades.md` lists them. `tests/unit/test_bot_flags.py` and
+     `tests/unit/test_account_admin_replace.py` check the gate and the replace; the
+     mixed-version gate checks the refusal, the registration once the base stops, the
+     base's answers to the flagged tokens, and N's refusal of a write by the read-only
+     bot's token the base mints.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -13007,6 +13181,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
+  one's `next` by the other process of this build (this build, then N+1, then this
+  build), serves the whole answer's sets once and in order, and a base build sent this
+  build's cursor reads on as this build does or names `cursor` in `ignored_args`
+  (`catalog_cursor_across`, rule 595; skipped where the base build has no catalogue);
 - this build lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers `loom_fetch` as an
@@ -13067,6 +13246,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   whose source is then removed, and one that has no such operation answers 404, which
   is printed and not judged (`access_lists_wait_for_the_fleet`, rule 564; skipped where
   the base build has the gate);
+- while a base build without the bot flag gate serves, this build refuses to register a
+  read-only, grants-only or strict bot with a 422 naming the migration, and registers
+  each once the base build stops, reporting `bot_flags: enforced`; the base build,
+  started again, refuses the read-only and strict bots' tokens 503 `bot_flags_pending`
+  with a 30-second retry and the grants-only bot's code read and grant 403, and this build
+  serves a read by the read-only bot's token the base build issues and refuses its write,
+  a part that is printed and not judged beside a base build that reads no bot flags
+  (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
+  gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

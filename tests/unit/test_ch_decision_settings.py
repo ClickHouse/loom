@@ -7,7 +7,8 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry read that decides a
+retired repository's delete, which needs the registry's own read, has its case below.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification
+from server.identity.app import direct_roles, namespace_classification, ontology_refs
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.app import access_explain, source_access, source_search
@@ -55,6 +56,7 @@ from server.knowledge.store.ingestions import Lane
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
+from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
@@ -362,6 +364,11 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
+_REDUCTION = live_reduce.resolve(
+    live_reduce.Plan(("status",), (live_reduce.Aggregate("count", None),), (), 1000),
+    [("id", "UInt64"), ("status", "String")],
+)
+assert isinstance(_REDUCTION, live_reduce.Resolved)
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -523,6 +530,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live handle rows": lambda c: live_handles.page_rows("acme", _HANDLE, "p" * 64, [0], ch=c),  # type: ignore[arg-type]
     "live handle head": lambda c: live_handles.head("acme", _HANDLE, 900, ch=c),  # type: ignore[arg-type]
     "live handle org bytes": lambda c: live_handles.org_bytes("acme", ch=c),  # type: ignore[arg-type]
+    # What a reduction of a handle reads: which namespaces hold its pages, and its groups.
+    "live handle meta": lambda c: live_handles.meta_rows("acme", _HANDLE, "p" * 64, ch=c),  # type: ignore[arg-type]
+    "live handle reduction": lambda c: live_handles.reduce_rows(
+        _REDUCTION,
+        org="acme",
+        namespaces=["team"],
+        handle_id=_HANDLE,
+        principal="p" * 64,
+        max_execution_s=30,
+        max_bytes=1 << 20,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A document write lets a value back into its text by a person's decision, and keeps
     # the held rows whose placeholders its text still holds.
     "held value decisions": lambda c: held_items.decisions_for(
@@ -581,6 +600,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
 }
+
+
+@pytest.mark.registry_rows  # the registry's own point read is the statement
+async def test_a_retired_repository_is_asked_again_by_a_decision_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read under a retired repository's lease that decides whether the vocabulary
+    reconcile pass deletes its ref rows: current, and with the condition cache off."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", True)
+    assert not await ontology_refs._added_again("acme", "code-gone")
+    [(_sql, sent)] = client.sent
+    assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
+    assert not ch.decision_reads_var.get()
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here

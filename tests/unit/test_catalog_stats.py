@@ -1,6 +1,6 @@
 """`catalog_stats.refresh`: one generation of a source's catalogue rows, its items and
 their states, its copies counted per item and access list, and its four clocks, with the
-stores faked and the time passed in."""
+stores and the time faked."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _group(
 
 
 def _refresh(src: KnowledgeSource, **kw: Any) -> int:
-    return asyncio.run(catalog_stats.refresh(src, **{"now": NOW, **kw}))
+    return asyncio.run(catalog_stats.refresh(src, **kw))
 
 
 def _raises_incident(body: dict[str, Any], at: datetime = NOW) -> bool:
@@ -115,6 +115,30 @@ def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
     # The mirror's own state row, under the source id.
     assert stores.state_reads == [(MIRROR, {"src-chat": "src-chat"})]
     assert stores.count_reads[0]["tags"] == ["source-id:src-chat"]
+
+
+def test_a_refresh_stamps_its_rows_once_it_has_counted_the_copies(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows carry the time the refresh's own count of the copies ended, not the time
+    it began: a row stamped before a long count lands after a catalogue's first page read
+    the stats, yet a later page of that chain, which reads the rows stamped by its first
+    page's time, would read it. The count is still judged due, and read, as of the
+    refresh's start."""
+    count_rows = catalog_stats.catalog_store.count_rows  # the fake `stores` installed
+
+    async def slow_count(org: str, namespace: str, **kw: Any) -> Any:
+        stores.now = NOW + timedelta(seconds=20)  # a count statement that ran 20 s
+        return await count_rows(org, namespace, **kw)
+
+    monkeypatch.setattr(catalog_stats.catalog_store, "count_rows", slow_count)
+    stores.groups = [_group("channel:C1", 3)]
+    asyncio.run(catalog_stats.refresh(source()))
+    counted = NOW + timedelta(seconds=20)
+    assert {r["computed_at"] for r in stores.written} == {counted}
+    clocks = stores.clocks()
+    assert clocks["items"]["at"] == clocks["counts"]["at"] == counted.isoformat()
+    assert clocks["counts"]["read_at"] == NOW.isoformat()
 
 
 def test_an_unchanged_generation_writes_only_its_clocks_row(stores: Stores) -> None:
@@ -199,8 +223,8 @@ def test_a_source_with_too_many_groups_gets_no_count_rows(
     _refresh(source())
     assert len(stores.count_reads) == 1
     stores.refreshed(NOW)
-    later = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
-    _refresh(source(), now=later)
+    later = stores.now = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
+    _refresh(source())
     assert stores.clocks()["counts"] == {"read_at": later.isoformat(), "mark": "8:80", "at": None}
     assert len(stores.count_reads) == 2
 
@@ -242,17 +266,19 @@ def test_a_count_kept_through_failed_reads_stops_standing_a_day_before_the_ttl(
     stores.groups = [_group("channel:C1", 3)]
     _refresh(source())
     stores.refreshed(NOW)
-    almost = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
-    _refresh(source(), now=almost, read_counts=False)
+    stores.now = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"]["at"] == NOW.isoformat()
     cadence = timedelta(seconds=catalog_stats.REFRESH_AFTER_S)
     expired = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S)
     stores.refreshed(expired - cadence)
-    _refresh(source(), now=expired, read_counts=False)
+    stores.now = expired
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"] is None
     assert catalog_stats.STANDS_MAX_S < catalog_stats.STATS_TTL_S
     stores.refreshed(expired)
-    _refresh(source(), now=expired + cadence)
+    stores.now = expired + cadence
+    _refresh(source())
     counts = stores.clocks()["counts"]
     assert counts["read_at"] == (expired + cadence).isoformat() and counts["at"] is not None
 
@@ -445,3 +471,124 @@ def test_the_row_builder_holds_every_column_of_the_table() -> None:
         stat_row(
             ORG, NS, "src", home_namespace=NS, source_name="s", kind="item", computed_at=NOW, size=1
         )
+
+
+def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A followed channel read or past the follow limit is an item; one waiting for its
+    notice is an item waiting since it began, until a confirmation of the current notice
+    given since; one the patterns no longer match is none; a channel item of its own is
+    listed once."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    since = "2026-03-01T10:00:00Z"
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading", "since": _ts(NOW - timedelta(hours=1))},
+            "CB": {"name": "beta", "follow": "follow_capped"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": since},
+            "CO": {"name": "old", "follow": "pending_notice", "pending_since": since},
+            "CN": {"name": "renewed", "follow": "pending_notice", "pending_since": since},
+            "CX": {"name": "gone-x", "follow": "pending_notice", "pending_since": since},
+            "CS": {"name": "stopped", "follow": "stopped"},
+            "CI": {"name": "own", "follow": "reading"},
+        },
+        "follow_confirmed": {
+            "CO": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "o" * 64},  # another notice
+            "CN": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    src = source(
+        kind="slack",
+        items=[
+            {"type": "follow", "include": ["*"], "exclude": ["gone-*"]},
+            {"type": "channel", "id": "CI", "name": "own"},
+        ],
+    )
+    _refresh(src)
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert sorted(items) == [
+        "channel:CA",
+        "channel:CB",
+        "channel:CI",
+        "channel:CN",
+        "channel:CO",
+        "channel:CW",
+    ]
+    waiting = {k for k, r in items.items() if r["confirmation"] == "pending_notice"}
+    assert waiting == {"channel:CO", "channel:CW"}
+    assert items["channel:CW"]["pending_since"] == datetime.fromisoformat(since)
+    assert items["channel:CW"]["follow_state"] == "pending_notice"
+    assert (items["channel:CN"]["confirmation"], items["channel:CN"]["pending_since"]) == (
+        "confirmed",
+        None,
+    )
+    assert items["channel:CB"]["follow_state"] == "follow_capped"
+    assert items["channel:CA"]["content_at"].replace(microsecond=0) == NOW - timedelta(hours=1)
+    assert notices == ["chat"]
+
+
+@pytest.mark.parametrize("access", ["namespace", "members"])
+def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
+    stores: Stores, access: str
+) -> None:
+    """No viewer of the namespace learns of a channel a source that reads private
+    channels waits to read: its row is private, so only admins see it, whoever reads the
+    source's copies. A channel it reads keeps the source's own rule."""
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": NOW.isoformat()},
+        },
+    }
+    options = {"private_channels": {"access": access}, "audience_attested": True}
+    mirrored = access == "members"
+    over: dict[str, Any] = {"access": MIRRORED_ACCESS, "mirror": MIRROR} if mirrored else {}
+    src = source(
+        kind="slack",
+        kind_options=options,
+        items=[{"type": "follow", "include": ["*"], "exclude": []}],
+        **over,
+    )
+    _refresh(src)
+    items = {r["item_key"]: r["item_private"] for r in stores.rows("item")}
+    assert items == {"channel:CA": mirrored, "channel:CW": True}
+
+
+def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirmation that settles no waiting channel (one now read, one given before its
+    channel began to wait again) leaves the notice unbuilt: no read of it can fail the
+    refresh, and the waiting channel still waits."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading"},
+            "CW": {
+                "name": "welcome",
+                "follow": "pending_notice",
+                "pending_since": "2026-03-01T10:00:00Z",
+            },
+        },
+        "follow_confirmed": {
+            "CA": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+            "CW": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    _refresh(source(kind="slack", items=[{"type": "follow", "include": ["*"], "exclude": []}]))
+    items = {r["item_key"]: r["confirmation"] for r in stores.rows("item")}
+    assert items == {"channel:CA": "confirmed", "channel:CW": "pending_notice"}
+    assert notices == []

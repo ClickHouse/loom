@@ -23,6 +23,7 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -13467,9 +13468,11 @@ def _mapped_token(
     *,
     namespaces: list[str] | None = None,
     roles: list[str] | None = None,
+    bot_flags: dict[str, Any] | None = None,
 ) -> str:
     """A service account's token that carries a role per namespace (`mint_test_token`
-    takes no map); its claim names the map's namespaces unless `namespaces` is given."""
+    takes no map); its claim names the map's namespaces unless `namespaces` is given.
+    `bot_flags`: the flags a bot's row would give it."""
     from server.auth.jwt import mint_token
 
     return mint_token(
@@ -13479,7 +13482,109 @@ def _mapped_token(
         roles=roles or [],
         ns_roles=ns_roles,
         ttl_seconds=600,
+        bot_flags=bot_flags,
     )
+
+
+def test_a_narrowed_bot_reads_nothing_of_namespace_a(control_plane_url: str, seed) -> None:
+    """A strict bot whose roles name namespace A, acting for a person with no grant there; a
+    strict bot of another org acting for A's writer; and a grants-only bot holding admin on
+    A: none reads A's canaries, and each refusal reads as for a namespace that does not
+    exist. `gateway` is the caller CI's integration jobs trust (LOOM_TRUSTED_CALLERS)."""
+    person = f"p-{uuid.uuid4().hex[:6]}@example.com"
+    strict = {"acting_for": "strict"}
+    ceiling = {seed.ns_a: "viewer", seed.ns_b: "viewer"}
+    probe = _mapped_token(seed.org, "gateway", ceiling, bot_flags=strict)
+    headers = {"Authorization": f"Bearer {probe}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.get("/v1/whoami", headers=headers).json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    other_org = _mapped_token(
+        f"{seed.org}-other", "gateway", {seed.ns_a: "viewer"}, bot_flags=strict
+    )
+    grants_only = _mapped_token(
+        seed.org,
+        f"sa:granter-{uuid.uuid4().hex[:6]}",
+        {seed.ns_a: "admin"},
+        bot_flags={"grants_only": True},
+    )
+    missing = f"nope-{uuid.uuid4().hex[:6]}"
+    for name, token, acting_for in (
+        ("strict", probe, person),
+        ("strict, another org", other_org, "alice"),
+        ("grants-only", grants_only, ""),
+    ):
+        sent = {"Authorization": f"Bearer {token}"}
+        if acting_for:
+            sent["X-Loom-On-Behalf-Of"] = acting_for
+
+        def read(ns: str, op: str, sent: dict[str, str] = sent) -> httpx.Response:
+            body = {"org": seed.org, "namespace": ns, "query": seed.value_text, "top_k": 10}
+            with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+                return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=body, headers=sent))
+
+        for op in ("memory.search", "search.query"):
+            r = read(seed.ns_a, op)
+            assert r.status_code == 403, f"{name} {op}: {r.status_code} {r.text[:200]}"
+            assert not seed.leaked(r.text), f"{name} {op}: {seed.leaked(r.text)}"
+            gone = read(missing, op)
+            assert r.status_code == gone.status_code, f"{name} {op}: {gone.text[:200]}"
+            assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
+
+
+async def test_a_strict_bot_is_served_no_mirrored_copy_for_the_person(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when a strict bot acting for a person is served a mirrored copy whose access
+    list admits that person, by `knowledge.get` or a search hit: a call made for another
+    subject reads every mirror as nobody. The control: the person's own session is served
+    the copy, and the bot's call is admitted (the person holds a grant there), on a server
+    that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-strict-mirror"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    at = {"org": org, "namespace": ns}
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    granted = {**at, "subject": "source-owner", "role": "viewer"}
+    r = _post(control_plane_url, admin, "grants.create", granted)
+    assert r.status_code == 200, r.text[:300]
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    strict = _mapped_token(org, "gateway", {ns: "viewer"}, bot_flags={"acting_for": "strict"})
+    for_owner = {"Authorization": f"Bearer {strict}", "X-Loom-On-Behalf-Of": "source-owner"}
+
+    def send(path: str, headers: dict[str, str], body: dict[str, Any] | None) -> httpx.Response:
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            return c.request("GET" if body is None else "POST", path, json=body, headers=headers)
+
+    if send("/v1/whoami", for_owner, None).json().get("effective_subject") != "source-owner":
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+
+    def read(op: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        r = send(f"/v1/{op}", headers, {**at, **body})
+        assert r.status_code == 200, (op, r.text[:300])
+        return dict(r.json())
+
+    get, search = {"source_uri": copy.public_uri}, {"query": text, "namespace_scope": "this"}
+    own = {"Authorization": f"Bearer {owner}"}
+    assert read("knowledge.get", get, own)["found"] is True
+    assert any(nonce in h["content"] for h in read("knowledge.search", search, own)["results"])
+    fetched = read("knowledge.get", get, for_owner)
+    assert fetched["found"] is False and nonce not in json.dumps(fetched), fetched
+    hits = read("knowledge.search", search, for_owner)["results"]
+    assert nonce not in json.dumps(hits), hits
 
 
 def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
@@ -14944,6 +15049,7 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import catalog as store
     from tests.integration import _mirrored_copy
+    from tests.integration._catalog import counted
     from tests.integration._consolidation import process_stores
 
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
@@ -15035,6 +15141,12 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     assert [(i["name"], i["documents"]) for i in card["items"]] == [(item_name, 4)], seen.text[:300]
 
     viewer_b = person(f"viewer-{tag}@example.com", ns_b)
+    # B's document sets counted first, so both answers read the same.
+    await counted(
+        lambda: asyncio.to_thread(
+            _post, control_plane_url, viewer_b, "knowledge.catalog", {"org": org, "namespace": ns_b}
+        )
+    )
     theirs = _post(
         control_plane_url,
         viewer_b,

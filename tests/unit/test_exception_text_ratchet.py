@@ -104,6 +104,9 @@ BASELINE = {
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/identity/app/scim_groups.py": 2,
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,
@@ -186,6 +189,9 @@ BASELINE = {
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
     "server/transport/http.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/transport/tenancy_gate.py": 2,
 }
 
 

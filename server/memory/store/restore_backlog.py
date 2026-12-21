@@ -39,11 +39,12 @@ from server.core.ch_writes import committed_insert_settings, mirrored_insert_set
 from server.core.repo_base import _CHClient
 from server.core.retention_stamps import STAMP_COLUMNS, stamp_rows
 from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
+from server.core.seal import SEALED
 from server.core.vectors.placeholders import placeholder_width
-from server.memory.domain.content_keys import SEALED, key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES, NON_SEARCHABLE_TYPES
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.memory.store import pg_memory, pg_publish
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.memory.store.records import tombstone_kind_records

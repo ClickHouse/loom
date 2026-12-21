@@ -583,14 +583,16 @@ written again at the address.
 The `knowledge_document_purge` worker walks the privacy records in state `removed` in key
 order and purges up to 16 batches a pass, each of at most 1,000 addresses of one
 namespace, then reads the residue and writes `purged` for each address that reads clean.
-It starts no batch past 80% of its 900-second deadline and stops while a mutation of a
-table it purges is unfinished; a pass cut by the batch bound, a full page or the deadline
-runs again after `knowledge_document_purge_behind_interval_seconds`. A batch that raises
-(a bucket that refuses a delete, a store error) is noted on the pass and counted `left`:
-its records stay `removed`, and the walk moves past it to the batches of the orgs after
-it, so a cut pass still runs again after the behind interval, while a walk that ends with
-a failed batch waits the 600-second interval before it reads those records again. After
-its batches it deletes the finished records, selecting them at most every 6 hours; a
+It starts no batch past 80% of its 900-second deadline, or 50% under the Postgres
+authority, where the rest also holds the org's key rewrite and the records of every batch
+it purged ([content keys](storage-authority.md#content-keys)). It stops while a mutation
+of a table it purges is unfinished; a pass cut by the batch bound, a full page or the
+deadline runs again after `knowledge_document_purge_behind_interval_seconds`. A batch that
+raises (a bucket that refuses a delete, a store error) is noted on the pass and counted
+`left`: its records stay `removed`, and the walk moves past it to the batches of the orgs
+after it, so a cut pass still runs again after the behind interval, while a walk that ends
+with a failed batch waits the 600-second interval before it reads those records again.
+After its batches it deletes the finished records, selecting them at most every 6 hours; a
 failed selection or delete of finished records runs again at the next pass, after the
 interval.
 
