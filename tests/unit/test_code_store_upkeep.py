@@ -109,3 +109,33 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
 
     assert written == [[own], [kept]]
     assert leased == [f"code_store:{STORE}"]
+
+
+async def test_the_registry_is_read_again_once_the_pass_holds_its_leases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin that finished since the pass chose its entries routes their writes to the
+    branch's own rows: the snapshot that routes them is read after the leases are taken, which
+    a pin holds while it copies."""
+    from server.code.app.index import repo_registry
+    from server.core import leases
+
+    order: list[str] = []
+
+    async def take(name: str, **_: Any) -> Any:
+        order.append("lease")
+        return SimpleNamespace(name=name)
+
+    async def refresh(*, force: bool = False, **_: Any) -> list[Any]:
+        order.append(f"registry:{force}")
+        return []
+
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(leases, "release_shielded", AsyncMock())
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", refresh)
+    cfg = SimpleNamespace(org="o", namespace="n", label="o/n")
+
+    async with ingest_pass._refresh_leases([cfg], SimpleNamespace(errors=[])) as leased:
+        assert list(leased) == [("o", "n")]
+
+    assert order == ["lease", "registry:True"]

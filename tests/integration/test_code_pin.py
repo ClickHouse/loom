@@ -23,6 +23,11 @@ TAG = os.urandom(4).hex()
 STORE = f"crs-{TAG}" + "1" * 16
 
 
+def _live(ns: str, store: str = STORE) -> dict[str, Any]:
+    """The registry row `reg.live_row` reads under the pin's locks."""
+    return {"org": ORG, "namespace": ns, "content_store": store}
+
+
 @pytest.fixture
 async def pin_env(ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     from server.core.ch import get_client
@@ -48,7 +53,7 @@ async def pin_env(ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 async def test_a_second_pin_does_not_bring_back_a_chunk_the_first_try_copied(pin_env: Any) -> None:
     repo, cfg, written, monkeypatch = pin_env
     ns = cfg.namespace
-    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={"org": ORG, "namespace": ns}))
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
     await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
     # a first try copied chunk 1 and was cut short; a commit deleted it since
     await repo.insert_rows("code_chunks", [{**_row(ns, 1, "a.py", 5, "one"), "version": 5}])
@@ -106,3 +111,92 @@ async def test_a_member_row_of_another_model_hides_nothing_of_this_ones(pin_env:
     assert await read() == ["zero"], "an older tombstone under another model hides nothing"
     await repo._fenced_insert("loom.code_chunk_members", [other_model(True, version_now() + 10**9)])
     assert await read() == ["zero"], "nor does a newer one: a chunk's id has no model in it"
+
+
+async def test_a_second_pin_that_carries_the_old_config_deletes_nothing(pin_env: Any) -> None:
+    """Two requests passed the check before either took the locks. The first finished and the
+    registry row says the branch has rows of its own: the second reads the live row under the
+    locks and refuses, before it deletes the rows the first copied."""
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+    assert await store_pin.pin(cfg) == 1
+
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns, "")))
+    with pytest.raises(ValidationError) as refused:
+        await store_pin.pin(cfg)
+
+    assert "own already" in str(refused.value)
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {n:String}",
+        {"o": ORG, "n": ns},
+    )
+    assert [str(r["chunk_id"]) for r in rows] == [IDS[0]]
+
+
+async def test_a_pin_whose_branch_was_removed_before_it_published_writes_no_row(
+    pin_env: Any,
+) -> None:
+    """The row is read again where it is published, under the account claim `code.repo.remove`
+    holds: a removal in between is not written over."""
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+    gone = ValidationError(f"{ns} was removed", code="NOT_A_REPO")
+    monkeypatch.setattr(reg, "live_row", AsyncMock(side_effect=[_live(ns), gone]))
+
+    with pytest.raises(ValidationError):
+        await store_pin.pin(cfg)
+
+    assert written == []
+
+
+async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> None:
+    """A head the branch finished stays finished: the copied rows carry the member versions,
+    which are older than the head's, not a version made at the pin."""
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero", commit="a" * 40)])
+    await repo.set_state(ORG, ns, "git_head", "b" * 40)  # later than the chunk, file untouched
+    assert not await repo.rows_after_head(ORG, ns, "b" * 40, "", MODEL)
+
+    await store_pin.pin(cfg)
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+
+    assert not await repo.rows_after_head(ORG, ns, "b" * 40, "", MODEL)
+
+
+async def test_every_prefix_width_of_a_shared_table_is_filled_again(
+    pin_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two widths of one model share the physical twin table: the pin clears it once and fills
+    each configured label."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    labels = [f"prefix:3:{MODEL}", f"prefix:4:{MODEL}"]
+    mp.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({label: {"table": "loom.code_chunks_prefix", "dim": 3} for label in labels}),
+    )
+    code_tables.reset()
+    try:
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+        await store_pin.pin(cfg)
+        rows = await repo._ch.query_all(
+            "SELECT DISTINCT embedding_model FROM loom.code_chunks_prefix FINAL"
+            " WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+            {"o": ORG, "n": ns},
+        )
+        assert sorted(r["embedding_model"] for r in rows) == sorted(labels)
+    finally:
+        code_tables.reset()

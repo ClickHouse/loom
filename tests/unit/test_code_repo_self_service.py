@@ -2086,11 +2086,14 @@ async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
         progress = await bs.index_slice(cfg, repo, "f" * 40)
         assert progress["stage"] in ("ready", "embedding")
 
+    # Rows of their own: the copy of vectors between two indexes is the path under test.
     await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", join_policy="open", pinned=True
+        )
     )
     out = await admin.handle_code_repo_add_branch(
-        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2", pinned=True)
     )
     source = repos.repo_for_namespace(ORG, "code-widgets")
     branch = repos.repo_for_namespace(ORG, out.namespace)

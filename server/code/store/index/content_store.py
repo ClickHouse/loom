@@ -157,13 +157,14 @@ def chunk_tables() -> list[str]:
     return tables
 
 
-async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, version: int) -> int:
-    """Write the rows of `ns`'s view of its store in `table` as rows of its own, under
-    `version`; the rows copied."""
-    sql, params = chunk_source(org, ns).bind(
+async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:
+    """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
+    included (the member's, so that a head the branch finished stays finished); the rows
+    copied."""
+    sql, params = ChunkSource(org, ns, store).bind(
         f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
         " AND tombstoned_at IS NULL",
-        {"org": org, "ns": ns, "v": version},
+        {"org": org, "ns": ns},
     )
     from server.code.store.index.base import _fenced
 
@@ -171,10 +172,7 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, version: int)
     if not (n := int(row["n"]) if row else 0):
         return 0
     with _fenced():
-        await repo._ch.execute(
-            f"INSERT INTO {table} SELECT * REPLACE ({{v:UInt64}} AS version) FROM ({sql})",
-            params,
-        )
+        await repo._ch.execute(f"INSERT INTO {table} SELECT * FROM ({sql})", params)
     return n
 
 

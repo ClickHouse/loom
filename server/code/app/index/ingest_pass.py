@@ -228,6 +228,12 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
+        if leased:
+            # An entry pinned since the pass chose it is routed by the snapshot to the branch's
+            # own rows; a pin holds the lease while it copies, so what is read now is final.
+            from server.code.app.index.repo_registry import refresh_db_repos
+
+            await refresh_db_repos(force=True)
         # A copy: the block gives some up early, and this finally still releases every
         # lease when the block is cancelled; a second release of one is a no-op.
         yield dict(leased)
