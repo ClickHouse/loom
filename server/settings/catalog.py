@@ -3906,9 +3906,8 @@ class McpSettings(BaseModel):
     mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(
         default=0.30, ge=0.0, le=1.0
     )
-    # How far a caller's own reads of a catalogue card in the last 30 days lift it among
-    # the first 20 cards of a search, as a share of the best card's score; a card the
-    # query names exactly stays first. 0 = off.
+    # How far a caller's own catalogue card reads of the last 30 days lift a card among a
+    # search's first 20, as a share of the best score; an exact name stays first. 0 = off.
     search_catalog_usage_prior_weight: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.06)
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.

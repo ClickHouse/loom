@@ -4,8 +4,9 @@ its reader is shown it, rendered as Markdown. The address reads the namespace th
 request names and the card now. An address that names no card the reader is shown (one
 that does not exist, one the reader may not see, one of another namespace or in another
 spelling) is read as a document's, so a document an earlier build stored at a
-`catalog://` address stays readable (`card_of`, `get`). A card served leaves a
-`catalog_card` read receipt, which the catalogue section's usage prior counts."""
+`catalog://` address stays readable (`card_of`, `get`). A read of a card from its start
+leaves a `catalog_card` read receipt, which the catalogue section's usage prior counts: a
+later page of the read, or a span that starts further in, leaves none."""
 
 from __future__ import annotations
 
@@ -52,12 +53,14 @@ def card_of(input: KnowledgeGetInput) -> str | None:
 
 async def get(input: KnowledgeGetInput, name: str) -> KnowledgeGetOutput | None:
     """The card `name` of `input.namespace` (`card_of`) with its whole text to serve
-    (`_served`), noted for the answer's read receipt; None when the reader is shown no
-    card of that name, and `knowledge.get` reads the address as a document."""
+    (`_served`), noted for the answer's read receipt when the read starts at the card's
+    start (`_from_start`); None when the reader is shown no card of that name, and
+    `knowledge.get` reads the address as a document."""
     card = await catalog.full_card(input.org, input.namespace, name)
     if card is None:
         return None
-    note_card(card.namespace, card.type, card.name)
+    if _from_start(input):
+        note_card(card.namespace, card.type, card.name)
     content = render_card(card)
     output = KnowledgeGetOutput(
         found=True,
@@ -74,6 +77,17 @@ async def get(input: KnowledgeGetInput, name: str) -> KnowledgeGetOutput | None:
     )
     output._served = Served(text=content, omitted=0, passages=(), stale=False)
     return output
+
+
+def _from_start(input: KnowledgeGetInput) -> bool:
+    """Whether the read starts at the card's first character: no later page of a read
+    (`reply_offset`) and no `chars` or `lines` span that starts further in, so each read
+    of a card counts once."""
+    return (
+        not input.reply_offset
+        and (input.chars is None or input.chars.start == 0)
+        and (input.lines is None or input.lines.start == 1)
+    )
 
 
 def _mode_lines(mode: ModeView) -> list[str]:

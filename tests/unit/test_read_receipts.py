@@ -2856,17 +2856,22 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 # ------------------------------------------------------------------- catalogue card reads
 
 
-def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a card served at its address leaves no `catalog_card` receipt under the
-    card it is, or when a card the reader is not shown, whose address is read as a
-    document's, leaves one."""
-    from server.knowledge.api.models_catalog import CatalogCard
+def _get_card(name: str, **over: Any) -> None:
+    """A receipted `knowledge.get` of the card `name` of namespace `n`, of which the reader
+    is shown `chat` alone: the address of any other is read as a document's, and no
+    document is stored there."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app import catalog, source_access
     from server.knowledge.app.read_receipts import receipted_knowledge_get
     from server.knowledge.domain.catalog_card import card_uri
+
+    uri = card_uri("n", name)
+    _run(receipted_knowledge_get, KnowledgeGetInput(org="o", namespace="n", source_uri=uri, **over))
+
+
+@pytest.fixture
+def chat_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_catalog import CatalogCard
+    from server.knowledge.app import catalog, source_access
     from server.knowledge.store import documents
 
     async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
@@ -2886,12 +2891,37 @@ def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
         source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
     )
     monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=None))
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a card served at its address leaves no `catalog_card` receipt under the
+    card it is, or when a card the reader is not shown, whose address is read as a
+    document's, leaves one."""
     for name in ("chat", "absent"):
-        _run(
-            receipted_knowledge_get,
-            KnowledgeGetInput(org="o", namespace="n", source_uri=card_uri("n", name)),
-        )
+        _get_card(name)
     assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_only_a_read_from_a_cards_start_leaves_a_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a later page of a card's read, or a span that starts further in, leaves
+    a receipt: each read of a card counts once, from its start."""
+    from server.knowledge.api.models_knowledge import CharRange, LineRange
+
+    later_page = {"reply_offset": 40, "reply_set": "0" * 32}
+    _get_card("chat", chars=CharRange(start=0), **later_page)
+    _get_card("chat", **later_page)
+    _get_card("chat", chars=CharRange(start=5))
+    _get_card("chat", lines=LineRange(start=2, end=3))
+    assert _receipts(written) == []
+    _get_card("chat", chars=CharRange(start=0, end=10))
+    _get_card("chat", lines=LineRange(start=1, end=2))
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)] * 2
 
 
 def _auth(**over: Any) -> Any:

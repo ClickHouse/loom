@@ -11,7 +11,7 @@ import pytest
 from server.knowledge.domain.catalog_usage import (
     PRIOR_CEILING,
     PRIOR_TOP,
-    CardKey,
+    ReadKey,
     apply_prior,
     prior_window,
     usage_shares,
@@ -33,7 +33,7 @@ class _Card:
         return self.namespace, self.name
 
     @property
-    def read_key(self) -> CardKey:
+    def read_key(self) -> ReadKey:
         return self.namespace, f"source:{self.name}"
 
 

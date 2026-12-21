@@ -2448,8 +2448,9 @@ leaves it as it is.
 - A reply budget's cut parks a dropped hit by its card; the page reads the card again as
   the reader is shown it then, and counts one gone or no longer shown in
   `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
-  first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): each
-  `knowledge.get` of a card's address leaves a `catalog_card` read receipt.
+  first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
+  `knowledge.get` of a card's address from its start leaves a `catalog_card` read
+  receipt, and a later page of the read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -2471,7 +2472,9 @@ leaves it as it is.
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
-  Its `search.query` refuses `catalog` in `sections` with 422.
+  Its `search.query` refuses `catalog` in `sections` with 422, and one that reads parked
+  lists fails a page of a list whose call named `catalog` there with `INTERNAL_ERROR`:
+  it cannot read the call's arguments the list keeps.
 
 ### A source's contract
 

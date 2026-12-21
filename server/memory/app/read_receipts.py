@@ -68,7 +68,7 @@ from server.memory.domain.read_receipts import (
     Notes,
     ReceiptedDocument,
     add_note,
-    card_key,
+    card_receipt_key,
     every_noted,
     live_receipt_items,
     receipts,
@@ -387,10 +387,11 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
 
 @_never_fails
 def note_card(namespace: str, card_type: str, name: str) -> None:
-    """Note a catalogue card the running op serves whole, at its `catalog://` address."""
+    """Note a catalogue card the running op reads from its start, at its `catalog://`
+    address."""
     notes = _open_notes()
     if notes is not None and namespace and name:
-        add_note(notes, CATALOG_CARD, namespace, card_key(card_type, name), Noted())
+        add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
 # ------------------------------------------------------------------------ the wrapper
@@ -585,15 +586,21 @@ def asks_as_itself() -> bool:
     return not acting and not unmapped_person.person()
 
 
+def card_reads_readable() -> bool:
+    """Whether `card_reads` reads anything for this request: read receipts are on and the
+    request asks as its subject alone (`asks_as_itself`), so the subject's receipts are
+    its own reads."""
+    return settings.read_receipts_enabled and asks_as_itself()
+
+
 async def card_reads(
     org: str, cards: Sequence[tuple[str, str]], *, days: int
 ) -> dict[tuple[str, str], int]:
-    """How often the caller read each of `cards`, `(namespace, card_key)`, whole in `org`
-    in the last `days` days: its receipts of kind `catalog_card` under its own token
-    subject. Nothing is read, and {} answered, with read receipts off or for a request
-    that does not ask as its subject alone (`asks_as_itself`), whose subject's receipts
-    can be another person's reads. A failed read raises."""
-    if not settings.read_receipts_enabled or not cards or not asks_as_itself():
+    """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
+    start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
+    own token subject. Nothing is read, and {} answered, when `card_reads_readable` is
+    false. A failed read raises."""
+    if not cards or not card_reads_readable():
         return {}
     return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
 

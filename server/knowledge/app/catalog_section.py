@@ -78,7 +78,7 @@ from server.knowledge.domain.catalog_card import (
     first_sentence,
     rung_text,
 )
-from server.knowledge.domain.catalog_usage import CardKey
+from server.knowledge.domain.catalog_usage import ReadKey
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexEntry
@@ -92,7 +92,7 @@ from server.memory.app.loom_search.sections import (
     order_skip,
 )
 from server.memory.app.search import date_window
-from server.memory.domain.read_receipts import card_key
+from server.memory.domain.read_receipts import card_receipt_key
 from server.observability import degradations
 from server.settings import settings
 
@@ -172,7 +172,7 @@ class _Shown:
 
     card: RankedCard
     hit: CatalogSearchHit
-    read_key: CardKey
+    read_key: ReadKey
 
     @property
     def exact(self) -> bool:
@@ -348,12 +348,12 @@ async def search(
     sources: Collection[str] | None = None,
     seen: Collection[str] = frozenset(),
 ) -> tuple[list[CatalogSearchHit], str | None]:
-    """At most `top_k` hits of `query` over `namespaces`, as the request's principal is
-    shown them: of the sources whose ids `sources` holds alone when it is given, none of
-    whose `next` reads an address of `seen` (an item's reads its source's card) or whose
-    ref `seen` names, and in the order the caller's own reads of them give with
-    `search_catalog_usage_prior_weight` above 0 (`_by_usage`). With them, the error code
-    of an embed that failed (None when it did not). No namespace, nothing embedded."""
+    """At most `top_k` hits of `query` over `namespaces` as the caller is shown them, only
+    of the source ids in `sources` when given and none whose `next` reads an address of
+    `seen` (an item's reads its source's card) or whose ref `seen` names, reordered by the
+    caller's own reads when `search_catalog_usage_prior_weight` is above 0 (`_by_usage`);
+    and the error code of a failed embed, None when it did not fail. No namespace, nothing
+    embedded."""
     if not namespaces or (sources is not None and not sources):
         return [], None
     (whole, names), shared = exact_names(query), terms(query)
@@ -387,17 +387,20 @@ async def search(
             sources=selected,
             cap=CANDIDATE_MAX,
         )
-    found = [
-        c
-        for r in rows
-        if (c := candidate(r)) is not None
-        and card_uri(c.namespace, c.card) not in seen
-        and c.ref not in seen
-    ]
-    weight = float(settings.search_catalog_usage_prior_weight)
-    # The prior can lift a card from past `top_k`: the first cards it moves are shown.
-    shown_max = max(top_k, catalog_usage.PRIOR_TOP) if weight > 0 else top_k
+    found = [c for r in rows if (c := candidate(r)) is not None]
+    if seen:  # a card's ref is computed only when `exclude` names any card
+        found = [
+            c for c in found if card_uri(c.namespace, c.card) not in seen and c.ref not in seen
+        ]
     ranked = rank(found, min_similarity=floor)
+    weight = float(settings.search_catalog_usage_prior_weight)
+    if weight > 0 and not read_receipts.card_reads_readable():
+        weight = 0.0  # the caller's own reads cannot be read, so none moves a card
+    shown_max = top_k
+    if weight > 0:
+        # The prior can lift a card from past `top_k`: the exact names are shown, then
+        # every card it can move.
+        shown_max = max(top_k, catalog_usage.PRIOR_TOP + sum(c.exact for c in ranked))
     shown = await _served(org, ranked[: CARDS_PER_HIT * shown_max], shown_max)
     if weight > 0 and shown:
         shown = await _by_usage(org, shown, weight)
@@ -453,7 +456,7 @@ async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_S
     for r in ranked:
         card = sources.get((r.namespace, r.card))
         if card is not None and (hit := _hit(r, card)) is not None:
-            shown.append(_Shown(r, hit, (card.namespace, card_key(card.type, card.name))))
+            shown.append(_Shown(r, hit, (card.namespace, card_receipt_key(card.type, card.name))))
             if len(shown) == limit:
                 break
     _note(shown)
@@ -483,16 +486,17 @@ async def serve_parked(
     shown the cards now, in parked order, each matched as it was when parked; and how
     many failed: a card gone or no longer shown, one whose ref is malformed, or one of a
     namespace not among `namespaces`, those the caller reads now."""
-    at: dict[int, tuple[int, list[MatchedBy]]] = {}
+    # A parked list holds one ref per card, so its place names the ref.
+    at: dict[tuple[str, str, str], tuple[int, list[MatchedBy]]] = {}
     ranked: list[RankedCard] = []
     for i, ref in refs:
         parked_card = _parked_card(ref)
         if parked_card is not None and parked_card.namespace in namespaces:
-            at[id(parked_card)] = (i, ordered_matches(ref.get("matched_by") or ()))
+            at[_place(parked_card)] = (i, ordered_matches(ref.get("matched_by") or ()))
             ranked.append(parked_card)
     served: list[tuple[int, dict[str, Any]]] = []
     for s in await _served(org, ranked, len(ranked)):
-        i, matched = at[id(s.card)]
+        i, matched = at[s.place]
         served.append((i, s.hit.model_copy(update={"matched_by": matched}).model_dump()))
     return served, len(refs) - len(served)
 

@@ -1,6 +1,6 @@
 """The usage prior of the `catalog` section of `search.query` (docs/features/unified-search.md,
-Catalogue cards): a card the caller itself read whole lately ranks higher among the first
-cards a search shows it.
+Catalogue cards): a card the caller itself read from its start lately ranks higher among
+the first cards a search shows it.
 
 Each card's reads count against those of the card read most (`usage_shares`). A share
 lifts a card's score by at most `PRIOR_CEILING` of the best card's score, and only the
@@ -22,7 +22,7 @@ PRIOR_TOP: Final = 20  # not a setting: the cards after the exact names the prio
 PRIOR_CEILING: Final = 0.06
 
 # A card as its reads are counted: its namespace and its receipt key.
-CardKey = tuple[str, str]
+ReadKey = tuple[str, str]
 
 
 class Ranked(Protocol):
@@ -44,12 +44,12 @@ class Ranked(Protocol):
         ...
 
     @property
-    def read_key(self) -> CardKey:
+    def read_key(self) -> ReadKey:
         """The card a read of it counts under."""
         ...
 
 
-def usage_shares(reads: Mapping[CardKey, int]) -> dict[CardKey, float]:
+def usage_shares(reads: Mapping[ReadKey, int]) -> dict[ReadKey, float]:
     """Each card's reads over those of the card read most, in (0, 1]; {} when none was
     read."""
     most = max(reads.values(), default=0)
@@ -62,7 +62,7 @@ def prior_window[R: Ranked](cards: Sequence[R]) -> list[R]:
 
 
 def apply_prior[R: Ranked](
-    cards: Sequence[R], shares: Mapping[CardKey, float], *, weight: float
+    cards: Sequence[R], shares: Mapping[ReadKey, float], *, weight: float
 ) -> list[R]:
     """`cards`, exact names first then best first, after each card of the `prior_window`
     gains min(weight, PRIOR_CEILING) times the best score of `cards` times its share. The
@@ -83,8 +83,8 @@ __all__ = [
     "PRIOR_CEILING",
     "PRIOR_TOP",
     "USAGE_WINDOW_DAYS",
-    "CardKey",
     "Ranked",
+    "ReadKey",
     "apply_prior",
     "prior_window",
     "usage_shares",

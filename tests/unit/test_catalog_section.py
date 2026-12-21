@@ -22,6 +22,7 @@ from server.core.evidence import card_ref
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import catalog, catalog_section, conformance
 from server.knowledge.app.catalog_section import RankedCard, exact_names, rank, terms
+from server.knowledge.domain import catalog_usage
 from server.knowledge.domain.catalog_card import (
     INDEX_LINE_MAX,
     card_uri,
@@ -46,6 +47,7 @@ from tests.unit.test_catalog_cards import (
     _ask,
     _clocks,
     _row,
+    _source,
     _waiting,
     _World,
 )
@@ -839,10 +841,12 @@ def embedded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _usage(monkeypatch: pytest.MonkeyPatch, reads: _Reads, weight: float) -> None:
+    """The prior at `weight`, with receipts on and the reads `reads` answers."""
     from server.memory.app import read_receipts
     from server.settings import settings
 
     monkeypatch.setattr(settings, "search_catalog_usage_prior_weight", weight)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
     monkeypatch.setattr(read_receipts, "card_reads", reads)
 
 
@@ -872,6 +876,79 @@ async def test_the_callers_reads_lift_a_shown_card_from_past_top_k(
     assert ([h.name for h in hits], failed) == (["private"], None)
     assert reads.asked == [[(NS, "source:chat"), (NS, "source:private")]]
     assert reads.tags == ["search.query search.catalog.usage"]
+
+
+@pytest.mark.usefixtures("embedded")
+async def test_a_card_the_query_names_leaves_the_prior_its_first_twenty_cards(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card the query names exactly takes a place among the cards the prior
+    can move, so the twentieth card after it is not asked for and can never rise."""
+    others = [f"s{i:02}" for i in range(catalog_usage.PRIOR_TOP)]
+    world.sources[NS] = [*world.sources[NS], *map(_source, others)]
+    meant = (
+        {"card_type": "source", "card_key": n, "name": n, "similarity": 0.9 - i / 1000}
+        for i, n in enumerate(others)
+    )
+    named = {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.99}
+    index.on("similarity", _rows(named, *({**row, "exact": False} for row in meant)))
+    reads = _Reads({(NS, f"source:{others[-1]}"): 4})
+    _usage(monkeypatch, reads, 0.06)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert reads.asked == [[(NS, f"source:{n}") for n in others]]
+    assert [h.name for h in hits] == ["chat", *others[:4]]
+
+
+@pytest.mark.usefixtures("embedded")
+async def test_a_card_or_item_the_reader_is_not_shown_is_neither_asked_for_nor_served(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the usage read names a card of a namespace the caller reads that it is
+    not shown, one its source list no longer holds or an item its access list hides, or
+    when a hit names one, however often the caller read it."""
+    world.cards[("private", PRIVATE.source_id)] = {"item_descriptions": {"channel:p": "Plans."}}
+    reads = _Reads({(NS, "source:retired"): 9, (NS, "source:private"): 9})
+    _usage(monkeypatch, reads, 0.06)
+    hidden_item = {"card_type": "item", "card_key": "private/channel:p", "item_key": "channel:p"}
+    rows = (
+        {"card_type": "source", "card_key": "retired", "name": "retired", "similarity": 0.95},
+        {**hidden_item, "name": "plans", "similarity": 0.9},
+        {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.8},
+    )
+    index.on("similarity", _rows(*({**row, "exact": False} for row in rows)))
+    hits, _ = await catalog_section.search(ORG, [NS], "plans", top_k=5)
+    assert [h.name for h in hits] == ["chat"]
+    assert reads.asked == [[(NS, "source:chat")]]
+
+
+@pytest.mark.parametrize("unreadable", ["receipts_off", "delegated"])
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_request_whose_own_reads_cannot_be_read_asks_none_and_shows_top_k(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    """Fails when a request whose own card reads cannot be read asks for them, or is
+    shown more cards than `top_k` for a prior that cannot move them."""
+    from server.auth import context as auth_context
+    from server.settings import settings
+    from tests.unit.test_catalog_cards import AUTH
+
+    reads = _Reads({(NS, "source:private"): 3})
+    _usage(monkeypatch, reads, 0.06)
+    if unreadable == "receipts_off":
+        monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    else:
+        monkeypatch.setattr(auth_context, "current_auth", lambda: replace(AUTH, creator="root"))
+    limits: list[int] = []
+    served = catalog_section._served
+
+    async def counted(org: str, ranked: Any, limit: int) -> Any:
+        limits.append(limit)
+        return await served(org, ranked, limit)
+
+    monkeypatch.setattr(catalog_section, "_served", counted)
+    _two_sources(index)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=1)
+    assert ([h.name for h in hits], reads.asked, limits) == (["chat"], [], [1])
 
 
 @pytest.mark.usefixtures("world", "embedded")

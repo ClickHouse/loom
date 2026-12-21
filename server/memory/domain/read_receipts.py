@@ -20,8 +20,8 @@ MEMORY = "memory"
 DOCUMENT = "document"
 # A namespace's skill: the key is its name, the version its revision.
 SKILL = "skill"
-# A catalogue card served whole at its `catalog://` address: the key is `card_key`, the
-# version 0. The catalogue section's usage prior counts these.
+# A catalogue card read from its start at its `catalog://` address: the key is
+# `card_receipt_key`, the version 0. The catalogue section's usage prior counts these.
 CATALOG_CARD = "catalog_card"
 # A person's catch-up position in a code namespace (`code.catch_up` with `remember`): the
 # key is the scope read, the version the position. No read's answer carries one.
@@ -39,7 +39,7 @@ LIVE_ITEM = "live_item"
 LOCATOR_MAX: Final = 1024
 
 
-def card_key(card_type: str, name: str) -> str:
+def card_receipt_key(card_type: str, name: str) -> str:
     """The key a catalogue card's receipt names: `<card type>:<card name>`."""
     return f"{card_type}:{name}"
 

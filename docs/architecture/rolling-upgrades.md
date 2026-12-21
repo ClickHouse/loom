@@ -13875,21 +13875,24 @@ in ClickHouse as before.
      once N-1 stops.
 
 621. **Catalogue card reads and card hit addresses** (no migration; wire change on
-     `search.query`). N's `knowledge.get` of a card's `catalog://` address leaves a
-     `catalog_card` read receipt, which N-1 does not write, and N's `catalog` section
-     counts the caller's own such receipts when `search_catalog_usage_prior_weight` is
-     above 0. The setting starts at 0, so nothing reads them until an operator sets it,
-     which waits until every replica runs N: before then only N's reads are counted,
-     which lifts fewer cards and admits none. N's card hits carry `source_uri`, `ref` and
-     `matched_by`, which a client of N-1 does not find; N takes `catalog` in `sections`,
-     which N-1 refuses with 422 `VALIDATION_FAILED`, and a card hit's ref in `exclude`,
-     which N-1 reads as a memory key and so serves the card. A cut N parks lists a dropped
-     card hit by its card in the version 3 list; N-1 counts such a ref in
-     `withheld.changed_since_page` and serves the other refs. The receipts live in
-     `loom.read_receipts`, which the erasure of a namespace or a user covers, so a
-     rollback leaves nothing behind. `tests/unit/test_catalog_section.py` and
-     `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
-     check this rule.
+     `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
+     start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
+     `catalog` section counts the caller's own such receipts when
+     `search_catalog_usage_prior_weight` is above 0. The setting starts at 0, so nothing
+     reads them until an operator sets it, which waits until every replica runs N:
+     before then only N's reads are counted, which lifts fewer cards and admits none.
+     N's card hits carry `source_uri`, `ref` and `matched_by`, which a client of N-1
+     does not find; N takes `catalog` in `sections`, which N-1 refuses with 422
+     `VALIDATION_FAILED`, and a card hit's ref in `exclude`, which N-1 reads as a memory
+     key and so serves the card. A cut N parks lists a dropped card hit by its card in
+     the version 3 list; N-1 counts such a ref in `withheld.changed_since_page` and
+     serves the other refs. A parked list, a cut's or a listing's by date, keeps the
+     call's arguments, and N-1 cannot read one whose call named `catalog` in `sections`:
+     it fails each page of that list with 500 `INTERNAL_ERROR`, its other refs included.
+     The receipts live in `loom.read_receipts`, which the erasure of a namespace or a
+     user covers, so a rollback leaves nothing behind.
+     `tests/unit/test_catalog_section.py` and `tests/unit/test_parked_refs.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
