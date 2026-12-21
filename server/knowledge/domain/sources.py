@@ -1344,8 +1344,9 @@ def _aware(stored: Any) -> datetime | None:
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
-# reasons or its error text, which describe what the mirror holds.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# reasons or its error text, which describe what the mirror holds. Its upstream hold, a
+# dependency and its times, describes none of it.
+_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status", "dependency_hold"})
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})

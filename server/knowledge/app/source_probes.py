@@ -17,8 +17,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-import httpx
-
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.knowledge.domain import failures
@@ -96,15 +94,10 @@ class SourceUnreachable(Exception):
         self.unanswered = unanswered
 
 
-def _no_answer(failure: BaseException) -> bool:
-    """Whether `failure`, which a probe answers with its refusal, says the upstream did
-    not answer: a timeout, a connection that failed, or a 5xx or no answer
-    (`failures.dependency_of`). Of a group of checks run together, the first failure
-    decides, as it is the one the probe words."""
-    while isinstance(failure, BaseExceptionGroup):
-        failure = failure.exceptions[0]
-    if isinstance(failure, TimeoutError | httpx.TransportError):
-        return True
+def _no_answer(failure: Exception) -> bool:
+    """Whether a client's `failure`, which a probe answers with its refusal, says the
+    upstream did not answer: a 5xx, or no answer at all, which the clients raise for a
+    timeout or a failed connection too (`failures.dependency_of`)."""
     return failures.dependency_of(failure) == "upstream"
 
 
@@ -516,15 +509,11 @@ async def resolve(
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 found = await linear.project_ids(credential, slugs)
     except TimeoutError:
-        raise SourceUnreachable(
-            f"the tracker did not answer within {limit:g} s", unanswered=True
-        ) from None
+        raise SourceUnreachable(f"the tracker did not answer within {limit:g} s") from None
     except linear.CredentialRefused:
         raise CredentialRefused("the tracker refused the key") from None
-    except linear.LinearError as e:
-        raise SourceUnreachable(
-            "the tracker could not look the projects up", unanswered=_no_answer(e)
-        ) from None
+    except linear.LinearError:
+        raise SourceUnreachable("the tracker could not look the projects up") from None
     lost = [s for s in slugs if s not in found]
     if lost:
         raise SourceUnreachable(

@@ -342,7 +342,8 @@ format no extractor takes is.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
   the sync interval or its idle interval; a source with an upstream hold is skipped until
-  the hold ends or a person asks for a sync.
+  the hold ends or a sync request is recorded after it began (a call that finds a waiting
+  request asking for as much records none).
 - **Recovery.** A clean turn after a dependency recovered (the one the source's last turn
   was held on, or a shared one whose hold ended since that turn), on a source holding
   items given up because that dependency failed, records the request

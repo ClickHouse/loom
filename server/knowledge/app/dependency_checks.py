@@ -93,8 +93,6 @@ async def _upstream_down(src: KnowledgeSource) -> bool:
             items=source_probes.sample(src.items, src.kind),
         )
     except source_probes.SourceUnreachable as e:
-        # A refusal about an item (not found, not shared), or an answer the probe could not
-        # use, is the source's own and holds nothing.
         return e.unanswered
     except Exception:  # noqa: BLE001 — the probe answered or could not run: the items carry their failures
         return False

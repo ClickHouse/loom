@@ -1014,7 +1014,8 @@ in ClickHouse as before.
     (`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`), the one synced longest ago
     first, a sync request included; the namespace sources then have the rest of the pass
     under their own bound. A mirrored source's turn keeps its own state under its mirror
-    and source id, leaving only its request, status and time in the namespace row. Its
+    and source id, leaving only its request, status, times and upstream hold in the
+    namespace row. Its
     model calls are attributed to the mirror. It reads the lists on from a cursor in
     that state, in at most half of what is left of the mirrors' share when its turn
     reaches them, so its new and

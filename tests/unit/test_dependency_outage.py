@@ -29,7 +29,12 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import failures
-from server.knowledge.domain.sources import KnowledgeSource, items_from_config
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    items_from_config,
+    sync_shown,
+)
 from server.knowledge.workers import ingest as ingest_worker
 from server.settings import settings
 from server.workers import pass_context, registry, supervisor
@@ -421,38 +426,26 @@ def test_an_extractor_check_reads_the_services_named_past_their_cache(
     assert read == ["http://default", "http://pdf", "http://default", "http://pdf"]
 
 
-def _connect_error() -> BaseException:
-    return httpx.ConnectError("no route")
-
-
-def _group(*errors: Exception) -> BaseException:
-    return ExceptionGroup("checks run together", list(errors))
-
-
 @pytest.mark.parametrize(
-    ("cause", "down"),
+    ("failure", "down"),
     [
-        (TimeoutError(), True),
-        (httpx.ReadTimeout("slow"), True),
-        (_connect_error(), True),
         (VendorError("bad gateway", status=502), True),
         (Unreachable("no answer"), True),
         # An answer the probe could not use: the upstream answered.
         (VendorError("body is not JSON"), False),
         (NotFound("not shared", status=404), False),
-        (ValueError("an item's"), False),
-        (_group(VendorError("bad gateway", status=502), NotFound("x", status=404)), True),
-        (_group(NotFound("not shared", status=404)), False),
-        (_group(linear.LinearError("project p", "http_503", status=503)), True),
-        (_group(linear.LinearError("project p", "unreachable")), True),
-        (_group(linear.LinearError("project p", "no_project")), False),
-        (_group(linear.NotFound("project p", "not_found", status=400)), False),
+        (linear.LinearError("project p", "http_503", status=503), True),
+        (linear.LinearError("project p", "unreachable"), True),
+        (linear.LinearError("project p", "no_project"), False),
+        (linear.NotFound("project p", "not_found", status=400), False),
     ],
 )
 def test_a_probe_refusal_is_an_outage_only_when_the_upstream_did_not_answer(
-    cause: BaseException, down: bool
+    failure: Exception, down: bool
 ) -> None:
-    assert source_probes._no_answer(cause) is down
+    """The clients' failures a probe answers with its refusal: a 5xx or no answer at all,
+    which a client raises for a timeout or a failed connection too, is no answer."""
+    assert source_probes._no_answer(failure) is down
 
 
 @pytest.mark.parametrize(
@@ -698,6 +691,18 @@ def test_a_mirrored_source_s_upstream_hold_skips_it_until_a_request(
     world.states["decks"]["detail"] = json.dumps({**held, **source_ops._asked(full=False)})
     asyncio.run(source_sync.run_sync())
     assert started == ["decks"]
+
+
+def test_a_mirrored_source_s_readers_see_its_upstream_hold_and_none_of_its_counts() -> None:
+    held = _upstream_hold_record()
+    detail = {
+        "status": "dependency_hold",
+        "dependency_hold": held,
+        "error": "upstream unavailable",
+        "failed_counts": {"item": 1, "dependency": 2, "queued": 0},
+    }
+    shown = sync_shown(_source(access=MIRRORED_ACCESS), json.dumps(detail))
+    assert shown == {"status": "dependency_hold", "dependency_hold": held}
 
 
 def test_a_mirrored_turn_keeps_its_upstream_hold_in_the_namespace_row(
