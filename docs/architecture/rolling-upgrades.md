@@ -12564,7 +12564,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `source_author` that a base build serves is stored without them, with both in
   `ignored_args`, this build then answers the copy at that revision and searchable, so
   the worker's next turn puts nothing for it, and stores both with the document's next
-  revision (`put_dates_across`, rule 577; skipped where the base build lists
+  revision (`put_dates_across`, rule 580; skipped where the base build lists
   `put_dates`);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
