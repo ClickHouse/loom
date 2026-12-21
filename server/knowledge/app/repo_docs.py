@@ -191,7 +191,7 @@ class RepoSearch:
                 for hit in self.extra.output.results
             ]
         )
-        output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
+        output = _merge_output(self.base.output, extra, self.request.base.input)
         if self.extra is not None:
             # A new slot: this property is read again, and the base output's slot must not grow.
             output = output.model_copy()
@@ -300,11 +300,14 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
         return RepoSearch(request, base, extra, degradations.hold(legs))
 
 
-def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> list[_SearchHit]:
+def merge_hits(
+    base: list[_SearchHit], extra: list[_SearchHit], top_k: int, machine_authored: str = "demote"
+) -> list[_SearchHit]:
     """One knowledge list: both legs' hits, one per (namespace, document, chunk), the
     literal matches first, then by fused score, then similarity, the noise sections last
-    (`noise_last`) but never ahead of a literal match (`literal_first`)."""
-    from server.knowledge.app.knowledge_search import literal_first, noise_last
+    (`noise_last`) but never ahead of a literal match (`literal_first`), and the passages
+    bots or agents wrote ordered by `machine_authored` (`machine_order`) before the cut."""
+    from server.knowledge.app.knowledge_search import literal_first, machine_order, noise_last
 
     seen: set[tuple[str, str, int]] = set()
     out: list[_SearchHit] = []
@@ -318,7 +321,7 @@ def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> l
             continue
         seen.add(key)
         out.append(h)
-    return literal_first(noise_last(out))[: max(1, int(top_k))]
+    return machine_order(literal_first(noise_last(out)), machine_authored)[: max(1, int(top_k))]
 
 
 async def knowledge_with_repo_docs(
@@ -338,18 +341,20 @@ async def knowledge_with_repo_docs(
 
 
 def _merge_output(
-    base: KnowledgeSearchOutput, extra: list[_SearchHit], top_k: int
+    base: KnowledgeSearchOutput, extra: list[_SearchHit], input: KnowledgeSearchInput
 ) -> KnowledgeSearchOutput:
-    from server.knowledge.app.knowledge_search import literal_first, noise_last
+    from server.knowledge.app.knowledge_search import literal_first, machine_order, noise_last
 
     if not extra:
         return base
-    picked = merge_hits(list(base.results), extra, top_k)
+    top_k, mode = int(input.top_k), input.machine_authored
+    picked = merge_hits(list(base.results), extra, top_k, mode)
     if base.reranked_by:
         # Scores select repository hits; the base reranker's order stays intact.
         listed = {(h.namespace, h.source_uri, h.chunk_idx) for h in base.results}
         repo = [h for h in picked if (h.namespace, h.source_uri, h.chunk_idx) not in listed]
-        results = literal_first(noise_last([*base.results[: top_k - len(repo)], *repo]))
+        merged = literal_first(noise_last([*base.results[: top_k - len(repo)], *repo]))
+        results = machine_order(merged, mode)
         return base.model_copy(update={"results": results})
     return base.model_copy(update={"results": picked})
 

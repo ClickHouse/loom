@@ -607,6 +607,7 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 

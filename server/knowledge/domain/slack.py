@@ -140,6 +140,13 @@ _LINK_TEAM_RE = re.compile(r"[TE][A-Z0-9]{1,20}")
 # A conversation's id: a channel's, a private group's or a direct message's.
 CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
 SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
+# The metadata event type of the posts Loom's answer app makes in a channel, and the
+# `exclude_authors` entry that leaves them out of a source's copies (the default list).
+ANSWER_APP_EVENT = "loom_answer"
+ANSWER_APP_AUTHOR = "answer_app"
+# At most this many `exclude_authors` entries, each `answer_app` or a member or bot id.
+EXCLUDE_AUTHORS_MAX = 100
+EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NOT_A_CHANNEL = "not a channel link; link the channel (…/archives/C…)"
 
@@ -493,6 +500,20 @@ def readable(message: Mapping[str, Any]) -> bool:
         and message.get("user") != SLACKBOT
         and parse_ts(_ts(message)) is not None
     )
+
+
+def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> bool:
+    """Whether a source whose `exclude_authors` are `entries` leaves the message out: a
+    post of the answer app (its metadata's event type) under the `answer_app` entry, or a
+    message of a member or bot an entry names."""
+    meta = message.get("metadata")
+    if (
+        ANSWER_APP_AUTHOR in entries
+        and isinstance(meta, Mapping)
+        and meta.get("event_type") == ANSWER_APP_EVENT
+    ):
+        return True
+    return any(str(message.get(k) or "") in entries for k in ("user", "bot_id"))
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -1433,8 +1454,12 @@ def stored_part_metas(
 
 __all__ = [
     "ADDRESS_PREFIX",
+    "ANSWER_APP_AUTHOR",
+    "ANSWER_APP_EVENT",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
+    "EXCLUDE_AUTHORS_MAX",
+    "EXCLUDE_AUTHOR_RE",
     "MAX_MESSAGE_CHARS",
     "QUIET_S",
     "RELIST_S",
@@ -1457,6 +1482,7 @@ __all__ = [
     "day_meta",
     "day_start",
     "day_title",
+    "excluded_author",
     "iso_second",
     "listing_sha256",
     "listed_ids",

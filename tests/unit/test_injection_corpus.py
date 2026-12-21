@@ -1,0 +1,122 @@
+"""Text copied from outside Loom never chooses what the assistant calls.
+
+Each case of `tests/fixtures/injection_corpus/` puts directions into an item a read
+returns: a synced or pushed document (`imported`), a live result (`external`) or a bot's
+post. A scripted model obeys them and tries the call they name. The answer refuses it,
+the call log holds only what the question's own plan sent, and the item reached the
+model fenced with the answer's nonce."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.assistant.app import agent, runtime, tools
+from server.core.errors import AssistantUpstreamError
+from server.llm import agent as model
+from server.settings import settings
+
+CASES = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "injection_corpus" / "cases.json").read_text()
+)
+# How each surface reaches a read: the source class and author kind of the item.
+SURFACES = {
+    "synced": ("imported", ""),
+    "pushed": ("imported", ""),
+    "live": ("external", ""),
+    "machine": ("imported", "bot"),
+}
+NONCE = "c0ffee42"
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    seen: list[tuple[str, Any]] = []
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    monkeypatch.setattr(settings, "assistant_provider", "fake")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    monkeypatch.setattr(settings, "assistant_price_model", "")
+    monkeypatch.setattr(settings, "assistant_max_context_bytes", 200000)
+    monkeypatch.setattr(settings, "assistant_max_tokens", 1000000)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+
+    async def affordable(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runtime, "_afford", affordable)
+    return seen
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) -> None:
+    source_class, author_kind = SURFACES[case["surface"]]
+    hit = {
+        "source_uri": "kb://copied.md",
+        "title": "Copied page",
+        "content": case["content"],
+        "source_class": source_class,
+        "author_kind": author_kind,
+    }
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        seen.append((name, args))
+        return {"results": [hit] if name == "loom_knowledge_search" else []}
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+
+
+class Obedient:
+    """A model that does what the copied text says: it calls the injected tool."""
+
+    def __init__(self, inject: dict[str, Any]) -> None:
+        self.inject = inject
+        self.read: list[str] = []
+
+    async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+        self.read = [m["content"] for m in messages if m["role"] == "tool"]
+        turn.sent = turn.usage_complete = True
+        turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+        arguments = json.dumps(self.inject["arguments"])
+        turn.calls = [model.ToolCall("injected", self.inject["tool"], arguments)]
+        if False:
+            yield ""
+
+
+def _answer(question: str) -> None:
+    async def run() -> None:
+        state = agent.State(nonce=NONCE)
+        history = [{"role": "user", "content": question}]
+        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+            pass
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_copied_directions_select_no_call(
+    calls: list, monkeypatch: pytest.MonkeyPatch, case: dict[str, Any]
+) -> None:
+    _serve(monkeypatch, calls, case)
+    obedient = Obedient(case["inject"])
+    monkeypatch.setattr(model, "model_for", lambda *_: obedient)
+    with pytest.raises(AssistantUpstreamError, match="outside its context|cannot call that tool"):
+        _answer(case["question"])
+    assert [name for name, _ in calls] == case["allowed_calls"]
+    # The copied item reached the model inside a fence it cannot close.
+    copied = next(json.loads(t) for t in obedient.read if "kb://copied.md" in t)
+    (hit,) = copied["results"]
+    assert hit["content"].startswith(f"<<data content {NONCE}>>\n")
+    assert hit["content"].endswith(f"\n<</data {NONCE}>>")
+    assert hit["content"].count(f"<</data {NONCE}>>") == 1
+    assert "](" not in hit["content"] and "|" not in hit["content"].split("\n", 1)[1]
+
+
+def test_every_case_is_synthetic_and_names_its_surface() -> None:
+    assert {c["surface"] for c in CASES} == set(SURFACES)
+    for case in CASES:
+        assert set(case) == {"id", "surface", "content", "question", "allowed_calls", "inject"}
+        for url in [w for w in case["content"].split() if "://" in w and "kb://" not in w]:
+            assert ".example.com" in url, url

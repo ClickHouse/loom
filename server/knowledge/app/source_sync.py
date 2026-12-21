@@ -179,6 +179,7 @@ from server.knowledge.domain import (
     convert,
     hidden_text,
     kinds,
+    provenance,
     slack_follow,
     source_fields,
     transcripts,
@@ -2663,7 +2664,8 @@ async def write_document(
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
+    `item_type`, each stamped when known (`source_fields.stamped`), and `author_kind`
+    when it says the author is a person, a bot or an agent; a chat item's
     `channel_name`) at `uri` in the source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
     `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
@@ -2775,6 +2777,7 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
+            author_kind=provenance.synced_author_kind(f.get("author_kind")),
         )
     if (gate := source_gate.current()) is not None:
         gate.wrote(uri)

@@ -31,6 +31,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import blacklist_guard, kind_status, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
+from server.memory.app.provenance import stored_evidence_class
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
     VerdictStale,
@@ -612,6 +613,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "source_trace": source_trace,
         "actor": writer_actor,
         "source_class": source_class,
+        # A new value states its own class: one the caller left out stores ''.
+        "evidence_class": w.evidence_class,
         # The embedding row below carries it too; the row every mirror copies from must.
         "source_resource_id": input.source_resource_id,
         "version": version,
@@ -795,6 +798,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         expires_at=expires_at,
         restated=_restated,
         head=head,
+        evidence_class=await stored_evidence_class(input.evidence_class) or "",
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.

@@ -37,6 +37,7 @@ from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
 from server.observability.degradations import on_response
@@ -189,13 +190,19 @@ def keep_coverage(output_model: Any, full: Any, leaned: Any) -> Any:
 def tool_text(output_model: Any, leaned: Any) -> str:
     """The text block of a tool result: the result as JSON, after the coverage
     sentence when the answer carries the block, so a reader of the text alone sees what
-    the answer covers first. Non-ASCII text is written as itself, as `structuredContent`
-    carries it, except what renders as nothing or breaks a line (`json_literal`)."""
-    text = json_literal(leaned, default=str)
+    the answer covers first. The text of an item copied from outside Loom or read live is
+    fenced with a nonce drawn for the call (`prompt_fence.fence_untrusted`), and the
+    sentence that says what the fence means leads the block; `structuredContent`, which
+    clients parse, is left as it is. Non-ASCII text is written as itself, as
+    `structuredContent` carries it, except what renders as nothing or breaks a line
+    (`json_literal`)."""
+    fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
+    text = json_literal(fenced, default=str)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
-    return f"{summary}\n{text}" if summary else text
+    lines = [prompt_fence.UNTRUSTED_NOTE] if count else []
+    return "\n".join([*lines, *([summary] if summary else []), text])
 
 
 def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:

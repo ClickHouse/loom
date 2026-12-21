@@ -6891,6 +6891,8 @@ export interface KnowledgeAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
@@ -6983,6 +6985,8 @@ export interface KnowledgeBulkEntry {
   replaces?: string[] | null;
   change_note?: string;
   expected_draft_sha256?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
   access?: AccessListIn | null;
 }
@@ -8200,6 +8204,7 @@ export interface KnowledgeGetInput {
   include_hidden?: boolean;
   include_turns?: boolean;
   turns_cursor?: string | null;
+  machine_authored?: "demote" | "include" | "exclude";
   draft?: "mine" | null;
   draft_id?: string | null;
 }
@@ -8302,6 +8307,9 @@ export interface KnowledgeGetOutput {
   superseded?: boolean | null;
   doc_id?: string | null;
   revision?: number | null;
+  source_class?: string | null;
+  author_kind?: string | null;
+  evidence_class?: string | null;
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
@@ -8338,6 +8346,7 @@ export interface KnowledgeGetOutput {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
   cut?: Cut | null;
@@ -9904,6 +9913,7 @@ export interface KnowledgeSearchInput {
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
+  machine_authored?: "demote" | "include" | "exclude";
   include_hidden?: boolean;
 }
 
@@ -9943,6 +9953,7 @@ export interface SearchHit {
   agent?: string;
   session_id?: string;
   source_class?: string;
+  author_kind?: string;
   revision?: number;
   format?: string;
   block_type?: string;
@@ -10785,6 +10796,8 @@ export interface KnowledgeSourceInspectOutput {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for the answer app's posts; null for anyone else */
+  exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10891,6 +10904,8 @@ export interface KnowledgeSourceEntry {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for the answer app's posts; null for anyone else */
+  exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -11354,6 +11369,8 @@ export interface KnowledgeSourceUpdateInput {
   secret_policy?: "" | "redact" | "hold" | "refuse" | null;
   /** Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pat */
   secret_allow_patterns?: string[] | null;
+  /** Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of */
+  exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
 }
@@ -12512,6 +12529,8 @@ export interface KnowledgeUpsertInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
@@ -13692,6 +13711,7 @@ export interface MemoryGetOutput {
   pinned?: boolean;
   actor?: string;
   source_class?: string;
+  evidence_class?: string;
   source_trace?: string;
   source_resource_id?: string;
   agent?: string;
@@ -13848,6 +13868,7 @@ export interface BulkSetEntry {
   confidence?: number;
   source_trace?: string;
   source_class?: string | null;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   ttl_seconds?: number | null;
   tags?: string[];
   entities?: string[];
@@ -15923,6 +15944,7 @@ export interface MemorySetInput {
   confidence?: number;
   source_trace?: string;
   source_class?: string | null;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   source_resource_id?: string;
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
@@ -17177,6 +17199,7 @@ export interface MemoryUpdateByIdInput {
   revive?: boolean;
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
 }
 
 export interface MemoryUpdateByIdOutput {

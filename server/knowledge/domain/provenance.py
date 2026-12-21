@@ -1,0 +1,139 @@
+"""Who wrote a document's text (docs/features/provenance.md): the author kind of a write
+and of each of its chunks, and the kinds a writer may declare. Pure: no I/O.
+
+An author kind is '' (unknown), `person`, `bot` or `agent`. A synced item takes the kind
+its upstream states: each turn's for a chat or meeting, else the item's own, else ''. A
+direct write takes `agent` for a machine identity's token and `person` for any other, and
+a writer may declare its text machine-written, never a person's.
+"""
+
+from __future__ import annotations
+
+import bisect
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Literal
+
+from server.core.ifc import MACHINE_AUTHOR_KINDS, machine_authored
+from server.knowledge.domain.discussion import AUTHOR_KINDS, TurnMap
+from server.knowledge.domain.hidden_text import Served
+
+# The kinds a writer may declare of its own text: a downgrade from what Loom decides.
+DeclaredAuthorKind = Literal["", "bot", "agent"]
+# How a read treats text bots or agents wrote: ranked after the rest, as any other, or
+# left out.
+MachineAuthored = Literal["demote", "include", "exclude"]
+
+
+def writer_kind(*, machine_principal: bool, known: bool) -> str:
+    """The author kind of a direct write's text: `agent` for a machine identity's token,
+    `person` for any other, '' when no token names the writer (`known` false)."""
+    if not known:
+        return ""
+    return "agent" if machine_principal else "person"
+
+
+def declared_kind(declared: str, kind: str) -> str:
+    """`kind` unless the writer declares its text machine-written (`bot` or `agent`): a
+    writer may only downgrade what Loom decides, never declare a person's text."""
+    return declared if declared in MACHINE_AUTHOR_KINDS else kind
+
+
+def synced_author_kind(stated: object) -> str:
+    """The author kind of a synced item as its upstream states it: one of AUTHOR_KINDS,
+    else ''."""
+    return stated if isinstance(stated, str) and stated in AUTHOR_KINDS else ""
+
+
+def turns_author_kind(turn_map: TurnMap | None) -> str:
+    """A chat or meeting document's own kind: the one every turn states, `person` when
+    the turns state more than one, '' when none states one (or there is no turn map)."""
+    kinds = {t.author_kind for t in turn_map.turns} if turn_map is not None else set()
+    kinds.discard("")
+    if not kinds:
+        return ""
+    return kinds.pop() if len(kinds) == 1 else "person"
+
+
+def chunk_author_kinds(
+    ranges: Sequence[tuple[int, int]], turn_map: TurnMap | None, document: str
+) -> list[str]:
+    """Per chunk (`ranges`, each `[char_start, char_end)` in the document's text): the one
+    kind every turn it overlaps states, `person` when they state more than one, and
+    `document` for a chunk outside every turn, one whose turns state none, or every chunk
+    without a turn map."""
+    if turn_map is None or not turn_map.turns:
+        return [document] * len(ranges)
+    out: list[str] = []
+    for start, end in ranges:
+        kinds = {t.author_kind for t in turn_map.overlapping(start, end)}
+        kinds.discard("")
+        out.append(document if not kinds else kinds.pop() if len(kinds) == 1 else "person")
+    return out
+
+
+def machine_turns(turn_map: TurnMap | None) -> list[tuple[int, int]]:
+    """The `[char_start, char_end)` ranges of the turns bots or agents wrote, in order."""
+    if turn_map is None:
+        return []
+    return [(t.char_start, t.char_end) for t in turn_map.turns if machine_authored(t.author_kind)]
+
+
+def without_ranges(served: Served, ranges: Sequence[tuple[int, int]]) -> Served:
+    """`served` with the stored text's `ranges` (sorted, disjoint) left out as well: each
+    range is moved onto the served text past the cuts it already holds, the passages
+    inside one are dropped and the rest re-offset, and the cuts name both, merged, in
+    the stored text's offsets."""
+    if not ranges:
+        return served
+    starts = [c[0] for c in served.cuts]
+    before = [0]  # characters cut before each of `served.cuts`, and in all
+    for start, end in served.cuts:
+        before.append(before[-1] + end - start)
+
+    def at(x: int) -> int:  # a stored offset's place in the served text
+        i = bisect.bisect_right(starts, x) - 1
+        if i >= 0 and x < served.cuts[i][1]:
+            return served.cuts[i][0] - before[i]
+        return x - before[i + 1]
+
+    out: list[str] = []
+    pos = 0
+    gone: list[tuple[int, int]] = []
+    for start, end in ranges:
+        a, b = max(at(start), pos), at(end)
+        if b > a:
+            out.append(served.text[pos:a])
+            gone.append((a, b))
+            pos = b
+    out.append(served.text[pos:])
+    kept = []
+    for p in served.passages:
+        shift = 0
+        for a, b in gone:
+            if p.start < b and p.end > a:
+                break
+            if b <= p.start:
+                shift += b - a
+        else:
+            kept.append(replace(p, start=p.start - shift, end=p.end - shift))
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted((*served.cuts, *ranges)):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return replace(served, text="".join(out), passages=tuple(kept), cuts=tuple(merged))
+
+
+__all__ = [
+    "DeclaredAuthorKind",
+    "MachineAuthored",
+    "chunk_author_kinds",
+    "declared_kind",
+    "machine_turns",
+    "synced_author_kind",
+    "turns_author_kind",
+    "without_ranges",
+    "writer_kind",
+]

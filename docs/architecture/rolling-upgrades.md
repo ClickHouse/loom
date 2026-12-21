@@ -12866,6 +12866,28 @@ in ClickHouse as before.
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
 
+590. **Who wrote a passage and how its writer knows it** (`318_provenance_columns.sql`;
+     `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`
+     and `loom.chunks`, `evidence_class` to `loom.documents`, `loom.memory` and
+     `loom.memory_versions` (with the insert trigger's query), and `exclude_authors` to
+     `loom.knowledge_source_controls`, every one with a default N-1 reads past. N writes
+     a kind or a class other than '' only once `machines.fleet_at_cached` says every live
+     replica runs the migration: N-1 rewrites a Postgres head or a memory row without the
+     keys it does not know, so a value written before the gate would be lost. Until then
+     N writes '' and an update keeps what the row holds. An admin's `exclude_authors` on
+     `knowledge.source.update` waits for the same gate and answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) until it holds; every source reads the column
+     default, `['answer_app']`, so N leaves the answer app's posts out of a chat source's
+     copies from its first pass, and N-1 copies them as it did. N-1 serves no
+     `author_kind` on a hit, no provenance on `knowledge.get` and no `evidence_class` on
+     `memory.get`, which clients read as ''; it answers `machine_authored`, `author_kind`
+     and `evidence_class` on a request in `ignored_args`, ranking as `include` does. N
+     fences the MCP text of an imported or external item and N-1 does not; the structured
+     result is the same on both. A rollback leaves the columns, which N-1 never reads.
+     `tests/unit/test_provenance_author_kind.py` and
+     `tests/unit/test_memory_evidence_class.py` check the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

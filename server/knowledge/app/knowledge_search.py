@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
-from server.core import request_work, scan_slots
+from server.core import ifc, request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -979,6 +979,19 @@ def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:
     return [h for h in head if not h.noise] + [h for h in head if h.noise] + hits[last + 1 :]
 
 
+def machine_order(hits: list[_SearchHit], mode: str) -> list[_SearchHit]:
+    """`hits` under the `machine_authored` option: `demote` keeps the passages bots or
+    agents wrote in their order after the others (a stable partition), `exclude` leaves
+    them out, `include` keeps every hit where it ranks."""
+    if mode == "include":
+        return hits
+    machine = [h for h in hits if ifc.machine_authored(h.author_kind)]
+    if not machine:
+        return hits
+    rest = [h for h in hits if not ifc.machine_authored(h.author_kind)]
+    return rest if mode == "exclude" else rest + machine
+
+
 def not_noise() -> Callable[[Any], bool] | None:
     """The predicate that drops noise sections from what an agent is handed unasked
     (context.pack, memory.stack); None, keeping every hit, with the filter off."""
@@ -1140,10 +1153,15 @@ def _page(
 ) -> tuple[list[_SearchHit], str | None]:
     """The `top_k` hits served and, for a search ordered by date, the cursor of the next
     page (`search_cursor.cut_page`); None when no document follows, and in relevance
-    order."""
+    order. A relevance page orders the passages bots or agents wrote (`machine_order`)
+    before its cut, so none takes a person's place on it; a page ordered by date keeps
+    its order and only leaves them out under `exclude`, after the cut, so its cursor
+    still names the last row it read."""
     if input.order != "recent":
-        return hits[: input.top_k], None
+        return machine_order(hits, input.machine_authored)[: input.top_k], None
     top, position = search_cursor.cut_page(hits, input.top_k, edge, _position)
+    if input.machine_authored == "exclude":
+        top = machine_order(top, "exclude")
     if position is None:
         return top, None
     return top, search_cursor.encode(position, _cursor_digest(input))
@@ -1420,6 +1438,7 @@ def _as_search_hits(
                 agent=h.agent,
                 session_id=h.session_id,
                 source_class=h.source_class,
+                author_kind=h.author_kind,
                 revision=h.revision,
                 format=h.format,
                 block_type=h.block_type,

@@ -568,7 +568,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
-            top = live.noise_last(results)[: input.top_k]
+            top = live.machine_order(live.noise_last(results), input.machine_authored)
+            top = top[: input.top_k]
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)

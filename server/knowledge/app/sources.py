@@ -45,7 +45,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
+from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
@@ -2454,29 +2454,37 @@ async def _update(
     )
 
 
-_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns"})
+_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
+# The kinds whose sync leaves excluded authors' messages out of its copies: the chat kind.
+_AUTHORED_KINDS = frozenset({"slack"})
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Set the source's secret policy and allow patterns, for a namespace administrator,
-    sent with no other change, once every live replica screens with them (503
-    `rollout_incomplete` before: an older build's controls write would drop them). Each
-    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    """Set the source's secret policy, allow patterns and excluded authors (a chat source's
+    alone: 400 for another kind), for a namespace administrator, sent with no other change,
+    once every live replica screens with them and, for the authors, stores author kinds
+    (503 `rollout_incomplete` before: an older build's controls write would drop them).
+    Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
         raise ValidationError(
-            "secret_policy and secret_allow_patterns are set in their own call: send them "
-            f"without {', '.join(other)}",
+            "secret_policy, secret_allow_patterns and exclude_authors are set in their own "
+            f"call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
+    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
+    if authors is not None and src.kind not in _AUTHORED_KINDS:
+        raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
     await _require_source_admin(input.org, input.namespace)
     await source_controls.require_controls_fleet()
     await screening.require_open()
+    if authors is not None:
+        await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
@@ -2488,6 +2496,7 @@ async def _set_screening(
             now,
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
+            exclude_authors=now.exclude_authors if authors is None else authors,
         )
         if after != now:
             await source_controls.write_controls(
@@ -3950,13 +3959,16 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The secret policy a call set and how many allow patterns, never the patterns: an
-    identifier a pattern names may be one the source's documents hold."""
+    """The secret policy a call set and how many allow patterns and excluded authors,
+    never the patterns or the ids: an identifier a pattern names may be one the source's
+    documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
         out["secret_policy"] = input.secret_policy
     if input.secret_allow_patterns is not None:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
+    if input.exclude_authors is not None:
+        out["exclude_author_count"] = len(input.exclude_authors)
     return out
 
 

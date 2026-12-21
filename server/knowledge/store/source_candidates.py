@@ -24,7 +24,8 @@ VersionKey = tuple[str, str, int, int]
 # The columns of a hit, beside its key.
 HIT_FIELDS = (
     "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
-    "toString(source_class) AS source_class, toString(hidden_reason) AS hidden_reason, hidden"
+    "toString(source_class) AS source_class, toString(author_kind) AS author_kind, "
+    "toString(hidden_reason) AS hidden_reason, hidden"
 )
 
 

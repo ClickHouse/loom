@@ -18,6 +18,7 @@ from typing import Any, NamedTuple
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
+from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
@@ -129,6 +130,9 @@ class Controls:
     secret_policy: str = ""
     # RE2 patterns of identifiers that look like credentials and are not.
     secret_allow_patterns: tuple[str, ...] = ()
+    # The authors a chat source leaves out of its copies: member and bot ids, and the
+    # answer app's posts (`slack.excluded_author`), which the default leaves out.
+    exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -185,6 +189,9 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         patterns = row["secret_allow_patterns"]
         if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
             raise TypeError("secret_allow_patterns")
+        authors = row["exclude_authors"]
+        if not isinstance(authors, list | tuple) or not all(isinstance(a, str) for a in authors):
+            raise TypeError("exclude_authors")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -201,6 +208,10 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         raise ControlsUnreadable("a secret policy this build does not write")
     if any(len(p) > ALLOW_PATTERN_CHARS_MAX for p in patterns):
         raise ControlsUnreadable("an allow pattern past its bound")
+    if len(authors) > EXCLUDE_AUTHORS_MAX or not all(
+        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    ):
+        raise ControlsUnreadable("an excluded author this build does not write")
     controls = Controls(
         source_id,
         days,
@@ -210,6 +221,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         reaction,
         policy,
         tuple(patterns),
+        tuple(authors),
     )
     return StoredControls(controls, raw, version)
 

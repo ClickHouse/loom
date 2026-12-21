@@ -5,6 +5,8 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+from server.auth.machines import fleet_at_cached
+from server.core.ifc import PROVENANCE_MIGRATION
 from server.memory.domain import trust
 from server.memory.domain.provenance import (
     pipeline_actor_var,
@@ -124,3 +126,12 @@ def setter_actor() -> str:
     it exactly among the user's folded spellings
     (`server.erasure.store.predicates.label_actors`)."""
     return trust.fold_principal(writer_actor())
+
+
+async def stored_evidence_class(declared: str | None) -> str | None:
+    """The evidence class a write stores for a writer's `declared` one: as declared once
+    every live process stores the column (`PROVENANCE_MIGRATION`), else '' (an older build
+    rewriting the row would drop it). None (not sent) stays None."""
+    if not declared:
+        return declared
+    return declared if await fleet_at_cached(PROVENANCE_MIGRATION) else ""

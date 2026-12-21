@@ -163,6 +163,12 @@ def subject(name: str) -> str:
     return f"sa:{name}"
 
 
+def is_machine_subject(subject_: str) -> bool:
+    """Whether a token subject is a machine identity's: a bot's `sa:<name>`, or one of its
+    agents' `sa:<name>:<agent>`, in any case."""
+    return subject_.lower().startswith(subject(""))
+
+
 def moved(name: str) -> GrantBusyError:
     """A replace moved bot `name` to another org after its org was admitted or read: the
     caller retries, and the org it is in then is admitted or read."""

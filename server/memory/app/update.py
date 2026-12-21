@@ -811,9 +811,10 @@ def _status_columns(conflict_result: Any) -> tuple[str, dict[str, Any]]:
     return duplicate_of_id, status_cols
 
 
-def _writer_columns(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
+async def _writer_columns(existing: MemoryRow, pipeline: bool, input: Any) -> dict[str, str]:
     """The columns that say who wrote a revision of `existing` and under which request:
-    its `actor`, a caller's `client_op_id` and a pipeline's `source_class`.
+    its `actor`, a caller's `client_op_id` and `evidence_class` (one it does not send keeps
+    the row's, `stored_evidence_class`), and a pipeline's `source_class`.
 
     A caller's version is the reviser's, not the original writer's, keeps the row's
     class, and records the request's idempotency key (`idempotency.client_op_id`, "" for
@@ -822,9 +823,13 @@ def _writer_columns(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
     becomes `derived`, since the text is no longer what they stated, and every other
     class is kept, so an `external` row stays on probation."""
     if not pipeline:
+        evidence = await app_provenance.stored_evidence_class(
+            getattr(input, "evidence_class", None)
+        )
         return {
             "actor": app_provenance.writer_actor(fallback=existing.actor),
             "client_op_id": idempotency.client_op_id(),
+            **({} if evidence is None else {"evidence_class": evidence}),
         }
     source_class = "derived" if existing.source_class == "asserted" else existing.source_class
     return {"actor": str(existing.actor or ""), "source_class": str(source_class or "")}
@@ -1448,7 +1453,7 @@ async def _write_revision(
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=revision_run_id,
-        **_writer_columns(existing, pipeline),
+        **await _writer_columns(existing, pipeline, input),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),
         tombstoned_at=None,

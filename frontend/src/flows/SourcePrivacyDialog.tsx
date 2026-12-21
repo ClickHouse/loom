@@ -35,6 +35,8 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
   allowPatterns,
+  ANSWER_APP_AUTHOR,
+  excludedAuthors,
   effectiveRetentionLine,
   isRuleChange,
   keptWithoutRetention,
@@ -486,6 +488,18 @@ export function SourcePrivacyDialog({
               }}
             />
           )}
+          {detail.kind === "slack" && detail.exclude_authors != null && (
+            <AuthorsSection
+              org={org}
+              namespace={namespace}
+              name={name}
+              saved={detail.exclude_authors}
+              onSaved={(authors) => {
+                setDetail((d) => (d ? { ...d, exclude_authors: authors } : d));
+                onChanged();
+              }}
+            />
+          )}
           {detail.kind === "recording" && (
             <LinksSection
               org={org}
@@ -824,6 +838,79 @@ function SecretsSection({
           onClick={() => void save()}
         >
           Save secret policy
+        </Button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </section>
+  );
+}
+
+/** A chat source's excluded authors: the answer app's posts, on by default, and the member
+ *  and bot ids typed one per line. A changed list applies from the next sync pass. */
+function AuthorsSection({
+  org,
+  namespace,
+  name,
+  saved,
+  onSaved,
+}: {
+  org: string;
+  namespace: string;
+  name: string;
+  saved: string[];
+  onSaved: (authors: string[]) => void;
+}) {
+  const mounted = useMounted();
+  const others = saved.filter((id) => id !== ANSWER_APP_AUTHOR).join("\n");
+  const [app, setApp] = useState(saved.includes(ANSWER_APP_AUTHOR));
+  const [ids, setIds] = useState(others);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const next = excludedAuthors(app, ids);
+  const changed = next.join("\n") !== excludedAuthors(saved.includes(ANSWER_APP_AUTHOR), others).join("\n");
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await updateKnowledgeSource({ org, namespace }, name, { exclude_authors: next });
+      if (!mounted.current) return;
+      requireApplied("knowledge.source.update", out, ["exclude_authors"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
+      toast(`Excluded authors of ${name} saved`, "ok");
+      onSaved(next);
+    } catch (e) {
+      if (!mounted.current) return;
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.adminOnly);
+      else setError(retentionErrorLine(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <SectionHeading label="Exclude authors" level={3} />
+      <Switch
+        label="Leave out the answer app's posts"
+        checked={app}
+        disabled={busy}
+        onCheckedChange={(v) => setApp(v === true)}
+      />
+      <TextAreaField
+        label="Member and bot ids to leave out, one per line"
+        value={ids}
+        onChange={setIds}
+        readOnly={busy}
+        rows={3}
+      />
+      <p className="m-0 text-xs text-text-muted">
+        Applies from the next sync. A copy already stored changes when its thread or day next changes.
+      </p>
+      <div className="flex justify-end">
+        <Button type="primary" htmlType="button" loading={busy} disabled={!changed} onClick={() => void save()}>
+          Save excluded authors
         </Button>
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}

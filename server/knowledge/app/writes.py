@@ -21,7 +21,8 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.core import governance_journal, org_quota, pg
+from server.auth.machines import fleet_at_cached, is_machine_subject
+from server.core import governance_journal, ifc, org_quota, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -96,6 +97,7 @@ from server.knowledge.domain import (
     document_review,
     hidden_text,
     mark_notes,
+    provenance,
     source_fields,
     write_outcome,
 )
@@ -123,6 +125,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import acting_actor, writer_actor
+from server.memory.domain import trust
 from server.memory.domain.lineage import source_name_of
 from server.observability import audit, metrics
 from server.observability.otel import traced
@@ -340,17 +343,44 @@ def _live_id(prior: DocumentRow | None) -> str:
     return prior.doc_id if prior is not None and prior.superseded_at is None else ""
 
 
+def _keeps_author(prior: DocumentRow | None, content: str, fresh_sha: str = "") -> bool:
+    """Whether a write leaves a live document's text as it was (a re-save, a title or tag
+    edit, with no original or the same one): the document stays whoever wrote that text
+    and file. A new original makes its uploader the author, whatever the text."""
+    same_file = not fresh_sha or (prior is not None and fresh_sha == prior.blob_path)
+    return (
+        prior is not None and prior.superseded_at is None and prior.content == content and same_file
+    )
+
+
 def _author_for(
     prior: DocumentRow | None, content: str, author: dict[str, str], fresh_sha: str = ""
 ) -> dict[str, str]:
-    """`author`, unless the write leaves a live document as it was (a re-save,
-    a title or tag edit, with no original or the same one): then the document
-    stays whoever wrote that text and file, so the writer's erasure still
-    finds it. A new original makes its uploader the author, whatever the text."""
-    same_file = not fresh_sha or (prior is not None and fresh_sha == prior.blob_path)
-    if prior is not None and prior.superseded_at is None and prior.content == content and same_file:
+    """`author`, unless the write leaves a live document's text as it was
+    (`_keeps_author`): then the document's own, so the writer's erasure still finds it."""
+    if prior is not None and _keeps_author(prior, content, fresh_sha):
         return {c: str(getattr(prior, c)) for c in _AUTHOR_COLUMNS}
     return author
+
+
+def actor_author_kind(actor: str) -> str:
+    """The author kind of text `actor` (`kind:subject`) writes itself: `agent` for a
+    machine identity's subject (`machines.is_machine_subject`), `person` for any other,
+    '' for an actor that names no subject (a pipeline's)."""
+    subject = trust.subject_of(actor)
+    return provenance.writer_kind(
+        machine_principal=is_machine_subject(subject), known=bool(subject)
+    )
+
+
+async def writer_author_kind(actor: str, stated: str | None = None) -> str | None:
+    """The author kind of a write's new text before its body declares one (`_plan`):
+    `stated`, the kind a sync states of its item, else `actor`'s, the writer the row
+    records (`actor_author_kind`). None until every live process stores author kinds: an
+    older build's rewrite of a Postgres head drops them."""
+    if not await fleet_at_cached(ifc.PROVENANCE_MIGRATION):
+        return None
+    return actor_author_kind(actor) if stated is None else stated
 
 
 def _require_source_tags_kept(
@@ -657,11 +687,14 @@ def _chunk_marks(
 
 @dataclass(frozen=True)
 class _Plan:
-    """What a write of new text stores over one head: the revision it numbers and the
-    author its rows record."""
+    """What a write of new text stores over one head: the revision it numbers, the
+    author its rows record, and the text's author kind and the writer's evidence class
+    (None, writing neither, until every live process stores them)."""
 
     revision: int
     author: dict[str, str]
+    author_kind: str | None = None
+    evidence_class: str = ""
 
 
 def _plan(
@@ -669,17 +702,32 @@ def _plan(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     stamp: dict[str, str],
     fresh_sha: str = "",
+    kind: str | None = None,
+    *,
+    keep_kind: bool = False,
 ) -> _Plan:
     """The plan of writing `body` over `head` as `stamp` (the writer's authorship), once
     the source's locks let it (`_require_source_tags_kept`, `_require_source_metadata_kept`
-    raise). Pure: made on the read before the claim, and again on a head that moved since,
-    under the claim."""
+    raise). `kind`: the writer's author kind (`writer_author_kind`), which text the body
+    declares machine-written replaces; a write that keeps a live head's text keeps its
+    kind, and with `keep_kind` (an internal rewrite of the head) its kind and evidence
+    class whatever the text. None writes no author kind and no evidence class. Pure: made
+    on the read before the claim, and again on a head that moved since, under the claim."""
     author = _author_for(head, body.content, stamp, fresh_sha)
     if body.derived_from is not None:  # the sent list decides the class, whoever wrote the text
         author = {**author, "source_class": _class_of(stamp, body)}
     _require_source_tags_kept(head, stamp["actor"], author["actor"], body.tags)
     _require_source_metadata_kept(head, stamp["actor"], author["actor"], body.metadata)
-    return _Plan(next_revision(head), author)
+    if kind is None:
+        return _Plan(next_revision(head), author)
+    evidence: str = body.evidence_class
+    if head is not None and head.superseded_at is None and keep_kind:
+        kind, evidence = head.author_kind, head.evidence_class
+    elif head is not None and _keeps_author(head, body.content, fresh_sha):
+        kind = head.author_kind
+    else:
+        kind = provenance.declared_kind(body.author_kind, kind)
+    return _Plan(next_revision(head), author, kind, evidence)
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
@@ -704,6 +752,7 @@ def _proposed(
             tags=tuple(body.tags),
             metadata=body.metadata,
             source_class=source_class,
+            evidence_class=body.evidence_class,
         )
     return write_outcome.Proposed(
         title=body.title,
@@ -712,6 +761,7 @@ def _proposed(
         tags=tuple(body.tags),
         metadata=body.metadata,
         source_class=source_class,
+        evidence_class=body.evidence_class,
         sends_original=bool(body.original_bytes_b64),
         original_sha256=fresh_sha,
         blob_content_type=body.blob_content_type.strip(),
@@ -821,14 +871,23 @@ def _version_rows(
     published_by: str = "",
     sticky: Mapping[str, Any] | None = None,
     tag_runs: int = 0,
+    turn_map: TurnMap | None = None,
 ) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
     """One document version's row over `prior` (None for a new address) and its chunk
     rows, which all record the version, the plan's revision and its author, and the
     text's hidden passages (`marks`); the row keeps the write's change note and the
     person who published it from a draft. `sticky`: the sticky columns the row stores
     in place of `prior`'s (`_moved_settings`). `tag_runs`: the tag-character runs the
-    screen removed, which each chunk counts among its document's hidden spans."""
+    screen removed, which each chunk counts among its document's hidden spans. The
+    plan's author kind is the row's and every chunk's, except where `turn_map` (the
+    text's turns) states its own: then each chunk takes its turns' kind and the row
+    the kind they share (`provenance.chunk_author_kinds`, `turns_author_kind`)."""
     metadata = json.dumps(body.metadata, sort_keys=True)
+    kind, kinds = plan.author_kind or "", None
+    if plan.author_kind is not None and turn_map is not None:
+        kind = provenance.turns_author_kind(turn_map) or kind
+        ranges = [(c.char_start, c.char_start + len(c.text)) for c in text.chunks]
+        kinds = provenance.chunk_author_kinds(ranges, turn_map, kind)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
     # cross-URI dedup can match.
@@ -856,6 +915,8 @@ def _version_rows(
         hidden_json=marks.json() if marks is not None else "",
         change_note=body.change_note,
         published_by=published_by,
+        author_kind=kind,
+        evidence_class=plan.evidence_class,
         **(sticky or {}),
     )
     chunk_rows = knowledge_repo.build_chunk_rows(
@@ -877,6 +938,7 @@ def _version_rows(
         author=plan.author,
         hidden=_chunk_marks(marks, text.chunks, prior),
         hidden_spans=_hidden_count(marks, prior) + tag_runs,
+        author_kinds=kinds or [kind] * len(text.chunks),
     )
     return doc_row, chunk_rows
 
@@ -943,6 +1005,10 @@ class PreparedText:
     # What the screen made of the write's text (`screened_body`); None for a write that
     # is not screened here.
     screened: screening.Screened | None = None
+    # The writer's author kind (`writer_author_kind`), None writing none, and whether
+    # the write keeps the head's (an internal rewrite): `_plan` over a head that moved.
+    writer_kind: str | None = None
+    keep_kind: bool = False
 
 
 @dataclass(frozen=True)
@@ -974,6 +1040,8 @@ async def prepare_text(
     embed_path: ReusePath = "upsert",
     reuse_vectors: bool = True,
     screened: screening.Screened | None = None,
+    author_kind: str | None = None,
+    keep_kind: bool = False,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -991,9 +1059,12 @@ async def prepare_text(
     (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
     no further. A refusal stores nothing. `screened`: what the screen made of `body`, whose
     text it is (`screened_body`): its hidden spans join the marks, and a chunk that holds a
-    held value's placeholder is not embedded."""
+    held value's placeholder is not embedded. `author_kind`: the kind a sync states of its
+    item, else the writer `stamp` names decides it, and `keep_kind` keeps the head's
+    (`_plan`)."""
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
+    writer_kind = await writer_author_kind(stamp["actor"], author_kind)
     await codes_state.refuse_width("chunks", embedder.dim)
     # Read even when nothing is live: a deleted document's revision still counts. A
     # guarded write may answer from this read, so it reads every write that landed.
@@ -1004,7 +1075,7 @@ async def prepare_text(
     review_route = review_route or route
     verdict = await _verdict(review_route, body, stamp, prior, publish, links)
     fresh_sha = _fresh_sha(body)
-    plan = _plan(prior, body, stamp, fresh_sha)
+    plan = _plan(prior, body, stamp, fresh_sha, writer_kind, keep_kind=keep_kind)
     # Before the claim, so a refused write spends no embedding; again under it.
     await legal_holds.assert_tags_kept(
         body.org, body.namespace, {body.source_uri: (prior, body.tags)}
@@ -1071,6 +1142,8 @@ async def prepare_text(
         carry_original=carry_original,
         turn_map=turn_map,
         screened=screened,
+        writer_kind=writer_kind,
+        keep_kind=keep_kind,
     )
 
 
@@ -1288,7 +1361,7 @@ async def commit_text(
     verdict = await _verdict(p.review_route, body, p.stamp, head, p.publish, p.links)
     plan, original = p.plan, p.original
     if uri in heads.moved:
-        plan = _plan(head, body, p.stamp, p.fresh_sha)
+        plan = _plan(head, body, p.stamp, p.fresh_sha, p.writer_kind, keep_kind=p.keep_kind)
         if settled := settle_text(body, head, p.stamp, p.fresh_sha):  # its embedding goes unused
             return settled
         if not body.original_bytes_b64:  # the columns carried from the head, no I/O
@@ -1310,6 +1383,12 @@ async def commit_text(
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
     replaced = None if _live_id(head) else await _replaced_now(org, ns, moved_from)
+    if turn_map is None:  # the same text at the next revision keeps the head's turns
+        turn_map = (
+            await discussion_writes.carried_map(head, body.content, body.metadata)
+            if uri in heads.moved
+            else p.turn_map
+        )
     doc_row, chunk_rows = _version_rows(
         org,
         ns,
@@ -1328,13 +1407,8 @@ async def commit_text(
         published_by=p.publish.published_by if p.publish is not None else "",
         sticky=_moved_settings(replaced, head),
         tag_runs=p.screened.tag_runs if p.screened is not None else 0,
+        turn_map=turn_map,
     )
-    if turn_map is None:  # the same text at the next revision keeps the head's turns
-        turn_map = (
-            await discussion_writes.carried_map(head, body.content, body.metadata)
-            if uri in heads.moved
-            else p.turn_map
-        )
     held = await screening.held_write(
         await _held_rows(
             p.screened,
@@ -1720,6 +1794,24 @@ def _upsert_stamp(
     return input, stamp
 
 
+def _refuse_upsert_args(
+    input: KnowledgeUpsertInput,
+    stamp: dict[str, str] | None,
+    author: str,
+    moved_from: DocumentRow | None,
+) -> None:
+    """ValueError for in-process arguments `handle_knowledge_upsert` never takes together:
+    a `stamp` beside an `author`, or a `moved_from` that is no live document of the
+    write's org and namespace."""
+    if stamp is not None and author:
+        raise ValueError("stamp and author are exclusive")
+    if moved_from is not None and (
+        not _live_id(moved_from)
+        or (moved_from.org, moved_from.namespace) != (input.org, input.namespace)
+    ):
+        raise ValueError("moved_from names a live document of the write's org and namespace")
+
+
 async def handle_knowledge_upsert(
     input: KnowledgeUpsertInput,
     *,
@@ -1740,6 +1832,7 @@ async def handle_knowledge_upsert(
     screen_policy: screening.ScreenPolicy | None = None,
     screened: screening.Screened | None = None,
     rewrite: bool = False,
+    author_kind: str | None = None,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1806,10 +1899,9 @@ async def handle_knowledge_upsert(
     either), and a write at an address that holds no live document reads it again under
     the claim and stores the sticky columns (`STICKY_COLUMNS`) it then holds, none when
     it is no longer a live document of the same writer, and a live document at the
-    address keeps its own. The
-    caller leaves out a document that was under legal hold, or that an erasure waited
-    on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
-    op, so no request copies another document's settings.
+    address keeps its own. The caller leaves out a document that was under legal hold,
+    or that an erasure waited on, when it read the namespace's holds, and sends no
+    `hidden`. Never a field of the op, so no request copies another document's settings.
 
     `embed_path`: the write path an in-process writer embeds as (`vector_reuse.ReusePath`,
     a metric label). `reuse_vectors`: false for a writer that must embed its text again
@@ -1824,17 +1916,15 @@ async def handle_knowledge_upsert(
     worker's put hashes what the write stores). `rewrite`: an internal rewrite of a
     stored document (a speaker erasure's, a rechunk's, a reindex's, an instance
     import's), screened with no `screen_policy` under that of the source its tags name,
-    where a refuse policy masks (`screening.owner_policy`). None is a field of the op.
+    where a refuse policy masks (`screening.owner_policy`). `author_kind`: the kind a sync
+    states of its item ('' unknown); None takes the writer's, and a worker's turn its
+    item's; a rewrite (`stamp`, `rewrite`) keeps the head's. None is a field of the op.
     """
-    if stamp is not None and author:
-        raise ValueError("stamp and author are exclusive")
-    if moved_from is not None and (
-        not _live_id(moved_from)
-        or (moved_from.org, moved_from.namespace) != (input.org, input.namespace)
-    ):
-        raise ValueError("moved_from names a live document of the write's org and namespace")
+    _refuse_upsert_args(input, stamp, author, moved_from)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
+    if author and author_kind is None:  # a worker's item, as a sync's
+        author_kind = provenance.synced_author_kind(input.metadata.get("author_kind"))
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
     input = await _building_on_draft(input, stamp)
     if screened is None:
@@ -1861,6 +1951,8 @@ async def handle_knowledge_upsert(
         embed_path=embed_path,
         reuse_vectors=reuse_vectors,
         screened=screened,
+        author_kind=author_kind,
+        keep_kind=stamp is not None or rewrite,
     )
     duplicate_of_uri, superseded_count = "", 0
     if isinstance(p, PreparedText) and p.text is not None:  # a draft publishes nothing
@@ -2791,11 +2883,13 @@ def _bulk_plans(
     entries: list[_KnowledgeBulkEntry],
     priors: Mapping[str, DocumentRow],
     stamp: dict[str, str],
+    kind: str | None,
 ) -> dict[str, _Plan]:
-    """Each of `entries`' plan over the row read before the claims, once the entry passed
-    the checks a single add makes: a sync-written document keeps its `source:*` tags and
-    `source_*` metadata, and the row's key columns are storable."""
-    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp) for e in entries}
+    """Each of `entries`' plan over the row read before the claims, as written by a writer
+    of author kind `kind` (`writer_author_kind`), once the entry passed the checks a single
+    add makes: a sync-written document keeps its `source:*` tags and `source_*` metadata,
+    and the row's key columns are storable."""
+    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp, kind=kind) for e in entries}
     documents_repo.check_storable(
         [
             {**plan.author, "org": input.org, "namespace": input.namespace, "source_uri": uri}
@@ -2930,6 +3024,8 @@ class _Bulk:
     carried: dict[str, TurnMap]
     # What the screen made of each entry's text, by source_uri (`_screened_entries`).
     screens: dict[str, screening.Screened] = field(default_factory=dict)
+    # The writer's author kind (`writer_author_kind`); None writes none.
+    writer_kind: str | None = None
 
 
 def _applied_links(b: _Bulk) -> list[LinkPlan]:
@@ -3294,6 +3390,7 @@ def _bulk_version(
         now=b.now,
         marks=_marks(None, head, entry.content, screened),
         tag_runs=screened.tag_runs if screened is not None else 0,
+        turn_map=b.carried.get(entry.source_uri),
     )
     return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head), text.chunks)
 
@@ -3346,7 +3443,9 @@ async def _store_bulk_under_claim(
     b.outcomes.update(judged.refused)
     moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
     for entry in moved:  # the source's locks refuse the batch here, as before the claims
-        b.plans[entry.source_uri] = _plan(heads.rows[entry.source_uri], entry, b.stamp)
+        b.plans[entry.source_uri] = _plan(
+            heads.rows[entry.source_uri], entry, b.stamp, kind=b.writer_kind
+        )
     same = (
         await _unchanged(org, ns, moved, heads.rows, b.embedder.model_name, b.stamp)
         if b.input.replace
@@ -3609,7 +3708,8 @@ async def handle_knowledge_bulk_add(
     # the entries it holds as drafts are not embedded.
     judged = await _judged(input, input.entries, priors, stamp["actor"], links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
-    plans = _bulk_plans(input, kept, priors, stamp)
+    writer_kind = await writer_author_kind(stamp["actor"])
+    plans = _bulk_plans(input, kept, priors, stamp, writer_kind)
     await legal_holds.assert_tags_kept(
         org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
     )
@@ -3629,7 +3729,18 @@ async def handle_knowledge_bulk_add(
     embedded = await _embed_entries(org, ns, writing, embedder, priors, plans, carried, screens)
     now = datetime.now(UTC).replace(tzinfo=None)
     b = _Bulk(
-        input, stamp, embedder, now, priors, plans, admission, outcomes, links, carried, screens
+        input,
+        stamp,
+        embedder,
+        now,
+        priors,
+        plans,
+        admission,
+        outcomes,
+        links,
+        carried,
+        screens,
+        writer_kind,
     )
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
     stored: list[_BulkStored] = []

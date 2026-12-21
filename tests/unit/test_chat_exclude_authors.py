@@ -1,0 +1,133 @@
+"""A chat source leaves the authors it excludes out of its copies: the answer app's posts
+by default, and any member or bot id an admin names; a thread the app started keeps the
+replies people wrote."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.clients import slack as client
+from server.knowledge.domain import slack
+from server.knowledge.domain import source_controls as sc
+from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, ANSWER_APP_EVENT, Person
+
+CID = "C0123ABCD"
+AT = datetime(2031, 3, 4, 10, 0, tzinfo=UTC)
+ANA, BEN = "U0123ABCD", "U0123ABCE"
+PEOPLE = {ANA: Person(ANA, "Ana Lima"), BEN: Person(BEN, "Ben Ode")}
+SID = "11111111-2222-4333-8444-555555555555"
+
+
+def _msg(minutes: int, text: str, user: str = ANA, **kw: Any) -> dict[str, Any]:
+    at = AT + timedelta(minutes=minutes)
+    return {"type": "message", "ts": slack.ts_of(at), "user": user, "text": text, **kw}
+
+
+def _app_post(minutes: int, text: str) -> dict[str, Any]:
+    return _msg(
+        minutes,
+        text,
+        user="U0APP0001",
+        bot_id="B0APP0001",
+        metadata={"event_type": ANSWER_APP_EVENT, "event_payload": {}},
+    )
+
+
+def _render(messages: list[dict[str, Any]], entries: tuple[str, ...]) -> slack.Rendered | None:
+    ts = messages[0]["ts"]
+    return slack.render(
+        messages,
+        item_type="slack_thread",
+        channel_id=CID,
+        channel_name="support",
+        team_url="https://acme.chat.example.com/",
+        thread_ts=ts,
+        people=PEOPLE,
+        drop=functools.partial(slack.excluded_author, entries=entries) if entries else None,
+        starter=messages[0],
+    )
+
+
+def test_the_answer_apps_post_is_left_out_by_default() -> None:
+    post = _app_post(0, "Refunds take five days.")
+    assert slack.excluded_author(post, (ANSWER_APP_AUTHOR,))
+    assert sc.Controls(SID).exclude_authors == (ANSWER_APP_AUTHOR,)
+
+
+def test_a_thread_the_app_started_keeps_the_replies_people_wrote() -> None:
+    thread = [_app_post(0, "Refunds take five days."), _msg(1, "thanks", thread_ts=slack.ts_of(AT))]
+    rendered = _render(thread, (ANSWER_APP_AUTHOR,))
+    assert rendered is not None
+    assert "Refunds take five days." not in rendered.text and "thanks" in rendered.text
+    assert [t.author_kind for t in rendered.turn_map.turns] == ["person"]
+
+
+def test_a_thread_only_the_app_wrote_is_not_written() -> None:
+    assert _render([_app_post(0, "Refunds take five days.")], (ANSWER_APP_AUTHOR,)) is None
+
+
+def test_an_empty_list_keeps_the_apps_post() -> None:
+    rendered = _render([_app_post(0, "Refunds take five days.")], ())
+    assert rendered is not None and "Refunds take five days." in rendered.text
+    assert [t.author_kind for t in rendered.turn_map.turns] == ["bot"]
+
+
+def test_a_named_member_or_bot_is_left_out() -> None:
+    assert slack.excluded_author(_msg(0, "hi", BEN), (BEN,))
+    assert slack.excluded_author({"bot_id": "B0BUILD01", "text": "ok"}, ("B0BUILD01",))
+    assert not slack.excluded_author(_msg(0, "hi", ANA), (BEN,))
+    # Without the `answer_app` entry, an app post is kept unless its ids are named.
+    assert not slack.excluded_author(_app_post(0, "x"), (BEN,))
+
+
+@pytest.mark.parametrize(
+    ("authors", "readable"),
+    [
+        (["answer_app", "U0123ABCD"], True),
+        ([], True),
+        (["not valid!"], False),
+        (["U1"] * 101, False),
+        ("answer_app", False),
+    ],
+)
+def test_a_stored_list_this_build_does_not_write_is_unreadable(
+    authors: Any, readable: bool
+) -> None:
+    row = {
+        "source_id": SID,
+        "retention_days": 30,
+        "retention_scope": "",
+        "follow_store": 0,
+        "recording_links": 0,
+        "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
+        "exclude_authors": authors,
+        "version": 7,
+    }
+    if readable:
+        stored = sc.decode_controls(row, kind="slack", source_id=SID)
+        assert stored.controls.exclude_authors == tuple(authors)
+    else:
+        with pytest.raises(sc.ControlsUnreadable):
+            sc.decode_controls(row, kind="slack", source_id=SID)
+
+
+def test_history_and_replies_ask_for_message_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def page(token: str, method: str, params: dict[str, Any], cursor: str, limit: int):
+        sent.append((method, dict(params)))
+        return None
+
+    monkeypatch.setattr(client, "_page", page)
+    ts = slack.ts_of(AT)
+    asyncio.run(client.history("fixture-token", CID, oldest=ts))
+    asyncio.run(client.replies("fixture-token", CID, ts))
+    assert [m for m, _ in sent] == ["conversations.history", "conversations.replies"]
+    assert all(p["include_all_metadata"] == "true" for _, p in sent)

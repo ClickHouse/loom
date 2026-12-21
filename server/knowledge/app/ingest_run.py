@@ -115,7 +115,13 @@ from server.knowledge.app.extractors import (
     SourceSizeMismatch,
     extract,
 )
-from server.knowledge.domain import hidden_text, media, source_fields, transcript_upload
+from server.knowledge.domain import (
+    hidden_text,
+    media,
+    provenance,
+    source_fields,
+    transcript_upload,
+)
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -1182,9 +1188,11 @@ def _chunk_rows(
     revision: int,
     now: datetime,
     visible: Sequence[str],
+    author_kind: str = "",
 ) -> list[Any]:
-    """The new version's chunk rows, embedded with the model that counted them; a chunk of
-    a passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
+    """The new version's chunk rows, embedded with the model that counted them, each
+    written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
+    which the row keeps) is not hidden."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1214,6 +1222,7 @@ def _chunk_rows(
         embedding_dim=embedder.dim,
         now=now,
         author=_author(job),
+        author_kinds=[author_kind] * len(parsed.chunks),
     )
 
 
@@ -1236,8 +1245,19 @@ async def _publish(
     now = datetime.now(UTC).replace(tzinfo=None)
     version = documents_repo.version_past(documents_repo.version_of(prior))
     visible = prior.hidden_visible if prior is not None else []
+    from server.knowledge.app.writes import writer_author_kind
+
+    # The uploader's: '' until every live process stores author kinds.
+    kind = await writer_author_kind(str(job["actor"])) or ""
     rows = _chunk_rows(
-        job, parsed, vectors, version=version, revision=revision, now=now, visible=visible
+        job,
+        parsed,
+        vectors,
+        version=version,
+        revision=revision,
+        now=now,
+        visible=visible,
+        author_kind=kind,
     )
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
@@ -1258,7 +1278,13 @@ async def _publish(
                 )
             prior = await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
             row = _document_row(
-                job, parsed, prior=prior, version=version, revision=revision, now=now
+                job,
+                parsed,
+                prior=prior,
+                version=version,
+                revision=revision,
+                now=now,
+                author_kind=kind,
             )
             effects = WriteContext.stored(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior
@@ -1421,10 +1447,11 @@ def _document_row(
     version: int,
     revision: int,
     now: datetime,
+    author_kind: str = "",
 ) -> DocumentInsertRow:
     """The loom.documents row the job publishes over `prior`: its extracted text and the
     spans of the passages the original hid, original and artifact, at `version` and
-    `revision`."""
+    `revision`, written by `author_kind`."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
     sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
@@ -1458,6 +1485,7 @@ def _document_row(
         artifact_sha256=parsed.artifact_sha256,
         parser=f"{parsed.artifact.parser}/{parsed.artifact.parser_version}",
         coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
+        author_kind=author_kind,
         ingestion_id=job["ingestion_id"],
     )
 
@@ -2132,6 +2160,8 @@ async def _recut_rows(
         embedding_dim=embedder.dim,
         now=datetime.now(UTC).replace(tzinfo=None),
         author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
+        # The live document's writers: each chunk's from its turns, else the document's.
+        author_kinds=provenance.chunk_author_kinds(ranges, turn_map, live.author_kind),
     )
     return rows, chunks[0].content_class
 

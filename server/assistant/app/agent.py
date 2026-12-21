@@ -6,9 +6,9 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.assistant.app import service
 from server.assistant.app.search_results import documents
@@ -19,6 +19,7 @@ from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
+from server.memory.domain import prompt_fence
 from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
@@ -37,6 +38,9 @@ class State:
     carried: set[tuple[str, str]] = field(default_factory=set)
     # The provider citation spans of the answer's turns, unchecked until its checks run.
     spans: list[models.CitationSpan] = field(default_factory=list)
+    # The answer's fence nonce: random, drawn once, so text a tool returned cannot know
+    # the marker that closes the block it sits in (`prompt_fence.fence_untrusted`).
+    nonce: str = field(default_factory=prompt_fence.new_nonce)
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -206,12 +210,15 @@ def _append(
     calls: list[models.ToolCall],
     receipts: list[Receipt],
     *,
+    nonce: str,
     vertex_parts: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and their results. On a route that sends search results, a
-    document read's message also carries the documents it read as `search_results` and
-    the rest of its result as `details`; its `content` stays whole, for the context
+    """The model's tool calls and their results, the text of each item copied from outside
+    Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
+    On a route that sends search results, a document read's message also carries the
+    documents it read as `search_results`, the provider's own document blocks, and the
+    rest of its result as `details`, fenced; its `content` stays whole, for the context
     bound."""
     message: dict[str, Any] = {
         "role": "assistant",
@@ -222,15 +229,20 @@ def _append(
         message["vertex_parts"] = vertex_parts
     messages.append(message)
     for call, receipt in zip(calls, receipts, strict=True):
+        fenced, _ = prompt_fence.fence_untrusted(receipt.result, nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,
-            "content": json.dumps(receipt.result, ensure_ascii=False),
+            "content": json.dumps(fenced, ensure_ascii=False),
         }
         if sends_search_results:
             sent, details = documents(receipt.op, receipt.result)
             if sent:
-                tool_message |= {"search_results": sent, "details": details}
+                rest, _ = prompt_fence.fence_untrusted(json.loads(details), nonce)
+                tool_message |= {
+                    "search_results": sent,
+                    "details": json.dumps(rest, ensure_ascii=False),
+                }
         messages.append(tool_message)
 
 
@@ -273,7 +285,25 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
     return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
-def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
+# The arguments that name what a call reaches: a model turn may send only a value the
+# question's own plan sent, so text a tool returned cannot point a call elsewhere.
+_ADDRESS_ARGS: Final = ("operation", "spec", "endpoint", "url")
+
+
+def planned_addresses(plan: list[tuple[str, dict[str, Any]]]) -> dict[str, set[str]]:
+    """The values the question's plan sends for each of `_ADDRESS_ARGS`."""
+    return {k: {str(args[k]) for _, args in plan if k in args} for k in _ADDRESS_ARGS}
+
+
+def _arguments(
+    call: models.ToolCall,
+    offered: set[str],
+    seen: set[str],
+    planned: Mapping[str, set[str]] | None = None,
+) -> dict[str, Any]:
+    """The arguments of a model's tool call: refused for a tool outside the answer's
+    offered set, fixed before any tool result existed, a reused call id, arguments that
+    are no object, and an address argument (`_ADDRESS_ARGS`) the plan did not send."""
     if call.name not in offered:
         raise AssistantUpstreamError(
             "the model requested a tool outside its context", reason="model_failed"
@@ -288,6 +318,9 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         raise AssistantUpstreamError(
             "the model returned malformed tool arguments", reason="model_failed"
         ) from e
+    for key in _ADDRESS_ARGS:
+        if key in arguments and str(arguments[key]) not in (planned or {}).get(key, ()):
+            raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
     seen.add(call.id)
     return arguments
 
@@ -324,7 +357,9 @@ async def run(
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     descriptors = tools.descriptors(context.relevant({op for op, _ in plan}))
+    # Fixed here, before any tool result exists: nothing a result says adds a tool.
     offered = {t["function"]["name"] for t in descriptors}
+    planned = planned_addresses(plan)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
@@ -336,7 +371,13 @@ async def run(
         name = OPERATIONS_BY_NAME[op].mcp_tool_name
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
-        _append(messages, [call], [receipt], sends_search_results=sends_search_results)
+        _append(
+            messages,
+            [call],
+            [receipt],
+            nonce=state.nonce,
+            sends_search_results=sends_search_results,
+        )
         yield _event(
             "loom.context",
             state,
@@ -382,7 +423,7 @@ async def run(
                 raise AssistantUpstreamError(
                     "the answer exhausted its tool cost budget", reason="cost_ceiling"
                 )
-            args = _arguments(call, offered, call_ids)
+            args = _arguments(call, offered, call_ids, planned)
             receipt = await _call(tools, call.name, args, origin="model_tool", state=state)
             receipts.append(receipt)
             yield _event(
@@ -396,6 +437,7 @@ async def run(
             messages,
             turn.calls,
             receipts,
+            nonce=state.nonce,
             vertex_parts=turn.vertex_parts,
             sends_search_results=sends_search_results,
         )

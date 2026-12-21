@@ -841,6 +841,7 @@ type BulkSetEntry struct {
 	Confidence         *float64                      `json:"confidence,omitempty"`
 	SourceTrace        *string                       `json:"source_trace,omitempty"`
 	SourceClass        Optional[string]              `json:"source_class,omitempty"`
+	EvidenceClass      *string                       `json:"evidence_class,omitempty"`
 	TTLSeconds         Optional[int64]               `json:"ttl_seconds,omitempty"`
 	Tags               *[]string                     `json:"tags,omitempty"`
 	Entities           *[]string                     `json:"entities,omitempty"`
@@ -9297,6 +9298,8 @@ type KnowledgeAddInput struct {
 	Agent               *string                     `json:"agent,omitempty"`
 	SessionID           *string                     `json:"session_id,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
+	AuthorKind          *string                     `json:"author_kind,omitempty"`
+	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
@@ -9399,6 +9402,8 @@ type KnowledgeBulkEntry struct {
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	AuthorKind          *string                     `json:"author_kind,omitempty"`
+	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
 	Access              Optional[AccessListIn]      `json:"access,omitempty"`
 }
 
@@ -9885,6 +9890,7 @@ type KnowledgeGetInput struct {
 	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
 	IncludeTurns      *bool               `json:"include_turns,omitempty"`
 	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
+	MachineAuthored   *string             `json:"machine_authored,omitempty"`
 	Draft             Optional[string]    `json:"draft,omitempty"`
 	DraftID           Optional[string]    `json:"draft_id,omitempty"`
 }
@@ -9912,6 +9918,9 @@ type KnowledgeGetOutput struct {
 	Superseded       Optional[bool]                       `json:"superseded,omitempty"`
 	DocID            Optional[string]                     `json:"doc_id,omitempty"`
 	Revision         Optional[int64]                      `json:"revision,omitempty"`
+	SourceClass      Optional[string]                     `json:"source_class,omitempty"`
+	AuthorKind       Optional[string]                     `json:"author_kind,omitempty"`
+	EvidenceClass    Optional[string]                     `json:"evidence_class,omitempty"`
 	Format           Optional[string]                     `json:"format,omitempty"`
 	Parser           Optional[string]                     `json:"parser,omitempty"`
 	Coverage         Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
@@ -9948,6 +9957,7 @@ type KnowledgeGetOutput struct {
 	HiddenNote       *string                              `json:"hidden_note,omitempty"`
 	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
 	BidiControls     *int64                               `json:"bidi_controls,omitempty"`
+	MachineOmitted   *int64                               `json:"machine_omitted,omitempty"`
 	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
 	Truncated        *bool                                `json:"truncated,omitempty"`
 	Cut              Optional[Cut]                        `json:"cut,omitempty"`
@@ -10844,6 +10854,7 @@ type KnowledgeSearchInput struct {
 	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
 	Coverage           *string          `json:"coverage,omitempty"`
 	Lifecycle          *string          `json:"lifecycle,omitempty"`
+	MachineAuthored    *string          `json:"machine_authored,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
 }
 
@@ -11107,6 +11118,7 @@ type KnowledgeSourceEntry struct {
 	OptoutReaction          *string                              `json:"optout_reaction,omitempty"`
 	SecretPolicy            *string                              `json:"secret_policy,omitempty"`
 	SecretAllowPatternCount *int64                               `json:"secret_allow_pattern_count,omitempty"`
+	ExcludeAuthors          Optional[[]string]                   `json:"exclude_authors,omitempty"`
 	Participants            *string                              `json:"participants,omitempty"`
 	MissingScope            *string                              `json:"missing_scope,omitempty"`
 	RuleCounts              *map[string]int64                    `json:"rule_counts,omitempty"`
@@ -11280,6 +11292,7 @@ type KnowledgeSourceInspectOutput struct {
 	OptoutReaction          *string                              `json:"optout_reaction,omitempty"`
 	SecretPolicy            *string                              `json:"secret_policy,omitempty"`
 	SecretAllowPatternCount *int64                               `json:"secret_allow_pattern_count,omitempty"`
+	ExcludeAuthors          Optional[[]string]                   `json:"exclude_authors,omitempty"`
 	Participants            *string                              `json:"participants,omitempty"`
 	MissingScope            *string                              `json:"missing_scope,omitempty"`
 	TimePrecisionCounts     *map[string]int64                    `json:"time_precision_counts,omitempty"`
@@ -11650,6 +11663,7 @@ type KnowledgeSourceUpdateInput struct {
 	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
+	ExcludeAuthors       Optional[[]string]                    `json:"exclude_authors,omitempty"`
 	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
 }
 
@@ -12366,6 +12380,8 @@ type KnowledgeUpsertInput struct {
 	Agent               *string                     `json:"agent,omitempty"`
 	SessionID           *string                     `json:"session_id,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
+	AuthorKind          *string                     `json:"author_kind,omitempty"`
+	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
@@ -14505,6 +14521,7 @@ type MemoryGetOutput struct {
 	Pinned              *bool                       `json:"pinned,omitempty"`
 	Actor               *string                     `json:"actor,omitempty"`
 	SourceClass         *string                     `json:"source_class,omitempty"`
+	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
 	SourceTrace         *string                     `json:"source_trace,omitempty"`
 	SourceResourceID    *string                     `json:"source_resource_id,omitempty"`
 	Agent               *string                     `json:"agent,omitempty"`
@@ -16305,6 +16322,7 @@ type MemorySetInput struct {
 	Confidence       *float64           `json:"confidence,omitempty"`
 	SourceTrace      *string            `json:"source_trace,omitempty"`
 	SourceClass      Optional[string]   `json:"source_class,omitempty"`
+	EvidenceClass    *string            `json:"evidence_class,omitempty"`
 	SourceResourceID *string            `json:"source_resource_id,omitempty"`
 	TTLSeconds       Optional[int64]    `json:"ttl_seconds,omitempty"`
 	ClearExpiry      *bool              `json:"clear_expiry,omitempty"`
@@ -16625,6 +16643,7 @@ type MemoryUpdateByIDInput struct {
 	Revive        *bool              `json:"revive,omitempty"`
 	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
+	EvidenceClass Optional[string]   `json:"evidence_class,omitempty"`
 }
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
@@ -16925,6 +16944,7 @@ type ModelMemoryGetOutput struct {
 	Pinned              *bool                       `json:"pinned,omitempty"`
 	Actor               *string                     `json:"actor,omitempty"`
 	SourceClass         *string                     `json:"source_class,omitempty"`
+	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
 	SourceTrace         *string                     `json:"source_trace,omitempty"`
 	SourceResourceID    *string                     `json:"source_resource_id,omitempty"`
 	Agent               *string                     `json:"agent,omitempty"`
@@ -21679,6 +21699,7 @@ type SearchHit struct {
 	Agent              *string                              `json:"agent,omitempty"`
 	SessionID          *string                              `json:"session_id,omitempty"`
 	SourceClass        *string                              `json:"source_class,omitempty"`
+	AuthorKind         *string                              `json:"author_kind,omitempty"`
 	Revision           *int64                               `json:"revision,omitempty"`
 	Format             *string                              `json:"format,omitempty"`
 	BlockType          *string                              `json:"block_type,omitempty"`

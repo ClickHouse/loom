@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from server.code.domain import units
-from server.core import invisible_chars
+from server.core import ifc, invisible_chars
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -84,6 +84,7 @@ from server.knowledge.domain import (
     list_filters,
     list_order,
     mark_notes,
+    provenance,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -1043,6 +1044,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
         row, output, mirrored = await _fetched(input, plan)
+        if row is not None and input.machine_authored == "exclude":
+            await _without_machine_text(input.org, output, row)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
@@ -1110,6 +1113,37 @@ async def _fetched(
         row.namespace, row.source_uri, row.revision, source_id(row.source_uri, row.tags)
     )
     return row, output, True
+
+
+async def _without_machine_text(org: str, output: KnowledgeGetOutput, row: DocumentRow) -> None:
+    """Leave the text bots or agents wrote out of `output`'s: a meeting or chat
+    document's turns they wrote (read from its turn map), or the whole text of another
+    document one of them wrote; `machine_omitted` counts the turns, or 1 for a whole
+    document."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import discussion_turns
+
+    served = output._served
+    if served is None:
+        return
+    if discussion_hits.kind_of(row):
+        key = (row.namespace, row.source_uri, row.revision)
+        with own_write_reads():  # as the row was read
+            found = await discussion_turns.turn_maps_many(org, [key])
+        ranges = provenance.machine_turns(found.get(key))
+        served = provenance.without_ranges(served, ranges)
+        omitted = len(ranges)
+    elif ifc.machine_authored(row.author_kind):
+        served = provenance.without_ranges(served, [(0, len(row.content))])
+        omitted = 1
+    else:
+        return
+    if not omitted:
+        return
+    output._served, output._hidden_cuts = served, served.cuts
+    output.content, output.body_total = served.text, len(served.text)
+    output.line_count = doc_lines.line_count(served.text)
+    output.machine_omitted = omitted
 
 
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
@@ -1441,6 +1475,9 @@ def _get_output(
         superseded=row.superseded_at is not None,
         doc_id=row.doc_id,
         revision=row.revision,
+        source_class=row.source_class,
+        author_kind=row.author_kind,
+        evidence_class=row.evidence_class,
         format=row.format or None,
         parser=row.parser or None,
         coverage=extraction,

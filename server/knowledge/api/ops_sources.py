@@ -89,6 +89,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("secret_policy")
     if input.secret_allow_patterns is not None:
         named.append("secret_allow_patterns")
+    # Whose messages a chat source keeps out of its copies is an admin's choice too.
+    if input.exclude_authors is not None:
+        named.append("exclude_authors")
     return tuple(named)
 
 

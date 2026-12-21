@@ -33,7 +33,12 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_common import ChecksHeld, set_next_hint
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
 from server.memory.app.projections import entity_list
-from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
+from server.memory.app.provenance import (
+    capture_origin,
+    revision_capture_origin,
+    stored_evidence_class,
+    writer_actor,
+)
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.domain import fact_scope
@@ -935,6 +940,9 @@ async def _bulk_build_rows(
                 requested=getattr(entry, "source_class", None),
                 source_trace=entry.source_trace,
             ),
+            # The entry states its own class, as memory.set's value does.
+            "evidence_class": await stored_evidence_class(getattr(entry, "evidence_class", ""))
+            or "",
             # Denormalized content hash — omitting it lands the
             # FixedString DEFAULT '0' and silently kills the re-ingest skip-gate.
             "content_sha256": entry_sha,

@@ -1954,10 +1954,13 @@ async def _render(
     *,
     cutoff: datetime | None = None,
 ) -> Rendered | None:
-    """`messages` from the retention `cutoff` on as a document; a thread's author is the
-    writer of its parent, `messages[0]`, whether the cut kept it or not."""
+    """`messages` from the retention `cutoff` on as a document, without those of the
+    authors the source excludes (`slack_domain.excluded_author`); a thread's author is the
+    writer of its parent, `messages[0]`, whether the cut kept it or not, and a thread an
+    excluded author started keeps the replies others wrote."""
     kept = _within(messages, cutoff)
     people = await t.users.resolve(slack_domain.mentioned(kept))
+    excluded = t.gate.controls.exclude_authors
     rendered = slack_domain.render(
         kept,
         item_type=item_type,
@@ -1966,6 +1969,9 @@ async def _render(
         team_url=t.auth.url,
         thread_ts=thread_ts,
         people=people,
+        drop=functools.partial(slack_domain.excluded_author, entries=excluded)
+        if excluded
+        else None,
         starter=messages[0] if thread_ts and messages else None,
     )
     if rendered is not None:
