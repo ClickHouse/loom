@@ -60,7 +60,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 worker sources whose copies in a mirror it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview names the person by accounts in other sources alone, which an erasure does not take: the change-history rows and mirror copies it lists are for review only.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -274,18 +274,20 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
 export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">, count?: number | null): string {
   const retiring = new Set(line.retiring ?? []);
   const kept = line.sources.filter((s) => !retiring.has(s));
-  const gone = line.sources.filter((s) => retiring.has(s));
-  const theirs = count == null ? "" : ` (${plural(count, "document", "documents")} of this person's there)`;
+  const switched = line.sources.filter((s) => retiring.has(s));
+  // The count is of the person's documents in the whole mirror, whichever source wrote them.
+  const mirror =
+    count == null ? "a mirror" : `a mirror holding ${plural(count, "document", "documents")} of this person's`;
   const said: string[] = [];
   if (kept.length > 0) {
     said.push(
-      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in a mirror${theirs}: this erasure does not change them. Removing the source or erasing the namespace removes them.`,
+      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in ${mirror}: this erasure does not change them. Removing the source or erasing the namespace removes them.`,
     );
   }
-  if (gone.length > 0) {
-    const one = gone.length === 1;
+  if (switched.length > 0) {
+    const one = switched.length === 1;
     said.push(
-      `${gone.join(", ")} ${one ? "is" : "are"} no longer mirrored: ${one ? "its" : "their"} copies in a mirror${kept.length > 0 ? "" : theirs} are being retired by the switch and need no action.`,
+      `${switched.join(", ")} ${one ? "is" : "are"} no longer mirrored: ${one ? "its" : "their"} copies ${kept.length > 0 ? "there" : `in ${mirror}`} are being retired by the switch and need no action.`,
     );
   }
   return said.join(" ");

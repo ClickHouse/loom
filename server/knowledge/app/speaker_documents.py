@@ -87,9 +87,9 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
-# not a setting: the worker sources at namespace access whose copies left in a mirror one
-# preview counts, so it reads at most as many mirrors, in one or two statements each
-MAX_SWITCHED_COUNTED = 200
+# not a setting: the mirrors one preview counts worker sources' copies in, each in one
+# ClickHouse statement for every 500 of its sources and, under Postgres, one more before
+MAX_MIRRORS_COUNTED = 200
 _COUNTS_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _EMAIL_SCOPE = "users:read.email"
 
@@ -326,8 +326,8 @@ class SpeakerSources:
     # whose copies there the switch is retiring.
     retiring: frozenset[tuple[str, str]] = frozenset()
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
-    # Namespaces whose mirror copies were not counted (MAX_SWITCHED_COUNTED): none of
-    # their sources is answered, and they are not searched.
+    # Namespaces whose mirror copies were not counted (MAX_MIRRORS_COUNTED): none of their
+    # sources is answered, and they are not searched.
     uncounted: frozenset[str] = frozenset()
 
 
@@ -340,23 +340,25 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     the line while copies a switch off `mirrored` left there wait to be retired, as the
     retirement counts them (`source_retirements.holding_at`): one read of each mirror for
     all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for the first
-    MAX_SWITCHED_COUNTED by namespace. A namespace holding one past them is `uncounted`.
+    MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is `uncounted`,
+    so one previewed alone is counted whatever number of sources it holds.
     One in a namespace with no live mirror holds no copy in one, so it is on no line."""
     from server.knowledge.app import source_retirements  # its sync reaches this module
 
     found = await sources_store.active_sources_in(org, list(namespaces))
     may_hold = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
     homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in may_hold}))
-    switched = [s for s in may_hold if s.access != MIRRORED_ACCESS and s.namespace in homes]
-    uncounted = frozenset(s.namespace for s in switched[MAX_SWITCHED_COUNTED:])
+    # ns -> the ids of its worker sources at namespace access, by namespace as `found` is
+    at_namespace: dict[str, list[str]] = {}
+    for s in may_hold:
+        if s.access != MIRRORED_ACCESS and s.namespace in homes:
+            at_namespace.setdefault(s.namespace, []).append(s.source_id)
+    counted = list(at_namespace)[:MAX_MIRRORS_COUNTED]
+    uncounted = frozenset(at_namespace).difference(counted)
     found = [s for s in found if s.namespace not in uncounted]
-    asked: dict[str, list[str]] = {}  # mirror -> the source ids counted there
-    for s in switched:
-        if s.namespace not in uncounted:
-            asked.setdefault(homes[s.namespace], []).append(s.source_id)
     held = await bounded_gather(
         _COUNTS_AT_ONCE,
-        [source_retirements.holding_at(org, code, ids) for code, ids in asked.items()],
+        [source_retirements.holding_at(org, homes[ns], at_namespace[ns]) for ns in counted],
     )
     left = {source_id for ids in held for source_id in ids}
     by_ns: dict[str, dict[str, list[str]]] = {}

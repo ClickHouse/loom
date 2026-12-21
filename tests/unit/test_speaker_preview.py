@@ -1256,8 +1256,8 @@ async def test_namespaces_left_at_the_deadline_are_unchecked(
 async def test_a_namespace_whose_mirror_copies_were_not_counted_is_unchecked(
     world: World,
 ) -> None:
-    """Fails when a namespace past the sources whose mirror copies one preview counts is
-    searched with a mirror line that may leave copies out, or dropped from the answer
+    """Fails when a namespace whose mirror is past those whose copies one preview counts
+    is searched with a mirror line that may leave copies out, or dropped from the answer
     instead of named unchecked."""
     world.discussion, world.docs = ["eng", "ops"], [_ana(), _ana(ns="ops")]
     world.sources = docs.SpeakerSources(ORG, (), {}, frozenset(), uncounted=frozenset({"ops"}))

@@ -1235,9 +1235,9 @@ A namespace is answered in `unchecked_namespaces`, unsearched, when the call's 2
 deadline passed before it, when it is past the first 500 of `["*"]`, when its chats store
 more than 100 Slack member ids beside the person's emails, when its ids would take the
 person past the 20 Slack member ids an erasure takes, when more than 1,000 of its
-documents wait for delivery to ClickHouse, or when it holds a worker source past the first
-200 whose copies in a mirror the preview counts; one whose documents wait for delivery is
-checked when previewed again shortly.
+documents wait for delivery to ClickHouse, or when its mirror is past the first 200 in
+which the preview counts the copies of worker sources at namespace access; one whose
+documents wait for delivery is checked when previewed again shortly.
 A `selection` from an earlier answer leaves documents or names out (`[]` leaves a
 document out); a document it does not name keeps every name matched in it, so a name
 added since is selected wherever it matches. `earlier` and `earlier_revisions` make the

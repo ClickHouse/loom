@@ -836,11 +836,16 @@ def test_copies_owed_sends_nothing_on_clickhouse_alone(monkeypatch: pytest.Monke
     assert asyncio.run(documents.copies_owed_at("acme", "team", [], "sync")) == []
     assert calls == [(("acme", "team", ["source-doc:x:a"], "sync"), {})]
     calls.clear()
-    monkeypatch.setattr(pg_documents, "owed_prefixes", owed_heads)
-    prefixes = documents.prefixes_owed("acme", "team", ["source-doc:x:"], "sync")
-    assert asyncio.run(prefixes) == ["source-doc:x:a"]
+
+    async def owed_prefixes(*args: Any, **kw: Any) -> set[str]:
+        calls.append((args, kw))
+        return {"source-doc:x:"}
+
+    monkeypatch.setattr(pg_documents, "owed_prefixes", owed_prefixes)
+    prefixes = documents.prefixes_owed("acme", "team", ["source-doc:x:", "source-doc:y:"], "sync")
+    assert asyncio.run(prefixes) == {"source-doc:x:"}
     assert asyncio.run(documents.prefixes_owed("acme", "team", [], "sync")) == set()
-    assert calls == [(("acme", "team", ["source-doc:x:"], "sync"), {})]
+    assert calls == [(("acme", "team", ["source-doc:x:", "source-doc:y:"], "sync"), {})]
 
 
 def test_an_active_assignment_of_the_same_id_is_never_retired(work: Any) -> None:

@@ -288,11 +288,12 @@ One call holds at most 4 namespace blocks at once, each reading pages of 20 docu
 memory stays bounded whatever the namespaces hold. One 20-second deadline covers the call:
 the chat lookups by email and the names passes end within its first 10 seconds (each Slack
 call bounded by the time left), no block starts after it, and a namespace left is answered
-in `unchecked_namespaces`, never dropped. The mirror lines count the copies of at most 200
-worker sources at namespace access, in namespace order (`MAX_SWITCHED_COUNTED`), so at
-most 200 mirrors are read, 4 at once, each in one ClickHouse statement and, under the
-Postgres memory authority, one Postgres statement before it; a namespace holding one past
-them is answered in `unchecked_namespaces`. A namespace lists at most 1,000 live and 1,000
+in `unchecked_namespaces`, never dropped. The mirror lines count the copies worker
+sources at namespace access left in at most 200 mirrors, in namespace order
+(`MAX_MIRRORS_COUNTED`), 4 at once, each in one ClickHouse statement for every 500 such
+sources it holds and, under the Postgres memory authority, one Postgres statement before
+them; a namespace whose mirror is past them is answered in `unchecked_namespaces`, and one
+previewed alone is always counted. A namespace lists at most 1,000 live and 1,000
 deleted documents, and counts the rest in `documents_more`: every head past the list whose
 map names one of the person's keys (S1c), not only the one S1 read past it. At most 200
 titles and 500 decisions of each kind, and 1,000 change-history rows (the rest counted in

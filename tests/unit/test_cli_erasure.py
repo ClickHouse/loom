@@ -218,10 +218,10 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     )
     # Every cause is named, and the way past each that previewing again at once does not change.
     assert (
-        "ran out of time, past the first 500 namespaces, past the first 200 worker sources "
-        "whose copies in a mirror it counts, when its chats store more than 100 Slack member "
-        "ids beside the emails, when more than 1,000 of its documents wait for delivery to "
-        "ClickHouse, or when the Slack member ids found" in lines[0]
+        "ran out of time, past the first 500 namespaces, past the first 200 mirrors whose "
+        "copies it counts, when its chats store more than 100 Slack member ids beside the "
+        "emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or "
+        "when the Slack member ids found" in lines[0]
     )
     assert "Documents waiting for delivery land in a moment: preview again then." in lines[0]
     assert lines[0].endswith(

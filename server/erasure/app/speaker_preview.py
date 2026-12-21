@@ -530,7 +530,7 @@ async def speaker_preview(
     slack = await docs.resolve_slack_org(
         srcs, emails, names_wanted=bool(given.slack_user_ids), deadline=lookups_by
     )
-    # One whose copies in its mirror were not counted (`docs.MAX_SWITCHED_COUNTED`) is left
+    # One whose copies in its mirror were not counted (`docs.MAX_MIRRORS_COUNTED`) is left
     # unsearched too.
     searched, over = _within_request(
         input, [ns for ns in searched if ns not in srcs.uncounted], stored, slack

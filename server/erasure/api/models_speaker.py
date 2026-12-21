@@ -349,7 +349,7 @@ class ErasureSpeakerPreviewOutput(BaseModel):
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
     # holding more documents waiting for delivery to ClickHouse than one read lists,
-    # holding a worker source past the 200 whose copies in a mirror one preview counts, or
+    # holding a mirror past the 200 whose copies one preview counts, or
     # whose chat member ids would take the person's past the 20 an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search

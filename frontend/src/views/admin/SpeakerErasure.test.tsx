@@ -276,7 +276,7 @@ describe("SpeakerErasure", () => {
     // Every cause is named, and the way past each that previewing again at once does not change.
     expect(
       screen.getByText(
-        /ran out of time, past the first 500 namespaces, past the first 200 worker sources whose copies in a mirror it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
       ),
     ).toBeInTheDocument();
     expect(
@@ -673,14 +673,18 @@ describe("SpeakerErasure", () => {
   });
 
   // Fails when a source no longer mirrored, whose copies the switch is retiring, is told to
-  // be removed, or a mirrored one beside it loses what an erasure leaves.
+  // be removed, a mirrored one beside it loses what an erasure leaves, or the count of the
+  // person's documents in the mirror is put on one source's copies.
   it("says a switched source's copies in a mirror need no action", () => {
     const line = { sources: ["Notes", "Team Drive"], retiring: ["Notes"] };
     expect(mirrorLine(line, 2)).toBe(
-      "Team Drive keeps per-item copies in a mirror (2 documents of this person's there): this erasure does not change them. Removing the source or erasing the namespace removes them. Notes is no longer mirrored: its copies in a mirror are being retired by the switch and need no action.",
+      "Team Drive keeps per-item copies in a mirror holding 2 documents of this person's: this erasure does not change them. Removing the source or erasing the namespace removes them. Notes is no longer mirrored: its copies there are being retired by the switch and need no action.",
+    );
+    expect(mirrorLine(line)).toBe(
+      "Team Drive keeps per-item copies in a mirror: this erasure does not change them. Removing the source or erasing the namespace removes them. Notes is no longer mirrored: its copies there are being retired by the switch and need no action.",
     );
     expect(mirrorLine({ sources: ["Notes", "Wiki"], retiring: ["Notes", "Wiki"] }, 1)).toBe(
-      "Notes, Wiki are no longer mirrored: their copies in a mirror (1 document of this person's there) are being retired by the switch and need no action.",
+      "Notes, Wiki are no longer mirrored: their copies in a mirror holding 1 document of this person's are being retired by the switch and need no action.",
     );
     expect(mirrorLine({ sources: ["Team Drive"] })).toBe(
       "Team Drive keeps per-item copies in a mirror: this erasure does not change them. Removing the source or erasing the namespace removes them.",

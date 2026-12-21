@@ -196,7 +196,7 @@ export interface SpeakerPreview {
   /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
    *  chat member IDs stored beside the person's emails than one read answers a namespace,
    *  holding more documents waiting for delivery to ClickHouse than one read lists,
-   *  holding a worker source past the 200 whose copies in a mirror one preview counts, or
+   *  holding a mirror past the 200 whose copies one preview counts, or
    *  whose chat member IDs would take the person's past the 20 an erasure request takes. */
   unchecked_namespaces: string[];
   /** Every form a text may name the person by, emails then ids then names; absent from an

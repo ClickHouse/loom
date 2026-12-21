@@ -353,9 +353,9 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
             kept, retiring = mirror_sources(m)
             if kept:
                 out.append(
-                    f"{kept} ({_line(b.get('namespace'))}) keeps per-item copies in a mirror: "
-                    "this erasure does not change them. Removing the source or erasing the "
-                    "namespace removes them."
+                    f"{', '.join(kept)} ({_line(b.get('namespace'))}) keeps per-item copies in "
+                    "a mirror: this erasure does not change them. Removing the source or "
+                    "erasing the namespace removes them."
                 )
             if retiring:
                 one = len(retiring) == 1
