@@ -119,8 +119,9 @@ spend, embedding included, under the row's `model`, the LLM model it spent most 
 `traffic_class` is the class the request ran under (`production`, `interactive`, `bench`
 or `background`): its token's claim, for a call with a token its namespace's registry
 row, or its own hint, else `interactive`
-([traffic classes](../../operations/monitoring.md#rate-limits-and-traffic-classes));
-`instance_label` is the process that wrote the row. A bench run with a service-account
+([traffic classes](../../operations/monitoring.md#rate-limits-and-traffic-classes)). A
+row with `kind = 'worker'`, which a worker pass or an operator command writes, is not a
+request and reads `''`. `instance_label` is the process that wrote the row. A bench run with a service-account
 token on a namespace that is not a bench is `production` by class and a bench by label.
 
 ### By bot, by source and by identity-provider group

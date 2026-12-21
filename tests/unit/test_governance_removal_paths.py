@@ -74,6 +74,7 @@ DELETE_SITES: dict[str, str] = {
     "server.identity.store.instance_transfers:drop_older_versions": "store.superseded",
     "server.identity.store.instance_transfers:drop_parts": "store.settled",
     "server.identity.store.instance_transfers:drop_transfers": "store.settled",
+    "server.identity.store.ontology_refs:delete_code_namespace": "code.repo.remove",
     "server.identity.store.skills:remove_below": "skill.delete",
     "server.knowledge.app.conversations:_unsave_message": "conversation.unsave",
     "server.knowledge.app.state_restore:_remove_released": "conversation.state_reconcile",
