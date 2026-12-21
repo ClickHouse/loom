@@ -87,14 +87,20 @@ const HOST_IN_BRACKETS = /^(?:(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\
  *  `readReference` cuts, in its path, or beside the host. git reads the host
  *  of a remote by its brackets wherever they stand, and the server takes no
  *  such remote (`parse_remote` in server/code/domain/index/remote.py), so it
- *  is the remote of no index entry. Each pattern is anchored at the start of
- *  the value or reads it once, and each repeated run ends at a character it
- *  cannot hold (`::` or `@`). */
+ *  is the remote of no index entry. In a value with no scheme git reads the
+ *  text in the first brackets as the host, a login inside them too, and all
+ *  that follows them as the path: brackets that hold an `@`, or that an `@`
+ *  follows, are not the host of the `login@host:path` this module reads. Each
+ *  pattern is anchored at the start of the value or reads it once, and each
+ *  repeated run ends at a character it cannot hold (`::` or `@`). */
 export function bracketOutsideHost(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (!BRACKET.test(remote)) return false;
-  const host = readReference(remote).match(HOST_IN_BRACKETS);
-  return !host || BRACKET.test(remote.replace(host[1], ""));
+  const read = readReference(remote);
+  const host = read.match(HOST_IN_BRACKETS);
+  if (!host) return true;
+  if (!read.includes("://") && (host[1].includes("@") || read.slice(host[0].length).includes("@"))) return true;
+  return BRACKET.test(remote.replace(host[1], ""));
 }
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port

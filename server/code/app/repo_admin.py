@@ -167,7 +167,7 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     the remote of the entry it is added from as written, so it is one the registry can
     hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
     `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
-    names the entry, whose admin named no URL, says what that admin does and shows
+    names the entry, of which this call named no URL, says what its admin does and shows
     nothing of the URL or of the parse's words: for the operator's entry, whom to ask;
     for a row of the registry (`of_registry`), which the operator does not hold, to add
     it again where an add takes the repository back. A removal erases the row's

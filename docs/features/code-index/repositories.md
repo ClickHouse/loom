@@ -69,8 +69,9 @@ port is no number, or whose brackets hold anything but an IPv6 address, is refus
 `BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
 around the address in its host position: a remote that holds one anywhere else, written
 or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
-refused in the same words, so the host and the port git reads from a stored remote are
-the ones the repository is named and keyed by. An address with a zone
+refused with the same code, and in the same words where no other sentence of the parser
+refuses the value first, so the host and the port git reads from a stored remote are the
+ones the repository is named and keyed by. An address with a zone
 (`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`

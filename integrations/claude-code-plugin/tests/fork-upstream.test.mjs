@@ -813,6 +813,12 @@ test("a remote with a square bracket outside the brackets of its host names no h
     "https://git.example/acme/api%5D.git",
     // Beside the host.
     "https://git.example[2001:db8::1]/acme/api.git",
+    // With no scheme, brackets that a login follows or that hold one: git
+    // reads the text in them as the host.
+    "[v1.made-up]:git@git.example:acme/api.git",
+    "[2001:db8::1]:git@git.example:acme/api.git",
+    "[2001:db8::1]:2222:git@git.example:acme/api.git",
+    "[git@git.example]:acme/api.git",
   ]) {
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(await lookup(url), [[], 0, false, false], url);

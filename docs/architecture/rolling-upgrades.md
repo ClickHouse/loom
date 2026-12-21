@@ -13255,12 +13255,14 @@ in ClickHouse as before.
      hold a name and a port is keyed otherwise by the two builds
      (`[v1.made-up:2222]/owner/name` by N, `v1.made-up:2222/owner/name` by N-1), so a
      branch N-1 added from it has another mirror name on N: write the name without
-     brackets and the port after it. An operator's entry whose remote is a path on
+     brackets and the port after it; the entry then has the id a checkout of the
+     rewritten remote names. An operator's entry whose remote is a path on
      the machine and whose name is written as a URL on a host in brackets takes the
      id a checkout names on N and another on N-1: name an entry over a path
      `[host]/owner/name`, which both builds read alike. A square bracket stands in a
      remote only around the address in its host position: N refuses, with the same
-     code and words, a remote that holds one anywhere else, written or
+     code, and the same words where no other sentence of the parser refuses the
+     value first, a remote that holds one anywhere else, written or
      percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
      holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
      name. N reads a row N-1 stored with such a remote by the same key and id, adds

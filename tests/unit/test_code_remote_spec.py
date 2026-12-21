@@ -466,6 +466,7 @@ _OUTSIDE_THE_HOST = [
     ("ssh://git@git.example/acme@[v1.made-up]/api.git", "ssh://git@git.example/acme@team/api.git"),
     ("ssh://git.example/acme%40%5Bv1.made-up%5D/api.git", "ssh://git.example/acme%40team/api.git"),
     ("git@git.example:acme@[v1.made-up]:api.git", "git@git.example:acme@team:api.git"),
+    ("git@git.example:acme/%5Bteam%5D.git", "git@git.example:acme/team.git"),
     ("ssh://[git.example]@v1.made-up:2222/acme/api.git", "ssh://git@v1.made-up:2222/acme/api.git"),
     ("https://git.example/acme/[team]/api.git", "https://git.example/acme/team/api.git"),
     ("https://[2001:db8::1]:8443/acme%5D/api.git", "https://[2001:db8::1]:8443/acme/api.git"),
@@ -516,8 +517,9 @@ def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_ch
 
 
 # Every SSH form `parse_remote` takes: a URL with a login and without, with a port and
-# without, on a name and on an address, `login@host:path`, and the SSH remotes taken
-# beside the refused ones above.
+# without, on a name and on an address, `login@host:path`, one whose path holds a
+# percent-encoded percent sign before the code of a bracket (decoded once it holds no
+# bracket), and the SSH remotes taken beside the refused ones above.
 _SSH_FORMS = sorted(
     {
         "ssh://git@git.example:2222/acme/api.git",
@@ -529,6 +531,7 @@ _SSH_FORMS = sorted(
         "ssh://[2001:db8::1]:2222/acme/api.git",
         "ssh://[2001:db8::1]/acme/api.git",
         "git@git.example:acme/api.git",
+        "ssh://git.example/acme/%255Bteam%255D.git",
         *(taken for _, taken in _OUTSIDE_THE_HOST if not taken.startswith("https:")),
     }
 )
