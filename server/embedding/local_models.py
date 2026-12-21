@@ -9,13 +9,16 @@ The image fetches the default embedding model and the default reranker at build 
 jina-v1-tiny`), so a server started with no network still has them; a file whose hash does
 not match is refused, never loaded, and a pinned input limit its tokenizer files do not
 state fails the build. Any other alias is fetched on first use, or ahead of it with
-`fetch <alias>` or `fetch-reranker <alias>` (a server with no network).
+`fetch <alias>` or `fetch-reranker <alias>` (a server with no network). When a missing
+file's download fails, one logged line names the directory to copy in from a machine
+that has it (docs/operations/run-with-no-network.md).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sys
 import tempfile
 import time
@@ -30,6 +33,8 @@ from server.core import gcra, hosts
 from server.core.errors import EgressRefused
 from server.settings import settings
 from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -303,18 +308,52 @@ def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
     return root / alias / family.pins[alias].revision
 
 
+# The (family label, alias, error type) of each failed download already logged. A load is
+# tried again at every embed and after each reranker cool-down; the set holds at most the
+# pinned aliases times the three error types `_checked` catches.
+_DOWNLOAD_FAILED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _note_download_failed(family: Family, alias: str, where: Path, cause: Exception) -> None:
+    """One error line, once per family, alias and error type, for a missing file whose
+    download failed: it names the directory a machine with no network copies in. With no
+    logging configured, as in the fetch command, it goes to stderr."""
+    key = (family.label, alias, type(cause).__name__)
+    if key in _DOWNLOAD_FAILED_LOGGED:
+        return
+    _DOWNLOAD_FAILED_LOGGED.add(key)
+    log.error(
+        "%s:%s: a model file is missing from %s and its download failed (%s: %s); with no "
+        "network, copy that directory in from a machine that has it "
+        "(docs/operations/run-with-no-network.md)",
+        family.label,
+        alias,
+        where,
+        type(cause).__name__,
+        cause,
+    )
+
+
 def _checked(
     alias: str, names: Iterable[str], family: Family = EMBEDDERS, staging: Path | None = None
 ) -> Path:
     """The directory of `alias`'s files with `names` checked, fetching any that are missing.
-    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
+    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one. A
+    download that fails is logged (`_note_download_failed`) and raised unchanged."""
     model = family.pins[alias]
     where = pinned_dir(alias, family)
     where.mkdir(parents=True, exist_ok=True)
     for name in names:
         path = where / name
         if not path.exists():
-            _fetch(_source(alias, family), model, name, path, staging)
+            # Only the request's failures get the line: `_fetch` also makes the directory
+            # and writes the file, and a full or unwritable disk keeps its own error.
+            # Raised unchanged: the reranker's unready note tests for `EgressRefused`.
+            try:
+                _fetch(_source(alias, family), model, name, path, staging)
+            except (urllib.error.URLError, TimeoutError, EgressRefused) as e:
+                _note_download_failed(family, alias, where, e)
+                raise
         elif _sha256(path) != model.files[name]:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
     return where
@@ -396,7 +435,8 @@ _CHECKS: dict[str, tuple[Family, Callable[[str, Path], None]]] = {
 def main(argv: list[str], *, staging: Path | None = None) -> int:
     """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
     alias's pins against fastembed, then fetch, check and load each model named, check its
-    pinned input limit against its files and run it once, as the image build does."""
+    pinned input limit against its files and run it once, as the image build does. Returns
+    1 when a download failed, after the line that names the directory (`_checked`)."""
     if len(argv) < 2 or argv[0] not in _CHECKS:
         print(
             "usage: python -m server.embedding.local_models fetch|fetch-reranker <alias>...",
@@ -409,7 +449,10 @@ def main(argv: list[str], *, staging: Path | None = None) -> int:
         if alias not in family.pins:
             print(f"unknown {family.label} alias {alias!r}: {sorted(family.pins)}", file=sys.stderr)
             return 2
-        where = model_dir(alias, family, staging=staging)
+        try:
+            where = model_dir(alias, family, staging=staging)
+        except (urllib.error.URLError, TimeoutError, EgressRefused):
+            return 1  # `_checked` logged the line: a traceback under it would bury it
         check_input_limit(alias, where, family)
         runs(alias, where)
         print(where)
