@@ -50,9 +50,9 @@ from server.knowledge.domain.addresses import (
 from server.knowledge.domain.discussion import normalize_name
 from server.memory.domain.entity_blocking import name_keys
 
-# schemas/migrations/321_entity_records.sql: no record or spec is written until every live
+# schemas/migrations/325_entity_records.sql: no record or spec is written until every live
 # replica runs it.
-ENTITY_RECORDS_MIGRATION: Final = 321
+ENTITY_RECORDS_MIGRATION: Final = 325
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # not settings: each bounds one record's row

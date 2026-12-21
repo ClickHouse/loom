@@ -13209,7 +13209,7 @@ in ClickHouse as before.
      ([links](links.md#rolling-upgrade)). `tests/unit/test_item_links_write.py` checks
      the gate; the mixed-version gate does not check this rule.
 
-593. **Entity kinds and their records** (`321_entity_records.sql`: the tables
+603. **Entity kinds and their records** (`325_entity_records.sql`: the tables
      `loom.entity_records` and `loom.entity_hash_key` and the column
      `loom.namespace_ontology.entity_spec`; `entity_kinds.ENTITY_RECORDS_MIGRATION`): N
      stores an entity type's spec in `entity_spec`, the records of each entity kind, and
@@ -13219,13 +13219,13 @@ in ClickHouse as before.
      `entity_records.delete` step and its census does not count the table. So N's
      `namespace.register_ontology` that sends `entity` answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 321, and the record writer waits for the same and
-     for rule 592's link writers, so no spec or record exists while N-1 serves. A register
+     every live replica runs migration 325, and the record writer waits for the same and
+     for rule 602's link writers, so no spec or record exists while N-1 serves. A register
      that sends no `entity` keeps the stored spec. N draws the entity hash key at its boot
      or first entity write, whatever the fleet: one sealed row N-1 never reads. N-1's
      `loom secrets reseal` does not know the row, so after a root rotation N-1 ran the key
      opens only with `LOOM_JWT_SECRET_PREVIOUS` set to the old root until N's reseal; N
-     answers 503 meanwhile and never draws a new key. A rollback below 321 after specs or
+     answers 503 meanwhile and never draws a new key. A rollback below 325 after specs or
      records were written leaves them unread: a register N-1 serves clears its entry's
      spec, and a namespace erasure N-1 completes leaves the namespace's records and reports
      no residue, so request it again once N serves alone. An org deletion N-1 runs reaches
