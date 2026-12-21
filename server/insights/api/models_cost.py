@@ -16,8 +16,8 @@ from server.operations.reply_shape import ReplyChars
 # `instance_label` and `build_commit` name
 # the PROCESS that wrote the row — the deployment (`deploy:web:blue`) against
 # every isolated bench server — which `traffic_class` (the class the request ran
-# under) does not: a bench with a service-account token on a namespace registered
-# as no bench is `production` by class and a bench by label. Events-scan only.
+# under) does not: a bench with a service-account token on a namespace that is not a
+# bench is `production` by class and a bench by label. Events-scan only.
 # `model` books each model an op called, an embedder included, its own spend: an op of
 # two models counts in both rows. Events-scan only.
 # `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
