@@ -5,6 +5,7 @@ whenever that cannot be told (`bootstrap.reuse_source`)."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -133,3 +134,105 @@ async def test_a_git_error_takes_the_entry_the_branch_was_added_from(world: _Wor
     world.entry("code-near")
     world.git_error = True
     assert await _source(world, branch) == "code-from"
+
+
+class _Clock:
+    """A monotonic clock the test advances; stands in for `time` in the module."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def slices(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> tuple[_World, _Clock, list[tuple[str, str]]]:
+    """`index_slice` over three files of ten seconds each, one to a round, where each tree
+    the choice of a source reads takes four seconds."""
+    clock = _Clock()
+    indexed: list[tuple[str, str]] = []
+
+    async def slow_tree(cfg: Any, sha: str) -> dict[str, str]:
+        clock.now += 4.0
+        return _TREES[cfg.namespace]
+
+    async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        indexed.append((kw["path"], kw["embed_reuse_from"]))
+        clock.now += 10.0
+        return SimpleNamespace(embedded=1, embed_stubs=0)
+
+    monkeypatch.setattr(bootstrap, "time", clock)
+    monkeypatch.setattr(bootstrap, "_tree_in_scope", slow_tree)
+    monkeypatch.setattr(bootstrap.settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(gitrepo, "ls_tree", AsyncMock(return_value=["a.c", "b.c", "c.c"]))
+    monkeypatch.setattr(gitrepo, "show_file", AsyncMock(return_value=b"int x;"))
+    monkeypatch.setattr(
+        "server.code.app.index.denylist.load_denylist", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr("server.code.app.index.ingest.ingest_file", ingest_file)
+    monkeypatch.setattr(bootstrap, "_repair_slice_bindings", AsyncMock())
+    monkeypatch.setattr(bootstrap, "_note_embed_outcome", lambda *_: None)
+    monkeypatch.setattr(bootstrap, "_finish", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(bootstrap, "bootstrap_embedder", object)
+    return world, clock, indexed
+
+
+async def _pass(world: _World, clock: _Clock, branch: Any, state: dict[str, str]) -> None:
+    repo = world.repo()
+    heads = repo.get_state.side_effect
+
+    async def get_state(org: str, ns: str, key: str) -> str:
+        return state.get(key, "") if ns == branch.namespace else await heads(org, ns, key)
+
+    async def set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        state[key] = value
+
+    repo.get_state.side_effect = get_state
+    repo.set_state.side_effect = set_state
+    await bootstrap.index_slice(branch, repo, "b" * 40, stop_after=clock.now + 15.0)
+
+
+async def test_every_pass_indexes_files_however_long_the_siblings_take_to_compare(
+    slices: tuple[_World, _Clock, list[tuple[str, str]]],
+) -> None:
+    world, clock, indexed = slices
+    branch = world.entry("code-branch", embed_reuse_from="code-from")
+    for ns in ("code-from", "code-far", "code-near"):
+        world.entry(ns)
+    state: dict[str, str] = {}
+    await _pass(world, clock, branch, state)
+    assert state[bootstrap.CURSOR_KEY] == "2", "the first pass took too few files"
+    await _pass(world, clock, branch, state)
+    assert indexed == [(path, "code-from") for path in ("a.c", "b.c", "c.c")]
+
+
+async def test_without_an_embedder_no_sibling_is_compared(
+    slices: tuple[_World, _Clock, list[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, clock, indexed = slices
+    branch = world.entry("code-branch", embed_reuse_from="code-from")
+    world.entry("code-near")
+    trees = AsyncMock()
+    monkeypatch.setattr(bootstrap, "_tree_in_scope", trees)
+    monkeypatch.setattr(bootstrap, "bootstrap_embedder", lambda: None)
+    state: dict[str, str] = {}
+    await _pass(world, clock, branch, state)
+    trees.assert_not_awaited()
+    assert state[bootstrap.CURSOR_KEY] == "2" and indexed[0] == ("a.c", "code-from")
+
+
+async def test_a_choice_within_its_share_of_the_pass_takes_the_nearest_sibling(
+    slices: tuple[_World, _Clock, list[tuple[str, str]]],
+) -> None:
+    world, clock, _indexed = slices
+    branch = world.entry("code-branch", embed_reuse_from="code-from")
+    for ns in ("code-from", "code-near"):
+        world.entry(ns)
+    got = await bootstrap.reuse_source(branch, world.repo(), "b" * 40, clock.now + 100.0)
+    assert got == "code-near"
