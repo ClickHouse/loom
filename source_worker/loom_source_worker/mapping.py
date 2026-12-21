@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import abc
+from collections.abc import Iterator
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, get_args
 
@@ -96,32 +97,26 @@ class TextFrame(_Model):
     end: _Marker
 
 
+def _marked(template: Any, key: str) -> Iterator[dict[str, Any]]:
+    """Each object of a template that holds `key`, at any depth: a placeholder."""
+    if isinstance(template, dict):
+        if key in template:
+            yield template
+            return
+        template = list(template.values())
+    if isinstance(template, list):
+        for item in template:
+            yield from _marked(item, key)
+
+
 def _placeholders(template: Any) -> set[str]:
     """The placeholders a template names; a `$value` key in any other form is refused."""
-    if isinstance(template, dict):
-        if PLACEHOLDER in template:
-            name = template[PLACEHOLDER]
-            if len(template) != 1 or name not in get_args(Placeholder):
-                raise ValueError("a placeholder is exactly one named value")
-            return {name}
-        template = list(template.values())
     names: set[str] = set()
-    if isinstance(template, list):
-        for item in template:
-            names |= _placeholders(item)
-    return names
-
-
-def _params(template: Any) -> set[str]:
-    """The parameters a live operation's template names as `{"$param": name}`."""
-    if isinstance(template, dict):
-        if PARAM in template:
-            return {str(template[PARAM])}
-        template = list(template.values())
-    names: set[str] = set()
-    if isinstance(template, list):
-        for item in template:
-            names |= _params(item)
+    for marked in _marked(template, PLACEHOLDER):
+        name = marked[PLACEHOLDER]
+        if len(marked) != 1 or name not in get_args(Placeholder):
+            raise ValueError("a placeholder is exactly one named value")
+        names.add(name)
     return names
 
 
@@ -180,7 +175,7 @@ class _Bound(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
     http: HttpCall | None = None
 
-    def _named(self) -> set[str]:
+    def _call_placeholders(self) -> set[str]:
         """The placeholders the call names; refuses a call that is not one tool or one
         HTTP request."""
         if (self.tool is None) == (self.http is None):
@@ -324,8 +319,11 @@ class LiveOp(_Model):
         properties = self.parameters.get("properties")
         if _named(self.call) or not isinstance(properties, dict):
             raise ValueError("a live operation names the parameters its schema declares")
-        if not _params(self.call.model_dump()) <= properties.keys():
+        params = {str(marked[PARAM]) for marked in _marked(self.call.model_dump(), PARAM)}
+        if not params <= properties.keys():
             raise ValueError("a live operation names the parameters its schema declares")
+        if self.result == "text" and self.result_path is not None:
+            raise ValueError("a text result has no paths")
         try:
             Draft202012Validator.check_schema(self.parameters)
             valid = Draft202012Validator(self.parameters).is_valid(self.golden)
@@ -367,7 +365,7 @@ class Fetch(_Bound):
 
     @model_validator(mode="after")
     def _coherent(self) -> Fetch:
-        if self._named() - {"scope"} != {"document_id"}:
+        if self._call_placeholders() - {"scope"} != {"document_id"}:
             raise ValueError("a fetch names its document, and may name the scope")
         paths = (
             self.id_path,
@@ -437,7 +435,7 @@ class Listing(_Bound):
 
     @model_validator(mode="after")
     def _coherent(self) -> Listing:
-        named = self._named()
+        named = self._call_placeholders()
         if named & {"document_id", "parent"}:
             raise ValueError("a listing names no document")
         _paged(named, self.items_path, self.next_cursor_path, self.pagination)
@@ -493,6 +491,12 @@ class Mapping(_Model):
                 raise ValueError("the not-found and denied matchers overlap")
         if len({op.name for op in self.live_ops}) != len(self.live_ops):
             raise ValueError("a live operation is named once")
+        calls = (self.fetch, self.listing)
+        if self.version == 1 and any(
+            call is not None and "arguments" not in call.model_fields_set for call in calls
+        ):
+            # Version 2 gave `arguments` a default; a version 1 file reads as before.
+            raise ValueError("a version 1 call names its arguments")
         return self
 
 
@@ -585,16 +589,19 @@ def definition_digest(tool: ToolDefinition) -> str:
 _NO_VALUE = object()
 
 
-def fill(template: Any, values: abc.Mapping[str, str | None]) -> Any:
-    """The template with each placeholder replaced by its value. A placeholder whose
-    value is absent or empty drops its key, or its place in a list."""
+def fill(template: Any, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> Any:
+    """The template with each placeholder, `{marker: name}`, replaced by its value. A
+    placeholder whose value is absent or empty drops its key, or its place in a list."""
     if isinstance(template, dict):
-        if PLACEHOLDER in template:
-            return values.get(template[PLACEHOLDER]) or _NO_VALUE
-        filled = {key: fill(value, values) for key, value in template.items()}
+        if marker in template:
+            value = values.get(template[marker])
+            return _NO_VALUE if value is None or value == "" else value
+        filled = {key: fill(value, values, marker) for key, value in template.items()}
         return {key: value for key, value in filled.items() if value is not _NO_VALUE}
     if isinstance(template, list):
         return [
-            value for value in (fill(item, values) for item in template) if value is not _NO_VALUE
+            value
+            for value in (fill(item, values, marker) for item in template)
+            if value is not _NO_VALUE
         ]
     return template

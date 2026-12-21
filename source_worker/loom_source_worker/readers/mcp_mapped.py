@@ -1,4 +1,5 @@
-"""A reader that lists, fetches and checks removals through a protocol server's tools.
+"""A reader that lists, fetches and checks removals through a protocol server's tools,
+and the mapping's live operations, run through the same tools.
 
 The mapping names the tools, pins their definitions and says how a result is read. The
 reader holds no credential and no organization: the caller it is given is its whole
@@ -12,14 +13,27 @@ import asyncio
 import hashlib
 import json
 import re
+from collections import abc
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
 from .._syntax import MAX_METADATA_BYTES, canonical
+from ..conformance.fake_upstream import Recorded
 from ..direct_backend import _link_origin
-from ..mapping import Fetch, Listing, Mapping, Matcher, TextFrame, definition_digest, fill
+from ..mapping import (
+    PARAM,
+    Fetch,
+    Listing,
+    LiveOp,
+    Mapping,
+    Matcher,
+    TextFrame,
+    ToolCall,
+    definition_digest,
+    fill,
+)
 from ..mapping_read import (
     at,
     date_at,
@@ -74,10 +88,70 @@ def _identity(value: Any) -> str:
 
 
 def _tool(call: Fetch | Listing) -> str:
-    """The tool a fetch or a listing calls: every mapping this reader runs names one."""
-    if call.tool is None:
-        raise ReaderError("mapping_changed")
+    """The tool a fetch or a listing calls."""
+    assert call.tool is not None  # the constructor refuses an HTTP call (`unsupported`)
     return call.tool
+
+
+async def _advertised(caller: ToolCaller) -> dict[str, ToolDefinition]:
+    """The tools the caller advertises, by name; a name advertised twice refuses."""
+    advertised: dict[str, ToolDefinition] = {}
+    for tool in await caller.list_tools():
+        if tool.name in advertised:
+            raise ReaderError("mapping_changed")
+        advertised[tool.name] = tool
+    return advertised
+
+
+def _pin(advertised: dict[str, ToolDefinition], tool: str, definition_sha256: str | None) -> None:
+    """Refuse unless `tool` is advertised read-only with the definition the mapping pins."""
+    pinned = advertised.get(tool)
+    if (
+        pinned is None
+        or pinned.read_only is not True
+        or definition_digest(pinned) != definition_sha256
+    ):
+        raise ReaderError("mapping_changed")
+
+
+def _sized(result: ToolResult, most: int) -> ToolResult:
+    """`result`, refused `too_large` when its texts and structured content pass `most`
+    bytes."""
+    try:
+        total = sum(map(size, result.texts))
+        if result.structured is not None:
+            total += len(canonical(result.structured))
+    except (TypeError, ValueError):
+        raise ReaderError("protocol") from None
+    if total > most:
+        raise ReaderError("too_large")
+    return result
+
+
+def _refuse_error(denied: Matcher | None, result: ToolResult) -> None:
+    """Raise for an answer that carries no value: the mapped denial, or any other
+    error, which costs only the one call."""
+    if _matches(denied, result):
+        raise ReaderError("denied")
+    if result.is_error:
+        raise ReaderError("protocol")
+
+
+def _value(result: ToolResult, mode: str) -> Any:
+    """The value a result holds, read as `mode` says: its structured content, its one
+    text block, or that block parsed as JSON."""
+    if mode == "structured":
+        if result.structured is None:
+            raise ReaderError("protocol")
+        return result.structured
+    if len(result.texts) != 1:
+        raise ReaderError("protocol")
+    if mode == "text":
+        return result.texts[0]
+    try:
+        return json.loads(result.texts[0])
+    except (ValueError, RecursionError):
+        raise ReaderError("protocol") from None
 
 
 def _stamp(when: datetime) -> str:
@@ -191,21 +265,10 @@ class MappedReader:
         """Refuse before any call unless every mapped tool is advertised as pinned."""
         if self._verified:
             return
-        advertised: dict[str, ToolDefinition] = {}
-        for tool in await self._caller.list_tools():
-            if tool.name in advertised:
-                raise ReaderError("mapping_changed")
-            advertised[tool.name] = tool
+        advertised = await _advertised(self._caller)
         for mapped in (self._mapping.fetch, self._mapping.listing):
-            if mapped is None:
-                continue
-            pinned = advertised.get(_tool(mapped))
-            if (
-                pinned is None
-                or pinned.read_only is not True
-                or definition_digest(pinned) != mapped.definition_sha256
-            ):
-                raise ReaderError("mapping_changed")
+            if mapped is not None:
+                _pin(advertised, _tool(mapped), mapped.definition_sha256)
         self._verified = True
 
     async def _call(self, name: str, arguments: dict[str, Any], deadline: float) -> ToolResult:
@@ -215,38 +278,7 @@ class MappedReader:
                 result = await self._caller.call_tool(name, arguments, deadline=deadline)
         except TimeoutError:
             raise ReaderError("timeout") from None
-        try:
-            total = sum(map(size, result.texts))
-            if result.structured is not None:
-                total += len(canonical(result.structured))
-        except (TypeError, ValueError):
-            raise ReaderError("protocol") from None
-        if total > self._mapping.limits.max_result_bytes:
-            raise ReaderError("too_large")
-        return result
-
-    def _refuse_error(self, result: ToolResult) -> None:
-        """Raise for an answer that carries no value: the mapped denial, or any other
-        error, which costs only the one call."""
-        if _matches(self._mapping.denied, result):
-            raise ReaderError("denied")
-        if result.is_error:
-            raise ReaderError("protocol")
-
-    @staticmethod
-    def _value(result: ToolResult, mode: str) -> Any:
-        if mode == "structured":
-            if result.structured is None:
-                raise ReaderError("protocol")
-            return result.structured
-        if len(result.texts) != 1:
-            raise ReaderError("protocol")
-        if mode == "text":
-            return result.texts[0]
-        try:
-            return json.loads(result.texts[0])
-        except (ValueError, RecursionError):
-            raise ReaderError("protocol") from None
+        return _sized(result, self._mapping.limits.max_result_bytes)
 
     def _link(self, link: str) -> str:
         """The link when it is https on an approved origin, else no link."""
@@ -279,8 +311,8 @@ class MappedReader:
             values = {"scope": self._scope, "since": since, "cursor": cursor}
             arguments = fill(listing.arguments, values)
             result = await self._call(_tool(listing), arguments, deadline)
-            self._refuse_error(result)
-            value = self._value(result, listing.result)
+            _refuse_error(self._mapping.denied, result)
+            value = _value(result, listing.result)
             listed = at(value, listing.items_path)
             if not isinstance(listed, list):
                 raise ReaderError("protocol")
@@ -344,7 +376,7 @@ class MappedReader:
 
     def _document(self, document_id: str, result: ToolResult) -> SyncDocument:
         fetch, listed = self._mapping.fetch, self._listed.get(document_id)
-        self._refuse_error(result)
+        _refuse_error(self._mapping.denied, result)
         if _matches(self._mapping.removed.not_found, result):
             # No document; `removed` is the call that reports the id gone.
             raise ReaderError("protocol")
@@ -355,7 +387,7 @@ class MappedReader:
                 read = [canonical(result.structured).decode()]
             if any(marker in text for text in read):
                 raise ReaderError("too_large")
-        value = self._value(result, fetch.result)
+        value = _value(result, fetch.result)
         title = link = revision = modified = created = author = ""
         tags: tuple[str, ...] = ()
         access: SyncAccess | None = None
@@ -420,8 +452,8 @@ class MappedReader:
             try:
                 arguments = fill(listing.arguments, {"scope": self._scope})
                 result = await self._call(_tool(listing), arguments, deadline)
-                self._refuse_error(result)
-                listed = at(self._value(result, listing.result), listing.items_path)
+                _refuse_error(self._mapping.denied, result)
+                listed = at(_value(result, listing.result), listing.items_path)
                 if isinstance(listed, list) and listed:
                     _identity(at(listed[0], listing.id_path))
                     return True
@@ -450,3 +482,59 @@ class MappedReader:
             return "unknown"
         self._read = document_id
         return "present"
+
+
+class MappedOperation:
+    """A live operation of a mapping, as the conformance harness runs it
+    (`conformance.harness.LiveOperation`). `caller_of` answers the caller of a recorded
+    epoch, or of the upstream itself for None. A live HTTP call is refused, as the
+    reader refuses every feature `unsupported` names."""
+
+    def __init__(
+        self,
+        op: LiveOp,
+        mapping: Mapping,
+        caller_of: Callable[[Recorded | None], ToolCaller],
+    ) -> None:
+        if not isinstance(op.call, ToolCall):
+            raise ValueError("the mapped reader does not run http")
+        self._op, self._call, self._mapping, self._caller_of = op, op.call, mapping, caller_of
+
+    @property
+    def name(self) -> str:
+        return self._op.name
+
+    @property
+    def deadline_s(self) -> float:
+        return self._op.deadline_s
+
+    @property
+    def golden(self) -> abc.Mapping[str, Any]:
+        return self._op.golden
+
+    @property
+    def result_schema(self) -> abc.Mapping[str, Any] | None:
+        return self._op.result_schema
+
+    def binding_read_only(self) -> bool:
+        """True: the binding is one tool, which `run` calls only while the upstream
+        advertises it read-only under the definition the mapping pins."""
+        return True
+
+    async def run(
+        self, params: abc.Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Any:
+        """The operation's answer to `params`: its tool's result, read as `result` says
+        and at `result_path` when the operation names one, under the mapping's result
+        bound and its denial. A tool that is not advertised as pinned refuses with
+        `mapping_changed` before any call; the deadline raises TimeoutError."""
+        op, call = self._op, self._call
+        caller = self._caller_of(upstream)
+        async with asyncio.timeout_at(deadline):
+            _pin(await _advertised(caller), call.tool, call.definition_sha256)
+            arguments = fill(call.arguments, params, PARAM)
+            result = await caller.call_tool(call.tool, arguments, deadline=deadline)
+        _sized(result, self._mapping.limits.max_result_bytes)
+        _refuse_error(self._mapping.denied, result)
+        value = _value(result, op.result)
+        return value if op.result_path is None else at(value, op.result_path)

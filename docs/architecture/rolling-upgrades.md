@@ -12450,12 +12450,15 @@ in ClickHouse as before.
      put while both builds serve, and so is a row-only rewrite N-1 makes, which takes
      N-1's metadata. A worker of N-1 reads no `put_dates` and sends the put it sent
      before. A read mapping of version 2 needs a worker of N: N-1's `load` refuses
-     `version: 2`, and a host's run stops naming the file. Every version 1 mapping keeps
-     its digest, so no approval changes, and its turn sends the puts it sent before.
+     `version: 2`, and a host's run stops. Every version 1 mapping keeps its digest, so
+     no approval changes, and its turn sends the puts it sent before.
      `source_worker/tests/test_mapping_golden.py` replays two recordings with and without
      `put_dates` against the puts captured before version 2,
      `source_worker/tests/test_sync_engine.py` checks that a worker sends the fields only
-     with the word, and `tests/unit/test_source_worker_put_fields.py` what N stores.
+     with the word, `tests/unit/test_source_worker_put_fields.py` what N stores, and the
+     mixed-version gate (`put_dates_across`) that N-1 serves a put carrying both fields
+     and names them in `ignored_args`, that N then holds the copy at that revision, and
+     that N stores both with the next one.
 
 ## What checks them
 
@@ -12555,6 +12558,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
   rule 148). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
+- a worker turn this build claimed lists `put_dates`; a put carrying `created_at` and
+  `source_author` that a base build serves is stored without them, with both in
+  `ignored_args`, this build then answers the copy at that revision and searchable, so
+  the worker's next turn puts nothing for it, and stores both with the document's next
+  revision (`put_dates_across`, rule 577; skipped where the base build lists
+  `put_dates`);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a default method for every

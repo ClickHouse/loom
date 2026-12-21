@@ -140,10 +140,11 @@ may leave out the whole member that holds its cursor on a listing's last page. A
 that is present and is not an object where the path goes on, and a cursor that is not a
 string, refuse with `protocol`.
 
-A path is a list of object keys, or under version 2 a JSON path. `not_found` and `denied` are matchers: `is_error` and
-`text_prefix`. A result matches when its error flag equals `is_error` and its one text
-block starts with `text_prefix`. `load` refuses a mapping whose two matchers could match
-the same result, so a denial never reads as a removal.
+A path is a list of object keys, or under version 2 a JSON path. `not_found` and
+`denied` are matchers: `is_error` and `text_prefix`. A result matches when its error
+flag equals `is_error` and its one text block starts with `text_prefix`. `load` refuses
+a mapping whose two matchers could match the same result, so a denial never reads as a
+removal.
 
 ## The three rules
 
@@ -169,8 +170,8 @@ one text block, which is the document). A listing is never `text`.
 ## Version 2
 
 A version 2 mapping (`"version": 2`) needs a worker of the release that added it: an
-earlier worker refuses the file, and a host that holds it stops its run naming the file.
-Every version 1 mapping loads as before and keeps its digest. Version 2 adds these keys:
+earlier worker refuses the file, and a host that holds it stops its run. Every version 1
+mapping loads as before and keeps its digest. Version 2 adds these keys:
 
 | Key                                                                                                       | Value                                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -199,15 +200,25 @@ an array, as `$.labels[*].name` reads the names of an issue's labels as its tags
 that reads one value holds no `[*]`.
 
 The mapped reader of this release runs the dates and authors, `date_format`, `lag_s`,
-the `text/plain` and `text/markdown` media types, JSON paths and the revision a moved
-link makes. `mapping_read.unsupported` names each other feature a mapping uses: `http`,
-`follow_ups`, `levels`, `pagination`, `tombstone`, `error_states`, `expired_cursor`,
-`pacing` and `text/html`. A host leaves such a mapping out with a warning that names its
-file and those features, so no claim names its digest and its source waits as one with
-no worker does; the reader and the host backend refuse it as well, so no document is
-read in part. `live_ops` are checked as they load, and no turn runs them. A mapping's
-`conformance` block is qualified by the host backend, over the recording the block pins,
-with a reader of the mapping and the credential mode `connected`.
+the `text/plain` and `text/markdown` media types, JSON paths, the revision a moved link
+makes and live operations that call a tool. `mapping_read.unsupported` names each other
+feature a mapping uses: `http` (an HTTP call of the fetch, the listing or a live
+operation), `follow_ups`, `levels`, `pagination`, `tombstone`, `error_states`,
+`expired_cursor`, `pacing` and `text/html`. A host leaves such a mapping out with a
+warning that names its file and those features, so no claim names its digest and its
+source waits as one with no worker does; the reader and the host backend refuse it as
+well, so no document is read in part. A file the budget or the format refuses stops the
+host's run, and the error names the file.
+
+A mapping's `conformance` block is qualified by the host backend, over the recording the
+block pins, with a reader of the mapping and the credential mode `connected`. The golden
+run of a live operation fills its parameters into the call's `{"$param": name}`
+placeholders, and calls the tool only while the upstream advertises it read-only under
+the definition the operation pins: otherwise the `live_ops` word fails
+`reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
+operation names one (a `text` result names none), under the mapping's `limits` and
+`denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
+the turn's share, as each call of a live reader is.
 
 ## The complexity budget
 
@@ -310,9 +321,9 @@ last page is not `complete`. A cursor too long for the checkpoint refuses with
 When a listing ends and the mapping sets `changed_since`, the checkpoint's `since` is
 the newest modified time the listing saw, less the listing's `lag_s` (60 seconds unless
 a version 2 mapping sets it): an upstream may list a change a little after the time it
-stamps on it. `since` is never later than the time the listing started, less `lag_s`. The reader reads the wall clock when a listing starts
-without a cursor and carries that time in the checkpoint while a cursor is pending. The
-cap covers two cases:
+stamps on it. `since` is never later than the time the listing started, less `lag_s`.
+The reader reads the wall clock when a listing starts without a cursor and carries that
+time in the checkpoint while a cursor is pending. The cap covers two cases:
 
 - A document that is edited after its page was listed, while the listing still runs or
   waits for its next turn. Its new time is after the listing's start, so the next

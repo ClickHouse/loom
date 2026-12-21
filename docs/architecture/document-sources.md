@@ -603,16 +603,16 @@ error code.
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
 `text/markdown`), an optional `modified_at` (when the host last changed the document,
-ISO 8601 with an offset), an optional `created_at` (when the host created it, in the same
-form) and `source_author` (who created it, a display name of at most 512 characters),
-optional `tags` (at most 32, each 1 to 64 characters), the text as `payload` and the
-text's `text_sha256`. A payload
-is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
-most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
-at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
-text over it. A stream that is cut short or followed by more data, a text that is not
-UTF-8, a hash that is not the text's, a `modified_at` or `created_at` that is not such a time, a link
-that is not an `https` address, and a tag that starts with `source:`, `source-id:` or
+ISO 8601 with an offset), an optional `created_at` (when the host created it, in the
+same form) and `source_author` (who created it, a display name of at most 512
+characters), optional `tags` (at most 32, each 1 to 64 characters), the text as
+`payload` and the text's `text_sha256`. A payload is the text itself or, with
+`payload_encoding: gzip`, the base64 of one gzip stream, at most 8,000,000 characters;
+a longer payload is refused as invalid input. Loom inflates at most one byte past the
+4,000,000 byte bound and answers `status: too_large` for a text over it. A stream that
+is cut short or followed by more data, a text that is not UTF-8, a hash that is not
+the text's, a `modified_at` or `created_at` that is not such a time, a link that is not
+an `https` address, and a tag that starts with `source:`, `source-id:` or
 `source-kind:` in any case are refused with 422, and no refusal repeats the payload or
 a tag. The title loses its control characters and is cut at 512 characters. A
 `modified_at` before 1970 or from 2100 on is not stored, and the document is; neither is
@@ -625,10 +625,10 @@ upsert on the knowledge write path, as `source_class` `imported`, with the tags
 `source-kind:design_doc`, `source:<name>` and `source-id:<source id>` and after them
 the upload's `tags`, and with the host's id, revision and link in its metadata,
 `modified_at` in UTC as `source_modified_at`, `created_at` in UTC as `source_created_at`
-and the author, on one line and cut at 256 characters, as `source_author`. The upload's tags are plain document
-tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A copy
-keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
-none. The answer's `status` says what happened:
+and the author, on one line and cut at 256 characters, as `source_author`. The upload's
+tags are plain document tags: `knowledge.list` and `knowledge.search` filter by them as
+by any tag. A copy keeps the tags of the upload that wrote it, so an upload answered
+`unchanged` changes none. The answer's `status` says what happened:
 
 | `status`         | Meaning                                                                                                                                                                                                                                          |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

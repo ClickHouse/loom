@@ -21,7 +21,7 @@ from loom_source_worker.mapping_read import (
     unsupported,
 )
 from loom_source_worker.sync_types import ReaderError
-from test_mapping_v2 import v2
+from test_mapping_v2 import _LIVE_OP, v2
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example" / "mapping.json"
 
@@ -117,6 +117,12 @@ def test_this_build_runs_every_feature_of_the_example() -> None:
     ]
     raw["pacing"] = {"requests_per_second": 2}
     assert unsupported(load(json.dumps(raw).encode())) == ("follow_ups", "error_states", "pacing")
+    # A live operation runs through a tool, and a live HTTP call does not run.
+    live = v2()
+    live["live_ops"] = [_LIVE_OP]
+    assert unsupported(load(json.dumps(live).encode())) == ()
+    live["live_ops"] = [{**_LIVE_OP, "call": {"path": ["search"], "query": {"q": {"$param": "q"}}}}]
+    assert unsupported(load(json.dumps(live).encode())) == ("http",)
 
 
 def test_the_fields_profile_names_what_the_mapping_fills() -> None:

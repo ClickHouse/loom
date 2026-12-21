@@ -17,9 +17,9 @@ from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .mapping import Mapping
 from .mapping_read import unsupported
-from .readers.mcp_mapped import MappedReader
+from .readers.mcp_mapped import MappedOperation, MappedReader
 from .sync_binding import SyncBinding
-from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
+from .sync_types import ReaderError, SourceReader, ToolCaller, ToolDefinition, ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -98,9 +98,15 @@ class HostBackend:
     def _allowed(self, ref: str) -> bool:
         return ref in self._allowed_refs and _REF.fullmatch(ref) is not None
 
-    async def bind(self, binding: SyncBinding) -> SourceReader:
+    def _connection(self, binding: SyncBinding) -> _Connection:
+        """The host's connection the binding names; `tool_not_allowed` for one the host
+        did not allow, or a source outside the home namespace."""
         if not self._allowed(binding.ref) or binding.namespace != self._home_namespace:
             raise ReaderError("tool_not_allowed")
+        return _Connection(binding.ref, self._call_tool, self._list_tools)
+
+    async def bind(self, binding: SyncBinding) -> SourceReader:
+        connection = self._connection(binding)
         mapping = self._mappings.get(binding.profile_digest)
         listed = {"listed": True, "selected": False}.get(binding.selection)
         # A mapping that holds a feature this build does not run is never read in part.
@@ -117,7 +123,7 @@ class HostBackend:
             raise ReaderError("protocol")
         return MappedReader(
             mapping,
-            _Connection(binding.ref, self._call_tool, self._list_tools),
+            connection,
             items=[] if listed else list(binding.items),
             scope=binding.items[0] if listed else "",
         )
@@ -127,12 +133,14 @@ class HostBackend:
 
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound mapping as the conformance harness qualifies it: over a recorded
-        epoch, a reader of the mapping that calls the recording's tools, bound to the
-        container item the recording lists; live, the reader `bind` answers. A host's
-        turn runs on a person's connection, so its credential mode is `connected`. None
-        for a mapping with no `conformance` block."""
+        epoch, a reader of the mapping and its live operations, which call the
+        recording's tools, the reader bound to the container item the recording lists;
+        live, the reader `bind` answers and operations that call the bound connection.
+        A host's turn runs on a person's connection, so its credential mode is
+        `connected`. None for a mapping with no `conformance` block, or one this build
+        does not run."""
         mapping = self._mappings.get(binding.profile_digest)
-        if mapping is None or mapping.conformance is None:
+        if mapping is None or mapping.conformance is None or unsupported(mapping):
             return None
         listed = mapping.listing is not None
 
@@ -147,9 +155,13 @@ class HostBackend:
                 scope=items[0] if listed and items else "",
             )
 
+        def caller_of(upstream: Recorded | None) -> ToolCaller:
+            return self._connection(binding) if upstream is None else upstream.caller()
+
         return Subject(
             spec_digest=binding.profile_digest,
             conformance=mapping.conformance,
             make_reader=make_reader,
             credential_mode="connected",
+            live_ops=tuple(MappedOperation(op, mapping, caller_of) for op in mapping.live_ops),
         )

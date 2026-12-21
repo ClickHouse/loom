@@ -17,7 +17,7 @@ from typing import Any, Final
 from . import jsonpath
 from ._syntax import MAX_METADATA_BYTES
 from .jsonpath import Star
-from .mapping import DateFormat, Mapping, PathSpec
+from .mapping import DateFormat, HttpCall, Mapping, PathSpec
 from .sync_types import ReaderError
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -233,8 +233,9 @@ def unsupported(m: Mapping) -> tuple[str, ...]:
     write a partial document."""
     fetch, listing = m.fetch, m.listing
     tombstones = (fetch.tombstone, listing.tombstone if listing else None)
+    calls = (fetch.http, listing.http if listing else None, *(op.call for op in m.live_ops))
     features = {
-        "http": fetch.http is not None or (listing is not None and listing.http is not None),
+        "http": any(isinstance(call, HttpCall) for call in calls),
         "follow_ups": bool(fetch.follow_ups),
         "levels": listing is not None and bool(listing.levels),
         "pagination": listing is not None and listing.pagination is not None,

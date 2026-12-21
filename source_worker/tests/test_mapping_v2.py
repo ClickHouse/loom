@@ -150,6 +150,29 @@ def test_a_version_2_key_is_refused_under_version_1(dotted: str) -> None:
     assert (refused.value.rule, refused.value.where) == ("version", dotted)
 
 
+def test_a_version_1_call_names_its_arguments() -> None:
+    """Fails when a version 1 listing without `arguments` loads, which a build that
+    reads version 1 alone refuses, or when it is refused with them or under version 2,
+    where they default to none."""
+    raw = json.loads(_EXAMPLE.read_text())
+    listing = raw["list"]
+    del listing["next_cursor_path"]
+    listing.update(arguments={}, changed_since=False)
+    _load(raw)
+    del listing["arguments"]
+    with pytest.raises(ValueError, match="a version 1 call names its arguments"):
+        _load(raw)
+    mapping = _load({**raw, "version": 2})
+    assert mapping.listing is not None and mapping.listing.arguments == {}
+
+
+def test_a_live_operation_reads_a_text_result_with_no_path() -> None:
+    text = {**_LIVE_OP, "result": "text"}
+    assert _load(_set(v2(), "live_ops", [text])).live_ops[0].result == "text"
+    with pytest.raises(ValueError, match="a text result has no paths"):
+        _load(_set(v2(), "live_ops", [{**text, "result_path": "$.count"}]))
+
+
 def test_an_error_state_names_a_state_a_person_clears() -> None:
     for state in ("blocked", "paused"):
         raw = _set(v2(), "error_states", [{"matcher": _MATCHER, "state": state}])

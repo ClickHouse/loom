@@ -58,7 +58,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
@@ -207,13 +207,15 @@ class _Live:
         self.ended: Exception | None = None
 
     def subject(self, subject: harness.Subject) -> harness.Subject:
-        """`subject` with each reader of the upstream itself read through this."""
+        """`subject` with each reader of the upstream itself, and each run of a live
+        operation there, read through this."""
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             reader = await subject.make_reader(upstream, faults)
             return reader if upstream is not None else _LiveReader(reader, self)
 
-        return dataclasses.replace(subject, make_reader=make_reader)
+        live_ops = tuple(_LiveOperation(op, self) for op in subject.live_ops)
+        return dataclasses.replace(subject, make_reader=make_reader, live_ops=live_ops)
 
     async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
         """`send`'s answer, sent once the share allows the step. The turn's deadline
@@ -264,6 +266,41 @@ class _LiveReader:
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
         return await self._live.call(lambda: self._reader.removed(document_id, deadline=deadline))
+
+
+@dataclass(frozen=True, slots=True)
+class _LiveOperation:
+    """`op`, whose run against the upstream itself is one of `live`'s calls."""
+
+    op: harness.LiveOperation
+    live: _Live
+
+    @property
+    def name(self) -> str:
+        return self.op.name
+
+    @property
+    def deadline_s(self) -> float:
+        return self.op.deadline_s
+
+    @property
+    def golden(self) -> Mapping[str, Any]:
+        return self.op.golden
+
+    @property
+    def result_schema(self) -> Mapping[str, Any] | None:
+        return self.op.result_schema
+
+    def binding_read_only(self) -> bool:
+        return self.op.binding_read_only()
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Any:
+        def send() -> Awaitable[Any]:
+            return self.op.run(params, upstream=upstream, deadline=deadline)
+
+        return await (send() if upstream is not None else self.live.call(send))
 
 
 class _Copy(NamedTuple):
