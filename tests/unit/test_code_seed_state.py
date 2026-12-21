@@ -158,6 +158,21 @@ async def test_an_org_whose_name_holds_the_separator_keeps_its_neighbours_docume
     assert await seed_state.forget_org("acme:eu") == 2
 
 
+async def test_a_retired_namespace_leaves_no_seed_behind(seed_control: Any) -> None:
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    for i in range(25):
+        await seed_state.offer(ORG, f"code-b{i}", ["code-main"])
+        id_seed.remember(ORG, f"code-b{i}", "code-main")
+    id_seed.remember(ORG, "code-live", "code-main")
+    for i in range(24):
+        await seed_state.forget(ORG, f"code-b{i}")
+    assert await seed_state.forget_org(ORG) == 1
+    assert id_seed._SEEDS == {(ORG, "code-live"): "code-main"}
+    id_seed.reset()
+
+
 async def test_an_erasure_after_the_move_to_postgres_takes_the_documents_the_boot_left(
     seed_control: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

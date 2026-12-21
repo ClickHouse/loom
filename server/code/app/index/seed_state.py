@@ -33,6 +33,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+from server.code.app.index import id_seed
 from server.code.domain.index.seed_document import key_for, org_prefix, split_key
 from server.core import control_state as cs
 from server.core.listed_names import quoted_name
@@ -217,10 +218,11 @@ async def _delete_verified(state: cs.ControlStore, key: str, rev: int, gen: str)
 
 async def forget(org: str, ns: str) -> None:
     """Delete the namespace's document in every store, verifying it is gone (raising to retry
-    otherwise)."""
+    otherwise), and the seed this process kept for it (`id_seed`)."""
     for state in cs.stores():
         if (doc := await state.read(key_for(org, ns))) is not None:
             await _delete_verified(state, doc.key, doc.rev, doc.gen)
+    id_seed.remember(org, ns, "")
 
 
 async def forget_org(org: str) -> int:
@@ -230,6 +232,7 @@ async def forget_org(org: str) -> int:
         docs = await state.read_prefix(org_prefix(org))
         for doc in docs:
             await _delete_verified(state, doc.key, doc.rev, doc.gen)
+            id_seed.remember(org, split_key(doc.key)[1], "")
         n += len(docs)
     return n
 
