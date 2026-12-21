@@ -56,6 +56,9 @@ INCLUDE_TURNS_PAST_TIME = (
 INCLUDE_TURNS_WITH_LINES = (
     "include_turns serves char ranges in the whole document's text; send it without lines"
 )
+INCLUDE_TURNS_WITH_CHARS = (
+    "include_turns serves char ranges in the whole document's text; send it without chars"
+)
 TURNS_CURSOR_ALONE = "turns_cursor needs include_turns: true"
 # The budget shapes of a meeting or chat document's read (OP_SHAPE_BUDGETS_P99_MS): its
 # turn map's header read after the row's, and a page of turns.
@@ -536,6 +539,7 @@ def said_day(d: DiscussionHit) -> str:
 __all__ = [
     "DISCUSSION_SHAPE",
     "INCLUDE_TURNS_PAST_TIME",
+    "INCLUDE_TURNS_WITH_CHARS",
     "INCLUDE_TURNS_WITH_LINES",
     "LOW_CONFIDENCE_LEAD",
     "TURNS_CURSOR_ALONE",

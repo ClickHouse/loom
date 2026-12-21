@@ -3,6 +3,7 @@
   loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]
       [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]
   loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
+  loom docs cat <address> [--chars A:B | --chars A:] [--reply-chars N] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
 `ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;
@@ -23,6 +24,11 @@ documents that pass the filters. `--order` lists every document under the folder
 depth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by
 the document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`
 and `property_equals`.
+
+`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).
+`--reply-chars N` asks for answers of at most N characters and reads the text one page at
+a time, following each answer's `cut.next`, with or without --chars; --json then prints
+the list of every page's answer. Neither takes --lines, -n or --turns.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
@@ -71,7 +77,7 @@ if TYPE_CHECKING:
 LIST_OP = "knowledge.list"
 LS_MAX_ENTRIES = 10_000  # entries one `ls` prints at most
 LS_PAGE = 500  # entries one listing call asks for
-CAT_PAGE_LINES = 2_000  # lines one knowledge.get range returns at most (the server's bound)
+CAT_PAGE_LINES = 2_000  # lines one call asks for; an older server refuses more
 GREP_MAX_LINES = 10_000  # matching lines one `grep` prints unless --limit says otherwise
 GREP_PAGE = 1_000  # matching lines one knowledge.grep call returns at most
 
@@ -126,6 +132,18 @@ def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         type=_line_range,
         metavar="A:B",
         help="lines A to B, from 1 (A: to the end, A alone: that line)",
+    )
+    p.add_argument(
+        "--chars",
+        type=_char_range,
+        metavar="A:B",
+        help="characters A to B, from 0, B excluded (A: to the end)",
+    )
+    p.add_argument(
+        "--reply-chars",
+        type=positive,
+        metavar="N",
+        help="read the text in answers of at most N characters, one page after another",
     )
     p.add_argument("-n", dest="numbered", action="store_true", help="print path:line:text")
     p.add_argument(
@@ -183,6 +201,19 @@ def _line_range(text: str) -> tuple[int, int | None]:
         raise argparse.ArgumentTypeError(f"expected A:B, A: or A, got {text!r}") from None
     if start < 1 or (end is not None and end < start):
         raise argparse.ArgumentTypeError(f"lines start at 1 and end at or after A: {text!r}")
+    return start, end
+
+
+def _char_range(text: str) -> tuple[int, int | None]:
+    """`A:B` or `A:` (to the end), from 0, B excluded."""
+    first, colon, last = text.partition(":")
+    try:
+        start = int(first)
+        end = int(last) if last else None
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected A:B or A:, got {text!r}") from None
+    if not colon or start < 0 or (end is not None and end < start):
+        raise argparse.ArgumentTypeError(f"characters start at 0 and end at or after A: {text!r}")
     return start, end
 
 
@@ -260,7 +291,12 @@ def _ls_line(entry: Mapping[str, Any], *, qualified: bool, long: bool) -> str:
 
 
 async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
-    """The document as stored, or with --lines or -n a range of its lines."""
+    """The document as stored, with --lines or -n a range of its lines, or with --chars or
+    --reply-chars its characters a page at a time."""
+    paged = args.chars is not None or args.reply_chars is not None
+    if paged and (args.lines is not None or args.numbered or args.turns):
+        warn("cli.files.pages_alone")
+        return EXIT_FAILED
     if args.turns and (args.lines is not None or args.numbered):
         warn("cli.files.turns_alone")
         return EXIT_FAILED
@@ -269,6 +305,8 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     )
     if args.turns:
         return await _cat_turns(args, agent, source_uri)
+    if paged:
+        return await _cat_pages(args, agent, source_uri)
     if args.lines is None and not args.numbered:
         doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
         if doc is None or not doc.get("found"):
@@ -311,6 +349,36 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
         if at > (count if end is None else min(end, count)):
             print_note_lines(said)
             return EXIT_OK if printed else EXIT_NEGATIVE
+
+
+async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:
+    """The characters --chars names, else the whole text, each page's text printed as it
+    comes with nothing between, then once each what the pages say they are missing.
+    --json prints the answer, or with --reply-chars the list of every page's answer."""
+    pages: list[dict[str, Any]] = []
+    said: list[str] = []
+    tail = ""
+    async for doc in agent.knowledge.get_pages(
+        source_uri,
+        chars=args.chars,
+        reply_chars=args.reply_chars,
+        include_hidden=args.include_hidden,
+    ):
+        if not doc.get("found"):
+            return _not_found(args, doc, namespace=agent.namespace, said=said)
+        pages.append(doc)
+        content = str(doc.get("content") or "")
+        if content and not args.json:
+            sys.stdout.write(line(content, keep="\t\n"))
+            tail = content
+        said += notes(doc)
+    if args.json:
+        print(json.dumps(pages if args.reply_chars else pages[0], indent=2, default=str))
+        return EXIT_OK if any(page.get("content") for page in pages) else EXIT_NEGATIVE
+    if tail and not tail.endswith("\n"):
+        sys.stdout.write("\n")
+    print_note_lines(said)
+    return EXIT_OK if tail else EXIT_NEGATIVE
 
 
 async def _cat_turns(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:

@@ -25,7 +25,7 @@ from pydantic import (
 )
 
 from server.code.domain.index.remote import RepoReference
-from server.core.evidence import Evidence, SyncedFrom
+from server.core.evidence import Evidence, FetchEvidence, SyncedFrom
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -33,6 +33,7 @@ from server.core.read_envelope import (
     Coverage,
     CoverageNotes,
     CoverageView,
+    Cut,
     SourceCoverage,
 )
 from server.core.tag_sql import BlankFreeTags
@@ -92,6 +93,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
 )
+from server.knowledge.domain.hidden_text import Served
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
@@ -115,7 +117,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
@@ -1070,12 +1072,25 @@ class LineRange(BaseModel):
 
     # The first line to return, from 1.
     start: int = Field(ge=1)
-    # The last line to return; a range holds at most 2,000 lines (end - start < 2,000).
-    # Past the document's end the range stops there.
+    # The last line to return. Past the document's end the range stops there.
     end: int = Field(ge=1)
 
 
-class KnowledgeGetInput(ReplyChars):
+# The input fields a `knowledge.get` refused for its reply budget offers to narrow by.
+GET_NARROW: tuple[str, ...] = ("chars", "lines")
+
+
+class CharRange(BaseModel):
+    """A span of a document's text in characters, counted from 0, `end` exclusive."""
+
+    # The first character, from 0.
+    start: int = Field(ge=0)
+    # One past the last character; null reads to the end of the text. Past the end, the
+    # range stops there.
+    end: int | None = Field(default=None, ge=0)
+
+
+class KnowledgeGetInput(ReplyResume):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1097,11 +1112,16 @@ class KnowledgeGetInput(ReplyChars):
     # ingestion that records it, with a `history_coverage` block. Not with `known_as_of`
     # or `include_superseded`. None = the document as it is now.
     revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
-    # Only these lines of the text (from 1, at most 2,000), split at each line feed, with
-    # the text's `line_count`. The answer's `revision` and `content_sha256` stay the whole
-    # document's: never write a range back as the whole text. Not with `known_as_of` or
-    # `revision` (PAST_TIME_UNSUPPORTED). None reads the whole text.
+    # Only these lines of the text (from 1), split at each line feed. The answer's
+    # `revision` and `content_sha256` stay the whole document's: never write a range
+    # back as the whole text. Not with `known_as_of` or `revision`
+    # (PAST_TIME_UNSUPPORTED). None reads the whole text.
     lines: LineRange | None = None
+    # Only these characters of the text (from 0, `end` exclusive), as `body_total` counts
+    # them. Not with `lines` (VALIDATION_FAILED, reason `chars_with_lines`),
+    # `include_turns`, `known_as_of` or `revision`. None reads the whole text. Past the
+    # reply budget a read is served a page at a time: `cut.next` reads on.
+    chars: CharRange | None = None
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
@@ -1371,7 +1391,7 @@ class KnowledgeSynthesizeOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeGetOutput(BaseModel):
+class KnowledgeGetOutput(FetchEvidence):
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The fields of a read at a past time ride only on an answer to a request that
@@ -1397,10 +1417,10 @@ class KnowledgeGetOutput(BaseModel):
     # The document's description; '' when it has none. An upsert replaces it whole: send
     # it back with the title, tags and metadata to keep it.
     description: str | None = None
-    # The document's full extracted text; with `lines`, only those lines, joined by "\n".
+    # The document's extracted text: the whole text, or the span `chars` or `lines` asks
+    # for (lines joined by "\n"); past the reply budget, the page `range` names, and
+    # `cut.next` reads on.
     content: str | None = None
-    # With `lines`: how many lines the document's text holds; null otherwise.
-    line_count: int | None = None
     # The document's tags.
     tags: list[str] | None = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
@@ -1417,8 +1437,11 @@ class KnowledgeGetOutput(BaseModel):
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
     parser: str | None = None
-    # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
+    # Deprecated: read `extraction`, which holds the same report; a later contract makes
+    # `coverage` the shared coverage block.
     coverage: dict[str, Any] | None = None
+    # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
+    extraction: dict[str, Any] | None = None
     # The hash the document's row stores for its title and text, unchanged by an edit
     # to spacing or line breaks alone; the whole text's, also with `lines`. Opaque: send it
     # back as `if_match_sha256` of stewardship.review and compare it with no other hash.
@@ -1527,9 +1550,19 @@ class KnowledgeGetOutput(BaseModel):
     # a read at a past time, and when its turn map could not be read on a read without
     # include_turns (`degraded` names `discussion_unread`).
     discussion: DiscussionDocument | None = None
+    # True when the reply holds part of the span asked for: `cut` says where it stopped.
+    truncated: bool = False
+    # Where the reply stopped, with `cut.next`, the call that reads on.
+    cut: Cut | None = None
+    # True when the text a continuation read is not the text its first page read (the
+    # document changed): the pages do not join, and `complete` is false.
+    set_changed: bool | None = None
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # The text the read serves from and the passages of it the original hid, which a page
+    # is cut from; not served.
+    _served: Served | None = PrivateAttr(default=None)
     # A source's copy the read served, as its read receipt names it (in its mirror); None
     # for a namespace's own document. Not served.
     _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)

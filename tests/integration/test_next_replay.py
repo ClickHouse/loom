@@ -5,7 +5,7 @@ and `namespace` still make, whichever namespace a read that names none lands in;
 `next` HTTP serves for the same hit, rendered for the connection's listing and called as
 given until none is left, reads the whole document; and a `next` an MCP reply keeps
 names a tool the connection lists, `loom_op` among them, and reads the whole document
-when called as given."""
+when called as given, as the pages of a read cut by its reply budget do on every listing."""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ SEARCH_TOOL = "loom_search"
 TOOLSETS = tuple(t for t in MCP_TOOLSETS if SEARCH_TOOL in listed_tool_names(t))
 # The most continuations one read is followed through before the test gives up.
 MAX_STEPS = 20
+# A reply budget that cuts the document's read into a few pages.
+PAGE_CHARS = 4_000
 
 
 @dataclass
@@ -183,6 +185,24 @@ def test_a_document_hit_reads_whole_by_its_address_or_its_http_next(
     assert rendered is not None
     assert _followed(tenant, toolset, rendered, listing) == whole
     assert _read_by_address(tenant, toolset, hit, listing) == whole
+
+
+@pytest.mark.parametrize("toolset", MCP_TOOLSETS)
+def test_the_pages_of_a_cut_document_read_replay_on_every_listing(
+    tenant: Tenant, toolset: str
+) -> None:
+    """Fails when a `knowledge.get` cut by its reply budget names a continuation the
+    connection's listing cannot call, or when its pages, each `cut.next` called as
+    given, read other than the whole document."""
+    whole = _whole(tenant)
+    listing = tenant.listing(toolset)
+    asked = {"source_uri": tenant.uri, "namespace": tenant.ns, "reply_chars": PAGE_CHARS}
+    fetch = render_next(NextCall(op="knowledge.get", arguments=asked), listing)
+    assert fetch is not None, sorted(listing.tools)
+    first = tenant.call(toolset, fetch["tool"], fetch["arguments"])
+    following = _continuation(first)
+    assert following is not None and first["complete"] is False, first
+    assert str(first["content"]) + _followed(tenant, toolset, following, listing) == whole
 
 
 @pytest.fixture

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from server.knowledge.api.models_inspect import KnowledgeInspectInput, KnowledgeInspectOutput
 from server.knowledge.api.models_knowledge import (
+    GET_NARROW,
     KnowledgeAddInput,
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
@@ -213,6 +214,8 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The handler pages the text itself, with `cut.next` reading on.
+    reply_shape=ReplyShape(kind="self", narrow=GET_NARROW),
 )
 
 

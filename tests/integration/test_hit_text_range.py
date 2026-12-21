@@ -1,0 +1,141 @@
+"""A search hit's `text_range` reads back its own text, against a running server: for each
+kind of document a namespace holds (plain prose, markdown with sections, carriage returns
+and text outside ASCII, a meeting transcript, a chat thread and an extracted file with a
+passage the original hid), `knowledge.get` with `chars` set to a hit's `text_range`
+answers exactly the hit's `content`. A hit has no `text_range` only where a passage the
+read leaves out starts before the hit's passage ends. A source's mirrored copy, read only
+on a server that requires a bearer, is checked in `test_cross_principal_leakage.py`."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration import _in_process
+from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+SECTIONS = (
+    "# Gate handbook\n\nWhat the north gate team does each day.\n\n## Shifts\r\n\r\n"
+    + "The night shift at the north gate starts at ten and ends at six. " * 30
+    + "\r\n\r\n## Keys\n\nThe keys are kept in the café safe; ask the warden for them.\n"
+)
+PROSE = "The warden keeps a ledger of every key lent and returned at the gate. " * 25
+
+
+async def _hits(c: httpx.AsyncClient, token: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    r = await past_rate_limit(
+        lambda: c.post(
+            "/v1/knowledge.search", json=body, headers={"Authorization": f"Bearer {token}"}
+        )
+    )
+    assert r.status_code == 200, r.text[:400]
+    return list(r.json()["results"])
+
+
+async def _reads_back(
+    c: httpx.AsyncClient, token: str, at: dict[str, Any], hit: dict[str, Any]
+) -> bool:
+    """Whether `knowledge.get` of the hit's address with `chars` at its `text_range`
+    answers the hit's text."""
+    span = hit["text_range"]
+    body = {
+        **at,
+        "namespace": hit["namespace"],
+        "source_uri": hit["source_uri"],
+        "chars": {"start": span["char_start"], "end": span["char_end"]},
+    }
+    r = await c.post("/v1/knowledge.get", json=body, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text[:400]
+    got = r.json()
+    assert got["found"] is True and got["range"]["char_start"] == span["char_start"], got
+    return bool(got["content"] == hit["content"])
+
+
+async def _check(
+    c: httpx.AsyncClient, token: str, at: dict[str, Any], queries: list[str], uri: str
+) -> int:
+    """How many hits of `uri` the queries found, each read back by its `text_range`."""
+    seen = 0
+    for query in queries:
+        for hit in await _hits(c, token, {**at, "query": query, "top_k": 20}):
+            if hit["source_uri"] != uri:
+                continue
+            assert hit["text_range"] is not None, hit
+            assert await _reads_back(c, token, at, hit), (query, hit)
+            seen += 1
+    return seen
+
+
+async def test_a_written_documents_hits_read_back_by_their_ranges(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org, ns = unique_org("hitrange"), f"kb-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="hit-range")
+    at = {"org": org, "namespace": ns}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        for uri, content in (("docs/gate.md", SECTIONS), ("notes/ledger.txt", PROSE)):
+            r = await c.post(
+                "/v1/knowledge.add",
+                json={**at, "source_uri": uri, "title": uri, "content": content},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, r.text[:400]
+        queries = ["night shift north gate", "keys café safe warden", "ledger key lent"]
+        assert await _check(c, token, at, queries, "docs/gate.md") >= 3
+        assert await _check(c, token, at, queries, "notes/ledger.txt") >= 1
+
+
+async def test_a_meeting_and_a_threads_hits_read_back_by_their_ranges(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    from tests.integration import _lineage as lineage
+
+    org, ns = unique_org("hitrange-talk"), f"kb-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="hit-range")
+    async with _in_process.stores():
+        meeting = await lineage.add_meeting(org, ns)
+        thread = await lineage.add_thread(org, ns)
+    at = {"org": org, "namespace": ns}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        queries = ["customer demo Monday", "ship export"]
+        assert await _check(c, token, at, queries, meeting) >= 1
+        assert await _check(c, token, at, queries, thread) >= 1
+
+
+@pytest.mark.usefixtures("reference_extractor")
+async def test_an_extracted_files_hits_read_back_unless_a_left_out_passage_precedes_them(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The file's white paragraph is left out of a default read: a hit whose passage
+    the left-out paragraph does not start in reads back by its range, and one whose
+    passage it starts in has none."""
+    from tests.integration._hidden_docx import VISIBLE, ingest
+
+    org, ns = unique_org("hitrange-hidden"), f"kb-{uuid.uuid4().hex[:8]}"
+    uri = "policies/refunds.docx"
+    person = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject="p", is_service_account=False
+    )
+    at = {"org": org, "namespace": ns}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        await ingest(c, org, ns, uri, person)
+        hits = [
+            h
+            for query in ("refund policy thirty days", VISIBLE)
+            for h in await _hits(c, person, {**at, "query": query, "top_k": 20})
+            if h["source_uri"] == uri
+        ]
+        assert hits
+        r = await c.post(
+            "/v1/knowledge.get",
+            json={**at, "source_uri": uri},
+            headers={"Authorization": f"Bearer {person}"},
+        )
+        assert r.status_code == 200 and r.json()["hidden_omitted"] >= 1, r.text[:400]
+        for hit in hits:
+            assert hit["text_range"] is None or await _reads_back(c, person, at, hit), hit

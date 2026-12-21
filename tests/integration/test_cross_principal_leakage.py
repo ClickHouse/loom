@@ -11043,6 +11043,64 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+async def test_a_character_range_tells_nothing_to_a_caller_who_cannot_read_the_document(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when `knowledge.get` with `chars` tells a caller anything of a document it may
+    not read: a viewer the copy's access list leaves out gets the answer an address never
+    written gets, with no `body_total` or `range`, and a caller of another namespace the
+    namespace's refusal, as without `chars`. The control: the person the list admits
+    reads the range, with the text's `body_total`, and reads the copy's search hit back
+    by its `text_range`, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-chars"), f"team-{uuid.uuid4().hex[:6]}"
+    other = f"lab-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    stranger = mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="stranger")
+    span = {"chars": {"start": 0, "end": 12}}
+
+    def get(token: str, uri: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, "source_uri": uri, **body}
+        return _post(control_plane_url, token, "knowledge.get", payload)
+
+    served = get(owner, copy.public_uri, **span).json()
+    assert served["found"] is True and served["content"] == nonce[:12], served
+    assert served["body_total"] > 12 and served["range"]["char_end"] == 12, served
+    search = {"org": org, "namespace": ns, "query": text}
+    found = _post(control_plane_url, owner, "knowledge.search", search).json()["results"]
+    (hit,) = [h for h in found if h["source_uri"] == copy.public_uri]
+    place = hit["text_range"]
+    back = get(
+        owner, copy.public_uri, chars={"start": place["char_start"], "end": place["char_end"]}
+    )
+    assert back.json()["content"] == hit["content"], (hit, back.text[:300])
+    held, never = (get(outsider, uri, **span).json() for uri in (copy.public_uri, "gdrive:never"))
+    assert held["found"] is False and nonce not in json.dumps(held), held
+    assert {**held, "source_uri": ""} == {**never, "source_uri": ""}, (held, never)
+    assert held.get("body_total") is None and held.get("range") is None, held
+    plain, ranged = get(stranger, copy.public_uri), get(stranger, copy.public_uri, **span)
+    assert ranged.status_code in (403, 404) and nonce not in ranged.text, ranged.text[:300]
+    assert (ranged.status_code, ranged.json()["detail"].get("code")) == (
+        plain.status_code,
+        plain.json()["detail"].get("code"),
+    )
+
+
 async def test_a_copy_s_origin_reaches_only_a_caller_its_access_list_admits(
     control_plane_url, mint_test_token
 ) -> None:

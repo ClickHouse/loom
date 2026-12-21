@@ -1177,6 +1177,12 @@ type ChangedFile struct {
 	Definitions *[]string `json:"definitions,omitempty"`
 }
 
+// CharRange is a model used by Loom operations.
+type CharRange struct {
+	Start int64           `json:"start"`
+	End   Optional[int64] `json:"end,omitempty"`
+}
+
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut struct {
 	Category      string           `json:"category"`
@@ -9864,6 +9870,9 @@ type KnowledgeGapsListOutput struct {
 // KnowledgeGetInput is the request to knowledge.get.
 type KnowledgeGetInput struct {
 	ReplyChars        Optional[int64]     `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]     `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]     `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string]    `json:"reply_set,omitempty"`
 	Org               string              `json:"org"`
 	Namespace         string              `json:"namespace"`
 	SourceURI         string              `json:"source_uri"`
@@ -9871,6 +9880,7 @@ type KnowledgeGetInput struct {
 	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
 	Revision          Optional[int64]     `json:"revision,omitempty"`
 	Lines             Optional[LineRange] `json:"lines,omitempty"`
+	Chars             Optional[CharRange] `json:"chars,omitempty"`
 	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
 	IncludeTurns      *bool               `json:"include_turns,omitempty"`
 	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
@@ -9884,12 +9894,17 @@ type KnowledgeGetOutput struct {
 	DidYouMean       *map[string]string                   `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                                `json:"mirrored,omitempty"`
 	Degraded         *[]string                            `json:"degraded,omitempty"`
+	Namespace        Optional[string]                     `json:"namespace,omitempty"`
+	BodyTotal        Optional[int64]                      `json:"body_total,omitempty"`
+	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
+	Range            Optional[TextRange]                  `json:"range,omitempty"`
+	Complete         Optional[bool]                       `json:"complete,omitempty"`
+	Evidence         Optional[string]                     `json:"evidence,omitempty"`
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
 	Description      Optional[string]                     `json:"description,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
-	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`
 	Metadata         Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
 	IngestedAt       Optional[string]                     `json:"ingested_at,omitempty"`
@@ -9899,6 +9914,7 @@ type KnowledgeGetOutput struct {
 	Format           Optional[string]                     `json:"format,omitempty"`
 	Parser           Optional[string]                     `json:"parser,omitempty"`
 	Coverage         Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
+	Extraction       Optional[map[string]json.RawMessage] `json:"extraction,omitempty"`
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
@@ -9932,6 +9948,9 @@ type KnowledgeGetOutput struct {
 	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
 	BidiControls     *int64                               `json:"bidi_controls,omitempty"`
 	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
+	Truncated        *bool                                `json:"truncated,omitempty"`
+	Cut              Optional[Cut]                        `json:"cut,omitempty"`
+	SetChanged       Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
 }

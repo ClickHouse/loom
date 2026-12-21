@@ -43,18 +43,11 @@ def test_select_lines_a_start_past_the_end_answers_no_text() -> None:
     assert doc_lines.select_lines("", 1, 5) == ("", 0)
 
 
-@pytest.mark.parametrize(
-    ("start", "end", "message"),
-    [
-        (5, 4, "lines.end must be at least lines.start"),
-        (1, 2001, "lines asks for 2001 lines; one read returns at most 2000"),
-    ],
-)
-def test_check_range_refuses_reversed_and_over_2000(start: int, end: int, message: str) -> None:
-    with pytest.raises(ValidationError, match=message) as raised:
-        doc_lines.check_range(start, end)
+def test_check_range_refuses_a_reversed_range_and_accepts_any_length() -> None:
+    with pytest.raises(ValidationError, match="lines.end must be at least lines.start") as raised:
+        doc_lines.check_range(5, 4)
     assert raised.value.extra == {"reason": "bad_lines"}
-    doc_lines.check_range(7, 7 + doc_lines.LINES_MAX - 1)
+    doc_lines.check_range(1, 10_000)
 
 
 @pytest.mark.parametrize(
@@ -92,3 +85,20 @@ def test_line_of_numbers_each_character_by_the_line_split_lines_puts_it_in(text:
         assert [doc_lines.line_of(feeds, i) for i in range(at, end)] == [number] * (end - at)
         at = end
     assert at == len(text)
+
+
+@pytest.mark.parametrize("text", ["", "a", "a\n", "a\r\nb", "a\rb\n", "\n\n", "one\ntwo\r\n\nfour"])
+def test_line_count_and_line_span_match_split_lines(text: str) -> None:
+    """Fails when `line_count` counts other lines than `split_lines`, or when the span of
+    a range of lines, joined as `select_lines` joins them, holds other text; a range past
+    the last line stops at the text's end."""
+    feeds = doc_lines.line_feeds(text)
+    count = doc_lines.line_count(text)
+    assert count == len(doc_lines.split_lines(text))
+    for first in range(1, count + 3):
+        for last in range(first, count + 3):
+            start, end = doc_lines.line_span(feeds, len(text), first, last)
+            assert 0 <= start <= end <= len(text)
+            joined = "\n".join(doc_lines.split_lines(text[start:end]))
+            assert joined == doc_lines.select_lines(text, first, last)[0], (first, last)
+    assert doc_lines.line_span(feeds, len(text), count + 1, count + 5) == (len(text), len(text))

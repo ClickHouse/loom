@@ -230,7 +230,7 @@ the operations reference.
 | `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                                                                                                                                                                              |
 | `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                                                                                                                                                                       |
 | `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                                                                                                                                                                          |
-| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines](#reading-lines).                                                                                                                                                                                                   |
+| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines or characters](#reading-ranges-and-pages).                                                                                                                                                                          |
 | `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).                                                                                                                                                   |
 | `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                                                                                                                                                     |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                                                                                                                                        |
@@ -4679,9 +4679,12 @@ Search finds a passage; three other reads cover the rest of the work with a long
   spacing or line breaks alone leaves it unchanged, and so does writing the same title
   and text again. Treat it as opaque: send it back as `if_match_sha256` of a
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
-  it with no other hash. It is null on a row stored without one. With `lines` it returns
-  only that range of the text and the text's `line_count`
-  ([reading lines](#reading-lines)). It also answers where the text is changed
+  it with no other hash. It is null on a row stored without one. With `lines` or
+  `chars` it returns only that span of the text, and past a reply budget it serves the
+  text a page at a time ([ranges and pages](#reading-ranges-and-pages)). For an extracted
+  file, `extraction` says how much of its text was extracted; `coverage` holds the same
+  report and is deprecated, since a later contract makes it the shared coverage block. It
+  also answers where the text is changed
   (`text_owner`), one line on how to write it (`write_note`) and the document's open
   marks (`stale_sections`): see
   [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
@@ -5003,30 +5006,78 @@ With the documents `docs/adr/0001.md`, `docs/adr/0002.md`, `docs/adr/drafts/a.md
   the cursor, about 90 bytes a document and never their text; the page's rows are then
   read by address, with their chunk counts.
 
-### Reading lines
+### Reading ranges and pages
 
 `knowledge.get` with `lines: {start, end}` answers in `content` lines `start` to `end` of
-the text, joined by `\n`, and in `line_count` how many lines the text holds. Lines are
-counted from 1 and split at each line feed: a carriage return before a line feed belongs
-to the line break, a text that ends with a line break has no empty last line, and an
-empty text has none. An `end` past the last line stops there; a `start` past it answers
-`content: ""`, still `found: true`.
+the text, joined by `\n`. Lines are counted from 1 and split at each line feed: a
+carriage return before a line feed belongs to the line break, a text that ends with a line
+break has no empty last line, and an empty text has none. An `end` past the last line
+stops there; a `start` past it answers `content: ""`, still `found: true`.
+
+With `chars: {start, end}` it answers characters `start` to `end` of the text: offsets
+count Unicode code points from 0, `end` is excluded, and a missing `end` reads to the end
+of the text. A span past the end stops there. `chars` and `lines` are not sent together.
 
 ```bash
 loom call knowledge.get source_uri=docs/runbook.md 'lines:={"start": 1, "end": 40}'
+loom call knowledge.get source_uri=docs/runbook.md 'chars:={"start": 100, "end": 200}'
 ```
 
-- A range holds at most 2,000 lines: an `end` before `start`, or a longer range, answers
-  422 `reason: "bad_lines"`.
-- `revision` and `content_sha256` are the whole document's, so never write a range back
+Every answer that finds the document says what it served:
+
+- `body_total` and `line_count`: the characters and lines of the whole text the read
+  serves from (without the passages the original hid, or with them under
+  `include_hidden`).
+- `range`: where `content` lies in that text, as `{char_start, char_end, line_start,
+line_end}`, lines from 1 and both included; the lines are null for a span that holds
+  no character.
+- `complete`: true when the pages read so far cover the whole text of one version: the
+  span starts at 0, this page ends at `body_total` and every page read the same text.
+  `evidence` says `complete` or `partial` beside it.
+- `revision` and `content_sha256` stay the whole document's, so never write a range back
   as the whole text.
+
+A search hit's `text_range` points into the same text: `chars` from its `char_start` to
+its `char_end` answers the hit's `content`.
+
+**Pages.** A call with a reply budget (its own `reply_chars`, the connection's
+`?reply_chars=`, or over MCP `mcp_reply_max_chars`) that asks for more text than the
+budget holds gets the first page: `truncated: true` and a `cut` whose `next` is the call
+that reads on. Send `cut.next` as given, with no change, until an answer has none; the
+pages' `content` joins, with nothing between, to the `content` of one read with no
+budget, and the last page of a whole read says `complete: true`. A page ends after a line break where it can, and never between a
+carriage return and its line feed; a page of `lines` holds whole lines unless one line
+alone is longer than the budget. If the document changes between two pages, the later
+pages say `set_changed: true` and `complete: false`: the pages do not join, so read it
+again. An HTTP call that sends no `reply_chars` gets the whole span in one answer, and a
+budget too small for any text is refused with `reason: "reply_budget_too_small"` and the
+least budget that serves a page.
+
+```bash
+loom docs cat docs/runbook.md --chars 100:200
+loom docs cat docs/runbook.md --reply-chars 20000 --json
+```
+
+`loom docs cat --reply-chars N` reads the text in answers of at most N characters,
+following each `cut.next`, and prints the pages in order with nothing between; with
+`--json` it prints one array of the page answers. `--chars A:B` (`A:` to the end) prints
+that span. Neither takes `--lines`, `-n` or `--turns`.
+
+- A range that ends before it starts answers 422: `reason: "bad_lines"` for `lines`,
+  `"bad_chars"` for `chars`. `chars` with `lines` answers `"chars_with_lines"`, and with
+  `include_turns` `"include_turns_with_chars"`, since turn ranges count the whole text.
 - A range reads the document as it is now: with `revision` or `known_as_of` it answers
   422 `PAST_TIME_UNSUPPORTED`. It reads a mirrored copy the caller is admitted to, and a
   deleted version with `include_superseded`.
+- `cut.next` continues by `reply_offset` and `reply_set`, which only a `cut.next` sends;
+  a `reply_item_offset` above 0 answers `"bad_resume"`.
 
-The Python client takes `knowledge.list(uri_prefix=["docs/"], delimiter="/")` and
-`knowledge.get(source_uri, lines=(1, 40))`. Each raises `NotAppliedError` when the server
-that answered does not know the field, as a server a release behind answers
+The Python client takes `knowledge.list(uri_prefix=["docs/"], delimiter="/")`,
+`knowledge.get(source_uri, lines=(1, 40))` and `knowledge.get(source_uri, chars=(100,
+200), reply_chars=20000)`, which returns one page; `knowledge.get_pages(source_uri,
+reply_chars=20000)` yields every page, following each `cut.next`. Each raises
+`NotAppliedError` when the server that answered does not know the field, or a page's
+continuation, as a server a release behind answers
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines
@@ -6320,8 +6371,8 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   ([another embedding model](memory/past-time-reads.md#documents)).
 - **`restored_since`** marks a document that was restored after the time asked by a
   build that recorded no delete time: it may have been deleted then.
-- **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
-  says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
+- **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that
+  op says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
   It names `documents` at `identified` with `retained_from`, the oldest stored
   ingestion of the namespace, and what in the answer is today's: the access check, for
   the passages of a `knowledge.get` the title, description and tags, and for a search
@@ -6493,7 +6544,8 @@ most 16 windows are still missing and the namespace is small enough for that rea
 cost](../architecture/failure-and-recovery.md#vector-cost)) and publishes the next
 **revision** of the source: chunks first, then the
 document row, then the earlier version's chunks retired. A document row carries its
-`revision`, `format`, `parser` and `coverage`, which `knowledge.get` returns; each
+`revision`, `format`, `parser` and extraction coverage, which `knowledge.get` returns
+as `extraction`; each
 chunk's `chunk_metadata` carries its `locator` (line span, char span, TOML key path, PDF
 page or deck slide span, sheet and row span) and block ids, and its `keys` the exact
 names it defines or reads. Text writes (`knowledge.add`, `upsert`) number revisions too.
@@ -7262,8 +7314,6 @@ a decision's **More** menu.
   chunk. `knowledge.search` counts the passages it left out in `stale_dropped` under
   either authority
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
-- **A line range holds at most 2,000 lines.** Read a longer text in ranges, or whole
-  without `lines` ([reading lines](#reading-lines)).
 - **A grep call returns at most 1,000 lines.** It reads at most 64 MiB of text a
   statement and 512 MiB a call, starts reading no more documents after about 2 seconds
   and returns a matching line of at most 500 characters; a pattern holds at most 500

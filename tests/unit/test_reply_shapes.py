@@ -1,7 +1,7 @@
 """Every read op takes `reply_chars` and has a reply shape the transport fits it by; the
 declared shapes name real input fields, a cut names a continuation unless its op is listed
-in `NO_RESUME` with why, and the refusal words its next step by the bound that set the
-budget."""
+in `NO_RESUME` with why or pages itself (`PAGES_ITSELF`), and the refusal words its next
+step by the bound that set the budget."""
 
 from __future__ import annotations
 
@@ -47,6 +47,14 @@ NO_RESUME = {
         "the measured default cut names no continuation",
     ),
 }
+# The ops that fit themselves and name the call that reads on in their own `cut.next`, each
+# with the reads they serve with none.
+PAGES_ITSELF = {
+    "knowledge.get": (
+        "a read at a past time (`known_as_of`, `revision`) is not paged: the transport cuts "
+        "it past its budget with no continuation"
+    ),
+}
 # The shapes declared on the ops a client reads most, as the transport cuts them.
 DECLARED = {
     "search.query": (
@@ -59,6 +67,7 @@ DECLARED = {
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
+    "knowledge.get": ("self", (), ("chars", "lines")),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
@@ -104,8 +113,13 @@ def test_only_the_listed_ops_are_served_whole():
 def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
     fitted = {op.name for op in ALL_OPERATIONS if shape_of(op) is not None}
     hooked = {op.name: op for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.resume}
-    assert set(NO_RESUME) == fitted - set(hooked) - set(PARKERS)
-    assert all(NO_RESUME.values())
+    assert set(NO_RESUME) == fitted - set(hooked) - set(PARKERS) - set(PAGES_ITSELF)
+    assert all(NO_RESUME.values()) and all(PAGES_ITSELF.values())
+    # An op that pages itself fits itself, and types the cut it writes as the envelope's.
+    for name in PAGES_ITSELF:
+        op = BY_NAME[name]
+        assert op.reply_shape is not None and op.reply_shape.kind == "self", name
+        assert {"truncated", "cut"} <= set(op.output_model.model_fields), name
     # A resume hook's continuation also sets the answer's own cursor field.
     for name, op in hooked.items():
         assert op.reply_shape is not None and op.reply_shape.resume_field is not None, name

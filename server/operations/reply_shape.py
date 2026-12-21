@@ -1,9 +1,14 @@
-"""How a read op's reply is cut to its reply budget, and the input field that sets one.
+"""How a read op's reply is cut to its reply budget, and the input fields that set one
+and continue a cut reply.
 
 `ReplyChars` is the `reply_chars` field every read op takes. The transport binds the
 lowest of it, the connection's `?reply_chars=` and, over MCP, `mcp_reply_max_chars`
 (`server.transport.reply_budget.reply_budget`), and fits the reply to it by the op's
 `ReplyShape` (`Operation.reply_shape`, or the default the transport derives).
+
+`ReplyResume` holds the fields by which a cut reply's `cut.next` reads on from where it
+stopped. Only a `cut.next` sends them, so they are hidden from MCP listings and no SDK
+method takes them.
 """
 
 from __future__ import annotations
@@ -69,4 +74,17 @@ class ReplyChars(BaseModel):
     # SDKs, no budget.
     reply_chars: int | None = Field(
         default=None, ge=1, le=REPLY_CHARS_WIRE_MAX, json_schema_extra=MCP_HIDDEN
+    )
+
+
+class ReplyResume(ReplyChars):
+    # The positions of the answer earlier pages served: for `knowledge.get`, characters
+    # of the span it reads. Sent only by a `cut.next`; unset reads from the start.
+    reply_offset: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
+    # The characters of a cut item earlier pages served. Sent only by a `cut.next`.
+    reply_item_offset: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
+    # The digest of what the first page read, 32 hex characters: a later page that reads
+    # something else says so in `set_changed`. Sent only by a `cut.next`.
+    reply_set: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{32}$", json_schema_extra=MCP_HIDDEN
     )

@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from loom import cli_docs_files
 
-from server.knowledge.domain import doc_lines
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
@@ -507,10 +506,11 @@ def test_cat_of_an_address_only_the_callers_draft_holds_is_no_such_document(
         assert _docs(capsys, "cat", "new.md", *more) == (2, "", missing)
 
 
-def test_cat_pages_by_the_servers_line_bound(
+def test_cat_pages_lines_by_what_an_older_server_serves(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli_docs_files.CAT_PAGE_LINES == doc_lines.LINES_MAX
+    """`-n` asks for 2,000 lines a call, the most a server a release behind serves."""
+    assert cli_docs_files.CAT_PAGE_LINES == 2_000
     first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
     server = wired(ScriptedServer(knowledge_get=[_got(first, 2001), _got("l2001", 2001)]))
     code, out, _ = _docs(capsys, "cat", "a.md", "-n")
@@ -605,6 +605,98 @@ def test_cat_ignored_lines_exits_2(wired: Wire, capsys: pytest.CaptureFixture[st
         "",
         "this server does not support lines; nothing was printed\n",
     )
+
+
+def _page_of(content: str, start: int, total: int, **cut: Any) -> dict[str, Any]:
+    """A found answer serving `content` from character `start` of a `total`-character
+    text, with `cut`'s `next` when one is given."""
+    end = start + len(content)
+    return _got(
+        content,
+        range={"char_start": start, "char_end": end},
+        body_total=total,
+        complete=end == total and not cut,
+        **({"truncated": True, "cut": {"reason": "reply_budget", **cut}} if cut else {}),
+    )
+
+
+def test_cat_chars_prints_exactly_those_characters(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--chars A:B` sends another span, sends `reply_chars` unasked, or
+    prints other characters than the answer's."""
+    server = wired(ScriptedServer(knowledge_get=[_page_of("klmnopqrst", 10, 26)]))
+    assert _docs(capsys, "cat", "a.md", "--chars", "10:20") == (0, "klmnopqrst\n", "")
+    (sent,) = server.bodies["knowledge.get"]
+    assert sent["chars"] == {"start": 10, "end": 20} and "reply_chars" not in sent
+    server = wired(ScriptedServer(knowledge_get=[_page_of("uvwxyz", 20, 26)]))
+    assert _docs(capsys, "cat", "a.md", "--chars", "20:")[0] == 0
+    assert server.bodies["knowledge.get"][0]["chars"] == {"start": 20, "end": None}
+
+
+def test_cat_reply_chars_follows_each_cut_next_as_given(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--reply-chars` is not sent, when a page's `cut.next` is not posted with
+    its arguments unchanged (the call's org added), when the pages are not printed in
+    order with nothing between, or when `--json` prints anything but one array of the
+    pages' answers."""
+    follow = {
+        "source_uri": "a.md",
+        "namespace": "team",
+        "reply_chars": 5000,
+        "reply_offset": 3,
+        "reply_set": "a" * 32,
+    }
+    pages = [
+        _page_of("one", 0, 7, next={"op": "knowledge.get", "arguments": follow}),
+        _page_of(" two", 3, 7),
+    ]
+    server = wired(ScriptedServer(knowledge_get=list(pages)))
+    assert _docs(capsys, "cat", "a.md", "--reply-chars", "5000") == (0, "one two\n", "")
+    first, second = server.bodies["knowledge.get"]
+    assert first["reply_chars"] == 5000 and "chars" not in first
+    assert second == {"org": "acme", **follow}
+    wired(ScriptedServer(knowledge_get=list(pages)))
+    code, out, err = _docs(capsys, "cat", "a.md", "--reply-chars", "5000", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == pages
+
+
+@pytest.mark.parametrize(
+    "more", [("--lines", "1:2"), ("-n",), ("--turns",)], ids=["lines", "numbered", "turns"]
+)
+@pytest.mark.parametrize("paged", [("--chars", "0:5"), ("--reply-chars", "500")])
+def test_cat_pages_take_no_lines_or_turns(
+    wired: Wire, capsys: pytest.CaptureFixture[str], paged: tuple[str, ...], more: tuple[str, ...]
+) -> None:
+    server = wired(ScriptedServer())
+    assert _docs(capsys, "cat", "a.md", *paged, *more) == (
+        2,
+        "",
+        "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns\n",
+    )
+    assert server.sent("knowledge.get") == []
+
+
+def test_cat_chars_on_a_server_without_it_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server a release behind serves the whole text and names `chars`, or a
+    continuation's `reply_offset`, in `ignored_args`: nothing is printed of that answer."""
+    wired(ScriptedServer(knowledge_get=[_got("whole text", ignored_args=["chars"])]))
+    assert _docs(capsys, "cat", "a.md", "--chars", "0:5") == (
+        2,
+        "",
+        "this server does not support chars; nothing was printed\n",
+    )
+    follow = {"source_uri": "a.md", "namespace": "team", "reply_offset": 3, "reply_set": "a" * 32}
+    pages = [
+        _page_of("one", 0, 7, next={"op": "knowledge.get", "arguments": follow}),
+        _got("one two", ignored_args=["reply_offset", "reply_set"]),
+    ]
+    wired(ScriptedServer(knowledge_get=pages))
+    code, out, err = _docs(capsys, "cat", "a.md", "--reply-chars", "3")
+    assert (code, out) == (2, "one") and "reply_offset" in err
 
 
 def test_multi_namespace_paths_use_the_knowledge_address_and_cat_reads_it(

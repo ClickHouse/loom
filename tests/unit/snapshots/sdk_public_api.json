@@ -3738,6 +3738,8 @@
           "source_uri",
           "include_superseded",
           "lines",
+          "chars",
+          "reply_chars",
           "known_as_of",
           "revision",
           "include_hidden",
@@ -3745,6 +3747,14 @@
           "turns_cursor",
           "draft",
           "draft_id"
+        ],
+        "get_pages": [
+          "source_uri",
+          "chars",
+          "lines",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded"
         ],
         "grep": [
           "pattern",
