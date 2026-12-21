@@ -314,15 +314,6 @@ in ClickHouse as before.
     `CURSOR_ORDER_CHANGED` the cursor by time N-1 wrote for a call that sent `delimiter`,
     so a client paging a folder across replicas starts again. Neither field stores
     anything.
-    `knowledge.get`'s `chars` does not hold on an N-1 replica, which answers the whole
-    text and names the field in `ignored_args`. A page's `cut.next` that lands there is
-    answered from the start of the span, with `reply_offset` and `reply_set` named in
-    `ignored_args`: the SDKs raise `NotAppliedError` rather than read the first page
-    again. A first call that sends `reply_chars` alone, which N-1 knows, is cut there
-    with `truncated: true` and no `cut.next`, so `get_pages` ends at that page. Either
-    way `loom docs cat --reply-chars` prints the pages it read, names the character it
-    stopped at and exits 2. N-1 still refuses a `lines` range of more than 2,000 lines,
-    so `loom docs cat -n` asks for 2,000 lines a call. Nothing is stored.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -8486,13 +8477,10 @@ in ClickHouse as before.
      it names no repository whose remote names none. Its `loom docs` commands read a
      `--repo` and the checkout's origin, and `loom skill save` its `--source-repo`, by
      the same rule: one that names a `host/owner/name` is sent and printed as its host
-     and path alone, every part of the path included, or as read where the rule "A
-     remote names its host, owner and name whatever its scheme is called, and a `:`
-     ends the host only before the first `/`" says so, any other as given when it holds
+     and path alone, every part of the path included, any other as given when it holds
      none of the four, and one that names no `host/owner/name` and holds one of them is
      sent nowhere and printed nowhere. A command that looks the repository up before
-     it acts asks `code.repos` by the host and path of a reference that states a host,
-     and by the `owner/name` of one that states none, and `--repo` with
+     it acts asks `code.repos` by the `owner/name` of the reference, and `--repo` with
      the host and path of the repository, its `repo:<id>` or its code namespace names
      a repository whose remote is not sent. `loom doctor` asks `code.repos` by the
      last two parts of the origin's reduction, and asks nothing and prints no part of
@@ -12455,7 +12443,30 @@ in ClickHouse as before.
      with the alias's address. `tests/unit/test_person_aliases_ops.py` checks the gate;
      the mixed-version gate does not check this rule.
 
-580. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+580. **A put's creation time and author, and read mapping version 2** (`put_dates` in
+     the `server_features` of every `knowledge.source.worker.claim` answer; `created_at`
+     and `source_author` on `knowledge.source.worker.put`; the metadata keys
+     `source_created_at` and `source_author`; no migration). A worker of N sends the two
+     fields only after a claim answer that lists `put_dates`, so it sends neither to
+     N-1. A put an N claim led to that an N-1 replica serves is stored without them, and
+     N-1 names both in `ignored_args`; the worker puts nothing for an unchanged document,
+     so the copy gets them at its next revision. The loss is bounded to the documents
+     put while both builds serve, and so is a row-only rewrite N-1 makes, which takes
+     N-1's metadata. A worker of N-1 reads no `put_dates` and sends the put it sent
+     before. A read mapping of version 2 needs a worker of N: N-1's `load` refuses
+     `version: 2`, and a host's run stops. Every version 1 mapping keeps its digest, so
+     no approval changes, and its turn sends the puts it sent before. N's worker refuses
+     a version 1 mapping over 65,536 bytes or with a key written twice, which N-1 loads,
+     and the host's run stops, naming the file and the repeated key's path.
+     `source_worker/tests/test_mapping_golden.py` replays two recordings with and without
+     `put_dates` against the puts captured before version 2,
+     `source_worker/tests/test_sync_engine.py` checks that a worker sends the fields only
+     with the word, `tests/unit/test_source_worker_put_fields.py` what N stores, and the
+     mixed-version gate (`put_dates_across`) that N-1 serves a put carrying both fields
+     and names them in `ignored_args`, that N then holds the copy at that revision, and
+     that N stores both with the next one.
+
+581. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `315_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `137_absorb_copies.sql`; the transfer kind `absorb`; the op
