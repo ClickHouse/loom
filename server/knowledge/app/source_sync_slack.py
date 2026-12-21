@@ -61,14 +61,18 @@ copies, and its sync state, live in the namespace's mirror (`_mirrored_turn`): e
 reading channel's members are read before its history, in a cycle that goes on across
 turns when one turn's share does not reach them all (`_member_lists`), and each copy's
 access list holds the confirmed emails of the channel's human members whose identity
-the process holds, read one by one or from the workspace's directory (`_identities`); a
-copy of a channel the source does not read admits nobody. A members read that fails, or
-a channel past `knowledge_source_acl_max_entries` members, leaves its copies' lists
-unread and reads none of its history. The listing row that vouches for every list
-carries the start of the cycle, and is written only once every list of it is; a channel
-whose check or members read keeps failing stops holding it back once its members were
-last read half of `knowledge_source_acl_stale_seconds` ago, or at once if no turn read
-them, its copies admitting nobody.
+the process holds, read one by one or from the workspace's directory (`_identities`). A
+copy of a channel that is stopped, past the follow limit or no longer an item admits
+nobody, as does one of a followed channel a lookup found the app left. A channel whose
+check failed, or a followed channel no follow listing showed (the listing failed, or
+missed it with no lookup settling it), keeps its copies' lists and reads none of its
+history. A members read that fails, or a channel past
+`knowledge_source_acl_max_entries` members, leaves its copies' lists unread and reads
+none of its history. The listing row that vouches for every list carries the start of
+the cycle, and is written only once every list of it is; a channel whose check, follow
+listing or members read keeps failing stops holding it back once its members were last
+read half of `knowledge_source_acl_stale_seconds` ago, or at once if no turn read them
+or that read found it past the member limit, its copies admitting nobody.
 """
 
 from __future__ import annotations
@@ -369,6 +373,9 @@ class _Turn:
     # Channels whose legs end this turn: on a Slack error, or with their members not read
     # (`_member_lists`).
     unreadable: set[str] = field(default_factory=set)
+    # Followed channels this turn's lookups found the app left (`_look_up_missing`): their
+    # copies admit nobody at once, as a channel item's the app left.
+    left: set[str] = field(default_factory=set)
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
@@ -987,20 +994,25 @@ async def _member_lists(t: _Turn) -> None:
     every stored copy's list brought to its channel's (`_rewrite_lists`), and every copy
     this turn writes takes it (`_Turn.lists`). A channel the reads did not reach, one
     whose check failed this turn, or one the follow item reads that no follow listing
-    showed this turn (it failed, or missed it) keeps its copies' lists and gets no
-    history, and the cycle goes on from the first such channel in a later turn. A channel
-    whose members could not all be read, or that has more than
-    knowledge_source_acl_max_entries, has its copies' lists unread and none of its
-    history read. A list leaves out a member whose identity is not read yet
-    (`_identities`). The turn vouches for the start `ListsCycle.advance` answers once
+    showed this turn (the listing failed, or missed it with no lookup settling it) keeps
+    its copies' lists and gets no history, and the cycle goes on from the first such
+    channel in a later turn; one a lookup found the app left (`_Turn.left`) is not read,
+    and its copies admit nobody at once. A channel whose members could not all be read,
+    or that has more than knowledge_source_acl_max_entries, has its copies' lists unread
+    and none of its history read. A list leaves out a member whose identity is not read
+    yet (`_identities`). The turn vouches for the start `ListsCycle.advance` answers once
     every changed list is written, and for nothing after a failed members read. A channel
     whose check failed, that no follow listing showed, or whose members read failed holds
     neither back once its members were last read half of
-    knowledge_source_acl_stale_seconds ago, or when no turn read them (`_holds_listing`):
-    its copies admit nobody until a turn reads its members."""
-    # Whether these changed is not known: their check failed, or no listing showed them.
+    knowledge_source_acl_stale_seconds ago, when no turn read them, or when that read
+    found it past the member limit (`_holds_listing`): its copies admit nobody until a
+    turn reads its members."""
+    # Whether these changed is not known: their check failed, or no listing showed them
+    # and no lookup found the app left them.
     unchecked = t.unreadable | {
-        cid for cid, e in t.entries.items() if e["follow"] == "reading" and cid not in t.items
+        cid
+        for cid, e in t.entries.items()
+        if e["follow"] == "reading" and cid not in t.items and cid not in t.left
     }
     reading = sorted(
         cid
@@ -1033,12 +1045,16 @@ def _holds_listing(t: _Turn, cid: str) -> bool:
     """Whether `cid`, unchecked this turn or whose members read failed (`_member_lists`),
     still holds the listing back: while its members were last read under half of
     knowledge_source_acl_stale_seconds ago, so the listing it holds back stays within that
-    bound whatever the sync interval. Past that, or when no turn read its members, so no
-    history of it was read either, it does not, and the listing vouches for its copies
-    admitting nobody."""
-    read_at = parse_iso_aware(t.entries[cid]["members_read_at"])
+    bound whatever the sync interval, and were within knowledge_source_acl_max_entries.
+    Past that bound, when no turn read its members, so no history of it was read either,
+    or when that read was past the limit, so its copies admit nobody already, it does not,
+    and the listing vouches for its copies admitting nobody."""
+    entry = t.entries[cid]
+    read_at = parse_iso_aware(entry["members_read_at"])
     hold = timedelta(seconds=settings.knowledge_source_acl_stale_seconds / 2)
-    return read_at is not None and t.now - read_at < hold
+    count = entry["members_count"]
+    listed = count.isdecimal() and int(count) <= settings.knowledge_source_acl_max_entries
+    return listed and read_at is not None and t.now - read_at < hold
 
 
 async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
@@ -1340,13 +1356,14 @@ def _record_resolution(
 
 async def _look_up_missing(t: _Turn, listed: Mapping[str, slack.ChannelInfo]) -> dict[str, str]:
     """Each followed channel whose copies the source holds (`holds_copies`) that the
-    listing, complete or cut short, missed: the app left it, it turned private, shared or
-    was deleted (its entry's status set as the channel check sets it, so the privacy
-    removal takes its copies), or nothing settled it. One a lookup already stopped answers
-    as it did. At most FOLLOW_LOOKUPS others are asked, in id order from after the last one
-    asked, so a listing that keeps missing more of them than that cannot keep the later
-    ones from ever being asked; the rest are unsettled. A channel whose copies are not held
-    is counted missing by a complete listing alone, with no lookup."""
+    listing, complete or cut short, missed: the app left it (`_Turn.left`), it turned
+    private, shared or was deleted (its entry's status set as the channel check sets it,
+    so the privacy removal takes its copies), or nothing settled it. One a lookup already
+    stopped answers as it did. At most FOLLOW_LOOKUPS others are asked, in id order from
+    after the last one asked, so a listing that keeps missing more of them than that
+    cannot keep the later ones from ever being asked; the rest are unsettled. A channel
+    whose copies are not held is counted missing by a complete listing alone, with no
+    lookup."""
     answers: dict[str, str] = {}
     missing = []
     for cid, entry in t.entries.items():
@@ -1369,6 +1386,7 @@ async def _look_up_missing(t: _Turn, listed: Mapping[str, slack.ChannelInfo]) ->
             status, name = None, ""
         if status == "not_in_channel":
             answers[cid] = slack_follow.NOT_IN_CHANNEL
+            t.left.add(cid)
         elif status in slack_domain.REMOVAL_CAUSE:
             t.entries[cid] = slack_domain.checked_entry(t.entries[cid], status, name, at)
             answers[cid] = slack_follow.GONE

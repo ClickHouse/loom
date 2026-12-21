@@ -3659,15 +3659,18 @@ namespace only on a person's statement that its readers are the channels' audien
   across turns (`source_sync_mirror.ListsCycle`, as the folder mirror's list reads do)
   until a quarter of the turn's share is spent; a channel the reads did not reach, one
   whose check failed this turn, or one the follow item reads that no follow listing
-  showed this turn (the listing failed, or missed it), keeps its copies' lists, its
-  history waits, and the cycle goes on from the first such channel. A channel whose
-  check failed, that no follow listing showed, or whose members read failed holds
-  neither the cycle nor the listing back once its members were last read
-  (`members_read_at`, a successful read's time) half of
-  `knowledge_source_acl_stale_seconds` ago or more, whatever the sync interval, nor when
-  no turn read them, since none of its history was read then: its copies admit nobody
-  until a turn reads its members, so one channel that keeps failing leaves the others
-  readable. Membership is read at every turn; each member's identity
+  showed this turn (the listing failed, or missed it and no lookup settled it), keeps
+  its copies' lists, its history waits, and the cycle goes on from the first such
+  channel. A followed channel a lookup found the app left is not read, and its copies
+  admit nobody at once, as a channel item's the app left. A channel whose check failed,
+  that no follow listing showed, or whose members read failed holds neither the cycle
+  nor the listing back once its members were last read (`members_read_at`, a
+  successful read's time) half of `knowledge_source_acl_stale_seconds` ago or more,
+  whatever the sync interval, nor when no turn read them, since none of its history was
+  read then, nor when that read found more than `knowledge_source_acl_max_entries`
+  members (`members_count`), since its copies admit nobody already: its copies admit
+  nobody until a turn reads its members, so one channel that keeps failing leaves the
+  others readable. Membership is read at every turn; each member's identity
   comes from a per-process cache whose entries live `knowledge_source_acl_stale_seconds`
   and are read again once half of that passed, so a list does not narrow while its
   members are read again. The members due a read, those with no identity kept first and
@@ -3694,11 +3697,11 @@ namespace only on a person's statement that its readers are the channels' audien
   (`mirror_store.record_listing`) carries the start of the turn that began the cycle, and
   is written only once the cycle read every reading channel's members, every changed list
   was written, no members read failed in the turn (once that channel's members were last
-  read half of `knowledge_source_acl_stale_seconds` ago, or never, one no longer counts)
-  and no publication was owed when the copies were read nor at the end (an owed one
-  keeps the cycle where it was, since a copy the turn did not read kept its list). A
-  failed members read moves the cycle on, with that channel's copies admitting nobody,
-  and records no listing in that turn. The listing is the
+  read half of `knowledge_source_acl_stale_seconds` ago, or never, or past the member
+  limit, one no longer counts) and no publication was owed when the copies were read nor
+  at the end (an owed one keeps the cycle where it was, since a copy the turn did not
+  read kept its list). A failed members read moves the cycle on, with that channel's
+  copies admitting nobody, and records no listing in that turn. The listing is the
   evidence `source_access.ReadPlan` needs within `knowledge_source_acl_stale_seconds`, so
   a source whose cycle does not complete lets the copies age to admitting nobody rather
   than serve a list that may be stale. The access list stores no `checked_at` of its own,

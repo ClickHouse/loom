@@ -240,6 +240,33 @@ def _put(docs: _Docs, mirror: _Mirror, src: KnowledgeSource, at: datetime, *emai
     return uri
 
 
+def _read_followed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> tuple[KnowledgeSource, str]:
+    """A member-access source whose follow item reads #secret-project, confirmed and read
+    with one thread written: the source and that thread's copy."""
+    _added(world, MEMBERS, items=[{"type": "follow", "include": ["secret-*"]}])
+    src = _stored(world)
+    _turn(world, src, monkeypatch)
+    world.advance(3600)
+    _confirm(world, monkeypatch, SECRET)
+    _thread(world, SECRET, world.now[0], [world.now[0]])
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    [written] = docs.written()
+    return src, written
+
+
+def _unlisted(world: _World, listing: str) -> None:
+    """The next turn's follow listing does not show #secret-project: it fails, or misses
+    the channel, whose own lookup fails too, so nothing settles it."""
+    if listing == "failed":
+        world.slack.queue("users.conversations", refused("internal_error"))
+    else:
+        world.slack.channels[SECRET]["is_member"] = False
+        world.slack.queue("conversations.info", refused("internal_error"))
+
+
 def _spend_after_one_channel(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The member reads' phase spent once a turn read one channel's members, every
     member's identity already known, so a channel's reads ask the phase once."""
@@ -595,28 +622,15 @@ def test_a_followed_channel_no_listing_showed_keeps_its_copies_lists_and_holds_t
     monkeypatch: pytest.MonkeyPatch,
     listing: str,
 ) -> None:
-    """Fails when a followed channel that the follow listing failed or missed, with no
-    lookup settling it, has its copies rewritten to admit nobody, and back at the next
-    good turn, under a listing row that vouches for them: whether it changed is not
-    known, so its copies keep their lists, the cycle goes on from it, and the next turn
-    that reads its members lists it."""
-    _added(world, MEMBERS, items=[{"type": "follow", "include": ["secret-*"]}])
-    src = _stored(world)
-    _turn(world, src, monkeypatch)
-    world.advance(3600)
-    _confirm(world, monkeypatch, SECRET)
-    _thread(world, SECRET, world.now[0], [world.now[0]])
-    world.advance(900)
-    _turn(world, src, monkeypatch)
-    [written] = docs.written()
+    """Fails when a followed channel that the follow listing did not show, because it
+    failed or missed the channel with no lookup settling it, has its copies rewritten to
+    admit nobody, and back at the next good turn, under a listing row that vouches for
+    them: whether it changed is not known, so its copies keep their lists, the cycle goes
+    on from it, and the next turn that reads its members lists it."""
+    src, written = _read_followed(world, docs, monkeypatch)
     held = mirror.held[written]
     listings, rewrites = len(mirror.listings), len(mirror.lists)
-    if listing == "failed":
-        world.slack.queue("users.conversations", refused("internal_error"))
-    else:
-        # Missing from the app's listing, the channel's own lookup fails too.
-        world.slack.channels[SECRET]["is_member"] = False
-        world.slack.queue("conversations.info", refused("internal_error"))
+    _unlisted(world, listing)
     world.advance(900)
     result = _turn(world, src, monkeypatch)
     assert result.kind_state["follow_read"] == ("failed" if listing == "failed" else "ok")
@@ -626,6 +640,76 @@ def test_a_followed_channel_no_listing_showed_keeps_its_copies_lists_and_holds_t
     _turn(world, src, monkeypatch)
     assert all(written not in lists for lists in mirror.lists[rewrites:])
     assert mirror.held[written] == held
+    assert len(mirror.listings) == listings + 1
+
+
+@pytest.mark.parametrize("listing", ["failed", "missed"])
+def test_a_followed_channel_that_stays_unlisted_stops_holding_the_listing_back(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: str,
+) -> None:
+    """Fails when a followed channel that no follow listing shows holds the listing back
+    once half of knowledge_source_acl_stale_seconds passed since its members were last
+    read, so the last listing could pass that bound: its copies admit nobody, its list is
+    unread, and the listing lands."""
+    src, written = _read_followed(world, docs, monkeypatch)
+    listings = len(mirror.listings)
+    half = settings.knowledge_source_acl_stale_seconds // 2
+    for wait, more in ((half - 1, 0), (1, 1)):
+        world.advance(wait)
+        _unlisted(world, listing)
+        result = _turn(world, src, monkeypatch)
+        assert len(mirror.listings) == listings + more
+    assert access_list.from_json(mirror.held[written]) == access_list.UNREAD
+    assert result.kind_state["lists_cursor"] == ""
+    assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "unread"
+
+
+def test_a_followed_channel_the_app_left_admits_nobody_at_once(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a followed channel whose lookup found the app left keeps its copies'
+    lists and holds the listing back until the follow item stops it: as for a channel
+    item the app left, its copies admit nobody at once, and the listing lands."""
+    src, written = _read_followed(world, docs, monkeypatch)
+    listings = len(mirror.listings)
+    world.slack.channels[SECRET]["is_member"] = False
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    assert (entry["follow"], entry["absent_resolutions"]) == ("reading", "1")
+    assert access_list.from_json(mirror.held[written]) == access_list.UNREAD
+    assert len(mirror.listings) == listings + 1
+
+
+@pytest.mark.parametrize("failing", ["failed", "missed", "conversations.members"])
+def test_a_channel_last_read_past_the_list_limit_holds_nothing_back(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    """Fails when a channel whose last members read found it past
+    knowledge_source_acl_max_entries holds the listing back once no follow listing shows
+    it or its members read fails: its copies admit nobody already, so holding keeps
+    nothing and only delays the listing of the source's other channels."""
+    src, written = _read_followed(world, docs, monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 3)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "members_over_limit"
+    listings = len(mirror.listings)
+    if failing == "conversations.members":
+        world.slack.queue(failing, refused("internal_error"))
+    else:
+        _unlisted(world, failing)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert access_list.from_json(mirror.held[written]) == access_list.UNREAD
     assert len(mirror.listings) == listings + 1
 
 
