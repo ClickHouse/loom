@@ -40,7 +40,7 @@ A ref is stored in id form, `<repo_id>:<path>[#<Symbol>]`, which survives a repo
 
 ### Who sees which refs
 
-A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden, and when a repository's grant cannot be read, the refs in it are. Either listing is `degraded`: a write may then read a ref the listing hid and drop it when it is not sent back.
+A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden, and when a repository's grant cannot be read, the refs in it are. Either listing is `degraded`: a write that sends `code_refs` may then read a ref the listing hid, and drop it because it was not sent back.
 
 ## When the code changes
 

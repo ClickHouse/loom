@@ -82,7 +82,7 @@ class CostSummaryInput(ReplyChars):
     operation: str | None = None
     # One end user only (forces an events scan); None or "-" = every user.
     user_id: str | None = None
-    # One class only (production | interactive | bench);
+    # One class only (production | interactive | bench | background);
     # forces an events scan like `user_id`.
     traffic_class: str | None = None
     # One launcher's processes (`deploy:web:blue`,
@@ -139,7 +139,7 @@ class CostSummaryRow(BaseModel):
     # A model the ops called, LLM or embedder, with its own cost and tokens ('' = ops that
     # called no model). Events-scan only.
     model: str | None = None
-    # Production | interactive | bench ('' when unrecorded). Events-scan only.
+    # Production | interactive | bench | background ('' when unrecorded). Events-scan only.
     traffic_class: str | None = None
     # The writing process's launcher label and build ('' when unrecorded).
     # Events-scan only.

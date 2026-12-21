@@ -117,8 +117,9 @@ A row without `cost_by_model` (written by a build that does not fill it) books i
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
 `traffic_class` is the class the request ran under (`production`, `interactive`, `bench`
-or `background`): its token's claim, its namespace's registry row or its own hint, else
-`interactive` ([traffic classes](../../operations/monitoring.md#rate-limits-and-traffic-classes));
+or `background`): its token's claim, for a call with a token its namespace's registry
+row, or its own hint, else `interactive`
+([traffic classes](../../operations/monitoring.md#rate-limits-and-traffic-classes));
 `instance_label` is the process that wrote the row. A bench run with a service-account
 token on a namespace that is not a bench is `production` by class and a bench by label.
 

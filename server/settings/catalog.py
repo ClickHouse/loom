@@ -240,8 +240,9 @@ class AuthSettings(BaseModel):
     # infers, an op call without one takes the install's org and acts as the
     # single user where only this machine reaches the server
     # (`server.auth.single_user`); under another, it names its org. Under
-    # either, a code call that names no org takes its connection's code scope
-    # (X-Loom-Code-Scope) or code_org, never the install's org.
+    # either, a code call that names no org takes code_org, or over MCP, when
+    # it names no namespace either, its connection's code scope
+    # (X-Loom-Code-Scope); never the install's org.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
