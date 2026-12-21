@@ -1,5 +1,5 @@
-"""`loom-source-sync spec-check`: the offline checks of a read mapping and its profile,
-what each finding names, and that the command reads only the files it is given."""
+"""`loom-source-sync spec-check`: the offline checks of a read mapping and of a service
+profile, what each finding names, and that the command reads only the files it is given."""
 
 from __future__ import annotations
 
@@ -209,17 +209,24 @@ def test_a_mapping_over_the_size_bound_is_refused_unparsed(
 def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a secret written under a credential's name, an authorization scheme's
-    value in any case or a key under any name is not refused `credential_inline`, or
-    when the output holds it."""
+    """Fails when a secret written under a credential's name, or a value a call sends
+    that starts with an authorization scheme in any case or with a PEM block, is not
+    refused `credential_inline`, or when the output holds it."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
     mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY}
     mapping["fetch"]["http"]["headers"] = {
+        "Authorization": f"Bearer {_CANARY}",
         "X-Api-Key": _CANARY,
         "Accept": f"bearer {_CANARY}",
         "X-Note": f"Basic {_CANARY}",
     }
+    mapping["list"]["http"].update(
+        method="POST",
+        path=["v1", "pages", f"bearer {_CANARY}"],
+        read_post=True,
+        body={"filter": {"key": f"-----BEGIN EXAMPLE KEY-----\n{_CANARY}"}},
+    )
     lookup = {"tool": "lookup", "definition_sha256": "0" * 64}
     mapping["fetch"]["follow_ups"] = [
         {"name": "meta", "call": {**lookup, "arguments": {"authorization": f"Basic {_CANARY}"}}}
@@ -232,10 +239,13 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     for at in (
         "$.fetch.client_secret",
         "$.fetch.http.query.secret_key",
+        "$.fetch.http.headers.Authorization",
         "$.fetch.http.headers.X-Api-Key",
         "$.fetch.http.headers.Accept",
         "$.fetch.http.headers.X-Note",
         "$.fetch.follow_ups[0].call.arguments.authorization",
+        "$.list.http.path[2]",
+        "$.list.http.body.filter.key",
     ):
         assert f"{path}: {at}: {inline}" in out
     assert f"{profile}: $.token: {inline}" in out
@@ -244,6 +254,61 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     pem = {**_SITEMAP, "note": f"-----BEGIN EXAMPLE KEY-----{_CANARY}"}
     found = {(f.path, f.code) for f in _profile_findings(pem)}
     assert ("$.note", "credential_inline") in found
+
+
+def test_text_no_request_carries_may_start_like_a_credential() -> None:
+    """Fails when free text the format defines is refused `credential_inline` for
+    starting with an authorization scheme's name: a matcher's `text_prefix`, an error
+    state's `action`, a live operation's `description` or a parameter's, or the text a
+    sitemap profile drops from the top of a page."""
+    mapping = _mapping()
+    mapping["error_states"] = [
+        {
+            "matcher": {"is_error": True, "text_prefix": "Bearer token expired"},
+            "state": "needs_reconnect",
+        },
+        {
+            "matcher": {"is_error": True, "text_prefix": "API disabled"},
+            "state": "upstream_disabled",
+            "action": "Basic plans: an admin turns the API on",
+        },
+    ]
+    mapping["denied"] = {"is_error": True, "text_prefix": "Basic access only"}
+    q = {"type": "string", "maxLength": 200, "description": "Basic words to look for"}
+    mapping["live_ops"] = [
+        {
+            "name": "search",
+            "description": "Basic search over pages",
+            "call": {"path": ["v1", "search"], "query": {"q": {"$param": "q"}}},
+            "parameters": {
+                "type": "object",
+                "properties": {"q": q},
+                "required": ["q"],
+                "additionalProperties": False,
+            },
+            "golden": {"q": "runbook"},
+        }
+    ]
+    assert _mapping_findings(mapping) == []
+    note = {
+        **_SITEMAP,
+        "markdown_alternate": {"mode": "suffix"},
+        "drop_leading_blockquote_prefix": "Basic plan:",
+    }
+    assert _profile_findings(note) == []
+
+
+def test_a_key_written_twice_is_named_by_its_json_path() -> None:
+    """Fails when a key written twice in a mapping or a profile is not named by its
+    JSON path, or its finding holds a value of the file."""
+    listing = '"result": "structured", "items_path"'
+    mapping = json.dumps(_MAPPING).replace(listing, f'"result": "{_CANARY}", {listing}')
+    twice = Finding("$.list.result", "a key written twice", "invalid")
+    assert check_mapping(mapping.encode()) == (None, [twice])
+    profile = json.dumps({**_SITEMAP, "markdown_alternate": {"mode": "suffix"}})
+    profile = profile.replace('"mode"', f'"mode": "{_CANARY}", "mode"')
+    twice = Finding("$.markdown_alternate.mode", "a key written twice", "invalid")
+    assert check_profile(profile.encode()) == (None, [twice])
 
 
 def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:

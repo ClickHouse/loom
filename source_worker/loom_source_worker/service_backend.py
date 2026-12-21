@@ -14,7 +14,6 @@ import asyncio
 import dataclasses
 import hashlib
 import ipaddress
-import json
 import os
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -25,11 +24,12 @@ from typing import Any, Protocol
 import httpx
 from pydantic import ValidationError
 
-from ._startup import read_file, read_token, unique_pairs
+from ._startup import read_file, read_token
 from ._syntax import canonical, https_origin, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
+from .mapping_budget import loads_once
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
@@ -43,7 +43,7 @@ PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The profile keys that are not the reader's own configuration.
-_NOT_CONFIG = frozenset({"reader", "origin", "credential_file", "conformance"})
+PROFILE_KEYS = frozenset({"reader", "origin", "credential_file", "conformance"})
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
@@ -66,8 +66,8 @@ class Upstream:
         self.origin = origin
         self._credential_file = credential_file
         self._transport = transport
-        # Built on the first request: a profile `--check` or `spec-check` only parses
-        # opens nothing and leaves nothing to close.
+        # Built on the first request, so a profile that `--check` or `spec-check` only
+        # parses builds no client and leaves nothing to close.
         self._client: httpx.AsyncClient | None = None
 
     @property
@@ -183,9 +183,10 @@ class ProfileRefused(ValueError):
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
-    """The profile `raw` holds; `ValueError` for bytes that are no JSON or that write a
-    key twice, and `ProfileRefused`, naming the key, for JSON that is no profile."""
-    document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+    """The profile `raw` holds; `ValueError` for bytes that are no JSON and, naming the
+    key, `WrittenTwice` for JSON that writes a key twice and `ProfileRefused` for JSON
+    that is no profile."""
+    document = loads_once(raw.decode("utf-8"))
     if not isinstance(document, dict):
         raise ProfileRefused("a profile is a JSON object", "$")
     reader, origin = document.get("reader"), document.get("origin")
@@ -219,7 +220,7 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
         upstream = Upstream(
             origin, Path(credential) if credential is not None else None, transport=transport
         )
-    config = {key: value for key, value in document.items() if key not in _NOT_CONFIG}
+    config = {key: value for key, value in document.items() if key not in PROFILE_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
     return Profile(reader, digest, config, upstream, conformance)
 

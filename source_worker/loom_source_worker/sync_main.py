@@ -6,7 +6,7 @@ token are files an operator mounts, and a turn that stops anywhere is resumed by
 next claim from the checkpoint the server holds. A person reads a source's status in
 Loom; the process logs one line a turn. `loom-source-sync qualify` proves a profile's
 capability words and exits (`conformance.cli`), and `loom-source-sync spec-check` checks
-a read mapping and its profile offline (`spec_check`).
+a read mapping, a service profile or both offline (`spec_check`).
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from loom_source_worker.mapping import load
-from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused
+from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused, WrittenTwice
 from test_mapping_v2 import _LIVE_OP, json_fetch, v2
 
 # A value planted in every mapping below: no refusal may echo it.
@@ -291,9 +291,9 @@ def test_a_key_written_twice_is_refused_at_its_key_path(version: int) -> None:
         (text.replace(filtered, f'"filter": 1, {filtered}'), "list.arguments.data.filter"),
         ('{"x": [{"a": 1}, {"b": 2, "b": "' + _CANARY + '"}]}', "x[1].b"),
     ):
-        with pytest.raises(ValueError) as refused:
+        with pytest.raises(WrittenTwice) as refused:
             load(twice.encode())
-        assert not isinstance(refused.value, MappingRefused)
+        assert refused.value.where == where
         assert str(refused.value) == f"a key written twice at {where}"
         assert _CANARY not in str(refused.value)
 

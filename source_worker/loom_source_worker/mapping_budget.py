@@ -89,6 +89,15 @@ class MappingRefused(ValueError):
         self.rule, self.where = rule, where
 
 
+class WrittenTwice(ValueError):
+    """A JSON object that writes a key twice: `where` is the key path of the key, never
+    a value."""
+
+    def __init__(self, where: str) -> None:
+        super().__init__(f"a key written twice at {where}")
+        self.where = where
+
+
 class _Twice(dict[str, Any]):
     """A JSON object that writes `key` twice."""
 
@@ -155,15 +164,24 @@ def _templates(call: dict[str, Any], where: str) -> Iterator[tuple[str, Any]]:
             yield f"{where}.{key}", call[key]
 
 
-def _walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
+def walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
     """Every value inside `value`, with its key path; `where` is empty at the root."""
     yield where, value
     if isinstance(value, dict):
         for key, inner in value.items():
-            yield from _walk(inner, key_path(where, key))
+            yield from walk(inner, key_path(where, key))
     elif isinstance(value, list):
         for n, inner in enumerate(value):
-            yield from _walk(inner, f"{where}[{n}]")
+            yield from walk(inner, f"{where}[{n}]")
+
+
+def sent_values(document: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
+    """Every value inside a call's template members, which the call sends upstream, as
+    (key path, the call's kind, value)."""
+    for where, kind, call in _calls(document):
+        for key, template in _templates(call, where):
+            for inner, value in walk(template, key):
+                yield inner, kind, value
 
 
 def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -191,12 +209,19 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
                 yield f"{where}.tombstone.path", tombstone["path"]
 
 
-def _written_twice(document: dict[str, Any]) -> None:
-    """Refuse a key written twice, naming its key path: an older build read the copy
-    written last, so the operator deletes the earlier one."""
-    for where, value in _walk(document, ""):
-        if isinstance(value, _Twice):
-            raise ValueError(f"a key written twice at {key_path(where, value.key)}")
+def loads_once(raw: bytes | str) -> Any:
+    """The JSON document `raw` holds, each of its keys written once: a key written twice
+    raises `WrittenTwice` at its key path, since an older build read the copy written
+    last and the operator deletes the earlier one. `ValueError` for a document that is
+    no JSON or nests too deep."""
+    try:
+        document = json.loads(raw, object_pairs_hook=_object)
+        for where, value in walk(document, ""):
+            if isinstance(value, _Twice):
+                raise WrittenTwice(key_path(where, value.key))
+    except RecursionError:
+        raise ValueError("the document nests too deep") from None
+    return document
 
 
 def _version(document: dict[str, Any], v2_keys: Iterable[str]) -> None:
@@ -212,12 +237,10 @@ def _version(document: dict[str, Any], v2_keys: Iterable[str]) -> None:
     for where, value in _paths(document):
         if isinstance(value, str):
             raise MappingRefused("version", where)
-    for where, _kind, call in _calls(document):
-        for key, template in _templates(call, where):
-            for inner, value in _walk(template, key):
-                name = value.get("$value") if isinstance(value, dict) else None
-                if isinstance(name, str) and name not in _V1_PLACEHOLDERS:
-                    raise MappingRefused("version", inner)
+    for where, _kind, value in sent_values(document):
+        name = value.get("$value") if isinstance(value, dict) else None
+        if isinstance(name, str) and name not in _V1_PLACEHOLDERS:
+            raise MappingRefused("version", where)
 
 
 def _is_path(value: Any) -> bool:
@@ -248,7 +271,7 @@ def _placeholder(value: dict[str, Any], kind: str) -> bool:
     )
 
 
-def _number(value: Any) -> bool:
+def is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
@@ -269,7 +292,7 @@ def _property_breach(prop: Any) -> bool:
             and all(isinstance(one, str) for one in enum)
         )
     if kind in ("integer", "number"):
-        return not (_number(prop.get("minimum")) and _number(prop.get("maximum")))
+        return not (is_number(prop.get("minimum")) and is_number(prop.get("maximum")))
     return False
 
 
@@ -316,14 +339,12 @@ def _expressions(document: dict[str, Any]) -> None:
                 raise MappingRefused("expressions", where) from None
             if jsonpath.Star in segments and where.rpartition(".")[2] not in _MANY_VALUED:
                 raise MappingRefused("expressions", where)
-    for where, kind, call in _calls(document):
-        for key, template in _templates(call, where):
-            for inner, value in _walk(template, key):
-                if isinstance(value, str) and any(mark in value for mark in _TEMPLATE_MARKS):
-                    raise MappingRefused("expressions", inner)
-                if isinstance(value, dict) and any(k.startswith("$") for k in value):
-                    if not _placeholder(value, kind):
-                        raise MappingRefused("expressions", inner)
+    for where, kind, value in sent_values(document):
+        if isinstance(value, str) and any(mark in value for mark in _TEMPLATE_MARKS):
+            raise MappingRefused("expressions", where)
+        if isinstance(value, dict) and any(k.startswith("$") for k in value):
+            if not _placeholder(value, kind):
+                raise MappingRefused("expressions", where)
     template = _at(document, "fetch", "link_template")
     if isinstance(template, str) and template.count("{id}") != 1:
         raise MappingRefused("expressions", "fetch.link_template")
@@ -382,14 +403,10 @@ def _follow_ups(document: dict[str, Any]) -> None:
     follow_ups = _items(_at(document, "fetch", "follow_ups"))
     if len(follow_ups) > MAX_FOLLOW_UPS:
         raise MappingRefused("follow_up_count", "fetch.follow_ups")
-    for where, kind, call in _calls(document):
-        if kind != "follow_up":
-            continue
-        for key, template in _templates(call, where):
-            for inner, value in _walk(template, key):
-                source = _at(value, "$from", "call")
-                if isinstance(source, str) and source not in _ONE_HOP:
-                    raise MappingRefused("follow_up_hops", inner)
+    for where, kind, value in sent_values(document):
+        source = _at(value, "$from", "call")
+        if kind == "follow_up" and isinstance(source, str) and source not in _ONE_HOP:
+            raise MappingRefused("follow_up_hops", where)
 
 
 def _levels(document: dict[str, Any]) -> None:
@@ -402,15 +419,15 @@ def check(raw: bytes, v2_keys: Iterable[str]) -> None:
     """Every budget rule over the parsed document, in this order, before the model:
     `size`, then `version` against `v2_keys`, the keys version 2 added, then for a
     version 2 mapping `expressions`, `read_only`, `pinned_tools`, `follow_up_count`,
-    `follow_up_hops` and `listing_levels`. A document that is no JSON object is left to
-    the model, which refuses it; a key written twice is refused here, at its key path."""
+    `follow_up_hops` and `listing_levels`. A key written twice is refused right after
+    `size`, at its key path (`WrittenTwice`); a document that is no JSON object is then
+    left to the model, which refuses it."""
     if len(raw) > MAX_SPEC_BYTES:
         raise MappingRefused("size", "$")
+    document = loads_once(raw)
+    if not isinstance(document, dict):
+        return
     try:
-        document = json.loads(raw, object_pairs_hook=_object)
-        if not isinstance(document, dict):
-            return
-        _written_twice(document)
         _version(document, v2_keys)
         if document.get("version") == 2:
             for rule in (_expressions, _read_only, _pinned, _follow_ups, _levels):
