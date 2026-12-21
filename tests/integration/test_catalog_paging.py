@@ -1,10 +1,11 @@
 """`knowledge.catalog` paged on the test's own ClickHouse, through the real HTTP and MCP
-transports in this process on a server that requires a token. The namespace holds four
-chat sources of 40 channels each, five of each described, a follow-mode chat source that
-follows 120 channels and has one waiting for its notice, and 20 pushed sets, their
-catalogue rows written as a refresh writes them. Read whole, then page by page under a
-reply budget, every entry comes once and in order; a chain keeps the counts its first
-page read, says when the answer changed, and is bound to its caller and its filters."""
+transports in this process on a server that requires a token. The namespace holds 16
+sources: 15 chat sources of 140 channels each, 100 of the 2,100 channels described, and
+a follow-mode chat source with a channel of its own that follows 500 channels, one of
+them waiting for its notice; and 20 pushed sets, their catalogue rows written as a
+refresh writes them. Read whole, then page by page under a reply budget, every entry
+comes once and in order; a chain keeps the counts its first page read, says when the
+answer changed, and is bound to its caller and its filters."""
 
 from __future__ import annotations
 
@@ -19,8 +20,14 @@ from tests.integration._catalog import served as served  # the fixture
 from tests.integration._resources import unique_org
 
 OP = "knowledge.catalog"
-CHATS, CHANNELS, DESCRIBED, FOLLOWED, PUSHED = 4, 40, 5, 120, 20
+CHATS, CHANNELS, PUSHED = 15, 140, 20
+DESCRIBE_EVERY = 21  # one channel in 21 is described: 100 of the 2,100
+FOLLOWED = 500  # the channels the follow-mode source follows, one of them waiting
 BUDGET = 6000
+# The budget of a chain that checks what its pages read, not how they are cut: fewer
+# pages, each still far short of the whole answer.
+WIDE = 24_000
+PAGES_MAX = 1000  # a chain longer than this never ends
 
 
 @dataclass
@@ -119,15 +126,20 @@ async def _world(org: str, ns: str) -> World:
     chats = []
     for n in range(CHATS):
         ids = [f"C{n}X{i:03d}" for i in range(CHANNELS)]
-        src = await _source(org, ns, f"chat-{n}", [{"type": "channel", "id": c} for c in ids])
-        described = {f"channel:{c}": f"Topic {c}." for c in ids[:DESCRIBED]}
+        src = await _source(org, ns, f"chat-{n:02d}", [{"type": "channel", "id": c} for c in ids])
+        described = {
+            f"channel:{c}": f"Topic {c}."
+            for i, c in enumerate(ids)
+            if (n * CHANNELS + i) % DESCRIBE_EVERY == 0
+        }
         await catalog_admin.insert_add_card(src, {"item_descriptions": described})
         rows += _rows(src, at, [(c, (n * CHANNELS + i) % 23 + 1) for i, c in enumerate(ids)])
         chats.append(src)
     follow = await _source(
         org, ns, "follow", [{"type": "follow", "include": ["*"]}, {"type": "channel", "id": "F000"}]
     )
-    followed = [(f"F{i:03d}", i % 5 + 1) for i in range(FOLLOWED + 1)]  # F000 is its own item
+    # F000 is its own channel; F001 to F499 and the waiting W001 are the ones it follows.
+    followed = [(f"F{i:03d}", i % 5 + 1) for i in range(FOLLOWED)]
     rows += _rows(follow, at, followed, waiting=("W001",))
     await store.write_stats(rows)
     return World(org, ns, at, chats)
@@ -151,7 +163,7 @@ async def _http_chain(client: Any, bearer: str, body: dict[str, Any]) -> list[di
     """Every page of `body` under BUDGET, following `next` to the end."""
     pages: list[dict[str, Any]] = []
     sent = {**body, "reply_chars": BUDGET}
-    for _ in range(200):
+    for _ in range(PAGES_MAX):
         r = await post(client, bearer, sent)
         assert r.status_code == 200, r.text[:500]
         assert len(r.text) <= BUDGET, len(r.text)
@@ -172,7 +184,7 @@ async def _mcp_chain(client: Any, bearer: str, body: dict[str, Any]) -> list[dic
     page's `next` as the connection names it."""
     pages: list[dict[str, Any]] = []
     tool, arguments = "loom_op", {"op": OP, "arguments": body}
-    for _ in range(200):
+    for _ in range(PAGES_MAX):
         page = await mcp(client, bearer, tool, arguments, f"?reply_chars={BUDGET}")
         pages.append(page)
         nxt = page.get("next")
@@ -201,19 +213,21 @@ async def test_the_whole_answer_and_its_pages_hold_every_entry_once(
     assert whole["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
     entries = _entries(whole)
     cards = [e for e in entries if e[0] == "card"]
-    assert [c[2] for c in cards] == ["chat-0", "chat-1", "chat-2", "chat-3", "follow"]
-    assert sum(e[0] == "item" for e in entries) == CHATS * CHANNELS + 1
+    assert [c[2] for c in cards] == [*(f"chat-{n:02d}" for n in range(CHATS)), "follow"]
+    items = [i for c in whole["sources"] for i in c["items"]]
+    assert len(items) == CHATS * CHANNELS + 1
+    assert sum(bool(i.get("description")) for i in items) == CHATS * CHANNELS // DESCRIBE_EVERY
     # The follow-mode source: one card, its own channel, one line, and the waiting one.
     follow = next(c for c in whole["sources"] if c["name"] == "follow")
     assert [i["key"] for i in follow["items"]] == ["channel:F000"]
-    assert whole["summary"] == [f"{ns}/follow: follows {FOLLOWED} channels"]
+    assert whole["summary"] == [f"{ns}/follow: follows {FOLLOWED - 1} channels"]
     [waiting] = follow["pending_notice"]
     assert (waiting["item_key"], waiting["private"]) == ("channel:W001", False)
     assert waiting["age_s"] >= 3 * 3600
     assert [s["tag"] for s in whole["pushed_sets"]] == [f"archive:part-{n:02d}" for n in range(20)]
 
     pages = await _http_chain(served, viewer, body)
-    assert len(pages) > 5
+    assert len(pages) > 50
     served_entries = _served(pages)
     assert len(served_entries) == len(set(served_entries))
     assert sorted(served_entries) == sorted(entries)
@@ -238,7 +252,7 @@ async def test_one_follow_source_alone_lists_each_channel_it_reads(
     assert r.status_code == 200, r.text[:500]
     [card] = r.json()["sources"]
     keys = [i["key"] for i in card["items"]]
-    assert len(keys) == FOLLOWED + 1 and len(set(keys)) == len(keys)
+    assert len(keys) == FOLLOWED and len(set(keys)) == len(keys)
     assert "channel:W001" not in keys and r.json()["summary"] == []
     assert [w["item_key"] for w in card["pending_notice"]] == ["channel:W001"]
     assert r.json()["repository_sets"] == r.json()["pushed_sets"] == []
@@ -247,21 +261,21 @@ async def test_one_follow_source_alone_lists_each_channel_it_reads(
     entries = _served(pages)
     assert [e[2] for e in entries if e[0] == "item"] == keys
     assert [e for e in entries if e[0] == "pending"] == [("pending", "follow", "channel:W001")]
-    two = await post(served, viewer, {**body, "sources": ["follow", "chat-0"]})
-    assert two.json()["summary"] == [f"{ns}/follow: follows {FOLLOWED} channels"]
+    two = await post(served, viewer, {**body, "sources": ["follow", "chat-00"]})
+    assert two.json()["summary"] == [f"{ns}/follow: follows {FOLLOWED - 1} channels"]
 
 
 async def test_a_chain_reads_the_counts_its_first_page_read(
     served: Any, mint_test_token: Any
 ) -> None:
-    """A refresh after the first page counts chat-0's quietest channel past every other:
-    the chain keeps it where the first page's counts put it, a new read puts it first."""
+    """A refresh after the first page counts one of chat-00's channels far past every
+    other: the chain keeps the count its first page read, a new read the new one."""
     from server.knowledge.store import catalog as store
 
     org, ns = unique_org("catalog-pinned"), "support"
     world = await _world(org, ns)
     viewer = _token(mint_test_token, org, ns)
-    body = {"org": org, "namespace": ns, "reply_chars": BUDGET}
+    body = {"org": org, "namespace": ns, "reply_chars": WIDE}
     first = (await post(served, viewer, body)).json()
     assert first["next"] is not None
 
@@ -281,13 +295,13 @@ async def test_a_chain_reads_the_counts_its_first_page_read(
         i["key"]: i["documents"]
         for p in pages
         for c in p["sources"]
-        if c["name"] == "chat-0"
+        if c["name"] == "chat-00"
         for i in c["items"]
     }
     assert held["channel:C0X022"] == 23  # the first page's count
 
     fresh = (await post(served, viewer, {"org": org, "namespace": ns})).json()
-    chat0 = next(c for c in fresh["sources"] if c["name"] == "chat-0")
+    chat0 = next(c for c in fresh["sources"] if c["name"] == "chat-00")
     undescribed = [i for i in chat0["items"] if not i.get("description")]
     assert (undescribed[0]["key"], undescribed[0]["documents"]) == ("channel:C0X022", 100_000)
 
@@ -299,7 +313,7 @@ async def test_a_page_after_a_source_was_added_says_the_answer_changed(
     await _world(org, ns)
     viewer = _token(mint_test_token, org, ns)
     body = {"org": org, "namespace": ns}
-    first = (await post(served, viewer, {**body, "reply_chars": BUDGET})).json()
+    first = (await post(served, viewer, {**body, "reply_chars": WIDE})).json()
     assert first["next"] is not None and first.get("set_changed") is None
 
     await _source(org, ns, "aaa-added", [{"type": "channel", "id": "N1"}])
@@ -346,4 +360,4 @@ async def test_a_cursor_serves_only_its_caller_its_filters_and_its_org(
     absent = f"nobody-{uuid.uuid4().hex[:6]}"
     nobody = await post(served, stranger, {**resume, "namespace": absent})
     assert named.status_code == nobody.status_code != 200, named.text[:300]
-    assert named.text.replace(ns, absent) == nobody.text and "chat-0" not in named.text
+    assert named.text.replace(ns, absent) == nobody.text and "chat-00" not in named.text

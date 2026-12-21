@@ -2207,7 +2207,8 @@ it to choose where to search.
   A namespace's sets are counted in the background, at most once every 15 minutes, and a
   read never waits for a count. Until the first count is kept, `coverage` names the
   `catalog` leg `partial` with the reason `sets_pending`; when the sets could not be read,
-  with `sets_unread`.
+  or their count failed before any count was kept, with `sets_unread`. A failed count
+  leaves the sets of the last count served, and the next count runs 15 minutes later.
 
 An answer is a list of entries in one order: the cards (per namespace, the sources by
 name, then registrations, then repository sets), the waiting channels (the longest
@@ -2220,11 +2221,14 @@ answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_b
 the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
 page takes the entries after the cursor in order and stops at the first that does not
 fit, so following `next` to the end serves each entry once. An item or waiting channel
-whose card the page does not serve brings a copy of the card, with the same fields and
-`continued: true`. Every page reads the counts its first page read, so the order holds
-while the catalogue refreshes; a page whose entries differ from the first page's, such
-as after a source was added or a card's description changed, says `set_changed: true`,
-and still serves no entry an earlier page served. A cursor is bound to its request and
+whose card the page does not serve brings the card's header: its `type`, `namespace`,
+`name`, `kind`, `engine`, `owner` and `state`, every other field left at its default,
+and `continued: true`, so a client adds the entries to the card an earlier page served.
+Every page reads the counts its first page read, so the order holds while the catalogue
+refreshes; a page whose entries differ from the first page's, such as after a source was
+added, or after a card's description, tags, authority, examples or archive date or an
+item's description or tags changed, says `set_changed: true`, and still serves no entry
+an earlier page served. A cursor is bound to its request and
 its caller: sent with other filters or by another caller it is refused
 `CURSOR_FILTERS_CHANGED`, and one the server did not make `CURSOR_INVALID`. A budget too
 small for the first entry is refused with `reply_budget_too_small`, which names

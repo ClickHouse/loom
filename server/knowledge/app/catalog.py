@@ -26,6 +26,7 @@ before its cursor again.
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,7 +38,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import request_work
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc, utc_now
@@ -142,16 +143,21 @@ def register_provider(provider: CardProvider) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _Want:
-    """The parts a request fills: every part with no `fields`, else the listed ones.
-    `one_source`: the request names one source and lists its items, so a follow-mode
-    source's followed channels are items, not one summary line."""
+    """The parts a request fills: every part with no `fields`, else the listed ones, of
+    the `sources` it names (every source with none)."""
 
     parts: frozenset[CatalogField] | None
     include_items: bool
-    one_source: bool = False
+    sources: tuple[str, ...] = ()
 
     def has(self, part: CatalogField) -> bool:
         return self.parts is None or part in self.parts
+
+    @property
+    def one_source(self) -> bool:
+        """The request names one source and lists its items, so a follow-mode source's
+        followed channels are items, not one summary line."""
+        return len(self.sources) == 1 and self.include_items
 
     @property
     def items(self) -> bool:
@@ -575,7 +581,7 @@ def _item(
 
 def _item_order(item: CatalogItem) -> tuple[bool, int, str]:
     """Described items first, each part by documents descending, then by key: the order
-    an answer's entries put them in (`catalog_fill.item_key`)."""
+    an answer's entries put them in (`catalog_fill.item_sort_key`)."""
     return (not item.description, -(item.documents or 0), item.key)
 
 
@@ -795,6 +801,7 @@ def _newer(a: datetime | None, b: datetime | None) -> datetime | None:
 class _Read:
     cards: list[CatalogCard] = field(default_factory=list)
     lines: list[Line] = field(default_factory=list)
+    pushed: list[PushedSet] = field(default_factory=list)
     # The namespaces each coverage reason concerns, of the parts left unread.
     unread: dict[str, set[str]] = field(default_factory=dict)
     lint_ignored: bool = False
@@ -807,6 +814,7 @@ class _Read:
     def add(self, part: _Read) -> None:
         self.cards += part.cards
         self.lines += part.lines
+        self.pushed += part.pushed
         for reason, namespaces in part.unread.items():
             self.unread.setdefault(reason, set()).update(namespaces)
         self.lint_ignored |= part.lint_ignored
@@ -818,7 +826,6 @@ async def _namespace_cards(
     org: str,
     namespace: str,
     *,
-    sources: Sequence[str],
     source_kinds: Sequence[str],
     want: _Want,
     lint: bool,
@@ -831,7 +838,8 @@ async def _namespace_cards(
     srcs = [
         s
         for s in listed
-        if (not sources or s.name in sources) and (not source_kinds or s.kind in source_kinds)
+        if (not want.sources or s.name in want.sources)
+        and (not source_kinds or s.kind in source_kinds)
     ]
     if not srcs:
         return out
@@ -888,7 +896,6 @@ async def _read(
     org: str,
     namespaces: Sequence[str],
     *,
-    sources: Sequence[str],
     source_kinds: Sequence[str],
     want: _Want,
     lint: bool,
@@ -905,7 +912,6 @@ async def _read(
                 auth,
                 org,
                 namespace,
-                sources=sources,
                 source_kinds=source_kinds,
                 want=want,
                 lint=lint,
@@ -934,14 +940,12 @@ async def cards_for(
     them, per namespace in name order, narrowed to `sources` and `source_kinds` when given,
     filling only `parts` (every part with None), each with its items and waiting channels.
     The caller checks it may read each namespace."""
-    one_source = len(sources) == 1 and include_items
     read = await _read(
         current_auth(),
         org,
         namespaces,
-        sources=sources,
         source_kinds=source_kinds,
-        want=_Want(parts, include_items, one_source),
+        want=_Want(parts, include_items, tuple(sources)),
         lint=lint,
         pin=None,
     )
@@ -967,15 +971,6 @@ async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
     if None in reach:
         note_answered_unverified()
     return [input.namespace, *(ns for ns, r in zip(extra, reach, strict=True) if r is True)]
-
-
-@dataclass(frozen=True, slots=True)
-class _Sets:
-    """The document sets an answer lists: each repository set's card and the pushed sets."""
-
-    cards: list[CatalogCard] = field(default_factory=list)
-    pushed: list[PushedSet] = field(default_factory=list)
-    newest: datetime | None = None
 
 
 async def _repository_cards(
@@ -1010,15 +1005,17 @@ async def _repository_cards(
 
 
 async def _sets(
-    input: KnowledgeCatalogInput, namespaces: Sequence[str], pin: datetime | None, read: _Read
-) -> _Sets:
-    """The namespaces' document sets, when the request names no source: the repository
-    sets when it names no kind or `repository`, the pushed sets when it names no kind. A
-    namespace whose sets are not counted yet, or could not be read, marks `read`."""
-    repos = not input.sources and (not input.kinds or REPOSITORY_KIND in input.kinds)
-    if not repos:
-        return _Sets()
+    input: KnowledgeCatalogInput, namespaces: Sequence[str], pin: datetime | None
+) -> _Read:
+    """The namespaces' document sets, when the request names no source: each repository
+    set's card when it names no kind or `repository`, the pushed sets when it names no
+    kind. A namespace whose sets are not counted yet, or could not be read, is marked
+    unread."""
+    read = _Read()
+    if input.sources or (input.kinds and REPOSITORY_KIND not in input.kinds):
+        return read
     found: SetsRead = await catalog_sets.read(input.org, namespaces, at_or_before=pin)
+    read.newest = found.newest
     for ns in found.pending:
         read.left("sets_pending", ns)
     for ns in found.unread:
@@ -1034,7 +1031,8 @@ async def _sets(
             for ns in namespaces
         ],
     )
-    pushed = [
+    read.cards = [c for part in cards for c in part]
+    read.pushed = [
         PushedSet(
             namespace=r["namespace"],
             tag=r["item_key"],
@@ -1044,7 +1042,7 @@ async def _sets(
         for ns in (namespaces if not input.kinds else ())
         for r in by_kind.get((ns, "pushed"), [])
     ]
-    return _Sets([c for part in cards for c in part], pushed, found.newest)
+    return read
 
 
 def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: AuthInfo | None) -> str:
@@ -1093,11 +1091,37 @@ def _without_entries(
     return units.reply_chars(skeleton.model_dump(mode="json"))
 
 
-def _room(budget: ReplyBudget, skeleton: Callable[[], int]) -> int | None:
-    """The characters the entries of a page may take under `budget`; None for no bound."""
+def _page(
+    every: Sequence[Entry],
+    position: CatalogPosition | None,
+    budget: ReplyBudget,
+    skeleton: Callable[[], int],
+) -> catalog_fill.FillResult:
+    """The page of `every` after `position`, at most CATALOG_ENTRIES_MAX entries in what
+    `budget` leaves once the page's `skeleton` is measured (no bound with no budget). A
+    budget that holds not the first entry is refused with the least that serves it."""
+    fill = functools.partial(
+        catalog_fill.fill,
+        every,
+        start=position.place if position is not None else None,
+        most=CATALOG_ENTRIES_MAX,
+        measure=catalog_page.measure(),
+        header=catalog_page.measure_header(),
+    )
     if budget.chars is None:
-        return None
-    return budget.chars - skeleton() - PAGE_MARGIN_CHARS
+        return fill(room=None)
+    room = budget.chars - skeleton() - PAGE_MARGIN_CHARS
+    try:
+        return fill(room=room)
+    except PageTooSmall as e:
+        if budget.bound_by is None:
+            raise RuntimeError("a reply budget that holds chars names what set it") from None
+        raise ReplyBudgetTooSmallError(
+            min_reply_chars=budget.chars - room + e.least,
+            bound_by=budget.bound_by,
+            chars=budget.chars,
+            narrow=NARROW,
+        ) from None
 
 
 async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
@@ -1106,27 +1130,25 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     digest = _filters(input, namespaces, auth)
     position = catalog_fill.decode_position(input.cursor, digest) if input.cursor else None
     pin = catalog_page.at_ms(position.at_ms) if position is not None else None
-    want = _Want(
-        frozenset(input.fields) or None,
-        input.include_items,
-        one_source=len(input.sources) == 1 and input.include_items,
+    want = _Want(frozenset(input.fields) or None, input.include_items, tuple(input.sources))
+    read, sets = await gather_or_cancel(
+        _read(
+            auth,
+            input.org,
+            namespaces,
+            source_kinds=input.kinds,
+            want=want,
+            lint=input.lint,
+            pin=pin,
+        ),
+        _sets(input, namespaces, pin),
     )
-    read = await _read(
-        auth,
-        input.org,
-        namespaces,
-        sources=input.sources,
-        source_kinds=input.kinds,
-        want=want,
-        lint=input.lint,
-        pin=pin,
-    )
-    sets = await _sets(input, namespaces, pin, read)
-    cards = [*read.cards, *sets.cards]
+    read.add(sets)
+    cards = list(read.cards)
     for provider in _providers:
         cards += await provider.cards(input.org, namespaces)
     ranks = {ns: i for i, ns in enumerate(namespaces)}
-    every = catalog_page.entries(cards, read.lines, sets.pushed, ranks)
+    every = catalog_page.entries(cards, read.lines, read.pushed, ranks)
     reason = next((r for r in _UNREAD_REASONS if r in read.unread), None)
     leg = LegCoverage(
         leg="catalog",
@@ -1134,34 +1156,18 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
         reason=reason,
         namespaces=sorted(read.unread[reason]) if reason else None,
     )
-    generations = catalog_fill.keys_digest(every)
+    generations = catalog_fill.entries_digest(every)
     if position is not None:
         at_ms, first = position.at_ms, position.generations
     else:
-        at_ms, first = catalog_page.epoch_ms(_newer(read.newest, sets.newest)) or 0, generations
+        at_ms, first = catalog_page.epoch_ms(read.newest) or 0, generations
     out = KnowledgeCatalogOutput(
         coverage=present_coverage([leg], empty=not every, view="summary"),
         ignored_args=["lint"] if read.lint_ignored else None,
         set_changed=True if first != generations else None,
     )
     budget = current_budget()
-    room = _room(budget, lambda: _without_entries(out, input, every, at_ms, first))
-    try:
-        page = catalog_fill.fill(
-            every,
-            room=room,
-            start=position.place if position is not None else None,
-            most=CATALOG_ENTRIES_MAX,
-            measure=catalog_page.measure(),
-        )
-    except PageTooSmall as e:
-        assert budget.chars is not None and budget.bound_by is not None and room is not None
-        raise ReplyBudgetTooSmallError(
-            min_reply_chars=budget.chars - room + e.least,
-            bound_by=budget.bound_by,
-            chars=budget.chars,
-            narrow=NARROW,
-        ) from None
+    page = _page(every, position, budget, lambda: _without_entries(out, input, every, at_ms, first))
     shown = catalog_page.page_of(page.kept, every)
     out.sources, out.repository_sets = shown.sources, shown.repository_sets
     out.summary, out.pushed_sets = shown.summary, shown.pushed_sets

@@ -43,8 +43,12 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     return out
 
 
-def _marker(namespace: str, written: datetime, generation: datetime) -> tuple[datetime, str]:
-    body = {"sets": {"at": generation.isoformat(), "digest": "d"}}
+def _marker(
+    namespace: str, written: datetime, generation: datetime | None, *, failed: bool = False
+) -> tuple[datetime, str]:
+    body: dict[str, Any] = {"failed": True} if failed else {}
+    if generation is not None:
+        body["sets"] = {"at": generation.isoformat(), "digest": "d"}
     return written, json.dumps(body)
 
 
@@ -145,6 +149,35 @@ def test_a_namespace_never_counted_is_pending_and_starts_one_refresh(
     assert (read.pending, read.unread, read.rows, read.newest) == ((NS,), (), {}, None)
     assert started == [("catalog-sets", NS)]
     assert asked == [("markers", None), ("rows", [])]
+
+
+def test_a_replica_starts_one_refresh_a_window_whatever_the_reads(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    """The reads after the first start no refresh of their own until SETS_FRESH_S has
+    passed, so a busy catalogue takes the lease once a window, not once a read."""
+    _stores(monkeypatch, {}, [])
+    for _ in range(3):
+        read = asyncio.run(catalog_sets.read(ORG, [NS, OTHER], at_or_before=None))
+        assert read.pending == (NS, OTHER)
+    assert started == [("catalog-sets", NS), ("catalog-sets", OTHER)]
+
+
+def test_a_count_that_failed_with_no_generation_reads_as_unread(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    """A namespace whose count failed is unread, never pending forever; one whose count
+    failed while a generation stands is served from it."""
+    at = now - timedelta(minutes=5)
+    rows = [_set_row(OTHER, "pushed", "archive:chat", 4, at)]
+    markers = {
+        NS: _marker(NS, at, None, failed=True),
+        OTHER: _marker(OTHER, at, at, failed=True),
+    }
+    _stores(monkeypatch, markers, rows)
+    read = asyncio.run(catalog_sets.read(ORG, [NS, OTHER], at_or_before=None))
+    assert (read.unread, read.pending, started) == ((NS,), (), [])
+    assert [r["documents"] for r in read.rows[OTHER]] == [4]
 
 
 def test_a_fresh_generation_is_served_and_starts_no_refresh(
@@ -305,10 +338,23 @@ def test_a_held_lease_counts_nothing(monkeypatch: pytest.MonkeyPatch, now: datet
     assert len(world.leases) == 1 and world.written == []
 
 
-def test_a_failed_refresh_says_so_and_keeps_the_rows_that_stand(
+def test_a_failed_count_says_so_and_keeps_the_generation_that_stands(
     monkeypatch: pytest.MonkeyPatch, now: datetime
 ) -> None:
+    """A failed count writes its marker alone: one naming no generation when none stood,
+    else one naming the generation that stood, so it is still served."""
     world = _Refresh(monkeypatch)
     world.fails = True
     world.run()
-    assert world.written == [] and world.noted == ["sets_unread"]
+    [marker] = world.written
+    assert (marker["kind"], marker["computed_at"]) == ("sets", NOW)
+    assert json.loads(marker["body"]) == {"failed": True}
+    assert world.noted == ["sets_unread"]
+
+    earlier = now - timedelta(hours=1)
+    stood = {"at": earlier.isoformat(), "digest": "d"}
+    world.before = (earlier, json.dumps({"sets": stood}))
+    world.written.clear()
+    world.run()
+    [marker] = world.written
+    assert json.loads(marker["body"]) == {"sets": stood, "failed": True}

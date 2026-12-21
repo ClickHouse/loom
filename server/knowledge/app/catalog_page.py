@@ -4,16 +4,22 @@ reply as the transport measures it, and the page the entries one fill kept make.
 
 A kept card goes in `sources`, or in `repository_sets` for a repository's document set,
 with no item yet; each kept item and waiting channel goes in its card's `items` or
-`pending_notice`. An entry whose card the page does not serve brings a copy of the card,
-marked `continued`, placed where its first entry is: the same fields as the first time,
-so a client merges pages by card.
+`pending_notice`. An entry whose card the page does not serve brings the card's header
+(`header`: the fields that name the card, every other left at its default), marked
+`continued`, placed where its first entry is, so a client merges pages by card at the
+cost of a few hundred characters, not a whole card's. A card's or an item's fields that
+its card row holds are each entry's version (`catalog_fill.Entry.version`): a card
+edited between two pages of one chain makes the later page answer `set_changed`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Final
+
+from pydantic import BaseModel
 
 from server.code.domain import units
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
@@ -25,15 +31,17 @@ from server.knowledge.domain.catalog_fill import (
     Measure,
     Phase,
     Place,
-    card_key,
+    card_sort_key,
     entry_cost,
-    item_key,
-    pending_key,
-    pushed_key,
-    summary_key,
+    item_sort_key,
+    pending_sort_key,
+    pushed_sort_key,
+    summary_sort_key,
 )
 
 _MS = timedelta(milliseconds=1)
+# The fields of a card that its card row holds: what a card edit changes.
+_CARD_FIELDS: Final = {"description", "tags", "authority", "examples", "lifecycle"}
 
 
 def epoch_ms(at: datetime | None) -> int | None:
@@ -54,9 +62,24 @@ class Line:
     text: str
 
 
-def _bare(card: CatalogCard, *, continued: bool = False) -> CatalogCard:
+def _bare(card: CatalogCard) -> CatalogCard:
     """`card` with no item and no waiting channel, the lists its entries fill."""
-    return card.model_copy(update={"items": [], "pending_notice": [], "continued": continued})
+    return card.model_copy(update={"items": [], "pending_notice": []})
+
+
+def header(card: CatalogCard) -> CatalogCard:
+    """What a page that does not serve `card` carries of it for its entries: the fields
+    that name it and those every card holds, marked `continued`."""
+    return CatalogCard(
+        type=card.type,
+        name=card.name,
+        namespace=card.namespace,
+        kind=card.kind,
+        engine=card.engine,
+        owner=card.owner,
+        state=card.state,
+        continued=True,
+    )
 
 
 def entries(
@@ -74,37 +97,52 @@ def entries(
             continue
         kind = TYPE_RANK[card.type]
         cid: CardId = (card.namespace, card.type, card.name)
-        out.append(Entry("cards", card_key(rank, card.type, card.name), _bare(card), cid))
+        key = card_sort_key(rank, card.type, card.name)
+        version = card.model_dump(mode="json", include=_CARD_FIELDS)
+        out.append(Entry("cards", key, _bare(card), cid, version))
         for waiting in card.pending_notice:
             since = epoch_ms(waiting.pending_since)
-            key = pending_key(since, rank, kind, card.name, waiting.item_key)
+            key = pending_sort_key(since, rank, kind, card.name, waiting.item_key)
             out.append(Entry("pending", key, waiting, cid))
         for item in card.items:
             phase: Phase = "described" if item.description else "undescribed"
-            key = item_key(item.documents or 0, rank, kind, card.name, item.key)
-            out.append(Entry(phase, key, item, cid))
+            key = item_sort_key(item.documents or 0, rank, kind, card.name, item.key)
+            out.append(Entry(phase, key, item, cid, (item.description, item.tags)))
     for line in lines:
-        out.append(Entry("summary", summary_key(ranks[line.namespace], line.source), line.text))
+        key = summary_sort_key(ranks[line.namespace], line.source)
+        out.append(Entry("summary", key, line.text))
     for pushed_set in pushed:
-        rank = ranks[pushed_set.namespace]
-        key = pushed_key(rank, pushed_set.documents, epoch_ms(pushed_set.newest_at), pushed_set.tag)
+        newest = epoch_ms(pushed_set.newest_at)
+        key = pushed_sort_key(
+            ranks[pushed_set.namespace], pushed_set.documents, newest, pushed_set.tag
+        )
         out.append(Entry("pushed", key, pushed_set))
     return out
 
 
-def measure() -> Measure:
-    """The characters an entry adds to a reply, as `units.reply_chars` measures the MCP
-    text block, each entry measured once."""
+def _measured(shown: Callable[[Entry], str | BaseModel]) -> Measure:
+    """The characters what `shown` makes of an entry adds to a reply, as
+    `units.reply_chars` measures the MCP text block, each entry measured once."""
     held: dict[Place, int] = {}
 
     def chars(entry: Entry) -> int:
         if (cost := held.get(entry.place)) is None:
-            value = entry.value
+            value = shown(entry)
             dumped = value if isinstance(value, str) else value.model_dump(mode="json")
             cost = held[entry.place] = entry_cost(units.reply_chars(dumped))
         return cost
 
     return chars
+
+
+def measure() -> Measure:
+    """The characters an entry adds to a reply."""
+    return _measured(lambda e: e.value)
+
+
+def measure_header() -> Measure:
+    """The characters a card entry's `header` adds to a reply."""
+    return _measured(lambda e: header(e.value))
 
 
 @dataclass(slots=True)
@@ -128,7 +166,7 @@ def page_of(kept: Sequence[Entry], every: Sequence[Entry]) -> Page:
 
     def add(cid: CardId) -> CatalogCard:
         if (card := placed.get(cid)) is None:
-            card = placed[cid] = _bare(bare[cid], continued=True)
+            card = placed[cid] = header(bare[cid])
             page.place(card)
         return card
 

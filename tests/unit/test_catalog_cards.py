@@ -1214,6 +1214,8 @@ def test_without_items_each_source_is_one_line_of_what_the_reader_sees(world: _W
 
 
 REPO = "repo:0123456789"
+# The fields a card's header holds, every other left at its default.
+HEADER_FIELDS = ("type", "name", "namespace", "kind", "engine", "owner", "state")
 
 
 def _set_row(kind: Any, tag: str, n: int, newest: datetime | None) -> dict[str, Any]:
@@ -1312,7 +1314,8 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
     world.platform = True
     _with_waiting(world)
     _with_sets(world)
-    whole = _entries(_ask())
+    answer = _ask()
+    whole = _entries(answer)
     pages = _paged(5000)
     assert len(pages) >= 3
     served = [e for page in pages for e in _entries(page)]
@@ -1320,6 +1323,15 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
     for page in pages:
         assert units.reply_chars(page.model_dump(mode="json")) <= 5000
         assert page.set_changed is None
+    # A card repeated for its entries is its header: the fields that name it, no other.
+    copies = [c for page in pages for c in page.sources if c.continued]
+    assert copies
+    for repeated in copies:
+        shown = repeated.model_dump(exclude_defaults=True, exclude={"items", "pending_notice"})
+        named = _card(answer, repeated.name).model_dump(
+            include=set(HEADER_FIELDS), exclude_defaults=True
+        )
+        assert shown == {**named, "continued": True}
     for page in pages[:-1]:
         assert page.truncated and page.cut is not None and page.cut.next == page.next
         assert page.cut.reason == "reply_budget" and page.cut.remaining
@@ -1358,6 +1370,22 @@ def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
     assert not set(_entries(first)) & set(_entries(second))
     assert ("card", "source", "alpha") not in _entries(second)
     assert _entries(second)[0] == ("card", "source", "docs")
+
+
+def test_a_page_after_a_card_was_edited_says_the_answer_changed(world: _World) -> None:
+    """A card's description and an item's description, edited after the first page, do
+    not move an entry, and each says so on the next page; an unedited chain does not."""
+    world.platform = True
+    world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
+    with bind_budget(ReplyBudget(4500, "call")):
+        first = _ask()
+        assert first.next is not None
+        cursor = first.next.arguments["cursor"]
+        assert _ask(cursor=cursor).set_changed is None
+        world.cards[("chat", SHARED.source_id)]["description"] = "Support questions."
+        assert _ask(cursor=cursor).set_changed is True
+        world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Rules."}}
+        assert _ask(cursor=cursor).set_changed is True
 
 
 def test_a_later_page_orders_by_the_counts_its_first_page_read(

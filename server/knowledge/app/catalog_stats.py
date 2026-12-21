@@ -37,7 +37,7 @@ from typing import Any, get_args
 
 from server.auth import machines
 from server.core import ch
-from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, slack_sources
 from server.knowledge.app.catalog_tags import Owner
@@ -579,7 +579,7 @@ async def refresh(
         return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
-    now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # the column's precision
+    now = to_whole_ms(now)  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )

@@ -94,7 +94,9 @@ def sets_pending(answer: dict[str, Any]) -> bool:
 
 
 async def counted(read: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
-    """The first answer of `read` (an HTTP response) whose sets were counted."""
+    """The first answer of `read` (an HTTP response) whose sets were counted. A blocking
+    client's call is read through `asyncio.to_thread`, so the wait never blocks the
+    loop."""
     stop = time.monotonic() + SETS_WAIT_S
     while True:
         r = await read()
@@ -103,18 +105,6 @@ async def counted(read: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
             return dict(r.json())
         assert time.monotonic() < stop, "the namespace's sets were never counted"
         await asyncio.sleep(0.2)
-
-
-def counted_sync(read: Callable[[], Any]) -> dict[str, Any]:
-    """`counted` for a test that calls a server over a blocking client."""
-    stop = time.monotonic() + SETS_WAIT_S
-    while True:
-        r = read()
-        assert r.status_code == 200, r.text[:500]
-        if not sets_pending(r.json()):
-            return dict(r.json())
-        assert time.monotonic() < stop, "the namespace's sets were never counted"
-        time.sleep(0.2)
 
 
 def standing_body(at: datetime, *, clocks: bool = False) -> str:

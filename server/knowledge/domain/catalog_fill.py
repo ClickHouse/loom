@@ -5,17 +5,17 @@ Catalogue). Pure: no I/O.
 An answer is a list of entries in six phases, in this order: the cards (sources, then
 registrations, then repository sets), the channels waiting for their notice, the
 described items, the other items, the summary lines and the pushed sets. Inside a phase
-the entries sort by their phase's key (`card_key` and the others), which holds only what
-the stats generation a chain reads pins (a count, a time), never what is judged at read
-(an age, a card's version), so every page of one chain sorts alike. A page takes the
+the entries sort by their phase's key (`card_sort_key` and the others), which holds only
+what the stats generation a chain reads pins (a count, a time), never what is judged at
+read (an age) or edited on a card, so every page of one chain sorts alike. A page takes the
 entries in that order while they fit, and stops at the first that does not: an entry is
 never skipped for a smaller one after it, so following the cursor to the end serves
 every entry once, in order. An item or a waiting channel whose card the page does not
-serve carries a copy of its card, marked `continued`, which the page pays for. Only the
+serve carries its card's header, marked `continued`, which the page pays for. Only the
 entries a page reaches are measured.
 
 The cursor is `{"v": 1, "ph": <phase>, "k": <the last key served>, "t": <the newest
-stats time the first page read, ms>, "g": <the digest of the first page's entry keys>,
+stats time the first page read, ms>, "g": <the digest of the first page's entries>,
 "f": <the filters digest>}` in the envelope `server.core.cursor_envelope`. It holds a
 position, never a scope: every page reads what its caller may read now.
 """
@@ -39,8 +39,6 @@ _RANK: Final = {phase: n for n, phase in enumerate(PHASES)}
 MAX_CURSOR_CHARS: Final = 4096
 # The order of the card types inside one namespace.
 TYPE_RANK: Final = {"source": 0, "registration": 1, "repository_set": 2}
-# What a repeated card adds to its own characters: the `continued` mark.
-CONTINUED_CHARS: Final = len(', "continued": true')
 # What an entry adds to a list beside its own characters: the separator before it.
 SEPARATOR_CHARS: Final = len(", ")
 DIGEST_CHARS: Final = 32
@@ -76,33 +74,39 @@ class Entry:
     # The card it belongs to; a card's own identity for a card; None for a summary line
     # or a pushed set, which belong to none.
     card: CardId | None = None
+    # What a card edit changes of the entry and its key does not hold (its text, its
+    # tags), any JSON value, which `entries_digest` folds in; None for an entry no card
+    # edit changes.
+    version: Any = None
 
     @property
     def place(self) -> Place:
         return (_RANK[self.phase], self.key)
 
 
-def card_key(ns_rank: int, card_type: str, name: str) -> Key:
+def card_sort_key(ns_rank: int, card_type: str, name: str) -> Key:
     return (ns_rank, TYPE_RANK[card_type], name)
 
 
-def pending_key(since_ms: int | None, ns_rank: int, type_rank: int, card: str, item: str) -> Key:
+def pending_sort_key(
+    since_ms: int | None, ns_rank: int, type_rank: int, card: str, item: str
+) -> Key:
     """The longest waiting first, one whose start was not recorded last; then by card
     (its namespace's rank, its type's and its name) and item key."""
     return (UNKNOWN_SINCE_MS if since_ms is None else since_ms, ns_rank, type_rank, card, item)
 
 
-def item_key(documents: int, ns_rank: int, type_rank: int, card: str, item: str) -> Key:
+def item_sort_key(documents: int, ns_rank: int, type_rank: int, card: str, item: str) -> Key:
     """The most documents first, an item shown by name alone counting none; then by card
     and item key."""
     return (-documents, ns_rank, type_rank, card, item)
 
 
-def summary_key(ns_rank: int, source: str) -> Key:
+def summary_sort_key(ns_rank: int, source: str) -> Key:
     return (ns_rank, source)
 
 
-def pushed_key(ns_rank: int, documents: int, newest_ms: int | None, tag: str) -> Key:
+def pushed_sort_key(ns_rank: int, documents: int, newest_ms: int | None, tag: str) -> Key:
     """The most documents first, then the newest, a set with no dated document last."""
     return (ns_rank, -documents, int(newest_ms is None), -(newest_ms or 0), tag)
 
@@ -141,11 +145,12 @@ def fill(
     start: Place | None,
     most: int,
     measure: Measure,
+    header: Measure,
 ) -> FillResult:
     """The page of `entries` after `start` (None: from the first) that `room` characters
     hold (None: no bound, nothing measured), at most `most` entries. An entry of a card
-    the page does not serve also pays for its card's copy (`CONTINUED_CHARS` more than
-    the card). Raises `PageTooSmall` when an entry is left and the room holds not its
+    the page does not serve also pays for its card's header (`header` of the card's
+    entry). Raises `PageTooSmall` when an entry is left and the room holds not its
     first."""
     ordered = sorted(entries, key=lambda e: e.place)
     cards = {e.card: e for e in ordered if e.phase == "cards"}
@@ -159,7 +164,7 @@ def fill(
         if left is not None:
             cost = measure(e)
             if e.phase != "cards" and e.card in cards and e.card not in shown:
-                cost += measure(cards[e.card]) + CONTINUED_CHARS
+                cost += header(cards[e.card])
             if cost > left:
                 if not kept:
                     raise PageTooSmall(cost)
@@ -172,11 +177,11 @@ def fill(
     return FillResult(kept, kept[-1].place if rest and kept else None, rest)
 
 
-def keys_digest(entries: Iterable[Entry]) -> str:
-    """The digest of every entry's place, in order: two reads that would serve the same
-    entries in the same order digest alike."""
-    places = sorted(e.place for e in entries)
-    text = json.dumps(places, separators=(",", ":"), ensure_ascii=False)
+def entries_digest(entries: Iterable[Entry]) -> str:
+    """The digest of every entry's place and version, in order: two reads that would
+    serve the same entries in the same order, none of them edited, digest alike."""
+    held = [(e.place, e.version) for e in sorted(entries, key=lambda e: e.place)]
+    text = json.dumps(held, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:DIGEST_CHARS]
 
 
@@ -185,7 +190,7 @@ class CatalogPosition:
     phase: int  # the rank of the phase of the last entry served
     key: Key  # the last entry's key
     at_ms: int  # the newest stats time the first page read, ms; 0 for none
-    generations: str  # the first page's `keys_digest`
+    generations: str  # the first page's `entries_digest`
 
     @property
     def place(self) -> Place:
@@ -249,7 +254,6 @@ def decode_position(cursor: str, digest: str) -> CatalogPosition:
 
 
 __all__ = [
-    "CONTINUED_CHARS",
     "MAX_CURSOR_CHARS",
     "PHASES",
     "TYPE_RANK",
@@ -263,15 +267,15 @@ __all__ = [
     "PageTooSmall",
     "Phase",
     "Place",
-    "card_key",
+    "card_sort_key",
     "decode_position",
     "encode_position",
+    "entries_digest",
     "entry_cost",
     "fill",
-    "item_key",
-    "keys_digest",
+    "item_sort_key",
     "longest_cursor",
-    "pending_key",
-    "pushed_key",
-    "summary_key",
+    "pending_sort_key",
+    "pushed_sort_key",
+    "summary_sort_key",
 ]

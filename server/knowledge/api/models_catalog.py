@@ -460,8 +460,9 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
-    # True on a copy of a card an earlier page served, carrying this page's items or
-    # waiting channels of it; left out when false.
+    # True on the header of a card an earlier page served (the fields that name it, every
+    # other at its default), carrying this page's items or waiting channels of it; left
+    # out when false.
     continued: bool = False
 
     @model_serializer(mode="wrap")
