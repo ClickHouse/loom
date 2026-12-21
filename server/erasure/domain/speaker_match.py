@@ -585,9 +585,10 @@ IDENTITY_CHARS = 16  # not a setting: 64 bits tell one item's passages apart
 
 def passage_identity(turn_map: TurnMap, turn: Turn) -> str:
     """What names a turn across revisions, hashed so a record keeps no address: its link
-    (a chat message's, an issue comment's), else a meeting turn's recording file and start
-    offset, else its time, else the body of a written item; '' for a turn with none of
-    these (a `<label>: ` paragraph map), whose absence reads as a change."""
+    (a chat message's, an issue comment's, a page block's: a map holds no block id of its
+    own), else a meeting turn's recording file and start offset, else its time, else the
+    body of a written item; '' for a turn with none of these (a `<label>: ` paragraph map),
+    whose absence reads as a change."""
     if turn.permalink:
         key = f"link:{turn.permalink}"
     elif turn_map.kind == "meeting" and turn.offset_start_ms is not None:

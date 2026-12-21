@@ -7739,7 +7739,6 @@ type ErasureStatusOutput struct {
 	UpstreamHolders               Optional[[]string]               `json:"upstream_holders,omitempty"`
 	HeldOutside                   Optional[[]string]               `json:"held_outside,omitempty"`
 	Unattributed                  Optional[string]                 `json:"unattributed,omitempty"`
-	ScopeSentence                 Optional[string]                 `json:"scope_sentence,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.

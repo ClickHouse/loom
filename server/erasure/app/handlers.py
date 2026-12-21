@@ -78,7 +78,7 @@ from server.erasure.domain.receipts import (
     codes_only,
     reached_stamp,
 )
-from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE, View
+from server.erasure.domain.scope_sentences import UNATTRIBUTED_CLAUSE
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
@@ -1062,9 +1062,8 @@ def _set_speaker_receipt(
     """A speaker erasure's receipt fields, from its stored scope and its saga's detail: the
     upstream ids matched, the listed documents the request left out, its mirror lines (a
     count for a platform admin only), the source kinds whose upstream keeps an original,
-    the copies no erasure reaches, and the fixed words for what it leaves and covers: a
-    namespace admin's when the requester's decisions reach was its namespaces, else an
-    org-wide admin's, worded for the reader's role (the scope stores no other)."""
+    the copies no erasure reaches, and the fixed words for what it leaves inside a unit
+    another author is credited with."""
     try:
         detail = json.loads(str(row.get("detail") or "")) if row.get("detail") else {}
     except ValueError:
@@ -1093,14 +1092,6 @@ def _set_speaker_receipt(
     out.upstream_holders = [str(k) for k in detail.get("upstream_holders") or ()]
     out.held_outside = list(HELD_OUTSIDE)
     out.unattributed = UNATTRIBUTED_CLAUSE
-    view: View = (
-        "namespace_admin"
-        if scope is None or scope.decisions_reach != "org"
-        else "platform_admin"
-        if platform
-        else "org_admin"
-    )
-    out.scope_sentence = SCOPE_SENTENCES[view]
 
 
 def _set_speaker_counts(

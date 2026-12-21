@@ -97,6 +97,12 @@ FORMS: dict[str, tuple[Kind, str, dict[str, object]]] = {
         "issue_thread",
         {"link": "https://code.example.com/acme/app/issues/7#comment-42", "at": T0},
     ),
+    # A page's map names a passage by its block's link: a map holds no block id of its own.
+    "page_block_link": (
+        "chat",
+        "other_document",
+        {"link": "https://wiki.example.com/acme/release-plan#block-7"},
+    ),
 }
 
 

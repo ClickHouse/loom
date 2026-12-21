@@ -61,10 +61,11 @@ SPEAKER_ERASURE_MIGRATION = 261
 
 # The migration whose build keys a speaker erasure by the person's upstream ids, writes
 # their hashes into the keep-out entry, strips the code plane's change-history rows
-# (`speaker.code_rows`) and rewrites the copies a mirror line includes. A confirmation that
-# does any of these waits until every live replica runs it: an older build parses no such
-# scope and has no such step. tests/unit/test_speaker_prepare_refusals.py ties it to the
-# file. Not a setting.
+# (`speaker.code_rows`), rewrites the copies a mirror line includes and purges the copies of
+# a passage its source removed since the preview. A confirmation that needs any of these
+# waits until every live replica runs it: an older build parses no such scope, refuses such
+# a passage as stale, and has no such step. tests/unit/test_speaker_prepare_refusals.py
+# ties it to the file. Not a setting.
 PERSON_SOURCES_MIGRATION = 325
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
@@ -237,12 +238,13 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
 
 def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bool:
     """Whether an erasure of this scope may reach the documents of `namespace`: a speaker
-    scope its own namespaces (every one when its value cannot be read), any other scope
-    as `may_cover`. What readers of document text and originals ask."""
+    scope its own namespaces and the mirrors it includes (every one when its value cannot
+    be read), any other scope as `may_cover`. What readers of document text and originals
+    ask."""
     if scope_type != "speaker":
         return may_cover(scope_type, scope_value, namespace)
     try:
-        return namespace in speaker_fence_of(scope_value).namespaces
+        return speaker_fence_of(scope_value).covers(namespace)
     except ValueError:
         return True
 
@@ -452,9 +454,9 @@ class SpeakerScope:
 
     @property
     def needs_person_sources(self) -> bool:
-        """Whether its confirmation keys the person by an upstream id or rewrites a
-        mirror's copies, which only a build at PERSON_SOURCES_MIGRATION does."""
-        return bool(self.upstream_ids or self.included_mirrors)
+        """Whether its stored form holds the person's upstream ids or a mirror line, which
+        only a build at PERSON_SOURCES_MIGRATION reads."""
+        return bool(self.upstream_ids or self.mirrors)
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -712,6 +714,12 @@ class SpeakerFence:
 
     namespaces: tuple[str, ...]
     decisions_reach: DecisionReach
+    mirrors: tuple[str, ...] = ()  # the mirrors whose copies it rewrites as well
+
+    def covers(self, namespace: str) -> bool:
+        """Whether the saga rewrites documents of `namespace`, or purges its decisions in
+        a namespace-scoped reach."""
+        return namespace in self.namespaces or namespace in self.mirrors
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:
@@ -727,7 +735,11 @@ def speaker_fence_of(scope_value: str) -> SpeakerFence:
     reach = parsed.get("decisions_reach")
     if reach not in ("org", "scope"):
         raise ValueError("speaker scope_value: decisions_reach is org or scope")
-    return SpeakerFence(_speaker_namespaces(parsed.get("namespaces")), reach)
+    namespaces = _speaker_namespaces(parsed.get("namespaces"))
+    mirrors = _mirrors(parsed.get("mirrors", {}), namespaces)
+    return SpeakerFence(
+        namespaces, reach, tuple(sorted(m for m, c in mirrors.items() if c == "include"))
+    )
 
 
 def names_ignored_keys(scope_value: str) -> list[str]:

@@ -943,7 +943,6 @@ function SpeakerReceipt({ status }: { status: ErasureStatus }) {
         </MetaRow>
       )}
       {status.unattributed && <MetaRow label="Left in others' units">{status.unattributed}</MetaRow>}
-      {status.scope_sentence && <MetaRow label="Covers">{status.scope_sentence}</MetaRow>}
     </>
   );
 }

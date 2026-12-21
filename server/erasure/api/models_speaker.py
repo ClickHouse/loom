@@ -221,7 +221,10 @@ class SpeakerUnchecked(BaseModel):
 
 
 class SpeakerMatchedId(BaseModel):
-    """One of the person's upstream ids, answered to the requester only and never stored."""
+    """One of the person's upstream ids, answered to the requester only.
+
+    The clear id is never stored: the preview record and the saga's ledger detail keep its
+    kind, hash and step."""
 
     kind: str
     id: str  # as the stored items write it

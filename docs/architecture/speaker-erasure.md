@@ -16,7 +16,8 @@ sources and writes its record, hashes only
 `erasure.request` with `scope_type` `speaker` then erases what the preview answered, the
 code plane's rows by the person's code-host logins and the person's words in each mirror
 the request includes ([the erasure](#the-erasure)), and keeps the person's turns out of
-every later write of those namespaces ([suppression](#suppression)). The caller's side is in
+every later write of those namespaces ([suppression](#suppression)). The caller's side
+is in
 [retention and erasure](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources).
 
 ## Who may preview
@@ -387,31 +388,31 @@ what no other scope needs: the suppression entries and the write-ahead lists.
 
 `erasure.request` takes the scope in its request form, the JSON the SDK's
 `speaker_request_from_preview` and the dashboard's `speakerRequestFromPreview` build from
-a preview answer (one shared fixture keeps the two equal): the preview's `preview_id`,
-the namespaces checked, the identifiers (each upstream id the answer matched other than a
-chat member id in `upstream_ids`), the selection's edits only (each listed document left
-out, `[]`, or with names deselected; at most 5,000), a `keep` or `retitle` choice per
-title, `mirrors` (each mirror line's code -> `include` or `leave`; the builders include
-every line the admin does not leave, and a line not named is left), and whether to also
-delete the decisions that only name the person and to retitle later meetings. Every other document the record lists is erased with every name matched
-in it, so the body stays the same size however many documents hold the person. A
-`preview_turns` key is accepted, never read, and named in `ignored_args`. A request with
-no `preview_id`, which only a client older than the server builds, answers
-`PRECONDITION_FAILED` `preview_stale` with a message that says to reload the dashboard or
-upgrade the CLI or SDK, then preview again. No namespace may already keep
-`erasure_keep_out_max_entries` people out (`suppressions_full`, with `namespace` and
-`setting`). Both are checked before anything is read. The server then reads each
-namespace's record once, with its selected documents. A record that holds none of the
-namespaces answers `PRECONDITION_FAILED` `preview_stale`, naming the documents the
+a preview answer (one shared fixture keeps the two equal): the preview's `preview_id`, the
+namespaces checked, the identifiers (each upstream id the answer matched other than a chat
+member id in `upstream_ids`), the selection's edits only (each listed document left out,
+`[]`, or with names deselected; at most 5,000), a `keep` or `retitle` choice per title,
+`mirrors` (each mirror line's code -> `include` or `leave`; the builders include every
+line the admin does not leave, and a line not named is left), and whether to also delete
+the decisions that only name the person and to retitle later meetings. Every other
+document the record lists is erased with every name matched in it, so the body stays the
+same size however many documents hold the person. A `preview_turns` key is accepted, never
+read, and named in `ignored_args`. A request with no `preview_id`, which only a client
+older than the server builds, answers `PRECONDITION_FAILED` `preview_stale` with a message
+that says to reload the dashboard or upgrade the CLI or SDK, then preview again. No
+namespace may already keep `erasure_keep_out_max_entries` people out (`suppressions_full`,
+with `namespace` and `setting`). Both are checked before anything is read. The server then
+reads each namespace's record once, with its selected documents. A record that holds none
+of the namespaces answers `PRECONDITION_FAILED` `preview_stale`, naming the documents the
 selection edits: one an earlier release took, or one more than 89 days old, whose marker
-stamp leaves the saga less than a day to copy it before the TTL. A record that holds
-only some, an edit of a document the record does not list, or a `preview_sha256` that is
-not the hash of the record with this selection answers `VALIDATION_FAILED`
-`preview_mismatch`, as does a `mirrors` code that is not the live mirror of one of the
-namespaces. Each previewed passage of the person in a selected document is then judged
-against the document's head (live, else deleted) and the copies below it
-(`speaker_match.gone`, by the passage's identity and its recorded runs, never by a
-revision number or by who made the change):
+stamp leaves the saga less than a day to copy it before the TTL. A record that holds only
+some, an edit of a document the record does not list, or a `preview_sha256` that is not
+the hash of the record with this selection answers `VALIDATION_FAILED` `preview_mismatch`,
+as does a `mirrors` code that is not the live mirror of one of the namespaces. Each
+previewed passage of the person in a selected document is then judged against the
+document's head (live, else deleted) and the copies below it (`speaker_match.gone`, by the
+passage's identity and its recorded runs, never by a revision number or by who made the
+change):
 
 | Finding           | When                                                                                                                      | Answer                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -422,13 +423,15 @@ revision number or by who made the change):
 | `already_removed` | The passage is gone and no copy holds a run of it.                                                                        | Refuses nothing; the receipt counts it.                     |
 
 A passage shorter than a run counts as held where any copy holds text. The read below a
-head takes at most 64 rows an address and 1,000,000 characters a row (S9); a read that
-stopped short counts as held. A change to other people's turns, a reply or another
-author's edit, never refuses: the document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`: each identifier as
-`person_hash`, the narrowed labels as name hashes), and a requester who is the person as
-`person:<hash>`. A request that names an upstream id or includes a mirror then waits until
-every live replica runs migration 325 (`scopes.PERSON_SOURCES_MIGRATION`), and answers 503
-`OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
+head takes at most 64 rows an address, 1,000,000 characters a row and 8,000,000 characters
+for a page of 20 addresses (S9); a read that stopped short counts as held. A change to
+other people's turns, a reply or another author's edit, never refuses: the document is
+erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
+each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
+is the person as `person:<hash>`. A request that names an upstream id or a mirror line, or
+that accepts a passage its source removed (`erased` or `already_removed`), then waits
+until every live replica runs migration 325 (`scopes.PERSON_SOURCES_MIGRATION`), and
+answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). The request answers `in_progress` at once: the saga
 runs detached, and `erasure.status` follows it.
 
@@ -818,22 +821,28 @@ reasons N added, so Rust clients are upgraded with the server
 ([rolling upgrades](rolling-upgrades.md), rule 581).
 
 Migration 325 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
-confirmation takes `identifiers.upstream_ids` and `mirrors`, writes `uid_sha256`, strips
-the code rows (`speaker.code_rows`) and rewrites an included mirror's copies. A build N-1
-parses no such scope, has no `speaker.code_rows` step and ignores an entry's upstream ids,
-so a request that names an upstream id or includes a mirror answers 503 `OVERLOADED`,
-reason `rollout_incomplete`, until every live replica runs 325, erasing nothing and
-writing no hash; a request by emails, chat member ids and names alone, which leaves every
-mirror, is stored as before. The stored scope holds `upstream_ids` and `mirrors` only when
-it has them, so N-1 reads a scope without them and fails closed on one with them, and an
-N saga N-1 resumes fails on the unknown step, which N's `loom erasure-re-verify --resume`
-finishes. `speaker.suppress` also checks migration 296, which 325 implies, before it
-writes `uid_sha256`. The confirmation's stale check reads each `preview_doc` turn's `id`
-and the `preview_runs` row's `by_turn`; a record an earlier build wrote holds neither, so
-a passage of it gone from its document reads as changed, and the confirmation answers 409
-`preview_stale`: preview again. After a rollback below the build that runs migration 296,
-an entry's upstream ids keep nothing out, so the runbook's check before a rollback stops
-one while an active entry holds them
+confirmation takes `identifiers.upstream_ids` and `mirrors` and accepts a passage its
+source removed since the preview, and whose saga writes `uid_sha256`, strips the code rows
+(`speaker.code_rows`), rewrites an included mirror's copies and purges the copies of a
+removed passage. A build N-1 parses no stored scope that holds either key, refuses a
+removed passage as `preview_stale`, has no `speaker.code_rows` step, and ignores an
+entry's upstream ids and the `erased` and `already_removed` items. So a request that names
+an upstream id or a mirror line, or whose confirmation accepts a removed passage, answers
+503 `OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 325, erasing
+nothing and writing no hash; a request by emails, chat member ids and names alone, with no
+mirror line and no removed passage, is stored and run as before. A saga N-1 resumes runs
+N-1's own steps, skipping those completed, and never reads a step name it lacks: it fails
+closed on a scope with either key, which N's `loom erasure-re-verify --resume` finishes,
+and finishes any other as its own, where `speaker.code_rows` has no login to strip by. A
+rollback below 325 while a saga whose confirmation accepted a removed passage runs lets
+N-1 finish it without purging that passage's copies, which N-1's census does not count:
+preview and erase the person again once every replica runs N. `speaker.suppress` also
+checks migration 296, which 325 implies, before it writes `uid_sha256`. The confirmation's
+stale check reads each `preview_doc` turn's `id` and the `preview_runs` row's `by_turn`; a
+record an earlier build wrote holds neither, so a passage of it gone from its document
+reads as changed, and the confirmation answers 409 `preview_stale`: preview again. After a
+rollback below the build that runs migration 296, an entry's upstream ids keep nothing
+out, so the runbook's check before a rollback stops one while an active entry holds them
 ([upgrades](../operations/upgrades.md#rolling-back-below-the-keep-out-of-upstream-ids);
 [rolling upgrades](rolling-upgrades.md), the rule for a person erasure by upstream ids and
 mirrors).

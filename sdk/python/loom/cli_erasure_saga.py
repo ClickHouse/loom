@@ -313,9 +313,8 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     if outside := s.get("held_outside"):
         words = [_HELD_OUTSIDE.get(str(k), _line(k)) for k in outside]
         lines.append(f"Not reached, as Loom holds no record of them: {', '.join(words)}")
-    for key in ("unattributed", "scope_sentence"):
-        if s.get(key):
-            lines.append(_line(s.get(key)))
+    if s.get("unattributed"):
+        lines.append(_line(s.get("unattributed")))
     return lines
 
 

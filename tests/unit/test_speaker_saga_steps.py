@@ -887,6 +887,7 @@ async def test_the_census_reads_the_recorded_items_a_page_at_a_time(
 
 LOGIN = "github:octo-ana"
 MIRROR = "acl-0123456789abcdef0123abcd"
+OTHER_MIRROR = "acl-fedcba9876543210fedcabcd"
 
 
 def _removed_since(world: World, *, held: bool) -> Any:
@@ -930,6 +931,27 @@ async def test_a_passage_the_source_removed_is_erased_from_its_copies_or_already
     assert world.recorded("already_removed", NS) == removed
 
 
+# Fails when the rewrite loads a listed document again to judge it gone, or a resume judges
+# a document the saga rewrote, whose head no longer holds the person, as erased.
+async def test_the_rewrite_judges_a_removed_passage_from_the_head_it_loaded(
+    world: World,
+) -> None:
+    _removed_since(world, held=True)
+    interview = sw.meeting(INTERVIEW, [("Ben Ode", DEMO), ("Ana Ruiz", SHIP)])
+    world.add(interview)
+    world.preview(interview)
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    world.loads.clear()
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == [INTERVIEW] and set(world.recorded("erased", NS)) == {PLANNING}
+    assert sorted(world.loads).count(("current", PLANNING)) == 1
+    world.rewritten.clear()
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == [] and set(world.recorded("erased", NS)) == {PLANNING}
+    assert world.recorded("already_removed", NS) == {}
+
+
 async def test_a_listed_document_with_no_head_left_is_purged_whole(world: World) -> None:
     d = _removed_since(world, held=True)
     del world.live[(NS, PLANNING)]
@@ -956,12 +978,34 @@ async def test_code_rows_lose_the_text_of_each_login_the_person_matched(world: W
     assert world.stripped == [(NS, ("octo-ana",)), ("sales", ("octo-ana",))]
 
 
+async def test_a_replay_strips_the_code_rows_again_without_counting_them(
+    world: World,
+) -> None:
+    world.logins = ("octo-ana",)
+    run = _run(world, upstream_ids=[LOGIN])
+    await speaker_saga.step_code_rows(run)
+    replay = _run(world, upstream_ids=[LOGIN])
+    replay.replay = True
+    replay.counts.update(run.counts)
+    await speaker_saga.step_code_rows(replay)
+    assert world.stripped == [(NS, ("octo-ana",))] * 2
+    assert replay.counts["code_rows_stripped"] == run.counts["code_rows_stripped"] == 1
+
+
 async def test_a_person_with_no_login_strips_no_code_row(world: World) -> None:
     world.logins = ("octo-ana",)
     run = _run(world)
     assert await speaker_saga.step_code_rows(run) == 0
     assert world.stripped == [] and run.counts.get("code_rows_stripped", 0) == 0
     assert sm.CODE_HOST_KIND not in run.detail.get("upstream_holders", [])
+
+
+def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> None:
+    scope = sw.run_of(
+        sw.stored(sw.request(mirrors={MIRROR: "include", OTHER_MIRROR: "leave"}))
+    ).scope
+    keys = {ns: (ns, "-", "-", "-", "d1") for ns in (NS, MIRROR, OTHER_MIRROR, "sales")}
+    assert {ns for ns, k in keys.items() if speaker_saga.in_reach(scope, k)} == {NS, MIRROR}
 
 
 @pytest.mark.parametrize("choice", ["include", "leave"])

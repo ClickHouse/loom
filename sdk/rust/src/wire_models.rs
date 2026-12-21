@@ -38828,8 +38828,6 @@ pub struct ErasureStatusOutput {
     pub held_outside: Option<Vec<String>>,
     #[serde(default = "default_erasure_status_output_unattributed")]
     pub unattributed: Option<String>,
-    #[serde(default = "default_erasure_status_output_scope_sentence")]
-    pub scope_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126768,9 +126766,6 @@ fn default_erasure_status_output_held_outside() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_unattributed() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_erasure_status_output_scope_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {

@@ -2866,7 +2866,13 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
     await store.retained_text(
-        ORG, NS, {"doc://a": (3, 7), "doc://b": None}, per=64, cap=1_000_000, ch=ch
+        ORG,
+        NS,
+        {"doc://a": (3, 7), "doc://b": None},
+        per=64,
+        cap=1_000_000,
+        total=8_000_000,
+        ch=ch,
     )
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 

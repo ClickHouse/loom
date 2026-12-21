@@ -147,8 +147,8 @@ async def test_the_server_accepts_the_fixture_request(
 
     async def unchanged(
         org: str, preview_id: str, ns: str, person: Any, choices: Any
-    ) -> tuple[dict, list]:
-        return {}, []
+    ) -> tuple[dict, list, list]:
+        return {}, [], []
 
     async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
         return {"support": "acl-0123456789abcdef0123abcd"}

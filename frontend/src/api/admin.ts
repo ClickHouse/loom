@@ -909,8 +909,6 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   held_outside?: string[] | null;
   /** The fixed words for what the erasure leaves inside a unit credited to another author. */
   unattributed?: string | null;
-  /** The fixed words for what the erasure covers, as the reader's view words it. */
-  scope_sentence?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */

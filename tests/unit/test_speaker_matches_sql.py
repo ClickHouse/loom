@@ -2,11 +2,13 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included, and S8's ids stored beside an email. Skips
-without the `clickhouse` binary."""
+map of a head, unmerged versions included, S8's ids stored beside an email, and S9's
+copies below a head within the characters one read carries. Skips without the
+`clickhouse` binary."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Any
@@ -17,7 +19,7 @@ from server.core.naming import not_reserved_sql
 from server.erasure.domain.person_hash import key_prefix, title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -537,3 +539,35 @@ def test_s8_reads_each_map_at_its_latest_revision_naming_the_email() -> None:
         _s8_params(["eng"], limit_by=10),
     )
     assert [(r["namespace"], r["id"]) for r in rows] == [("eng", "U02")]
+
+
+def _revision(uri: str, revision: int, content: str) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
+        f"version, ingested_at, revision) VALUES ('acme', 'eng', '{uri}', '{_DOC_ID}', "
+        f"{content!r}, '{_META}', {revision}, now64(3), {revision})"
+    )
+
+
+def _s9(total: int) -> dict[str, tuple[list[str], bool]]:
+    """S9 over three chats: `a` with a head at revision 2, `b` with none, `c` whose head
+    is its only row."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 10),
+        _revision("chat://a", 2, "b" * 10),
+        _revision("chat://b", 1, "c" * 10),
+        _revision("chat://c", 1, "d" * 10),
+    )
+    floors = {"chat://a": (2, 2), "chat://b": None, "chat://c": (1, 1)}
+    return asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=total, ch=ch))
+
+
+def test_s9_reads_the_copies_below_each_head_within_the_characters_it_carries() -> None:
+    """A head's own row is no copy, and every row of an address with no head is. Past
+    `total` characters, in address order, a row comes with no text and the read of its
+    address says it stopped short."""
+    assert _s9(100) == {"chat://a": (["a" * 10], False), "chat://b": (["c" * 10], False)}
+    assert _s9(15) == {"chat://a": (["a" * 10], False), "chat://b": ([""], True)}

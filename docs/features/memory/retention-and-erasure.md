@@ -1378,18 +1378,17 @@ once.
 
 #### Erasing a person's words
 
-`erasure.request` with `scope_type` `speaker` erases what a preview answered: the
-person's turns and participant entries in each selected document, the titles that name
-them (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of
-those documents, deleted ones for good (they can no longer be restored), and the
-decisions that quote them. It takes the text out of the change-history rows the person's
-code-host logins wrote (each keeps its number, files and merge commit), with the decisions
-read back from those changes, and erases the person's words in the copies of each mirror
-line it includes. It keeps the person's turns out of every later sync, upload, turn
-backfill and move into those namespaces, and the person's change-history comments out of
-every later change-history pass. It does not remove their memories,
-documents or agent conversations: a user erasure does. Mentions of the person by other
-speakers stay.
+`erasure.request` with `scope_type` `speaker` erases what a preview answered: the person's
+turns and participant entries in each selected document, the titles that name them
+(`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
+documents, deleted ones for good (they can no longer be restored), and the decisions that
+quote them. It takes the text out of the change-history rows the person's code-host logins
+wrote (each keeps its number, files and merge commit), with the decisions read back from
+those changes, and erases the person's words in the copies of each mirror line it
+includes. It keeps the person's turns out of every later sync, upload, turn backfill and
+move into those namespaces, and the person's change-history comments out of every later
+change-history pass. It does not remove their memories, documents or agent conversations:
+a user erasure does. Mentions of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
@@ -1404,31 +1403,32 @@ The body never grows with the person's documents, and no count of them refuses a
 or stops an erasure: the saga reads every list a page at a time. A previewed passage of
 the person removed since the preview refuses nothing unless its words moved into another
 author's turn: the receipt counts it as already removed when no stored version holds it,
-and the erasure purges every version of its document when one still does. A passage of
-the person that changed or moved, or a preview Loom no longer confirms (more than 89 days
-old, or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`,
-naming each changed document: preview again, which keeps your choices. A reply or an edit
-by someone else never refuses. A request that names an account or includes a mirror
-answers 503 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still runs the
-release before, and erases nothing: try again in a minute. A request with no `preview_id`, built by a dashboard tab
+and the erasure purges every version of its document when one still does. A passage of the
+person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
+or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
+each changed document: preview again, which keeps your choices. A reply or an edit by
+someone else never refuses. A request that names an account or a mirror line, or that
+accepts a passage removed since the preview, answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, while a Loom server still runs the release before, and erases
+nothing: try again in a minute. A request with no `preview_id`, built by a dashboard tab
 loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload the
 dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is ignored
-and named in `ignored_args`. The request answers `in_progress`; follow it with `erasure.status`, which
-counts the documents rewritten, turns removed, titles rewritten and kept, decisions
-deleted, documents found after the preview, name-only documents not erased and deleted
-documents purged. Its receipt adds the listed documents whose current text no longer held
-the person (`copies_purged`, every version purged), those no stored version held any more
-(`already_removed`) and those the request left out (`left_out`); the change-history rows
-written without their text (`code_rows_stripped`); each account matched, as its hash with
-its kind and step (`matched_ids`); one line per mirror, `include` or `leave`, with the
-person's documents erased there for a platform admin only (`mirror_lines`); the source
-kinds whose upstream system keeps its own original (`upstream_holders`); the copies Loom
-holds no record of, which no erasure reaches (`held_outside`: a table source owner's raw
-copy, answers the chat app posted, Ask AI conversations a browser keeps, results callers
-kept); and two fixed sentences, the same on every receipt of their kind: what the erasure
-leaves inside a message, comment or block the source credits to another author, the
-code-host and tracker kinds named as "edits by others not checked" (`unattributed`), and
-what it covers in the reader's kind of view (`scope_sentence`).
+and named in `ignored_args`. The request answers `in_progress`; follow it with
+`erasure.status`, which counts the documents rewritten, turns removed, titles rewritten
+and kept, decisions deleted, documents found after the preview, name-only documents not
+erased and deleted documents purged. Its receipt adds the listed documents whose current
+text no longer held the person (`copies_purged`, every version purged), those no stored
+version held any more (`already_removed`) and those the request left out (`left_out`); the
+change-history rows written without their text (`code_rows_stripped`); each account
+matched, as its hash with its kind and step (`matched_ids`); one line per mirror,
+`include` or `leave`, with the person's documents erased there for a platform admin only
+(`mirror_lines`); the source kinds whose upstream system keeps its own original
+(`upstream_holders`); the copies Loom holds no record of, which no erasure reaches
+(`held_outside`: a table source owner's raw copy, answers the chat app posted, Ask AI
+conversations a browser keeps, results callers kept); and a fixed sentence, the same on
+every receipt: what the erasure leaves inside a message, comment or block the source
+credits to another author, the code-host and tracker kinds named as "edits by others not
+checked" (`unattributed`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them; `waiting_on_holds` counts its turns. Decisions

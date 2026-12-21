@@ -1,13 +1,16 @@
 """A speaker erasure's confirmation refuses in a fixed order and erases nothing when it
 does: a namespace at its keep-out cap, a hash that is not the record's, a mirror the
 preview did not list, a passage of the person changed or moved since the preview, and a
-fleet in which a replica cannot yet strip code rows or rewrite mirror copies. A passage
-the source removed refuses nothing, whether a copy still holds it or none does, and an
-entry holds the person's upstream ids only once every replica reads them.
+fleet in which a replica cannot yet read an upstream id or a mirror line in a stored scope,
+or purge the copies of a passage its source removed. A passage the source removed refuses
+nothing once the fleet can, whether a copy still holds it or none does, and an entry holds
+the person's upstream ids only once every replica reads them.
 
 A defect these fail on: a refusal answered after a write, a closed fleet gate that lets a
-request through or writes an upstream id hash, a moved passage erased without a new
-preview, a removed one refused, and a gate number that no longer names its migration.
+request through or writes an upstream id hash, a scope stored with a mirror line or a
+removed passage accepted while a replica behind cannot read or purge it, a moved passage
+erased without a new preview, a removed one refused, and a gate number that no longer
+names its migration.
 """
 
 from __future__ import annotations
@@ -133,24 +136,44 @@ async def test_the_refusals_answer_in_order_and_each_erases_nothing(world: World
     ]
 
 
-async def test_the_fleet_gate_closed_answers_503_only_for_upstream_ids_and_included_mirrors(
+def _removed(world: World) -> None:
+    """Ana's previewed passage removed by its source since the preview."""
+    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], revision=3))
+
+
+@pytest.mark.parametrize("case", ["upstream_id", "include", "leave", "removed_passage"])
+async def test_the_fleet_gate_closed_answers_503_for_what_a_replica_behind_cannot_run(
+    world: World, case: str
+) -> None:
+    """A fleet at the release before reads no upstream id or mirror line in a stored scope,
+    a left one included, and neither accepts a removed passage nor purges its copies."""
+    _previewed(world)
+    world.fleet_runs = PERSON_SOURCES_MIGRATION - 1
+    if case == "removed_passage":
+        _removed(world)
+    body = _body(
+        world,
+        upstream_ids=[LOGIN] if case == "upstream_id" else (),
+        mirrors={MIRROR: case} if case in ("include", "leave") else None,
+    )
+    with pytest.raises(OverloadedError) as e:
+        await speaker_saga.prepare(body, decisions_reach="scope")
+    assert e.value.status_code == 503
+    assert e.value.message == machines.ROLLOUT_INCOMPLETE
+    assert e.value.extra.get("reason") == "rollout_incomplete"
+    assert e.value.extra.get("retry_after_s") == 30
+    assert world.calls == [] and world.entries == {}
+
+
+async def test_a_request_by_email_alone_with_every_passage_in_place_needs_no_new_build(
     world: World,
 ) -> None:
     _previewed(world)
-    # A fleet at the release before: it reads the entries' upstream ids, and neither strips
-    # code rows nor rewrites a mirror's copies.
     world.fleet_runs = PERSON_SOURCES_MIGRATION - 1
-    for body in (_body(world, upstream_ids=[LOGIN]), _body(world, mirrors={MIRROR: "include"})):
-        with pytest.raises(OverloadedError) as e:
-            await speaker_saga.prepare(body, decisions_reach="scope")
-        assert e.value.status_code == 503
-        assert e.value.message == machines.ROLLOUT_INCOMPLETE
-        assert e.value.extra.get("reason") == "rollout_incomplete"
-        assert e.value.extra.get("retry_after_s") == 30
-    assert world.calls == [] and world.entries == {}
-    # A request by email alone, or one that leaves the mirror, needs no such build.
-    assert await _answer(_body(world)) == "accepted"
-    assert await _answer(_body(world, mirrors={MIRROR: "leave"})) == "accepted"
+    accepted = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    # Stored with neither key, as a replica behind reads it.
+    stored = json.loads(accepted.scope_value)
+    assert "mirrors" not in stored and "upstream_ids" not in stored["identifiers"]
 
 
 async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
@@ -192,7 +215,7 @@ async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) 
 @pytest.mark.parametrize("held", [False, True], ids=["no-copy", "a-copy-holds-it"])
 async def test_a_passage_the_source_removed_refuses_nothing(world: World, held: bool) -> None:
     d = _previewed(world)
-    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], revision=3))
+    _removed(world)
     if held:
         world.copies[(NS, PLANNING)] = [d.text]
     assert await _answer(_body(world)) == "accepted"

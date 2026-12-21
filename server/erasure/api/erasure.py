@@ -462,9 +462,6 @@ class ErasureStatusOutput(BaseModel):
     # What the erasure leaves inside a message, comment or block credited to another
     # author; the same words on every receipt.
     unattributed: str | None = None
-    # What the erasure covers, as the reader's view words it; the same words on every
-    # receipt read from one kind of view.
-    scope_sentence: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -295,6 +295,8 @@ class World:
     purged_keys: list[list[MemoryKey]] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # Each document load: (`current` or `deleted`, an address asked for).
+    loads: list[tuple[str, str]] = field(default_factory=list)
     # The receipts and ledger rows: the values they name people by, each namespace's
     # mirrors, the addresses of Loom principals, and the rows naming the person per table.
     receipt_values: list[str] = field(default_factory=list)
@@ -491,9 +493,11 @@ class World:
             return []
 
         async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
+            w.loads += [("current", u) for u in uris]
             return {u: w.live[(ns, u)] for u in uris if (ns, u) in w.live}
 
         async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
+            w.loads += [("deleted", u) for u in uris]
             return {u: w.gone[(ns, u)] for u in uris if (ns, u) in w.gone}
 
         async def rewrite_document(

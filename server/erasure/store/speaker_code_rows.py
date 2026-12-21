@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 
+from server.code.domain.author_text import TEXT_COLUMNS
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_counted
@@ -20,15 +21,6 @@ _READS = "loom.code_pr_decision_reads"
 CHANGES_PAGE = 1_000  # not a setting: change numbers one read lists and one statement binds
 # The tables whose rows name their author, as `lineage` reads them.
 AUTHOR_TABLES = ("loom.code_gh_items", "loom.code_pr_history", "loom.code_pr_reviews")
-# Each table of `census.CODE_AUTHOR_TABLES` and the columns that hold a text of the row's
-# author: a change's title, description excerpt and the words indexed from them, a review
-# comment's body, an issue's title, and a decision read's copy of the change's text.
-TEXT_COLUMNS: dict[str, tuple[str, ...]] = {
-    "loom.code_gh_items": ("title",),
-    "loom.code_pr_decision_reads": ("title", "body", "block_claims"),
-    "loom.code_pr_history": ("title", "body_excerpt", "lexemes"),
-    "loom.code_pr_reviews": ("body",),
-}
 # Each code table that names a change's author (`census.CODE_AUTHOR_TABLES` takes its
 # names from here) and its rows of the person: by `author`, or for a decision read by the
 # change it read, whose history row names the author, as a person preview lists them
@@ -50,9 +42,14 @@ CODE_ROWS: dict[str, str] = {
 _EMPTY = {"block_claims": "[]"}
 
 
+def _text_columns(table: str) -> tuple[str, ...]:
+    """The columns of `table` (`loom.<name>`) that hold its author's words."""
+    return TEXT_COLUMNS[table.removeprefix("loom.")]
+
+
 def holding_text(table: str) -> str:
     """The predicate of a row of `table` that still holds some text."""
-    return " OR ".join(f"notEmpty({c})" for c in TEXT_COLUMNS[table])
+    return " OR ".join(f"notEmpty({c})" for c in _text_columns(table))
 
 
 async def logins_of(
@@ -117,7 +114,7 @@ async def _strip(client: _CHClient, table: str, chosen: str, params: dict[str, o
     """The rows of `table` that `chosen` selects and that hold text: a new version with
     the text columns empty, then every version still holding text deleted."""
     where = f"{chosen} AND ({holding_text(table)})"
-    blank = ", ".join(f"{_EMPTY.get(c, repr(''))} AS {c}" for c in TEXT_COLUMNS[table])
+    blank = ", ".join(f"{_EMPTY.get(c, repr(''))} AS {c}" for c in _text_columns(table))
     written = await rewrite_live_rows(
         table, where, f"{blank}, {NEW_VERSION} AS version", dict(params), client
     )
@@ -176,7 +173,6 @@ __all__ = [
     "AUTHOR_TABLES",
     "CHANGES_PAGE",
     "CODE_ROWS",
-    "TEXT_COLUMNS",
     "authored_changes",
     "count_code_rows",
     "holding_text",

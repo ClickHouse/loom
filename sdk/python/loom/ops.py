@@ -16888,7 +16888,7 @@ class SpeakerNamingDecision(TypedDict, total=False):
 
 
 class SpeakerMatchedId(TypedDict, total=False):
-    "One of the person's upstream ids, answered to the requester only and never stored."
+    "One of the person's upstream ids, answered to the requester only."
 
     kind: Required[str]
     id: Required[str]
@@ -16970,7 +16970,6 @@ class ErasureStatusOutput(TypedDict, total=False):
     upstream_holders: NotRequired[Optional[list[str]]]
     held_outside: NotRequired[Optional[list[str]]]
     unattributed: NotRequired[Optional[str]]
-    scope_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
