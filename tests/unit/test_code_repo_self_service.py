@@ -2531,8 +2531,8 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
 async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_plain_process(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A `file` URL with no authority names a path on the server: git reads the
-    repository at its path, and the branch's row holds the URL as written."""
+    """An entry written `file://<path>` takes a branch under the waiver: one plain
+    process reads the URL as written, and the branch's row holds the URL as written."""
     from server.settings import settings
 
     source, head = _repository(tmp_path)
@@ -2598,7 +2598,7 @@ _REMOTES_NO_ROW_HOLDS = {
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
     "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",
     "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
-    # the one authority git reads: it decodes the escape and reads the path from there
+    # git decodes the escape and reads a path from it
     "file-url-escaped-slash": "file://%2Fsrv/mirrors/widgets.git",
 }
 
