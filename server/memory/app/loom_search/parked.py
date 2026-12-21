@@ -86,7 +86,7 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
-from server.memory.app.loom_search.plan import knowledge_input
+from server.memory.app.loom_search.plan import knowledge_input, named_set, within
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -626,7 +626,10 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     answer = PageAnswer(blob_key, {}, 0, verdict)
     first = _first_window(blob, len(refs))
     start = offset
-    with query_step_tag(PAGE_TAG), _unnoted():
+    # The refs of a search over named namespaces are read again over those the caller
+    # still reads, as that search read them.
+    named = await named_set(asked) if isinstance(asked, SearchInput) else None
+    with query_step_tag(PAGE_TAG), _unnoted(), within(asked.org, named):
         for refill in (False, True):
             missing = first - len(answer.at())
             if start >= len(refs) or missing <= 0:
@@ -948,7 +951,8 @@ async def _served_refs(asked: SearchInput, blob_key: str, blob: Mapping[str, Any
         await narrow_to(org, namespaces)
     answer = PageAnswer(blob_key, {}, 0)
     if refs:
-        with query_step_tag(PAGE_TAG):
+        named = await named_set(asked)
+        with query_step_tag(PAGE_TAG), within(asked.org, named):
             await _serve_window("search.query", asked, blob, list(enumerate(refs)), answer)
     return answer
 

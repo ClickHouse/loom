@@ -16,7 +16,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app.loom_search import fanout, handler, repo_decisions
+from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.sections import Seen
 
@@ -53,6 +53,7 @@ def test_the_memory_and_knowledge_legs_carry_the_tag_filter() -> None:
         namespace_scope="all_mine",
         parked=None,
         exclude=Seen(),
+        named=None,
     )
     assert _filter(fanout._memory_input(plan)) == ASKED
     assert _filter(loom_plan.knowledge_input(asked, "all_mine", order="relevance")) == ASKED
@@ -129,9 +130,18 @@ async def test_a_search_at_another_time_carries_the_tag_filter(
         raise _Asked
 
     monkeypatch.setattr(past_time, "search_at", search_at)
+    request = _input(**FILTER)
+    plan: Any = SimpleNamespace(
+        input=request,
+        org=ORG,
+        namespace=HOME,
+        query=request.query,
+        top_k=request.top_k,
+        knowledge_at=None,
+    )
     instants: Any = object()
     with pytest.raises(_Asked):
-        await handler._search_at(_input(**FILTER), instants)
+        await fanout._memory_at(plan, instants)
     assert [_filter(i) for i in asked] == [ASKED]
 
 

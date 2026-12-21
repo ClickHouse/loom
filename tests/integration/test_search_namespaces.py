@@ -1,0 +1,112 @@
+"""`search.query` over a named set of namespaces: every section reads the names the
+caller may read; the others, unreadable or unknown alike, are only counted in
+`namespaces_unread_count`, and two requests that differ only in those names answer
+alike.
+
+Telling an unreadable name from a readable one needs a server that checks bearers
+(`LOOM_AUTH_REQUIRED=true`); with auth off every name is readable and the cases that
+need a refusal skip.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._eventually import wait_until
+from tests.integration._resources import auth_on, unique_org
+
+pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+
+def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    r = httpx.post(
+        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
+    )
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    return dict(r.json())
+
+
+def _without_timings(out: dict[str, Any]) -> dict[str, Any]:
+    for leg in out["coverage"]["legs"]:
+        leg.pop("ms", None)
+    return out
+
+
+async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when a section reads a name the caller cannot read, when an unreadable or
+    unknown name is named in the answer, or when the answer tells the two apart."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org, tag = unique_org("named-set"), uuid.uuid4().hex[:6]
+    kb, shared, restricted, other = (f"{n}-{tag}" for n in ("kb", "shared", "restricted", "other"))
+    writer = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-writer")
+    reader = mint_test_token(
+        org=org, namespaces=[kb, shared], roles=["viewer"], subject="named-reader"
+    )
+    for ns in (kb, shared, restricted, other):
+        _post(
+            control_plane_url,
+            writer,
+            "memory.set",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "a",
+                "memory_key": f"policy-{ns}",
+                "value": f"The retry budget in {ns} is four attempts",
+            },
+        )
+
+    def search(names: list[str]) -> dict[str, Any]:
+        body = {
+            "org": org,
+            "namespace": kb,
+            "query": "retry budget attempts",
+            "namespaces": names,
+            "coverage": "full",
+        }
+        return _post(control_plane_url, reader, "search.query", body)
+
+    def both_found() -> dict[str, Any] | None:
+        out = search([kb, shared, restricted, f"no-such-{tag}"])
+        found = {h.get("namespace") or kb for h in out["memory"]["results"]}
+        return out if found == {kb, shared} else None
+
+    out = wait_until(both_found, max_wait=30.0, description="both readable rows to be found")
+    assert out["namespaces_unread_count"] == 2
+    assert restricted not in str(out) and f"no-such-{tag}" not in str(out)
+    again = search([kb, shared, other, f"missing-{tag}"])
+    assert _without_timings(again) == _without_timings(out)
+
+
+async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the addressed namespace joins a named set that leaves it out."""
+    org, tag = unique_org("named-home"), uuid.uuid4().hex[:6]
+    home, kb = f"home-{tag}", f"kb-{tag}"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-home")
+    for ns in (home, kb):
+        body = {
+            "org": org,
+            "namespace": ns,
+            "agent": "a",
+            "memory_key": f"note-{ns}",
+            "value": f"The deploy freeze in {ns} starts on Friday",
+        }
+        _post(control_plane_url, token, "memory.set", body)
+
+    def kb_found() -> dict[str, Any] | None:
+        body = {"org": org, "namespace": home, "query": "deploy freeze", "namespaces": [kb]}
+        out = _post(control_plane_url, token, "search.query", body)
+        return out if out["memory"]["results"] else None
+
+    out = wait_until(kb_found, max_wait=30.0, description="the listed namespace's row")
+    assert {h["memory_key"] for h in out["memory"]["results"]} == {f"note-{kb}"}
+    assert out["namespaces_unread_count"] == 0

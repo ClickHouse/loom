@@ -473,17 +473,56 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5})
 ```
 
+### Named namespaces
+
+`namespaces` names the namespaces `search.query` reads, up to 100, instead of the
+fan-out: every section reads the names the caller may read, in the request's order, the
+addressed `namespace` only when it is listed, and `namespace_scope` is ignored. Each
+name is checked as a read of its own. A name the caller may not read and one that does
+not exist are left out alike and only counted, in `namespaces_unread_count`: the
+answer never names them, so it reads the same whichever of them a request listed. Each
+section still reads the first name and up to its own limit of the others:
+`LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` for the memory, profile and conversation
+sections, `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` for the knowledge section. The names
+past it are on that section's leg, `partial` with reason `fanout_limit`, and are not
+counted as unread. The tracker section reads the tracker namespaces among the names, and the
+scoped repository is read only when listed. When the caller may read none of the
+names, every section is skipped with reason `filtered_out` and the answer is not
+`complete`. A memory section's next page keeps the set. The MCP tool's schema does not
+name the field; a time field beside it is refused.
+
+### Knowledge options
+
+`search.query` takes `knowledge.search`'s options for its knowledge section:
+`search_mode`, `lexical_weight`, `narrow_spans`, `collapse_sections`, `session_ids`,
+`source_classes`, `formats`, `block_types` and `brute_force`, with the same bounds and
+defaults. A `search_mode` of `lexical` or `semantic` that the request sends ranks the
+memory section the same way, and the conversation section takes it unless the request
+asks for exact text. `session_ids`, `source_classes`, `formats` and `block_types` filter
+documents alone, so the other sections are listed `skipped` with reason `filtered_out`
+under any of them. The options only one of the two ops takes, and the shared ones they
+read differently, are listed with the reason on each op's reference
+([`search.query`](../reference/operations/search.md#searchquery),
+[`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
+tool's schema names none of them.
+
 ### At another time
 
 `known_as_of` (a record time) and `as_of` (a date in the world) make `loom_search` and
-`search.query` answer from what memory had recorded then. The search reads the
-addressed namespace alone and returns the memory section alone: `coverage`, at the top
-of the answer, names documents, conversations, tracker records and shared copies as not
-read at another time, and says what is today's (the ranking, the vectors and the access
-check). The text of the result starts with that block's sentence. `namespace_scope:
-"all_mine"`, `page`, `live`, `bodies: "unit"`, a `sections` list without `memory` and the
-literal filters (`contains`, `match: "all"`, `uri_prefix`) are refused beside a time
-field ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+`search.query` answer from what was recorded then, in the addressed namespace alone:
+`namespace_scope` defaults to `this`, and `all_mine` is refused. Memory answers at either
+time. At a record time the knowledge section reads the namespace's documents as
+`knowledge.search` with the same `known_as_of` reads them; documents hold no validity
+time, so under `as_of` that section is skipped. The profile, conversation, tracker and
+live sections read only what is held now: each is listed `skipped` with reason
+`not_at_record_time`. `coverage`, at the top of the answer, merges the blocks of the
+sections that read then: per kind the level of the one that answered it, their gaps,
+and what is today's (the ranking, the vectors and the access check). The text of the
+result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
+"unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
+"all"`, `uri_prefix`), the source filters, an order by date, and a `sections` list that
+names no section answering then are refused beside a time field with
+`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
 ### A date window
 

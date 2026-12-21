@@ -496,7 +496,7 @@ async def test_sections_run_as_child_tasks_note_into_the_one_book(
         def left(self) -> float:
             return 30.0
 
-    plan: Any = type("Plan", (), {"sections": frozenset({"one", "two"})})()
+    plan: Any = type("Plan", (), {"sections": frozenset({"one", "two"}), "named": None})()
     with parked.ref_book() as book:
         await sections.run_sections(plan, _NoDeadline())
         assert set(book.notes) == {("knowledge", "one"), ("knowledge", "two")}

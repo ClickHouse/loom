@@ -7,6 +7,7 @@ The plan's reads are stood in; each test records what they were asked.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -237,3 +238,91 @@ async def test_the_knowledge_scope_is_prepared_after_consent_for_a_section_that_
     for fields in ({"sections": ["memory", "profile"]}, {"reviewed_only": True}):
         assert (await loom_plan.build_plan(_input(**fields))).knowledge is None
     assert asked.knowledge == []
+
+
+T = datetime(2026, 1, 5, tzinfo=UTC)
+
+
+def _skips(plan: Any) -> dict[str, str | None]:
+    """The reason each registered section `plan` lists reports itself skipped for, None
+    for one that runs."""
+    import server.memory.app.loom_search.fanout  # noqa: F401 — registers the sections
+    from server.memory.app.loom_search.sections import _SECTIONS
+
+    out: dict[str, str | None] = {}
+    for name, section in _SECTIONS.items():
+        skipped = section.applies(plan)
+        out[name] = None if skipped is None else skipped.reason
+    return out
+
+
+async def test_a_named_set_is_refused_beside_a_time_field(asked: _Asked) -> None:
+    """Fails when a record time is served over a named set, which reads today's grants
+    of namespaces a past search reads only one of."""
+    from server.core.errors import PastTimeUnsupportedError
+
+    with pytest.raises(PastTimeUnsupportedError, match="namespaces"):
+        await loom_plan.build_plan(_input(namespaces=["kb"], known_as_of=T))
+    assert asked.consent == []
+
+
+async def test_at_a_record_time_documents_answer_and_todays_sections_are_skipped(
+    asked: _Asked,
+) -> None:
+    """Fails when a search at a record time leaves its documents out, or runs a section
+    that reads only what is held now instead of naming it `not_at_record_time`."""
+    asked.repo_namespace = "repo"
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(known_as_of=T, live=False))
+    assert plan.instants is not None and plan.knowledge_at is not None
+    assert (plan.knowledge_at.known_as_of, plan.knowledge_at.namespace_scope) == (T, "this")
+    assert (plan.namespace_scope, plan.namespaces, plan.repo_namespace) == ("this", (HOME,), "")
+    assert asked.trackers == 0 and asked.knowledge == []
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips["memory"] is None and skips["knowledge"] is None
+    for name in ("profile", "conversations", "tracker", "live"):
+        assert skips[name] == "not_at_record_time", name
+
+
+async def test_at_a_validity_time_documents_are_skipped_too(asked: _Asked) -> None:
+    """Fails when documents, which hold no validity time, answer an `as_of` search."""
+    plan = await loom_plan.build_plan(_input(as_of=T))
+    assert plan.instants is not None and plan.knowledge_at is None
+    skips = _skips(plan)
+    assert skips["memory"] is None
+    assert skips["knowledge"] == "not_at_record_time"
+
+
+async def test_a_sent_search_mode_reaches_the_memory_search(asked: _Asked) -> None:
+    """Fails when a `search_mode` the caller sent is dropped on the memory section, or
+    an unsent one overrides memory's own default."""
+    from server.memory.app.loom_search import fanout
+
+    sent = fanout._memory_input(await loom_plan.build_plan(_input(search_mode="lexical")))
+    assert sent.search_mode == "lexical"
+    unsent = fanout._memory_input(await loom_plan.build_plan(_input()))
+    assert "search_mode" not in unsent.model_fields_set
+
+
+async def test_a_named_set_reads_its_readable_names_alone(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a named set's consent, code repository or tracker reach past its
+    readable names, or its unread names go uncounted."""
+    named: list[list[str]] = []
+
+    async def readable_named(org: str, namespace: str, names: list[str]) -> Any:
+        named.append(names)
+        return [n for n in names if n in {"kb", "tracker-a"}], 2
+
+    monkeypatch.setattr(loom_plan, "readable_named", readable_named)
+    asked.repo_namespace = "repo"
+    asked.tracker = TrackerSearchPlan(ORG, ("tracker-a", "tracker-b"), math.inf, 2)
+    plan = await loom_plan.build_plan(
+        _input(namespaces=["kb", "tracker-a", "restricted", "missing"])
+    )
+    assert named == [["kb", "tracker-a", "restricted", "missing"]]
+    assert (plan.named, plan.unread_count, plan.repo_namespace) == (("kb", "tracker-a"), 2, "")
+    assert isinstance(plan.tracker, TrackerSearchPlan)
+    assert plan.tracker.namespaces == ("tracker-a",)
+    assert asked.consent == [(ORG, ["kb", "tracker-a"])]

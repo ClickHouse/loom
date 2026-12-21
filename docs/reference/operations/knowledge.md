@@ -1462,6 +1462,19 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+Options this op takes and [`search.query`](search.md#searchquery) does not:
+
+| Option | Why |
+| --- | --- |
+| `cursor` | The date-order continuation; search.query continues a listing by the page in its cut.next. |
+| `glossary` | A block of definitions after the hits, which a fused answer has no place for. |
+| `glossary_namespaces` | The namespaces the glossary compares. |
+| `include_hidden` | A person's HTTP-only option, refused to agents and over MCP. |
+| `live_sources` | The connected-source search; search.query asks connected sources with live. |
+| `machine_authored` | search.query ranks passages bots or agents wrote after the rest. |
+| `rerank` | search.query reranks its documents by the deployment's default. |
+| `since_seconds` | The relative form of since; search.query takes the instant. |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |

@@ -1854,7 +1854,7 @@ async def test_a_search_query_section_waiting_for_the_slot_answers_busy_before_i
     holder = asyncio.create_task(_local(cands, timeout_s=5))  # its notes are its own
     await _until(lambda: len(stub_model.calls) == 1)
     degradations.begin()
-    plan: Any = SimpleNamespace(sections=frozenset({"memory"}))
+    plan: Any = SimpleNamespace(sections=frozenset({"memory"}), named=None)
     deadline = _Cut(local_rerank.CUT_RESERVE_S + 0.3)
     try:
         results = await sections.run_sections(plan, deadline)
@@ -1883,7 +1883,7 @@ async def test_search_querys_memory_and_knowledge_sections_both_rerank(
     sections.register_section(_RerankingSection(knowledge, "knowledge"))
     stub_model.hold = threading.Event()
     degradations.begin()
-    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}), named=None)
     run = asyncio.create_task(sections.run_sections(plan, _Cut(5)))
     try:
         # one section's inference holds the slot and the other waits for it
@@ -1970,7 +1970,7 @@ async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_infer
     sections.register_section(_RerankingSection(knowledge, "knowledge"))
     stub_model.hold = threading.Event()
     degradations.begin()
-    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}), named=None)
     # the deadline leaves the waiting section 0.3 s of wait at first
     first_left_s = local_rerank.CUT_RESERVE_S + 0.3
     budgets.get_overrides().set(
