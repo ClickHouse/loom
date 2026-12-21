@@ -287,8 +287,10 @@ The `loom-source-spec` skill of the coding-agent plugins
 drafts a read mapping from the API reference you give it. The readers a service runs
 read no mapping, so it writes a profile only for a reader you name that your worker
 runs. It maps read calls only, writes a credential only as the path of a file you
-mount, and runs `spec-check` until the files pass, at most three rounds. It calls no upstream: recording fixtures and qualifying stay with you, where the
-credential is.
+mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
+upstream: recording fixtures and qualifying on them stay with you, where the credential
+is, and the skill only checks that your worker runs the mapping
+(`qualify --offline --mapping`).
 
 `spec-check` reads a mapping, a profile or both, offline:
 
@@ -316,13 +318,20 @@ mapping.json: $.list.items_path: Field required (missing)
 mapping.json: $.removed: Field required (missing)
 ```
 
-| Code                | The key at the path                                                                                                                                                                                                                |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `missing`           | is required and absent                                                                                                                                                                                                             |
-| `invalid`           | is not of the format: an unknown key, a wrong type, a rule of the format or of the profile's reader                                                                                                                                |
-| `credential_inline` | holds a credential: a key named like a secret, token, password, private, access or API key, credential or authorization with a value written in the file, or a value that starts `Bearer `, `Basic ` (in any case) or `-----BEGIN` |
-| `budget:<rule>`     | breaks a rule of the mapping's [complexity budget](../architecture/source-mapping.md#the-complexity-budget)                                                                                                                        |
-| `too_large`         | the file is over its size bound and is not parsed                                                                                                                                                                                  |
+| Code                | The key at the path                                                                                                                                                                                                                                                                                |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `missing`           | is required and absent                                                                                                                                                                                                                                                                             |
+| `invalid`           | is not of the format: an unknown key, a wrong type, a rule of the format or of the profile's reader                                                                                                                                                                                                |
+| `credential_inline` | holds a credential: a key named like a secret, token, password, private, access or API key, credential or authorization with a value written in the file, a value that starts `-----BEGIN`, or a value a request may carry that starts `Bearer ` or `Basic ` and a token; either start in any case |
+| `budget:<rule>`     | breaks a rule of the mapping's [complexity budget](../architecture/source-mapping.md#the-complexity-budget)                                                                                                                                                                                        |
+| `too_large`         | the file is over its size bound and is not parsed                                                                                                                                                                                                                                                  |
+
+Every value is read for a PEM block. Only a value a request may carry is read for a
+scheme: one in a call's `path`, `query`, `headers`, `body` or `arguments`, in a live
+operation's `golden` parameters or a parameter's `enum`, which fill its call, or in a
+profile's reader keys other than `drop_leading_blockquote_prefix`. Free text, such as a
+matcher's `text_prefix` or a live operation's `description`, may start with `Bearer` or
+`Basic`.
 
 A line never shows a value, since a spec may hold a token pasted by mistake. The
 command exits 0 when nothing is found, 1 with a finding, and 2 for a usage error or a

@@ -51,6 +51,11 @@ _INPUTS = frozenset(
         "include_examples",
         "lead",
         "kinds",
+        # A cut result's `cut.next` names these, so the model can read on; `reply_chars`
+        # is always the host's bound (`Tools.call`).
+        "reply_chars",
+        "reply_offset",
+        "reply_set",
     }
 )
 
@@ -177,9 +182,12 @@ class Tools:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
             )
+        # A long answer comes back cut to the result bound, with the call that reads on.
+        # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
+        # so the model never raises it.
+        args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
-            # A long answer comes back cut to the result bound, with the call that reads on.
-            args.setdefault("reply_chars", settings.assistant_max_tool_result_chars)
+            args["reply_chars"] = settings.assistant_max_tool_result_chars
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {

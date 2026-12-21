@@ -110,7 +110,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "code.examples": ("sdk_method",),
-    "code.files": ("sdk_method",),
+    "code.files": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.first_build": ("sdk_method",),
     "code.grep": (
         "sdk_method",
@@ -147,6 +150,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.outline": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "code.path_guards": ("sdk_method",),
     "code.pr_check": ("sdk_method",),

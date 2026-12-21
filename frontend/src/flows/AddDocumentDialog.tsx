@@ -60,9 +60,11 @@ import {
   type IngestPhase,
   ingestFile,
   ingestStep,
+  isMediaJob,
   stopFoundPublished,
   tagsFrom,
   titleFromName,
+  transcribedLine,
 } from "../lib/fileIngest";
 import {
   FolderTooLarge,
@@ -597,7 +599,8 @@ export function AddDocumentDialog({
       );
       if (status.state === "ready" || status.state === "partial") {
         const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
-        if (status.state === "ready") finish(what);
+        if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
+        else if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
           finish(`${what}, partial: part of the file could not be read${lost}`, "info");

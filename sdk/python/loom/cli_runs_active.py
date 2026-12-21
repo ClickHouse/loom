@@ -283,20 +283,19 @@ def _usage(message: str) -> int:
 
 
 def _repo(args: argparse.Namespace) -> str | int:
-    """The repository the listing names, as `_checkout.repo_reference` sends it: `--repo`,
+    """The repository the listing names, as `_checkout.repo_sent` sends it: `--repo`,
     else for `--pr` the checkout's origin. The exit code of a usage error instead, for a
-    URL that names no repository and for `--pr` with neither."""
-    if args.repo:
-        try:
-            return _checkout.repo_reference(args.repo)
-        except ValueError as e:
-            return _usage(str(e))
-    if not args.pr:
-        return ""
-    checkout = _checkout.find()
-    if checkout is not None and checkout.remote:
-        return checkout.remote
-    return _usage(_checkout.no_repository(checkout))
+    value nothing is sent for and for `--pr` with neither."""
+    try:
+        if args.repo:
+            return _checkout.repo_sent(args.repo)
+        if not args.pr:
+            return ""
+        checkout = _checkout.find()
+        sent = _checkout.checkout_sent(checkout) if checkout is not None else ""
+    except ValueError as e:
+        return _usage(str(e))
+    return sent or _usage(_checkout.no_repository(checkout))
 
 
 def listing_options(args: argparse.Namespace) -> list[str]:

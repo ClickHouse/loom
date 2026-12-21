@@ -5,7 +5,7 @@ seo:
 
 # Team vocabulary
 
-A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command, the dashboard and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
 
 ## Terms and fields
 
@@ -66,9 +66,17 @@ loom ontology restore customer --namespace billing --apply
 
 A name is resolved as the list's `names` filter compares it. Where several terms of one kind answer, the command takes the one stored under the name as written, else the accepted one, else the latest, and names the others on standard error. Without `--kind`, a name of one kind takes that kind, and a name of two kinds needs `--kind`. Exit codes: 0 done (a dry run included), 1 refused or not applied by the server, or no term has the name, 2 a usage error.
 
+## In the dashboard
+
+Settings → Structure lists the team vocabulary of a memory namespace. The default filter shows the accepted and pending terms, pending first; **Retired and rejected** shows the others, and the address keeps that filter (`?filter=retired`). **Find a term** matches a name or an alias, with case, `-`, `_` and spaces ignored.
+
+An admin adds a term with **Add term** and edits one from its name. One dialog serves every kind: the description, usage notes, aliases (not on an attribute), code refs and status, and for a relation its graph rules (cardinality, transitive, inverse, direction, authority, endpoint types and attributes). A new name that a term of the same kind already has, at any status, or that the server folds as another term's name or alias, is refused before the save, with a button that opens that term. A code ref field suggests a repository you can read, a path from its index and a symbol the file defines; it never marks a ref wrong, since the server checks each ref at save and its refusal shows on that ref's field. A refusal of a field moves the focus to it, so its words are read. A save sends the stored description, cardinality and status unless they changed, and only the other fields that changed, so editing a pending term's notes keeps it pending.
+
+A pending row offers **Accept**, with **Reject** in its actions menu, an accepted one **Retire**, a retired one **Restore**, which brings it back accepted, and a rejected one **Restore as pending**. Retire and Reject act at once and offer **Undo**, which writes the earlier status back over the term as the list last read it, so an edit made since stays.
+
 ## Refusals
 
-Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`.
+Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them as sent; the `names` and `candidates` a refusal lists unquoted stay, within the ledger's 200 characters. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`. `loom ontology set` sends the stored refs before the added ones, so it prints the ref the `index` names under the refusal. When the term's listing could not read every stored ref (`degraded`), it refuses `--add-code-ref` and `--remove-code-ref`, which send the stored refs back, rather than drop the ones it could not read.
 
 | Reason                     | When                                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |

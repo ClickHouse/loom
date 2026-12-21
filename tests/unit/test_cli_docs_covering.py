@@ -32,6 +32,7 @@ from tests.unit.docs_cli import (
     holds_user_info,
     wiring,
 )
+from tests.unit.test_checkout import SENT, reads_alike
 
 OP = "knowledge.covering"
 FILE = "src/auth/token.ts"
@@ -633,6 +634,41 @@ def test_a_repository_whose_path_has_more_than_two_parts_is_named_by_every_part(
     argv = shlex.split(more.removeprefix("11 more: "))
     assert argv[argv.index("--repo") + 1] == NESTED
     assert not holds_user_info(server, more)
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_a_repository_is_asked_for_and_named_by_a_text_both_builds_read_as_the_one_given(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    typed: str,
+    sent: str | None,
+    named: str,
+) -> None:
+    """Fails when a `--repo` or an origin written `host:path` whose path holds a `:` is
+    sent to knowledge.covering as its host and path, a text the two builds that serve
+    during an upgrade read as two repositories, or when the command of the more line
+    names a `--repo` otherwise than as it was sent: such a value goes as read, and one
+    that holds an `@` is sent nowhere and ends the command with the line that names
+    what `--repo` takes."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    if named == "origin":
+        git(root, "remote", "set-url", "origin", typed)
+    monkeypatch.chdir(root)
+    given = ("--repo", typed) if named == "--repo" else ()
+    server = covering(wired, answer(row("[a.md] A"), total=12))
+    code, out, err = docs(capsys, "covering", FILE, *given)
+    if sent is None:
+        assert (code, out, err) == (2, "", NOT_NAMED_LINE) and server.bodies == {}
+        return
+    assert (code, err) == (0, "")
+    assert [b["repo"] for b in server.sent(OP)] == [sent] and reads_alike(typed, sent)
+    argv = shlex.split(out.splitlines()[-1].removeprefix("11 more: "))
+    repos = [argv[i + 1] for i, word in enumerate(argv) if word == "--repo"]
+    assert repos == ([sent] if given else [])
 
 
 @pytest.mark.parametrize("reference", NOT_NAMED)

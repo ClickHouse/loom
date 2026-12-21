@@ -655,22 +655,16 @@ def list_command(args: argparse.Namespace) -> str:
 
 def _repository(value: str) -> str | None:
     """What a repository option sends and prints for `value`, its value as read
-    (`_checkout.without_user_info`): what names the repository in it
-    (`_checkout.repo_reference`), the host and path of a remote or a host/owner/name,
-    and a `repo:<id>`, an id or another name as given. The server derives a hold's
-    repository id from the value it is sent alone, so that reduction goes only where
-    the server reads in it the host/owner/name it reads in the value
-    (`_checkout.canonical_remote`). Where it reads another repository in the reduction
-    (a `:` left in a part) or none (a name of `.git` alone, which it cuts), the value
-    goes as read. None for a value that names no repository (`_checkout.unnamed`), and
-    for one that would go as read and holds an `@`, since what stands before it can be
-    a login."""
-    if _checkout.unnamed(value):
+    (`_checkout.without_user_info`), by the rule of every command whose operation
+    resolves the repository from the value it is sent (`_checkout.repo_sent`): the
+    host and path of a remote or a host/owner/name where both builds that serve during
+    an upgrade read it as the value, else the value as read, and a `repo:<id>`, an id
+    or another name as given. None for a value nothing is sent for: one that names no
+    repository, and one that would go as read and holds an `@`."""
+    try:
+        return _checkout.repo_sent(value)
+    except ValueError:
         return None
-    named = _checkout.repo_reference(value)
-    if _checkout.canonical_remote(named) == _checkout.canonical_remote(value):
-        return named
-    return None if "@" in value else value
 
 
 def _name_repositories(args: argparse.Namespace) -> str:

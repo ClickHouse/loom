@@ -1449,8 +1449,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
-        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` "
-        "returns only those lines and `line_count`.\n"
+        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` or "
+        "`chars: {start, end}` returns only that span. A text past the reply budget comes "
+        "a page at a time: call `cut.next` to read on.\n"
         "WHEN: loom_search returned a document hit, or the user named a "
         "document, and the task needs its full text.\n"
         "WHEN NOT: Finding documents by topic is loom_search. For a long "
@@ -3094,7 +3095,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
         "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
         "and quote the passage you rely on. "
-        "`lines: {start, end}` returns only those lines and `line_count`."
+        "`lines: {start, end}` or `chars: {start, end}` returns only that span; a long "
+        "text comes a page at a time, and `cut.next` reads on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

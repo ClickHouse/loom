@@ -189,6 +189,39 @@ def test_another_identity_mode_without_a_token_is_not_filled(
     assert seen == []
 
 
+@pytest.mark.parametrize(
+    ("org", "status", "code"),
+    [
+        (None, 422, "VALIDATION_FAILED"),
+        ("", 400, "IDENTITY_INCOMPLETE"),
+        ("-", 400, "IDENTITY_INCOMPLETE"),
+    ],
+)
+def test_another_identity_modes_call_naming_no_org_is_refused_on_both_transports(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch, org: str | None, status: int, code: str
+) -> None:
+    """Fails when a call without a token on a server that is not single-user runs with no
+    org. Left out, a required org fails validation; sent blank or `-`, the gate refuses it.
+    MCP answers the same code as an error result, and no handler runs."""
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    op = OPERATIONS_BY_NAME["memory.set"]
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_record)
+    )
+    body = {"namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
+    if org is not None:
+        body["org"] = org
+    http = _post(op.name, body)
+    assert (http.status_code, http.json()["detail"]["code"]) == (status, code), http.text
+    params = {"name": op.mcp_tool_name, "arguments": dict(body)}
+    mcp = asyncio.run(mcp_call._call_tool(1, params, auth=None))["result"]
+    assert mcp["isError"] and mcp["structuredContent"]["code"] == code
+    assert seen == []
+
+
 def test_a_server_with_sign_in_refuses_a_call_with_no_token(
     seen: Seen, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -387,6 +387,82 @@ async def test_owed_heads_names_only_the_sources_own_heads(
             await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
+async def test_owed_prefixes_names_each_range_with_a_live_copy_owed_reading_only_its_own(
+    pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one read of a mirror's sources with a copy owed names a source whose
+    owed commits are only tombstones, a member's or older than its head, misses a parked
+    copy or one past a tombstone, takes an address past a source's key range, or reads
+    other deliveries of the namespace than each range's own up to its first owed copy."""
+    from server.core import pg
+    from server.knowledge.domain.assigned_source import assigned_prefix
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import pg_documents
+
+    sync = SYNC_WORKER_ACTOR
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    p, q, r, s = (assigned_prefix(source_id) for source_id in ids)
+    try:
+        # p: a tombstone owed, then a live copy owed.
+        await _seed_head(pg_conn, org, ns, p + "a", 2, deleted=True, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "a", 2)
+        await _seed_head(pg_conn, org, ns, p + "b", 1, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "b", 1)
+        # q: a live copy, parked.
+        await _seed_head(pg_conn, org, ns, q + "p", 1, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, q + "p", 1, parked=True)
+        # r: a member's own document at a copy address, and a copy published at its head
+        # whose older version is parked.
+        await _seed_head(pg_conn, org, ns, r + "z", 1, deleted=False, actor="wes")
+        await _seed_delivery(pg_conn, org, ns, r + "z", 1)
+        await _seed_head(pg_conn, org, ns, r + "v", 3, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, r + "v", 2, parked=True)
+        # s: none, beside an id that continues past its own without the ':'.
+        alike = f"source-doc:{ids[3]}x:w"
+        await _seed_head(pg_conn, org, ns, alike, 1, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, alike, 1)
+
+        asked = [s, r, q, p]
+        assert await pg_documents.owed_prefixes(org, ns, asked, sync) == {p, q}
+        assert await pg_documents.owed_prefixes(org, ns, [r, s], sync) == set()
+
+        sent: list[Any] = []
+        fetch = pg.fetch
+
+        async def record(sql: str, *args: Any) -> list[Any]:
+            sent.append((sql, args))
+            return await fetch(sql, *args)
+
+        monkeypatch.setattr(pg, "fetch", record)
+        await pg_documents.owed_prefixes(org, ns, asked, sync)
+        ((sql, args),) = sent
+        # Beside another source's owed copies, under statistics taken with them. The
+        # rollback removes the rows and the column statistics.
+        other = assigned_prefix(str(uuid.uuid4()))
+        beside = pg_conn.transaction()
+        await beside.start()
+        try:
+            await pg_conn.execute(_MANY_HEADS, org, ns, other, sync, 2000)
+            await pg_conn.execute(_MANY_DELIVERIES, org, ns, other, 2000, False)
+            await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+            plan = await pg_conn.fetchval(
+                f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args
+            )
+        finally:
+            await beside.rollback()
+
+        deliveries, heads, walked = _scans(plan)
+        bounds = ("source_uri >= ", "source_uri < ")
+        assert _by_key(deliveries, "knowledge_deliveries_pkey", *bounds), walked
+        # One range a source, each read to its first owed copy: p's two, q's one, r's two.
+        assert deliveries["Actual Loops"] == len(asked), walked
+        assert deliveries["Actual Rows"] * deliveries["Actual Loops"] <= 5, walked
+        assert _by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
+    finally:
+        for table in ("knowledge_deliveries", "knowledge_heads"):
+            await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
+
+
 async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_queue(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -394,8 +470,10 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
     know nothing of the organization. A plan chosen on those estimates reads every head
     of the namespace and, for each, every tenant's owed deliveries. The statements' shape
     keeps both owed reads on the source's own deliveries and each one's head by its key,
-    and keeps the read of heads at addresses (`heads`) and the drop of a head that owes
-    nothing (`drop_unbacked`) on the heads asked and each one's own deliveries."""
+    the read of sources with a copy owed (`owed_prefixes`) on each source's own deliveries
+    up to its first, and the read of heads at addresses (`heads`) and the drop of a head
+    that owes nothing (`drop_unbacked`) on the heads asked and each one's own
+    deliveries."""
     from server.core import pg
     from server.knowledge.domain.assigned_source import assigned_prefix
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -420,6 +498,7 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
     await pg_documents.owed_heads_at(org, ns, asked, sync)
     await pg_documents.heads(org, ns, asked)
     await pg_documents.drop_unbacked(org, ns, p + "x", 2)
+    await pg_documents.owed_prefixes(org, ns, [p, near, far], sync)
 
     # Every row below is rolled back, and with it the column statistics.
     quiet = pg_conn.transaction()
@@ -454,7 +533,7 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         ]
     finally:
         await quiet.rollback()
-    owed, owed_at, heads_at, dropped = answers
+    owed, owed_at, heads_at, dropped, prefixes = answers
     assert [[r["source_uri"] for r in rows] for rows in (owed, owed_at)] == [
         [p + "x", p + "y"],
         [p + "x"],
@@ -467,6 +546,7 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         p + "v": False,
     }
     assert dropped == []
+    assert sorted(r["lo"] for r in prefixes) == sorted([p, near])  # far's are other orgs'
 
     # The range read ends before the next prefix; the read at addresses, at the last one.
     for plan, last in zip(plans[:2], ("source_uri < ", "source_uri <= "), strict=True):
@@ -492,6 +572,12 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
     assert (head["Actual Loops"], _rows_read(head)) == (1, 1), walked
     assert _by_key(found, "knowledge_deliveries_pkey", "source_uri = h.source_uri"), walked
     assert (found["Actual Loops"], _rows_read(found)) == (1, 1), walked
+    # The sources with a copy owed: each one's range by the key, read to its first owed
+    # copy (v's parked older version, then x; near's first), never the rest of near's 300.
+    found, head, walked = _scans(plans[4])
+    assert _by_key(found, "knowledge_deliveries_pkey", "source_uri >= ", "source_uri < "), walked
+    assert found["Actual Loops"] == 3 and _rows_read(found) <= 2, walked
+    assert _by_key(head, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
 
 
 async def test_heads_reads_each_address_by_its_key_in_an_organization_larger_than_most(

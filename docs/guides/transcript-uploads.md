@@ -41,21 +41,27 @@ transcriber](../architecture/document-extraction.md#the-transcriber)) transcribe
 video file itself (`.mp3`, `.m4a`, `.wav`, `.flac`, `.ogg`, `.opus`, `.mp4`, `.mov`, `.webm`
 and the other names `knowledge.formats` lists), then ingests the transcript as a
 `.transcript.json` upload. Upload the file as above and give the speech-to-text options in
-`transcription`:
+`transcription`; the Python SDK's `ingest_file` also takes `language`, `diarize`,
+`vocabulary` and `participants` as keywords:
 
 ```python
 status = await agent.knowledge.ingest_file(
     "standup.m4a",
-    transcription={
-        "language": "en",
-        "vocabulary": ["Acme", "Loom"],
-        "participants": [{"name": "Ana Silva", "email": "ana@example.com"}],
-        "started_at": "2026-03-02T09:30:00+00:00",
-    },
-    timeout_s=7200,
+    language="en",
+    vocabulary=["Acme", "Loom"],
+    participants=[{"name": "Ana Silva", "email": "ana@example.com"}],
+    transcription={"started_at": "2026-03-02T09:30:00+00:00"},
 )
 print(status["media"])  # {'seconds': 1830.4, 'transcribed_by': {...}}
 ```
+
+`ingest_file` sends these options only when the upload's format is `audio` or `video`;
+on any other file `transcription` has no effect, and `knowledge.ingest` names it in
+`ignored_args`. Unless `timeout_s` is given, it waits for an audio or video job twice the
+deployment's `max_media_seconds` plus 600 seconds (7,200 seconds stand in when
+`knowledge.formats` names no bound), polling less often while the job is in its
+`transcribe` stage. A job that waits for quota or spend may outlast any wait: the
+`TimeoutError` names the job's state and stage, and the job goes on on the server.
 
 `language` is a tag such as `en` or `pt-BR`, or `auto` (the default) to detect it; a
 transcriber that does not know it detects it. `diarize` labels speakers, on by default
