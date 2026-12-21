@@ -294,7 +294,7 @@ def test_the_migration_refuses_while_a_namespace_of_the_form_holds_rows() -> Non
     with pytest.raises(RuntimeError) as refused:
         check(_server(*rows))
     assert "crs-<24 hex> are reserved for code stores" in str(refused.value)
-    named = re.search(rf"o/{STORE} \(([^)]*)\)", str(refused.value))
+    named = re.search(rf"'o/{STORE}' \(([^)]*)\)", str(refused.value))
     assert named, refused.value
     assert sorted(named.group(1).split(", ")) == sorted(prechecks._LIVE_ROWS)
 
@@ -676,7 +676,7 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
-    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 307
+    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -385,7 +385,10 @@ def _no_longer_served(snapshot_id: str) -> PreconditionFailedError:
 
 async def _forget_quietly(catalog: dict[str, Any]) -> None:
     try:
-        await datasets_repo.forget_snapshot(catalog)
+        # A replace (knowledge.reingest): the approved snapshot serves in the replaced one's
+        # place, or the approval takes back rows it wrote and never switched to.
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await datasets_repo.forget_snapshot(catalog)
     except Exception as e:  # noqa: BLE001 — the approval's own outcome must reach the caller
         log.warning(
             "knowledge.dataset_approve: snapshot %s left unserved (an erasure deletes it): %s",

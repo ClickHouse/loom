@@ -1,6 +1,7 @@
 """Checks the migration runner makes before a file, dry runs included: each refuses the
 run, naming what stands in its way, where the file alone could not say why it must not
-run. Keyed by the file's name without its number, so a renumbered file keeps its check."""
+run. A check names an org and a namespace through `quoted_scope`. Keyed by the file's
+name without its number, so a renumbered file keeps its check."""
 
 from __future__ import annotations
 
@@ -58,8 +59,10 @@ def _present(ch: Client, tables: list[str]) -> list[str]:
 def _refuse_while_held(ch: Client, name_term: str, refused: str) -> None:
     """Refuse the run while a namespace whose name `name_term` matches is registered or
     holds live rows. A scan of the namespace column finds the names; only their rows are
-    read whole, by key, to tell whether any is live."""
-    # Each live namespace of the form, with the tables it holds rows in.
+    read whole, by key, to tell whether any is live. The refusal names each such
+    namespace as one quoted name of its org and namespace (`quoted_scope`)."""
+    # Each live namespace of the form, under the name the refusal writes for it, with
+    # the tables it holds rows in.
     found: dict[str, list[str]] = {}
     for table in _present(ch, list(_LIVE_ROWS)):
         live, final = _LIVE_ROWS[table]
@@ -71,7 +74,10 @@ def _refuse_while_held(ch: Client, name_term: str, refused: str) -> None:
             f"AND {live}"
         ).result_rows
         for org, namespace in rows:
-            found.setdefault(f"{org}/{namespace}", []).append(table)
+            # Two names that cannot be listed are written alike: a table is named once.
+            tables = found.setdefault(quoted_scope(org, namespace), [])
+            if table not in tables:
+                tables.append(table)
     if found:
         raise RuntimeError(
             f"{refused}, and these exist: {_listed(found)}. With the "

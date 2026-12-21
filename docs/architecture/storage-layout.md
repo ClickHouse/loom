@@ -312,8 +312,11 @@ How a change reaches the caches:
 - a cache of one namespace's settings (`registry_snapshots.NamedEntries`: the search tier
   split's visibilities, the retrieval defaults, the proposal policy, the coverage sweep
   switch, the capture consent, the traffic class), read from the head, drops the entry a
-  notice names, or every entry of the org for a move that names nothing, and a read that
-  heard a notice of its org while it ran keeps nothing. A traffic class miss reads the row's
+  notice names, or every entry of the org for a move that names nothing. A read that heard
+  a notice of its org, or ran across any drop of an entry of its cache in this process (a
+  notice that names a namespace of any org, or a `namespace.register`'s), keeps nothing:
+  the drop count is the cache's, so such a read is sent again at its next miss. An entry
+  lives its TTL from its read's start. A traffic class miss reads the row's
   capture consent in the same statement and keeps both, each for its own TTL, and a search
   reads the consent of all its uncached namespaces of an org in one statement;
 - the restricted list (`namespace_classification.restricted_set`) reads the head's

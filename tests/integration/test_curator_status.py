@@ -50,6 +50,7 @@ from server.tasks.domain.session_runs import (
     pass_run_id,
     request_run_id,
 )
+from tests.integration import _knowledge_reports
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_curator_draft_candidate import _seed
@@ -986,11 +987,23 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
     await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
     copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
     filed = datetime.now(UTC).replace(tzinfo=None)
-    ch_client.insert(
-        "loom.knowledge_reports",
-        [
-            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
-            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+    await _knowledge_reports.insert(
+        ch_client,
+        *(
+            {
+                "org": space.org,
+                "namespace": space.ns,
+                "report_id": report_id,
+                "version": 1,
+                "kind": kind,
+                "state": "open",
+                "target_kind": "document",
+                "target_key": address,
+                "target_copy": at_copy,
+                "problem": "The steps changed.",
+                "reporter": reporter,
+                "created_at": filed + timedelta(seconds=n),
+            }
             for n, (report_id, kind, address, at_copy, reporter) in enumerate(
                 [
                     ("rep-own-1", "outdated", held, "", "human:ann"),
@@ -1000,21 +1013,7 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
                     ("rep-remove", "remove", held, "", "human:cy"),
                 ]
             )
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "report_id",
-            "version",
-            "kind",
-            "state",
-            "target_kind",
-            "target_key",
-            "target_copy",
-            "problem",
-            "reporter",
-            "created_at",
-        ],
+        ),
     )
     for _ in range(2):
         flagged = (await space.status("flagged"))["flagged"]

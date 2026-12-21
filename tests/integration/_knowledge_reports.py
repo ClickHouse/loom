@@ -36,26 +36,36 @@ async def held(
     return sorted(tuple(r) for r in rows)
 
 
-def seed(ch_client: Any, row: dict[str, Any]) -> None:
-    """`row`, a report's first version with the columns it names set and every other at its
-    empty value, stored as the server's store holds it."""
+async def insert(ch_client: Any, *rows: dict[str, Any]) -> None:
+    """`rows`, each a report's first version with the columns it names set and every other
+    at its empty value, stored as the server's store holds them; every row names the
+    columns the first names. With no rows it stores nothing. Under Postgres it closes this
+    loop's pool after the write, as `held` does."""
     from server.knowledge.app.reports import blank_version
     from server.knowledge.store import pg_reports
 
-    if not pg.enabled():
-        columns = list(row)
-        ch_client.insert("loom.knowledge_reports", [list(row.values())], column_names=columns)
+    if not rows:
         return
-    full = {
-        **blank_version(row["org"], row["namespace"], row["reporter"]),
-        "actor": "",
-        "source_class": "asserted",
-        "updated_at": row["created_at"],
-        **row,
-    }
-
-    async def insert() -> None:
+    if not pg.enabled():
+        columns = list(rows[0])
+        values = [[row[c] for c in columns] for row in rows]
+        ch_client.insert("loom.knowledge_reports", values, column_names=columns)
+        return
+    try:
         async with pg.transaction() as conn:
-            assert await pg_reports.insert_new(conn, full) is not None
+            for row in rows:
+                full = {
+                    **blank_version(row["org"], row["namespace"], row["reporter"]),
+                    "actor": "",
+                    "source_class": "asserted",
+                    "updated_at": row["created_at"],
+                    **row,
+                }
+                assert await pg_reports.insert_new(conn, full) is not None
+    finally:
+        await pg.close_pool()
 
-    _in_process.run(insert)
+
+def seed(ch_client: Any, *rows: dict[str, Any]) -> None:
+    """`insert` for a test that is not async, on a loop of its own."""
+    _in_process.run(lambda: insert(ch_client, *rows))

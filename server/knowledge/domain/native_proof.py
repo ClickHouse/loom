@@ -17,7 +17,15 @@ from server.knowledge.domain.source_contract import NATIVE_WORDS, Word
 # The words of each native kind its CI adapter proves on every run; a unit test keeps each
 # a subset of the kind's declared words and each kind one with an adapter.
 NATIVE_PROVEN: Final[Mapping[str, frozenset[Word]]] = MappingProxyType(
-    {"linear": frozenset({"listing", "revisions", "removal_evidence"})}
+    {
+        "gdrive": frozenset(
+            {"listing", "list_changes", "revisions", "removal_evidence", "document_permissions"}
+        ),
+        "linear": frozenset({"listing", "revisions", "removal_evidence"}),
+        "notion": frozenset({"listing", "list_changes", "revisions", "removal_evidence"}),
+        "repository": frozenset({"listing", "revisions", "complete_enumeration"}),
+        "slack": frozenset({"listing", "removal_evidence"}),
+    }
 )
 
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom_source_worker.conformance.fake_upstream import (
     FAULT_KINDS,
@@ -347,6 +348,31 @@ async def test_a_transient_error_is_never_gone(case: Any, kind: FaultKind) -> No
         async for page in listing.list_since(None, full=True, deadline=_soon()):
             pages.append(page)
     assert not any(page.complete or page.gone for page in pages)
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("https://api.example.com/files/doc-0002/permissions", b""),
+        ("https://api.example.com/files?id=doc-0002", b""),
+        ("https://api.example.com/graphql", b'{"variables":{"id":"doc-0002"}}'),
+    ],
+)
+async def test_a_targeted_fault_fails_the_calls_naming_its_id_alone(url: str, body: bytes) -> None:
+    """Fails when a fault aimed at one id misses a call that names it in a path segment, a
+    query value or the body, as a lookup by a resource's address does, or fails a call
+    for another id."""
+    inner = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    transport = FaultyTransport(
+        inner, Faults((Fault("server_error", "lookup", target="doc-0002"),))
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        with during("lookup"):
+            named = await client.post(url, content=body)
+            other = await client.post(
+                url.replace("doc-0002", "doc-0003"), content=body.replace(b"doc-0002", b"doc-0003")
+            )
+    assert (named.status_code, other.status_code) == (503, 200)
 
 
 def _reordered(value: Any) -> Any:
