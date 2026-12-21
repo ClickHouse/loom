@@ -106,7 +106,9 @@ class ValidationError(LoomServerError):
     character, these with `findings` naming every refusing finding, `item_not_taggable`
     for item tags on an item whose copies carry no item key, and `too_many_items`;
     nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`;
+    an example's expected call whose arguments its op does not take or refuses answers
+    `BAD_CONFIG` with `reason` `example_call_arguments` and `field`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers

@@ -11,14 +11,22 @@ the read, or a span that starts further in, leaves none."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 
 from server.core.errors import ValidationError
-from server.knowledge.api.models_catalog import CatalogCard, CatalogItem, ClocksView, ModeView
+from server.knowledge.api.models_catalog import (
+    CatalogCard,
+    CatalogItem,
+    ClocksView,
+    ExampleResult,
+    ModeView,
+)
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import catalog
+from server.knowledge.app.catalog_probe import RANK_DEPTH
 from server.knowledge.domain import doc_lines
-from server.knowledge.domain.catalog_card import parse_card_uri, rung_text
+from server.knowledge.domain.catalog_card import CardExample, parse_card_uri, rung_text
 from server.knowledge.domain.hidden_text import Served
 from server.memory.app.read_receipts import note_card
 
@@ -123,6 +131,33 @@ def _item_line(item: CatalogItem) -> str:
     return f"- {item.name} (`{item.key}`){states}{said}"
 
 
+def _example_lines(example: CardExample) -> list[str]:
+    """An example's question, then the read that answers it and what the answer shows."""
+    lines = [f"- {example.query}"]
+    if (call := example.expected_call) is not None:
+        arguments = json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False)
+        lines.append(f"  - Call: `{call.op}` with {arguments}")
+    if (prop := example.expected_property) is not None:
+        hits = "1 hit" if prop.min_hits == 1 else f"{prop.min_hits} hits"
+        expects = f"at least {hits}" + (" from this source" if prop.from_source else "")
+        lines.append(
+            f"  - Expects: {expects}" + (f' holding "{prop.contains}"' if prop.contains else "")
+        )
+    return lines
+
+
+def _result_line(result: ExampleResult) -> str:
+    """An example's outcome, its reason and where the catalogue ranked the card for it."""
+    line = f"- Example {result.example + 1}: {result.outcome}"
+    if result.reason:
+        line += f" ({result.reason})"
+    if result.card_rank:
+        line += f", card ranked {result.card_rank}"
+    elif result.card_rank == 0:
+        line += f", card not in the first {RANK_DEPTH} catalogue hits"
+    return line
+
+
 def _section(title: str, lines: Iterable[str]) -> list[str]:
     body = list(lines)
     return ["", f"## {title}", *body] if body else []
@@ -130,7 +165,8 @@ def _section(title: str, lines: Iterable[str]) -> list[str]:
 
 def render_card(card: CatalogCard) -> str:
     """The card as Markdown: its name, description and facts, then its clocks, facets,
-    items, data sets, examples and last probe, each part it holds."""
+    items, data sets, examples with the read each expects, and last probe, each part it
+    holds."""
     out = [f"# {card.name}"]
     if card.description:
         out += ["", card.description]
@@ -163,14 +199,14 @@ def render_card(card: CatalogCard) -> str:
     out += _section(
         "Data sets", (f"- {d.name}: mode {rung_text(d.mode.computed)}" for d in card.data_sets)
     )
-    out += _section("Examples", (f"- {e.query}" for e in card.examples))
+    out += _section("Examples", (line for e in card.examples for line in _example_lines(e)))
     if card.probe is not None:
         verdict = "failing" if card.probe.failing else "passing"
         probe = [f"- Last run {card.probe.ran_at.isoformat()}: {verdict}"]
-        probe += [
-            f"- Example {r.example + 1}: {r.outcome}" + (f" ({r.reason})" if r.reason else "")
-            for r in card.probe.examples
-        ]
+        probe += map(_result_line, card.probe.examples)
+        ranks = [r.card_rank for r in card.probe.examples if r.card_rank is not None]
+        if ranks:
+            probe.append(f"- Hit@1 on the examples: {ranks.count(1)} of {len(ranks)}")
         if card.missing_fields:
             probe.append(f"- Fields missing: {', '.join(card.missing_fields)}")
         out += _section("Probe", probe)

@@ -1264,8 +1264,8 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.catalog.cards_probe_failing",
         callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last found nothing or rely on a "
-        "field their last complete listing lacked, as the knowledge_source_governance pass "
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
         "last counted them. Reported for an hour after that pass, by its process.",
         unit="{source}",
     )

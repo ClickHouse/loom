@@ -1,6 +1,7 @@
 """A card's examples run as a plain reader of the source's namespace: when a run is due,
-the gate that reader passes, the search each example makes and the principal it makes it
-as, each outcome, the probe row it writes, and the deferred run after a card write."""
+the gate that reader passes, the routing read and the read each example makes and the
+principal it makes them as, each outcome and its reason, the card's place and Hit@1, the
+probe row it writes, and the deferred run after a card write."""
 
 from __future__ import annotations
 
@@ -16,13 +17,28 @@ import pytest
 from server.auth.context import current_auth_var
 from server.core import background
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, NotFoundError, RateLimitedError
 from server.knowledge.api.models_catalog import ExampleResult
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import catalog_probe, catalog_stats, knowledge_search
-from server.knowledge.domain.catalog_card import CardExample, examples_json, parse_examples
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
+    KnowledgeSearchInput,
+    KnowledgeSearchOutput,
+    _SearchHit,
+)
+from server.knowledge.app import catalog_probe, catalog_stats, document_reads, knowledge_search
+from server.knowledge.domain.catalog_card import (
+    CardExample,
+    ExpectedCall,
+    ExpectedProperty,
+    card_uri,
+    examples_json,
+    parse_examples,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.app.loom_search import handler as search_handler
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -35,6 +51,31 @@ EXAMPLES = examples_json(
         CardExample(query="zzqx nothing", fields=["severity"]),
     ]
 )
+
+
+TAG = "source:tickets"
+
+
+def _hit(similarity: float, *tags: str, content: str = "a ticket") -> _SearchHit:
+    return _SearchHit(
+        source_uri="t/1",
+        chunk_idx=0,
+        content=content,
+        tags=list(tags),
+        distance=1 - similarity,
+        similarity=similarity,
+    )
+
+
+def _card_hit(name: str = SRC.name, namespace: str = NS) -> dict[str, Any]:
+    return {
+        "type": "source",
+        "name": name,
+        "namespace": namespace,
+        "kind": "mcp",
+        "state": "current",
+        "source_uri": card_uri(namespace, name),
+    }
 
 
 def _sha(raw: str) -> str:
@@ -109,15 +150,21 @@ def test_the_probe_principal_is_a_viewer_of_the_namespace_alone() -> None:
 
 
 class _Run:
-    """The stores a run reads and writes, and the searches it makes."""
+    """The stores a run reads and writes, and the reads it makes."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.examples = EXAMPLES
         self.fields: str | None = None  # the newest fields row's body
         # Each query's best hit, by its similarity, or what its search raises.
         self.hits: dict[str, float | Exception] = {"open incidents": 0.9, "zzqx nothing": 0.05}
+        # Each query's catalogue hits, or what the routing read raises; none by default.
+        self.routes: dict[str, list[dict[str, Any]] | Exception] = {}
+        # What a knowledge.get answers, or raises.
+        self.got: KnowledgeGetOutput | Exception = KnowledgeGetOutput(found=False, source_uri="")
         self.fleet = True
         self.searches: list[tuple[KnowledgeSearchInput, Any]] = []
+        self.routed: list[tuple[SearchInput, Any]] = []
+        self.gets: list[KnowledgeGetInput] = []
         self.written: list[dict[str, Any]] = []
         self.gated: list[tuple[Any, Role, str, str]] = []
         self.refused: Exception | None = None  # what the namespace's gate raises
@@ -143,7 +190,7 @@ class _Run:
             if self.refused is not None:
                 raise self.refused
 
-        async def search(input: KnowledgeSearchInput) -> Any:
+        async def search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             self.searches.append((input, current_auth_var.get()))
             self.sequential.append(("search", sequential_reads_active()))
             found = self.hits[input.query]
@@ -152,8 +199,22 @@ class _Run:
             if input.query in self.noted:  # as `source_access.prepare` notes unread evidence
                 degradations.partial("knowledge", "mirror_unread")
             # A search always ranks some copy: a far one answers nothing.
-            hit = SimpleNamespace(similarity=found, keys_matched=False, matched_by=[])
-            return SimpleNamespace(results=[hit])
+            return KnowledgeSearchOutput(results=[_hit(found, TAG)], embedding_model="m")
+
+        async def route(input: SearchInput) -> SearchOutput:
+            self.routed.append((input, current_auth_var.get()))
+            self.sequential.append(("route", sequential_reads_active()))
+            found = self.routes.get(input.query, [])
+            if isinstance(found, Exception):
+                raise found
+            degradations.partial("catalog", "cards_unread")  # stays in the read's own scope
+            return SearchOutput(catalog={"results": found})
+
+        async def get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+            self.gets.append(input)
+            if isinstance(self.got, Exception):
+                raise self.got
+            return self.got
 
         async def fleet() -> bool:
             return self.fleet
@@ -162,8 +223,11 @@ class _Run:
         monkeypatch.setattr(catalog_store, "newest_of", newest_of)
         monkeypatch.setattr(catalog_store, "write_stats", write_stats)
         monkeypatch.setattr(knowledge_search, "handle_knowledge_search", search)
+        monkeypatch.setattr(search_handler, "handle_search", route)
+        monkeypatch.setattr(document_reads, "handle_knowledge_get", get)
         monkeypatch.setattr(catalog_stats, "require_stats_fleet", fleet)
         monkeypatch.setattr(catalog_probe, "check_authorized", check_authorized)
+        monkeypatch.setattr(knowledge_search, "_close", lambda: 0.5)
 
     def run(self, src: KnowledgeSource = SRC) -> catalog_probe.Probe | None:
         return asyncio.run(catalog_probe.run(src))
@@ -210,13 +274,13 @@ def test_an_example_whose_nearest_copy_answers_nothing_flags_the_card(world: _Ru
     passes, or when the flag is not written in one probe row."""
     probe = world.run()
     assert probe is not None and probe.failing
-    assert [(r.outcome, r.reason) for r in probe.results] == [("ok", ""), ("no_hit", "")]
+    assert [(r.outcome, r.reason) for r in probe.results] == [("ok", ""), ("no_hit", "min_hits")]
     [row] = world.written
     assert (row["kind"], row["namespace"], row["home_namespace"]) == ("probe", NS, NS)
     body = json.loads(row["body"])
     assert body["examples_sha256"] == _sha(EXAMPLES)
     assert body["failing"] is True and body["missing_fields"] == []
-    assert probe.line() == "1 of 2 examples found nothing"
+    assert probe.line() == "1 of 2 examples failed"
 
 
 def test_an_example_the_probe_cannot_run_is_unknown_and_flags_nothing(world: _Run) -> None:
@@ -271,7 +335,7 @@ def test_the_card_and_the_fields_are_read_past_the_write_that_started_the_run(
     searches run under it."""
     world.fields = json.dumps({"seen": ["state"]})
     world.run()
-    reads = [("card", True), ("fields", True), ("search", False), ("search", False)]
+    reads = [("card", True), ("fields", True), *[("route", False), ("search", False)] * 2]
     assert world.sequential == reads
 
 
@@ -336,6 +400,240 @@ def test_a_hit_answers_when_it_is_close_or_an_exact_key_match() -> None:
     def hit(similarity: float, keys: bool = False) -> Any:
         return SimpleNamespace(similarity=similarity, keys_matched=keys, matched_by=[])
 
-    assert knowledge_search.answered([hit(0.05), hit(0.9)])
-    assert knowledge_search.answered([hit(0.0, keys=True)])
-    assert not knowledge_search.answered([hit(0.05)]) and not knowledge_search.answered([])
+    far, close, keyed = hit(0.05), hit(0.9), hit(0.0, keys=True)
+    assert knowledge_search.answering([far, close, keyed]) == [close, keyed]
+    assert knowledge_search.answering([far]) == [] and knowledge_search.answering([]) == []
+
+
+# ---- expected calls, properties and the card's place ----
+
+
+def _with(*examples: CardExample) -> str:
+    return examples_json(list(examples))
+
+
+REFUNDS = CardExample(
+    query="Where is the refund policy?",
+    expected_call=ExpectedCall(op="knowledge.get", arguments={"source_uri": "refunds.md"}),
+)
+
+
+def test_an_expected_get_that_finds_the_sources_document_is_ok(world: _Run) -> None:
+    """Fails when the expected call is not the read made, it reads past the source's
+    namespace, or its found document does not count."""
+    world.examples = _with(REFUNDS)
+    world.got = KnowledgeGetOutput(found=True, source_uri="refunds.md", tags=[TAG])
+    probe = world.run()
+    assert probe is not None and not probe.failing
+    assert [(r.outcome, r.reason) for r in probe.results] == [("ok", "")]
+    [sent] = world.gets
+    assert (sent.org, sent.namespace, sent.source_uri) == (ORG, NS, "refunds.md")
+    assert world.searches == []
+
+
+@pytest.mark.parametrize(
+    ("prop", "got", "reason"),
+    [
+        (None, KnowledgeGetOutput(found=False, source_uri="refunds.md"), "min_hits"),
+        (
+            None,
+            KnowledgeGetOutput(found=True, source_uri="refunds.md", tags=["source:wiki"]),
+            "from_source",
+        ),
+        (
+            ExpectedProperty(contains="annual plans"),
+            KnowledgeGetOutput(found=True, source_uri="refunds.md", tags=[TAG], content="Refunds"),
+            "contains",
+        ),
+    ],
+)
+def test_a_property_miss_flags_the_card_with_its_reason(
+    world: _Run, prop: ExpectedProperty | None, got: KnowledgeGetOutput, reason: str
+) -> None:
+    world.examples = _with(REFUNDS.model_copy(update={"expected_property": prop}))
+    world.got = got
+    probe = world.run()
+    assert probe is not None and probe.failing
+    assert [(r.outcome, r.reason) for r in probe.results] == [("no_hit", reason)]
+    assert probe.line() == "1 of 1 examples failed"
+
+
+def test_a_read_refused_for_the_examples_sake_flags_the_card(world: _Run) -> None:
+    """A 4xx but 429 is the example's fault: it names a read no reader can make."""
+    world.examples = _with(REFUNDS)
+    world.got = NotFoundError("no such document")
+    probe = world.run()
+    assert probe is not None and probe.failing
+    assert [(r.outcome, r.reason) for r in probe.results] == [
+        ("no_hit", "call_refused:RESOURCE_NOT_FOUND")
+    ]
+    world.got = PermissionError("principal cannot read it")
+    assert [r.reason for r in world.run().results] == ["call_refused:AUTH_INSUFFICIENT"]  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BackendUnavailableError("down"), RateLimitedError("busy"), PermissionError("unverified")],
+)
+def test_a_read_the_service_could_not_serve_is_unknown(world: _Run, error: Exception) -> None:
+    """Fails when an outage, a rate refusal or an access check that could not run flags
+    a card."""
+    if isinstance(error, PermissionError):
+        setattr(error, "unverified", True)  # noqa: B010 — as namespace_resolve marks it
+    world.examples = _with(REFUNDS)
+    world.got = error
+    probe = world.run()
+    assert probe is not None and not probe.failing
+    assert [r.outcome for r in probe.results] == ["unknown"]
+
+
+def test_arguments_the_op_no_longer_takes_are_the_examples_fault(world: _Run) -> None:
+    """A later change to an op can drop an argument a stored example sends: the probe
+    refuses it as the write path would, rather than run the read without it."""
+    stored = [
+        {
+            "query": "q",
+            "expected_call": {"op": "knowledge.get", "arguments": {"source_uri": "a", "gone": 1}},
+        }
+    ]
+    world.examples = json.dumps(stored)
+    probe = world.run()
+    assert probe is not None and probe.failing
+    assert [r.reason for r in probe.results] == ["call_refused:VALIDATION_FAILED"]
+    assert world.gets == []
+
+
+def test_the_card_ranked_first_counts_toward_hit_at_1_in_the_body(world: _Run) -> None:
+    """Fails when the place is not the card's own hit's, the routing read reads past the
+    namespace or asks other sections, or Hit@1 is not in the row."""
+    world.routes = {
+        "open incidents": [_card_hit(), _card_hit("wiki")],
+        "zzqx nothing": [_card_hit("wiki"), _card_hit(namespace="billing"), _card_hit()],
+    }
+    probe = world.run()
+    assert probe is not None and [r.card_rank for r in probe.results] == [1, 3]
+    assert probe.hit_at_1 == 0.5
+    [(sent, auth), _] = world.routed
+    assert (sent.org, sent.namespace, sent.sections, sent.top_k) == (ORG, NS, ["catalog"], 10)
+    assert sent.namespace_scope == "this" and auth.subject == catalog_probe.PROBE_SUBJECT
+    body = json.loads(world.written[0]["body"])
+    assert body["hit_at_1"] == 0.5 and [e["card_rank"] for e in body["examples"]] == [1, 3]
+
+
+def test_a_rank_never_fails_a_card(world: _Run) -> None:
+    world.hits["zzqx nothing"] = 0.9
+    world.routes = {"open incidents": [_card_hit("wiki")], "zzqx nothing": []}
+    probe = world.run()
+    assert probe is not None and not probe.failing
+    assert [r.card_rank for r in probe.results] == [0, 0] and probe.hit_at_1 == 0.0
+
+
+def test_a_routing_read_that_fails_leaves_no_rank_and_the_example_runs(world: _Run) -> None:
+    world.routes = {"open incidents": BackendUnavailableError("down")}
+    with degradations.scoped():
+        probe = world.run()
+        noted = degradations.current()
+    assert probe is not None
+    assert [(r.outcome, r.card_rank) for r in probe.results] == [("ok", None), ("no_hit", 0)]
+    assert probe.hit_at_1 == 0.0
+    # The routing read's own notes stay in its scope; the probe names its failure.
+    assert noted == ["catalog_probe: route_unknown (BACKEND_UNAVAILABLE)"]
+
+
+def test_the_default_call_is_the_plain_search_and_asks_as_many_hits_as_counted(
+    world: _Run,
+) -> None:
+    """Fails when an example with neither new field sends anything but the search an
+    earlier build sent, or when one whose property counts more hits than a search
+    returns by default asks for fewer."""
+    world.examples = _with(
+        CardExample(query="open incidents", tags=["state:open"]),
+        CardExample(
+            query="zzqx nothing", expected_property=ExpectedProperty(min_hits=8, from_source=False)
+        ),
+    )
+    world.run()
+    [(plain, _), (counted, _)] = world.searches
+    assert plain.model_fields_set == {
+        "org",
+        "namespace",
+        "query",
+        "tags",
+        "tags_every",
+        "rerank",
+        "namespace_scope",
+    }
+    assert plain.tags == [TAG, "state:open"] and plain.top_k == 5
+    assert counted.tags == [TAG] and counted.top_k == 8
+
+
+def test_an_expected_search_is_kept_to_the_namespace_with_the_question_by_default(
+    world: _Run,
+) -> None:
+    """Fails when an expected call's search may read every namespace of its caller, or its
+    query is not the question unless its arguments name one."""
+    world.examples = _with(
+        CardExample(
+            query="open incidents",
+            expected_call=ExpectedCall(op="knowledge.search", arguments={"top_k": 3}),
+        ),
+        CardExample(
+            query="zzqx nothing",
+            expected_call=ExpectedCall(
+                op="knowledge.search", arguments={"query": "open incidents"}
+            ),
+        ),
+    )
+    probe = world.run()
+    [(first, _), (second, _)] = world.searches
+    assert (first.query, first.top_k, first.namespace_scope) == ("open incidents", 3, "this")
+    assert first.tags == [] and second.query == "open incidents"
+    # A close hit of the source counts, as for the default search.
+    assert probe is not None and [r.outcome for r in probe.results] == ["ok", "ok"]
+    assert current_auth_var.get() is None
+
+
+def test_an_expected_search_counts_only_the_hits_that_answer(world: _Run) -> None:
+    world.examples = _with(
+        CardExample(
+            query="zzqx nothing",
+            expected_call=ExpectedCall(op="knowledge.search"),
+            expected_property=ExpectedProperty(from_source=False),
+        )
+    )
+    probe = world.run()
+    assert probe is not None and [(r.outcome, r.reason) for r in probe.results] == [
+        ("no_hit", "min_hits")
+    ]
+
+
+def test_a_search_query_call_reads_its_knowledge_section_in_the_namespace(world: _Run) -> None:
+    """Fails when a search.query call reads every namespace its caller reads, or counts its
+    memory section as the source's documents."""
+    world.examples = _with(
+        CardExample(
+            query="open incidents",
+            expected_call=ExpectedCall(op="search.query", arguments={"top_k": 2}),
+        )
+    )
+    calls: list[SearchInput] = []
+
+    async def search_query(input: SearchInput) -> SearchOutput:
+        calls.append(input)
+        if input.sections == ["catalog"]:
+            return SearchOutput(catalog={"results": [_card_hit()]})
+        return SearchOutput(memory={"results": [{"tags": [TAG]}]}, knowledge={"results": []})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(search_handler, "handle_search", search_query)
+        probe = world.run()
+    [_, call] = calls
+    assert (call.namespace, call.namespace_scope, call.top_k, call.sections) == (
+        NS,
+        "this",
+        2,
+        None,
+    )
+    assert probe is not None and [(r.outcome, r.reason, r.card_rank) for r in probe.results] == [
+        ("no_hit", "min_hits", 1)
+    ]

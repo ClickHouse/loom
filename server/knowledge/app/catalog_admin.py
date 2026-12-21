@@ -24,6 +24,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from pydantic import BaseModel
+from pydantic import ValidationError as ModelError
 
 from server.auth import authz, machines
 from server.core import ch
@@ -155,8 +156,37 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
-def _example_changes(_ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The sent examples, which replace the stored ones whole."""
+def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
+    """Each expected call as the probe sends it (`catalog_probe.call_input`): 422
+    `BAD_CONFIG` with reason `example_call_arguments` and the field for one whose
+    arguments its op does not take or refuses, naming the first problem and no value."""
+    from server.knowledge.app import catalog_probe  # catalog_probe imports this module
+
+    for i, example in enumerate(examples):
+        if example.expected_call is None:
+            continue
+        try:
+            catalog_probe.call_input(src, example)
+            continue
+        except ValidationError as e:
+            problem = e.message
+        except ModelError as e:
+            first = e.errors(include_input=False)[0]
+            problem = f"{'.'.join(map(str, first['loc']))} {first['msg']}"
+        field = f"examples[{i}].expected_call.arguments"
+        raise BadConfigError(
+            f"{field} do not fit {example.expected_call.op}: {problem}",
+            reason="example_call_arguments",
+            field=field,
+        )
+
+
+def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The sent examples, which replace the stored ones whole, once each expected call
+    fits its op."""
+    if ctx.src is None:
+        raise ValueError("a repository set takes no examples")
+    _check_calls(ctx.src, sent["examples"])
     return {"examples": card.examples_json(sent["examples"])}
 
 
@@ -356,16 +386,22 @@ def _examples(fields: Mapping[str, Any]) -> list[card.CardExample]:
     return list(fields.get("examples") or ())
 
 
+def _example_texts(fields: Mapping[str, Any]) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each text the examples in `fields` show (`example_texts`)."""
+    examples = enumerate(_examples(fields))
+    return [t for i, e in examples for t in card.example_texts(e, f"examples[{i}]")]
+
+
 def linked_hosts(fields: Mapping[str, Any]) -> tuple[str, ...]:
-    """The hosts the texts and the examples' questions in `fields` link to."""
-    texts = [text for _, text, _ in _texts(fields)] + [e.query for e in _examples(fields)]
+    """The hosts the texts and the examples' texts in `fields` link to."""
+    texts = [text for _, text, _ in (*_texts(fields), *_example_texts(fields))]
     hosts = (h for text in texts for h in card.link_hosts(text))
     return tuple(dict.fromkeys(h for h in hosts if h))
 
 
 def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[LintFinding]:
     """The lint of the texts, tags and examples in `fields`; an empty text is not linted,
-    and an example's question takes the refusing rules alone."""
+    and an example's texts take the refusing rules alone."""
     names, said = registry_names(), phrases()
     found = card.check_tags(fields.get("tags") or (), field="tags")
     for key, tags in (fields.get("item_tags") or {}).items():
@@ -381,15 +417,16 @@ def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[Lint
         )
     for i, example in enumerate(_examples(fields)):
         found += card.check_example_tags(example.tags, field=f"examples[{i}].tags")
-        question = card.lint(
-            example.query,
-            field=f"examples[{i}].query",
-            max_chars=card.EXAMPLE_QUERY_MAX,
+    for field, text, most in _example_texts(fields):
+        findings = card.lint(
+            text,
+            field=field,
+            max_chars=most,
             origins=origins,
             registry_names=names,
             phrases=said,
         )
-        found += card.refusing(question)
+        found += card.refusing(findings)
     return found
 
 
@@ -493,7 +530,8 @@ def summary_for(
         authority=shown.authority,
     )
     for i, example in enumerate(shown.examples):
-        found = caught_in(example.query, f"examples[{i}].query", card.EXAMPLE_QUERY_MAX)
+        parts = card.example_texts(example, f"examples[{i}]")
+        found = [f for field, text, most in parts for f in caught_in(text, field, most)]
         caught += found
         if not found:
             summary.examples.append(example)
@@ -519,7 +557,7 @@ def shown_card(row: Mapping[str, Any] | None) -> SourceCardSummary:
 
 def shown_examples(raw: str) -> list[card.CardExample]:
     """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
-    whose query no refusing finding holds now. The probe runs these, so each of its
+    whose texts no refusing finding holds now. The probe runs these, so each of its
     results indexes the list a reader sees."""
     stored = CardFields(examples=tuple(card.parse_examples(raw)))
     return summary_for(stored, admin=False).examples

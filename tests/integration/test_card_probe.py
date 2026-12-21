@@ -85,7 +85,7 @@ async def test_an_example_nothing_answers_flags_the_card_until_it_is_fixed(
     assert [r["outcome"] for r in card["probe"]["examples"]] == ["ok", "no_hit"]
     assert [e["query"] for e in card["examples"]] == [FOUND, NOTHING]
     assert card["missing_fields"] == []  # no complete listing was read
-    assert ("card_probe_failing", "1 of 2 examples found nothing") in await _contract(org)
+    assert ("card_probe_failing", "1 of 2 examples failed") in await _contract(org)
 
     await _update(served, admin, org, ns, [{"query": FOUND}])
     card = await _probed(served, viewer, org, ns, failing=False)
@@ -196,7 +196,7 @@ async def test_a_mirrored_sources_private_copy_answers_no_example_and_is_named_n
     assert set(card["probe"]) == {"ran_at", "failing", "examples"}  # no count of anything
     assert card["missing_fields"] == []  # a mirrored source's fields are not read
     incidents = [r for r in await _contract(org) if r[0] == "card_probe_failing"]
-    assert incidents == [("card_probe_failing", "1 of 1 examples found nothing")]
+    assert incidents == [("card_probe_failing", "1 of 1 examples failed")]
     shown = json.dumps([card, incidents])
     for private in (copy.content, copy.row["title"], copy.public_uri, copy.mirror):
         assert private not in shown, private

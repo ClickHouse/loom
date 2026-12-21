@@ -203,19 +203,34 @@
             "tags": [
               "team:platform"
             ],
-            "fields": []
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
           },
           {
             "query": "Who owns the paging rota?",
             "tags": [],
             "fields": [
               "label"
-            ]
+            ],
+            "expected_call": {
+              "op": "knowledge.search",
+              "arguments": {
+                "top_k": 3
+              }
+            },
+            "expected_property": {
+              "min_hits": 2,
+              "from_source": true,
+              "contains": "rota"
+            }
           },
           {
             "query": "What changed in the release checklist?",
             "tags": [],
-            "fields": []
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
           }
         ],
         "probe": {
@@ -225,19 +240,23 @@
             {
               "example": 0,
               "outcome": "ok",
-              "reason": ""
+              "reason": "",
+              "card_rank": 1
             },
             {
               "example": 1,
               "outcome": "no_hit",
-              "reason": ""
+              "reason": "min_hits",
+              "card_rank": 3
             },
             {
               "example": 2,
               "outcome": "unknown",
-              "reason": "TimeoutError"
+              "reason": "TimeoutError",
+              "card_rank": null
             }
-          ]
+          ],
+          "hit_at_1": 0.5
         },
         "missing_fields": [
           "label"
@@ -704,19 +723,34 @@
             "tags": [
               "team:platform"
             ],
-            "fields": []
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
           },
           {
             "query": "Who owns the paging rota?",
             "tags": [],
             "fields": [
               "label"
-            ]
+            ],
+            "expected_call": {
+              "op": "knowledge.search",
+              "arguments": {
+                "top_k": 3
+              }
+            },
+            "expected_property": {
+              "min_hits": 2,
+              "from_source": true,
+              "contains": "rota"
+            }
           },
           {
             "query": "What changed in the release checklist?",
             "tags": [],
-            "fields": []
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
           }
         ],
         "probe": {
@@ -726,19 +760,23 @@
             {
               "example": 0,
               "outcome": "ok",
-              "reason": ""
+              "reason": "",
+              "card_rank": 1
             },
             {
               "example": 1,
               "outcome": "no_hit",
-              "reason": ""
+              "reason": "min_hits",
+              "card_rank": 3
             },
             {
               "example": 2,
               "outcome": "unknown",
-              "reason": "TimeoutError"
+              "reason": "TimeoutError",
+              "card_rank": null
             }
-          ]
+          ],
+          "hit_at_1": 0.5
         },
         "missing_fields": [
           "label"
