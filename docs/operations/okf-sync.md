@@ -133,14 +133,14 @@ row is audited (`memory.sensitive_read`), so with high rows under the import's i
 quiet run still adds one audit row per high row on each side that reads it by key. For a
 namespace of N rows:
 
-| Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Export, private Loom | `memory.list` pages of 100 rows (`LOOM_MEMORY_LIST_VIEWER_LIMIT` caps a viewer token's page), one `memory.keys`, one `GET /v1/health` for the build commit, one `memory.bulk_get` per 500 rows of each (agent, user, session), and one `memory.export_evidence` page per 2,000 typed edges                                                                                                                                                                |
-| Import, public Loom  | `memory.list` pages of 1,000 rows, one `memory.bulk_get` per 500 rows, and the edge pages again; then one `memory.set` per changed row, one `memory.link` per new edge, a `memory.bulk_get` per prune candidate (a row with an `okf:` trace whose key left the bundle, kept or not), a `memory.delete_version` per pruned row, one more `memory.export_evidence` page per 2,000 links the import's token authored, and a `memory.link` per retracted link |
+| Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Export, private Loom | `memory.list` pages of 100 rows (`LOOM_MEMORY_LIST_VIEWER_LIMIT` caps a viewer token's page), one `memory.keys`, one `GET /v1/health` for the build commit, one `memory.bulk_get` per 500 rows of each (agent, user, session), and one `memory.export_evidence` page per 2,000 typed edges                                                                                                                                                                  |
+| Import, public Loom  | `memory.list` pages of 1,000 rows, one `memory.bulk_get` per 500 rows, and the edge pages again; then one `memory.set` per changed row, one `memory.link` per new edge, a `memory.bulk_get` per prune candidate (a row with an `okf:` trace whose key left the bundle, kept or not), a `memory.delete_version` per pruned row, one more `memory.export_evidence` page per 2,000 links the import's subject authored, and a `memory.link` per retracted link |
 
 A 501-row namespace with one writer takes 16 requests in all (6 `memory.list` calls, 1
 `memory.keys`, 1 health read, 2 `memory.bulk_get` and 1 edge page on the export side; 1, 2
-and 1 on the import side, then 1 page of the token's own links). At 50,000 rows under one
+and 1 on the import side, then 1 page of its subject's own links). At 50,000 rows under one
 identity a run is about 750 requests, fewer than one a second over a 15-minute schedule;
 a namespace spread over many sessions, as hooks write it, takes one `memory.bulk_get` per
 session instead, and the export lists the source up to three times in all when it changed
@@ -174,10 +174,10 @@ token with another subject or kind leaves the earlier copies in place (the last 
 counts them as kept). A link's author is the subject alone: a token with another
 subject holds no row of the links the earlier token wrote and leaves them, while a
 token of another kind with the same subject is the same link author, lists those links
-as its own and retracts the ones that left the bundle. `loom revoke-token` retires a
-leaked one. On a server with authentication off, a row written without a token carries
-no actor: a run without a token prunes only such rows, and a run with one counts them as
-kept.
+as its own and retracts the ones that left the bundle between keys it still holds; the
+copies it keeps keep their links. `loom revoke-token` retires a leaked one. On a server
+with authentication off, a row written without a token carries no actor: a run without a
+token prunes only such rows, and a run with one counts them as kept.
 
 - On the public Loom, the job's token is the only writer on the namespace. Its readers
   (a bot in public CI) hold `viewer` tokens.

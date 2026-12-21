@@ -260,10 +260,10 @@ author's row. A link is retracted only when all of these hold:
   and stays.
 - The bundle no longer has the edge.
 - Both keys of the link are in the bundle or are keys of rows this run pruned. Every
-  import writes the same explanation, and the imports of one subject are one author, so
-  a link with a key outside the bundle stays, and the last line counts it as kept. A row
-  that left the bundle and that the prune kept (someone locked it, another writer wrote
-  it, or it changed during the run) keeps its links the same way.
+  import writes an explanation that starts the same way, and the imports of one subject
+  are one author, so a link with a key outside the bundle stays, and the last line counts
+  it as kept. A row that left the bundle and that the prune kept (someone locked it,
+  another writer wrote it, or it changed during the run) keeps its links the same way.
 
 `--no-links` retracts none, and `--dry-run` lists each link it would retract. When no link
 can be retracted, the last line says why: the bundle does not mark its links complete,
@@ -491,11 +491,11 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   server did not list the caller's own links, the read of them failed or was answered in
   part, the retraction failed, or the run stopped between the row prune and the
   retraction. A link at a row deleted at the target by other means stays the same way.
-  The count of kept links also holds every live link an import of another bundle wrote
-  under the same subject, and no output names the kept links: `memory.export_evidence`
-  with `kind: edges` and `own: true` lists the caller's links. Retract the ones that
-  are left over with `memory.link` and `tombstone: true`, with a token of the import's
-  subject.
+  The count of kept links also holds every live link with a key outside this bundle that
+  an import of another bundle wrote under the same subject, and no output names the kept
+  links: `memory.export_evidence` with `kind: edges` and `own: true` lists the caller's
+  links. Retract the ones that are left over with `memory.link` and `tombstone: true`,
+  with a token of the import's subject.
 - **A retraction is not conditional.** A link made by hand with a token of the import's
   subject, on an edge the run is retracting and after the run read its links, is
   retracted with it.
