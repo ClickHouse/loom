@@ -173,11 +173,6 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.update_metadata": ("knowledge.update_metadata", _DOC),
     "knowledge.get": ("knowledge.get", _DOC),
     "knowledge.outline": ("knowledge.outline", _DOC),
-    # Which copies it judges comes from the registry, which Postgres holds.
-    "knowledge.access.explain": (
-        "knowledge.access.explain",
-        {"org": "o", "namespace": "n", "item": _URI, "principal": "ana@example.com"},
-    ),
     "knowledge.delete": ("knowledge.delete", _DOC),
     "knowledge.bulk_delete": (
         "knowledge.bulk_delete",
