@@ -320,7 +320,7 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         (False, True, None, True),
     ],
 )
-def test_a_last_pass_refuses_until_every_replica_runs_this_build(
+def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
     monkeypatch: pytest.MonkeyPatch, live: bool, dry_run: bool, fleet: bool | None, lands: bool
 ) -> None:
     """The last pass lands the orgs' bots with their flags, which a build before them leaves
