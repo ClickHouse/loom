@@ -65,6 +65,7 @@ from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.fixtures import curator_mirrored_cases as mirrored_cases
+from tests.integration import _corrections as correction_rows
 from tests.integration import _knowledge_reports, _mirrored_copy
 from tests.integration._resources import past_rate_limit
 from tests.integration.test_curator_draft_candidate import _seed, _token
@@ -2280,7 +2281,6 @@ async def test_two_runs_at_once_prepare_exactly_one_plan_for_one_report(
 
 async def test_a_worker_stopped_after_the_open_is_retried_by_a_later_pass(
     org: _Org,  # noqa: F811 — the fixture
-    ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a correction whose worker stopped after the open stays open past its
@@ -2308,13 +2308,7 @@ async def test_a_worker_stopped_after_the_open_is_retried_by_a_later_pass(
     assert _correction_calls(model) == []
 
     # Past the limit: the row as it reads once the limit's seconds have gone by.
-    ch_client.command(
-        "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version, "
-        "updated_at - INTERVAL 1 HOUR AS updated_at) FROM loom.corrections FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": org.org, "ns": team},
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    await correction_rows.changed(org.org, team, [left["correction_id"]], idle_s=3600)
     assert (await _corrections(org, team))[0]["interrupted"] is True
     await _next_pass(org, team)
     first, second = await _corrections(org, team)

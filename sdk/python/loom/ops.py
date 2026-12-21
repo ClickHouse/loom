@@ -460,6 +460,7 @@ OpName = Literal[
     "namespace.join",
     "namespace.leave",
     "namespace.list",
+    "namespace.list_accessible",
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
@@ -1030,6 +1031,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.join",
     "namespace.leave",
     "namespace.list",
+    "namespace.list_accessible",
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
@@ -6136,6 +6138,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         replays=False,
+    ),
+    "namespace.list_accessible": OpSpec(
+        "namespace.list_accessible",
+        "NamespaceListAccessibleInput",
+        "NamespaceListAccessibleBody",
+        "NamespaceListAccessibleOutput",
+        True,
+        "viewer",
+        "experimental",
+        120,
+        False,
+        True,
     ),
     "namespace.list_categories": OpSpec(
         "namespace.list_categories",
@@ -32316,6 +32330,24 @@ class NamespaceEntry(TypedDict, total=False):
     classification: NotRequired[Literal["standard", "restricted"]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class NamespaceListAccessibleInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class NamespaceListAccessibleBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class NamespaceListAccessibleOutput(TypedDict, total=False):
+    rows: Required[list["NamespaceAccessibleEntry"]]
+    wildcard_role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+
+
+class NamespaceAccessibleEntry(TypedDict, total=False):
+    namespace: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
 
 
 class NamespaceListCategoriesInput(TypedDict, total=False):

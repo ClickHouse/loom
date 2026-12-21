@@ -1445,6 +1445,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.list_accessible": ("sdk_method",),
     "namespace.list_categories": (
         "sdk_method",
         "dashboard",

@@ -16884,6 +16884,12 @@ type NameMember struct {
 	Hidden *bool  `json:"hidden,omitempty"`
 }
 
+// NamespaceAccessibleEntry is a model used by Loom operations.
+type NamespaceAccessibleEntry struct {
+	Namespace string `json:"namespace"`
+	Role      string `json:"role"`
+}
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding struct {
 	Kind            string                        `json:"kind"`
@@ -17277,6 +17283,21 @@ type NamespaceLeaveOutput struct {
 	Left        bool               `json:"left"`
 	Namespace   string             `json:"namespace"`
 	LeftAt      Optional[string]   `json:"left_at,omitempty"`
+}
+
+// NamespaceListAccessibleInput is the request to namespace.list_accessible.
+type NamespaceListAccessibleInput struct {
+	Org string `json:"org"`
+}
+
+// NamespaceListAccessibleOutput is the response from namespace.list_accessible.
+type NamespaceListAccessibleOutput struct {
+	IgnoredArgs  *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                      `json:"mirrored,omitempty"`
+	Degraded     *[]string                  `json:"degraded,omitempty"`
+	Rows         []NamespaceAccessibleEntry `json:"rows"`
+	WildcardRole Optional[string]           `json:"wildcard_role,omitempty"`
 }
 
 // NamespaceListCategoriesInput is the request to namespace.list_categories.

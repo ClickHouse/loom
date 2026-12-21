@@ -10820,6 +10820,22 @@ fn namespace_list_mine() {
     );
 }
 #[test]
+fn namespace_list_accessible() {
+    let value: clickhouse_loom::NamespaceListAccessibleInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceListAccessibleOutput =
+        serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["wildcard_role"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.list_accessible:wildcard_role"
+    );
+}
+#[test]
 fn namespace_mark_seen() {
     let value: clickhouse_loom::NamespaceMarkSeenInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

@@ -3818,6 +3818,15 @@ class NamespaceOps:
             "_ops.NamespaceListOutput", await self._agent.call("namespace.list", body, **options)
         )
 
+    async def list_accessible(
+        self, body: _ops.NamespaceListAccessibleBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListAccessibleOutput:
+        """`namespace.list_accessible`."""
+        return cast(
+            "_ops.NamespaceListAccessibleOutput",
+            await self._agent.call("namespace.list_accessible", body, **options),
+        )
+
     async def list_categories(
         self, body: _ops.NamespaceListCategoriesBody | None = None, /, **options: Any
     ) -> _ops.NamespaceListCategoriesOutput:

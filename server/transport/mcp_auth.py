@@ -67,9 +67,9 @@ DASHBOARD_REQUEST = (
 # The next step for a namespace the token may not read. A namespace that does not exist
 # is refused alike, so the step is the same for both and confirms neither.
 NAMESPACE_NEXT = (
-    "namespace.list_mine (the loom_namespace_list_mine tool, or through loom_op) lists the "
-    "namespaces this token can use: check the namespace name against it before requesting "
-    "a grant"
+    "Call namespace.list_accessible (through loom_op) to check which namespaces "
+    "this token can read and its role in each. A scoped token may have less "
+    "access than the memberships shown by namespace.list_mine"
 )
 
 
@@ -137,7 +137,7 @@ def _not_accessible_result(
                 org,
                 role,
             )
-    msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
     if assistant:

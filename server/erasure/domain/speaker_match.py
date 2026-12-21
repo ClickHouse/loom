@@ -150,7 +150,8 @@ class ClearPerson:
         )
 
     def with_uids(self, uids: Iterable[str]) -> ClearPerson:
-        """The person with more upstream ids, each `<kind>:<id>` (found from an email)."""
+        """The person with more upstream ids, each `<kind>:<id>` (a code-host login the
+        request gives, as the change histories searched write it)."""
         return ClearPerson(
             self.emails, self.slack_ids, self.names, self.uids | _normalized("uid", uids)
         )

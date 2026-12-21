@@ -1980,7 +1980,7 @@
         "code_repos_root": {
           "default": "var/code_repos/self",
           "type": "string",
-          "description": "Where the code ingest worker clones a self-service entry's bare mirror (one per GitHub repository, shared by its branches)."
+          "description": "Where the code ingest worker clones a self-service entry's bare mirror (one per repository of an org, shared by its branches) and keeps its compiler-tier checkout (one per entry)."
         },
         "code_repos_shared_gid": {
           "anyOf": [

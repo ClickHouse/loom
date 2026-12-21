@@ -779,6 +779,23 @@ class NamespaceListMineOutput(BaseModel):
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
 
 
+class NamespaceListAccessibleInput(BaseModel):
+    org: str
+
+
+class NamespaceAccessibleEntry(BaseModel):
+    namespace: str
+    # The highest role the current token holds in this namespace.
+    role: GrantRoleStr
+
+
+class NamespaceListAccessibleOutput(BaseModel):
+    rows: list[NamespaceAccessibleEntry]
+    # The default role on standard namespaces covered by the wildcard.
+    # Restricted namespaces and collections have separate access rules.
+    wildcard_role: GrantRoleStr | None = None
+
+
 class NamespaceMarkSeenInput(BaseModel):
     org: str
     namespace: str
