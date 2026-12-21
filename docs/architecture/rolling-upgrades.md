@@ -11938,8 +11938,8 @@ in ClickHouse as before.
      mirrored assignment, offers it no turn and serves its copies to nobody, and a removal
      on N-1 retires them through its mirror entry. `tests/unit/test_assigned_source.py`
      and `tests/unit/test_source_worker_mirrored.py` check N's side, and the mixed-version
-     gate checks the assignment refusal, its reason, the capability and N-1's
-     `ignored_args` (`access_lists_wait_for_the_fleet`).
+     gate checks the assignment refusal, its reason, the capability and, beside an N-1
+     that serves the assignment, its `ignored_args` (`access_lists_wait_for_the_fleet`).
 
 565. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
@@ -12839,10 +12839,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
-  `rollout_incomplete` and a 30-second retry, and lists no source of that name, and the
-  base build names `access` in `ignored_args` of the same assignment, whose source is
-  then removed (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base
-  build has the gate);
+  `rollout_incomplete` and a 30-second retry, and lists no source of that name; a base
+  build that serves the assignment names `access` in `ignored_args` of the same call,
+  whose source is then removed, and one that has no such operation answers 404, which
+  is printed and not judged (`access_lists_wait_for_the_fleet`, rule 564; skipped where
+  the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

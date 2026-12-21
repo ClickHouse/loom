@@ -1701,19 +1701,23 @@ def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
 
 
 _CLAIM = "knowledge.source.worker.claim"
+_ASSIGN = "knowledge.source.worker_assign"
 
 
 @pytest.mark.parametrize("case", ["qualification_across", "put_dates_across"])
 @pytest.mark.parametrize(
-    ("claimed", "failures", "skipped"),
+    ("claimed", "failures", "skipped", "turn"),
     [
         # A base build with no claim op serves no worker turn.
-        pytest.param(404, 0, "N-1 serves no worker turn", id="no-claim-op"),
+        pytest.param(404, 0, "N-1 serves no worker turn", [], id="no-claim-op"),
         # A claim it refuses another way is a failure, not a build without the op.
-        pytest.param(403, 1, "", id="claim-refused"),
+        pytest.param(403, 1, "", [], id="claim-refused"),
         pytest.param(
-            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", id="base-knows"
+            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", [], id="base-knows"
         ),
+        # One that serves the claim and lists neither word is checked: the turn starts
+        # with N's assignment, which this stub refuses.
+        pytest.param({"server_features": []}, 1, "", [("N", _ASSIGN)], id="base-lists-neither"),
     ],
 )
 def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
@@ -1723,10 +1727,12 @@ def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
     claimed: int | dict[str, object],
     failures: int,
     skipped: str,
+    turn: list[tuple[str, str]],
 ) -> None:
     """Fails when a base build with no claim op fails the case, when N is asked to assign
-    a source beside it, or when a claim the base build refuses with another status is
-    read as a build without the op."""
+    a source beside it, when a claim the base build refuses with another status is read
+    as a build without the op, or when a base build that serves the claim and lists
+    neither word is skipped."""
     monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
@@ -1737,6 +1743,8 @@ def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
         asked.append((build, op))
         if op == "knowledge.source.remove":
             raise AssertionError(f'head {op}: 404 {{"detail":{{"code":"NOT_FOUND"}}}}')
+        if (build, op) == ("N", _ASSIGN):
+            raise AssertionError(f'head {op}: 503 {{"detail":{{"code":"OVERLOADED"}}}}')
         assert (build, op) == ("N-1", _CLAIM)
         # A digest no source holds, so the base build's answer is `none`.
         assert body["profile_digests"] == ["0" * 64] and body["readers"] == ["pages"]
@@ -1747,8 +1755,8 @@ def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
     scenario.call = call  # type: ignore[method-assign]
     getattr(scenario, case)()
     assert len(scenario.failures) == failures, scenario.failures
-    # Nothing is assigned or claimed on N: only the source's removal, which finds none.
-    assert asked == [("N-1", _CLAIM), ("N", "knowledge.source.remove")]
+    # N is asked for the turn's calls alone, then for the source's removal, which finds none.
+    assert asked == [("N-1", _CLAIM), *turn, ("N", "knowledge.source.remove")]
     out = capsys.readouterr().out
     assert (skipped in out) if skipped else ("skip" not in out)
 
@@ -1758,30 +1766,37 @@ _SEARCH_WITH_FILTERS = "    contains: LiteralText = None\n"
 _FILTERS_SKIP = {
     "coverage": {"legs": [{"leg": "memory", "state": "skipped", "reason": "filtered_out"}]}
 }
+_FILTERS_IGNORED = {"ignored_args": ["contains", "match", "uri_prefix"]}
 _PHRASE_OFFERED = {"ignored_args": ["phrase"], "did_you_mean": {"phrase": "contains"}}
+_PHRASE_IGNORED = {"ignored_args": ["phrase"]}
 
 
 @pytest.mark.parametrize(
-    ("declared", "phrase_answer", "failures"),
+    ("declared", "filters_answer", "phrase_answer", "failures"),
     [
         # A base build with `phrase` and no literal filter reads it.
-        pytest.param(_SEARCH_WITH_PHRASE, {}, 0, id="reads-phrase"),
-        pytest.param(_SEARCH_WITH_PHRASE, {"ignored_args": ["phrase"]}, 1, id="drops-phrase"),
+        pytest.param(_SEARCH_WITH_PHRASE, _FILTERS_IGNORED, {}, 0, id="reads-phrase"),
+        pytest.param(_SEARCH_WITH_PHRASE, _FILTERS_IGNORED, _PHRASE_IGNORED, 1, id="drops-phrase"),
         # One with neither has no field for it, and names the key.
-        pytest.param("", {"ignored_args": ["phrase"]}, 0, id="no-phrase-field"),
-        pytest.param("", {}, 1, id="no-phrase-field-silent"),
-        pytest.param(_SEARCH_WITH_FILTERS, _PHRASE_OFFERED, 0, id="base-knows-the-filters"),
+        pytest.param("", _FILTERS_IGNORED, _PHRASE_IGNORED, 0, id="no-phrase-field"),
+        pytest.param("", _FILTERS_IGNORED, {}, 1, id="no-phrase-field-silent"),
+        pytest.param(
+            _SEARCH_WITH_FILTERS, _FILTERS_SKIP, _PHRASE_OFFERED, 0, id="base-knows-the-filters"
+        ),
     ],
 )
 def test_phrase_is_checked_as_the_base_build_declares_it(
-    tmp_path, declared: str, phrase_answer: dict[str, object], failures: int
+    tmp_path,
+    declared: str,
+    filters_answer: dict[str, object],
+    phrase_answer: dict[str, object],
+    failures: int,
 ) -> None:
     """Fails when a base build that declares `phrase` does not read it, or when one that
     declares neither `phrase` nor the literal filters serves it without naming it."""
     models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
     models.parent.mkdir(parents=True)
     models.write_text(declared)
-    base_knows = "contains:" in declared
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
     scenario.org, scenario.failures = "org", []
@@ -1791,9 +1806,7 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
         assert op == "search.query"
         if "phrase" in body:
             return _PHRASE_OFFERED if build == "N" else phrase_answer
-        if build == "N" or base_knows:
-            return _FILTERS_SKIP
-        return {"ignored_args": ["contains", "match", "uri_prefix"]}
+        return _FILTERS_SKIP if build == "N" else filters_answer
 
     async def not_applied() -> bool:
         return True

@@ -1636,10 +1636,11 @@ class Scenario:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
         serves: N-1 reads a copy's access list as unread and drops it on its next
-        rewrite. Nothing is written, so N lists no source of the name. N-1 does not read
-        `access`: the same call stores a source every reader of the namespace reads and
-        names `access` in `ignored_args`, and that source is removed after the check. A
-        base build that carries the gate migration is no such replica."""
+        rewrite. Nothing is written, so N lists no source of the name. An N-1 that serves
+        the assignment does not read `access`: the same call stores a source every reader
+        of the namespace reads and names `access` in `ignored_args`, and that source is
+        removed after the check. One with no such op answers 404, which is printed and
+        not judged. A base build that carries the gate migration is no such replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_access_lists_gate.sql")):
             print("  skip  access=mirrored: N-1 stores access lists")

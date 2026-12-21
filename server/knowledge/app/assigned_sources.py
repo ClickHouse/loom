@@ -387,8 +387,9 @@ async def _planned(request: _Request) -> _Plan:
         row = _kept(request, assigned)
     if assigned is not None and not request.discovery_sent:
         row = with_discovery(row, assigned.discover_org_wide)
-    # Before the fleet gate: a change the held source refuses is refused for good, never
-    # answered with a retry once the rollout is done.
+    # Before the fleet gates on what the assignment asks for (access lists, discovery, an
+    # access switch): a change the held source refuses is refused for good, never answered
+    # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:
