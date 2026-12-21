@@ -575,7 +575,7 @@ def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRe
     assert "stop_stand_ins" in request.fixturenames
 
 
-def test_a_process_that_ended_and_nobody_waited_for_does_not_run() -> None:
+def test_an_ended_process_nobody_waited_for_does_not_run_where_its_state_is_told() -> None:
     """It answers a signal until its parent waits for it: this case, which does not
     yet. Where the system tells a process's state, `_runs` says it ended; where it
     does not, the signal's answer stands."""
