@@ -965,6 +965,37 @@ async def test_a_listed_document_with_no_head_left_is_purged_whole(world: World)
     assert run.counts["copies_purged"] == 1
 
 
+# Fails when the release takes an `erased` document by its head's turns: a deleted head or
+# none at all holds none of the person's, so the hold's end would leave every copy below.
+@pytest.mark.parametrize("head", ["deleted", "none"])
+async def test_an_erased_document_held_at_the_purge_goes_once_its_hold_is_released(
+    world: World, monkeypatch: pytest.MonkeyPatch, head: str
+) -> None:
+    d = _removed_since(world, held=True)
+    last = world.live.pop((NS, PLANNING))
+    if head == "deleted":
+        world.add(last, deleted=True)
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    run = sw.run_of(scope)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS)[PLANNING]["deleted"] is (head == "deleted")
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    [wait] = world.waits
+    assert world.copies[(NS, PLANNING)] == [d.text]
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if entry_id == wait["suppression_entry"] else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(NS, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    # No ReleaseLeft: the count read after the purge found no row left.
+    await speaker_saga.erase_released(sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows)
+    assert world.copies.get((NS, PLANNING)) is None and (NS, PLANNING) not in world.gone
+
+
 async def test_code_rows_lose_the_text_of_each_login_the_person_matched(world: World) -> None:
     world.logins = ("octo-ana",)
     run = _run(world, upstream_ids=[LOGIN], namespaces=[NS, "sales"])
@@ -976,6 +1007,21 @@ async def test_code_rows_lose_the_text_of_each_login_the_person_matched(world: W
     world.stripped.clear()
     await speaker_saga.step_code_rows(run)
     assert world.stripped == [(NS, ("octo-ana",)), ("sales", ("octo-ana",))]
+
+
+# Fails when the strip or its census reads every scope namespace: only a history read from
+# the code host names its authors by login, and an author of the same name in another
+# history is another forge's account, which the preview never listed.
+async def test_code_rows_are_stripped_and_counted_only_where_the_history_names_logins(
+    world: World,
+) -> None:
+    world.logins = ("octo-ana",)
+    world.code_hosted = (NS,)
+    run = _run(world, upstream_ids=[LOGIN], namespaces=[NS, "sales"])
+    assert await speaker_saga.step_code_rows(run) == 1
+    assert world.stripped == [(NS, ("octo-ana",))]
+    await speaker_saga.speaker_residue(run)
+    assert world.code_counted == [(NS,)]
 
 
 async def test_a_replay_strips_the_code_rows_again_without_counting_them(

@@ -251,8 +251,8 @@ class SpeakerRun:
     # purge and the census cover. A mirror holds no preview record: every strong match in
     # it is erased.
     namespaces: tuple[str, ...] = field(default=())
-    # The person's code-host logins, lower-cased, as the code rows of the scope's
-    # namespaces write them: read once a run from the stored upstream-id hashes (`logins`).
+    # The person's code-host logins, lower-cased, as the code rows of `code_namespaces`
+    # write them: read once a run from the stored upstream-id hashes (`logins`).
     code_logins: tuple[str, ...] | None = None
     # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
     # and the census share it. Kept in memory only, as the scope stores hashes.
@@ -303,14 +303,21 @@ class SpeakerRun:
         """Whether `ns` is a mirror the request includes rather than a scope namespace."""
         return ns not in self.scope.namespaces
 
+    def code_namespaces(self) -> list[str]:
+        """The scope's namespaces whose change history names its authors by code-host
+        login (`person_rows.login_repositories`), the only ones a preview lists code rows
+        of: an author of the same name in another history is another forge's account."""
+        by_login = person_rows.login_repositories(self.org)
+        return [ns for ns in self.scope.namespaces if ns in by_login]
+
     async def logins(self) -> tuple[str, ...]:
-        """The person's code-host logins (`code_logins`), found from the rows that name
-        them: a stored scope keeps only their hashes."""
+        """The person's code-host logins (`code_logins`), found from the rows of
+        `code_namespaces` that name them: a stored scope keeps only their hashes."""
         if self.code_logins is None:
             prefix = f"{hash_prefix(self.org, 'uid')}{sm.CODE_HOST_KIND}:"
             self.code_logins = tuple(
                 await speaker_code_rows.logins_of(
-                    self.org, self.scope.namespaces, self.person.uids, prefix=prefix
+                    self.org, self.code_namespaces(), self.person.uids, prefix=prefix
                 )
             )
         return self.code_logins
@@ -524,7 +531,9 @@ async def prepare(
             {uri: names for uri, (names, _turns) in choices.items()},
             {uri: turns for uri, (names, turns) in choices.items() if names},
         )
-        narrowed[ns], changed, gone = await _narrowed(org, scope.preview_id, ns, person, choices)
+        narrowed[ns], changed, gone = await _narrowed(
+            org, scope.preview_id, ns, person, record, choices
+        )
         stale += [{"namespace": ns, "source_uri": u} for u in changed]
         removed = removed or bool(gone)
     if not parts:
@@ -618,16 +627,18 @@ async def _narrowed(
     preview_id: str,
     ns: str,
     person: HashedPerson,
+    record: Mapping[str, Mapping[str, Any]],
     choices: Mapping[str, tuple[list[str], list[str]]],
 ) -> tuple[dict[str, tuple[str, ...]], list[str], list[str]]:
     """(the documents of `ns` the erasure narrows: left out, or with a name of the
     person's left; the selected ones a passage of the person the preview showed is stale
-    in; the selected ones a passage of the person is gone from and none is stale in). A
-    passage still in its document is kept; one gone from it is judged by
-    `speaker_match.on_head` against the document's head (live, else deleted): stale when
-    the person's turn there holds other words or its words moved into another author's
-    turn. A passage the source removed refuses nothing, whether a copy still holds it (the
-    saga purges the copies) or none does, so the confirmation reads no copy."""
+    in; the selected ones a passage of the person is gone from and none is stale in), from
+    the namespace's preview `record` and the `choices` made of it. A passage still in its
+    document is kept; one gone from it is judged by `speaker_match.on_head` against the
+    document's head (live, else deleted): stale when the person's turn there holds other
+    words or its words moved into another author's turn. A passage the source removed
+    refuses nothing, whether a copy still holds it (the saga purges the copies) or none
+    does, so the confirmation reads no copy."""
     out: dict[str, tuple[str, ...]] = {uri: () for uri, (names, _t) in choices.items() if not names}
     stale: list[str] = []
     removed: list[str] = []
@@ -650,26 +661,27 @@ async def _narrowed(
             if (m_sel.turn_ids, m_sel.participants) != (m_all.turn_ids, m_all.participants):
                 out[uri] = tuple(names)
         if absent:
-            changed = await _stale_passages(org, preview_id, ns, absent)
+            changed = await _stale_passages(org, preview_id, ns, absent, record)
             stale += changed
             removed += sorted(set(absent) - set(changed))
     return out, stale, removed
 
 
 async def _stale_passages(
-    org: str, preview_id: str, ns: str, absent: Mapping[str, sm.ItemNow | None]
+    org: str,
+    preview_id: str,
+    ns: str,
+    absent: Mapping[str, sm.ItemNow | None],
+    record: Mapping[str, Mapping[str, Any]],
 ) -> list[str]:
     """The documents of `absent` (address -> its head's `ItemNow`, None for no head) that
-    hold a stale passage, judged from the preview record's turns and runs against the
-    head alone: the saga reads the copies below it (`_record_gone`)."""
+    hold a stale passage, judged from their turns in the preview `record` and their runs
+    against the head alone: the saga reads the copies below it (`_record_gone`)."""
     uris = sorted(absent)
-    docs = await speaker_items.preview_values(org, preview_id, speaker_items.PREVIEW_DOC, ns, uris)
     runs = await speaker_items.preview_values(org, preview_id, speaker_items.PREVIEW_RUNS, ns, uris)
     stale: list[str] = []
     for uri in uris:
-        passages = sm.passages_of(
-            json.loads(docs.get(uri) or "{}"), json.loads(runs.get(uri) or "{}")
-        )
+        passages = sm.passages_of(record[uri], json.loads(runs.get(uri) or "{}"))
         if any(sm.on_head(p, absent[uri]) in sm.STALE for p in passages):
             stale.append(uri)
     return stale
@@ -762,9 +774,9 @@ async def step_suppress(run: SpeakerRun) -> int:
     never revived once removed), then a wait for the sync turns that read the entries
     before they existed. An entry holds the person's upstream ids only once every replica
     reads them (KEEP_OUT_UIDS_MIGRATION, which the confirmation's gate implies): until
-    then the step fails, writing nothing, and the saga runs it again."""
-    if run.person.uids and not await machines.fleet_at(get_client(), KEEP_OUT_UIDS_MIGRATION):
-        raise RuntimeError(machines.ROLLOUT_INCOMPLETE)
+    then the step fails as transient, writing nothing, and the saga runs it again."""
+    if run.person.uids:
+        await machines.require_fleet(get_client(), KEEP_OUT_UIDS_MIGRATION)
     await _copy_preview(run)
     if "matched_ids" not in run.detail:
         run.detail["matched_ids"] = await _matched_ids(run)
@@ -1513,14 +1525,15 @@ async def note_residue(run: SpeakerRun, ns: str) -> int:
 
 async def step_code_rows(run: SpeakerRun) -> int:
     """The code plane's rows of the person's code-host logins in each scope namespace
-    written again without their text, every version still holding it deleted
+    whose history names its authors by login (`code_namespaces`) written again without
+    their text, every version still holding it deleted
     (`speaker_code_rows.strip_text_rows`): a change keeps its number, files and merge
     commit. The keep-out entries blank the text of every later sync of their rows. Run
     again, it finds nothing left; under replay the rows it strips again are not counted."""
     logins = await run.logins()
     stripped = 0
     if logins:
-        for ns in run.scope.namespaces:
+        for ns in run.code_namespaces():
             stripped += await speaker_code_rows.strip_text_rows(run.org, ns, logins)
         holders = run.detail.setdefault("upstream_holders", [])
         if sm.CODE_HOST_KIND not in holders:
@@ -1881,7 +1894,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     for table, n in counted.items():
         _bump(out, table if table in steps_ledgers.RECEIPT_TABLES else f"events:{table}", n)
     code = await speaker_code_rows.count_code_rows(
-        run.org, run.scope.namespaces, await run.logins()
+        run.org, run.code_namespaces(), await run.logins()
     )
     for table, n in code.items():
         _bump(out, table, n)
@@ -2111,7 +2124,8 @@ async def erase_released(
 ) -> None:
     """The speaker erasure of documents a released hold kept: their decisions that quote
     the person purged, the live heads rewritten, the deleted ones removed for good, the
-    versions below purged. ReleaseLeft for those still held, conflicted twice, leaky,
+    versions below purged, and every row of a document the saga recorded `erased` whose
+    head is deleted or gone. ReleaseLeft for those still held, conflicted twice, leaky,
     still holding the person, or with a decision not confirmed purged. Decision
     statements: a short read reports a document erased with the person still stored."""
     with decision_reads():
@@ -2140,11 +2154,15 @@ async def _erase_released(
     left: set[str] = set()
     removed: dict[str, frozenset[str]] = {}
     clean: list[str] = []
+    headless: list[str] = []
     for page in _pages(list(docs)):
         loaded = await speaker_documents.load_current(org, namespace, page)
         tomb = await speaker_documents.load_deleted(
             org, namespace, [u for u in page if u not in loaded]
         )
+        # The saga's `erased` documents: their head no longer holds the person while a
+        # copy below it may, so the head's turns do not decide whether they go.
+        erased = await speaker_items.values(org, erasure_id, "erased", namespace, page)
         held = await legal_holds.held_set(org, namespace)
         newly = await legal_holds.held_documents(
             org, namespace, sorted({*loaded, *tomb}), held=held
@@ -2179,13 +2197,16 @@ async def _erase_released(
             clean.append(uri)
         free = {u: d for u, d in tomb.items() if u not in left}
         left |= await _release_deleted(
-            org, namespace, se, free, held=held, erasure_id=erasure_id, row_of=row_of
+            org, namespace, se, free, held=held, erasure_id=erasure_id, row_of=row_of, erased=erased
         )
         for uri in page:
-            # A document purged whole since: only the keys its row names are left to purge.
+            # A document purged whole since: only the keys its row names are left to purge,
+            # and every row of an `erased` one.
             if uri not in loaded and uri not in tomb and uri not in left:
                 if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri)):
                     left.add(uri)
+                elif uri in erased:
+                    headless.append(uri)
     below = await speaker_documents.version_heads(
         org, namespace, [u for u in clean if u not in left]
     )
@@ -2194,6 +2215,7 @@ async def _erase_released(
     )
     left |= set(res.left)
     left |= await document_residue(org, namespace, se, [u for u in clean if u not in left], removed)
+    left |= await _release_headless(org, namespace, headless, erasure_id=erasure_id)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
 
@@ -2207,10 +2229,12 @@ async def _release_deleted(
     held: HeldSet,
     erasure_id: str,
     row_of: Mapping[str, dict[str, Any]],
+    erased: Collection[str],
 ) -> set[str]:
-    """The deleted documents of a release page that hold the person: their decisions
-    purged, then each removed for good. Answers the addresses left: a decision not
-    confirmed gone, a hold the removal found, rows a purge left."""
+    """The deleted documents of a release page that hold the person, or that the saga
+    recorded `erased`: their decisions purged, then each removed for good. Answers the
+    addresses left: a decision not confirmed gone, a hold the removal found, rows a purge
+    left."""
     left: set[str] = set()
     gone: dict[str, str] = {}
     for uri, d in tomb.items():
@@ -2219,7 +2243,7 @@ async def _release_deleted(
         )
         if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri), d, m):
             left.add(uri)
-        elif m.turn_ids or m.participants:
+        elif m.turn_ids or m.participants or uri in erased:
             gone[uri] = d.row.doc_id
     if gone:
         removal = await speaker_documents.remove_deleted(
@@ -2237,6 +2261,21 @@ async def _release_deleted(
         if any(residue.values()):
             left |= set(gone) - set(res.done)
     return left
+
+
+async def _release_headless(
+    org: str, namespace: str, uris: Sequence[str], *, erasure_id: str
+) -> set[str]:
+    """Every row of the released `erased` documents with no head left, as
+    `speaker.purge_versions` purges them: the addresses left, all of them while any row
+    remains."""
+    if not uris:
+        return set()
+    res = await speaker_documents.purge_headless(
+        org, namespace, uris, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
+    )
+    residue = await speaker_documents.erased_residue(org, namespace, uris)
+    return set(uris) if res.left or any(residue.values()) else set()
 
 
 async def _release_again(

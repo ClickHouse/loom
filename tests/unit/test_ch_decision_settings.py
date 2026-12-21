@@ -286,6 +286,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         ),
         principals={},
         code_logins=("read-before",),
+        code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]

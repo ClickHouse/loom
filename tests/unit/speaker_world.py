@@ -313,9 +313,12 @@ class World:
     copies: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Each namespace's live mirror, as the preview's mirror lines name them.
     live_mirrors: dict[str, str] = field(default_factory=dict)
-    # The person's code-host logins the code rows name, and each strip's (ns, logins).
+    # The person's code-host logins the code rows name, the namespaces whose history names
+    # its authors by login, each strip's (ns, logins) and each census count's namespaces.
     logins: tuple[str, ...] = ()
+    code_hosted: tuple[str, ...] = (NS, "sales")
     stripped: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    code_counted: list[tuple[str, ...]] = field(default_factory=list)
     # The highest migration every live replica runs (`machines.fleet_at`).
     fleet_runs: int = 10**6
 
@@ -565,6 +568,7 @@ class World:
         async def purge_headless(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
             w.calls.append("purge_headless:" + ",".join(sorted(uris)))
             for u in uris:
+                w.below[(ns, u)] = 0
                 w.copies.pop((ns, u), None)
             return PurgeResult(done=sorted(uris), left=[], statements=1)
 
@@ -593,6 +597,7 @@ class World:
             return len(logins)
 
         async def count_code_rows(org: str, namespaces: Any, logins: Any, **kw: Any) -> Any:
+            w.code_counted.append(tuple(namespaces))
             return {}
 
         async def fleet_at(ch: Any, migration: int) -> bool:
@@ -745,6 +750,9 @@ class World:
         monkeypatch.setattr(speaker_code_rows, "strip_text_rows", strip_text_rows)
         monkeypatch.setattr(speaker_code_rows, "count_code_rows", count_code_rows)
         monkeypatch.setattr(person_rows, "citation_repositories", lambda org: {})
+        monkeypatch.setattr(
+            person_rows, "login_repositories", lambda org: dict.fromkeys(w.code_hosted, "acme/app")
+        )
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)

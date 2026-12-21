@@ -182,8 +182,10 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
 ) -> None:
     run = sw.run_of(sw.stored(sw.request(upstream_ids=[LOGIN])))
     world.fleet_runs = KEEP_OUT_UIDS_MIGRATION - 1
-    with pytest.raises(RuntimeError, match=machines.ROLLOUT_INCOMPLETE):
+    # A transient failure: the saga logs one line and runs the step again.
+    with pytest.raises(OverloadedError, match=machines.ROLLOUT_INCOMPLETE) as e:
         await speaker_saga.step_suppress(run)
+    assert e.value.extra.get("reason") == "rollout_incomplete"
     assert world.calls == [] and world.entries == {} and world.item_store == {}
     world.fleet_runs = KEEP_OUT_UIDS_MIGRATION
     assert await speaker_saga.step_suppress(run) == 1

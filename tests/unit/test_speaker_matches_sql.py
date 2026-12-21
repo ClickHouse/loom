@@ -607,3 +607,22 @@ def test_s9_reads_each_chunk_below_the_head_and_holds_a_row_to_its_cap() -> None
     assert read(64) == (["a" * 100, "c" * 10, "d" * 10], True)
     texts, partial = read(2)
     assert len(texts) == 2 and partial
+
+
+def test_s9_cuts_a_multibyte_row_to_the_whole_characters_within_its_cap_bytes() -> None:
+    """The page's bound adds up bytes, so a row is cut by bytes too: a row of two-byte
+    characters past `cap` bytes keeps the whole characters within them, never half of one,
+    and a page of such rows carries no more than `total` bytes."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "é" * 80),
+        _revision("chat://a", 2, "a" + "é" * 80),
+        _revision("chat://a", 3, "b" * 10),
+    )
+    floors = {"chat://a": (3, 3)}
+    found = asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=200, ch=ch))
+    texts, partial = found["chat://a"]
+    assert sorted(texts) == sorted(["é" * 50, "a" + "é" * 49]) and partial
+    assert sum(len(t.encode()) for t in texts) <= 200
