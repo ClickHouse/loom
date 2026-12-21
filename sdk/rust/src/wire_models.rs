@@ -1742,6 +1742,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
+    ("person.alias_add", true, false, &["org"], &[]),
+    ("person.alias_remove", true, false, &["org"], &[]),
+    ("person.alias_confirm", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -3020,7 +3023,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("stale", ""),
         ],
     ),
-    ("knowledge.ingest", &[("recheck_hidden", "")]),
+    (
+        "knowledge.ingest",
+        &[("recheck_hidden", ""), ("transcription", "")],
+    ),
     ("knowledge.outline", &[("include_hidden", "")]),
     (
         "knowledge.search",
@@ -3209,6 +3215,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "org.scim.issue",
     "org.sso.set",
     "org.update",
+    "person.alias_confirm",
     "question.ask",
     "usage.month",
 ];
@@ -3764,6 +3771,15 @@ pub struct LowConfidenceSpan {
     pub offset_ms: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TranscribedByOut {
+    pub backend: String,
+    pub model: String,
+    #[serde(default = "default_transcribed_by_out_lost")]
+    pub lost: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum TurnAuthorKind {
@@ -3820,6 +3836,8 @@ pub struct DiscussionHit {
     pub confidence_available: bool,
     #[serde(default = "default_discussion_hit_low_confidence_spans")]
     pub low_confidence_spans: Vec<LowConfidenceSpan>,
+    #[serde(default = "default_discussion_hit_transcribed_by")]
+    pub transcribed_by: Option<TranscribedByOut>,
     #[serde(default = "default_discussion_hit_offset_text")]
     pub offset_text: String,
     #[serde(default = "default_discussion_hit_turns")]
@@ -6262,6 +6280,8 @@ pub struct DiscussionDocument {
     pub confidence_available: bool,
     #[serde(default = "default_discussion_document_low_confidence_spans")]
     pub low_confidence_spans: Vec<LowConfidenceSpan>,
+    #[serde(default = "default_discussion_document_transcribed_by")]
+    pub transcribed_by: Option<TranscribedByOut>,
     #[serde(default = "default_discussion_document_participants")]
     pub participants: Vec<DiscussionParticipant>,
     #[serde(default = "default_discussion_document_turns")]
@@ -11401,6 +11421,37 @@ pub struct UserNamespaceGrant {
     pub pending_role: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasOrigin {
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "directory")]
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonAlias {
+    pub alias_id: String,
+    pub address: String,
+    pub state: PersonAliasState,
+    pub origin: PersonAliasOrigin,
+    #[serde(default = "default_person_alias_proved_at")]
+    pub proved_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserSummary {
@@ -11416,6 +11467,8 @@ pub struct UserSummary {
     pub has_password_auth: bool,
     #[serde(default = "default_user_summary_is_service_account")]
     pub is_service_account: Option<bool>,
+    #[serde(default = "default_user_summary_aliases")]
+    pub aliases: Vec<PersonAlias>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40869,6 +40922,8 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     IdentityAmbiguous,
     #[serde(rename = "no_verified_email")]
     NoVerifiedEmail,
+    #[serde(rename = "copy_withheld")]
+    CopyWithheld,
     #[serde(rename = "list_unread")]
     ListUnread,
     #[serde(rename = "list_stale")]
@@ -44513,6 +44568,8 @@ pub struct KnowledgeFormat {
     pub media_types: Vec<String>,
     #[serde(default = "default_knowledge_format_available")]
     pub available: Option<bool>,
+    #[serde(default = "default_knowledge_format_max_media_seconds")]
+    pub max_media_seconds: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44908,6 +44965,8 @@ pub struct KnowledgeIngestOutput {
     pub source_uri: String,
     #[serde(default = "default_knowledge_ingest_output_namespace")]
     pub namespace: String,
+    #[serde(default = "default_knowledge_ingest_output_ignored_args")]
+    pub ignored_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44955,6 +45014,120 @@ impl KnowledgeIngestOptions {
     }
     pub fn sql_dialect(mut self, sql_dialect: impl Into<String>) -> Self {
         self.sql_dialect = Some(sql_dialect.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeMediaParticipant {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub email: Option<String>,
+}
+impl KnowledgeMediaParticipant {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            email: None,
+        }
+    }
+    pub fn email(mut self, email: impl Into<String>) -> Self {
+        self.email = Some(email.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeIngestTranscription {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub language: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub diarize: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vocabulary: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub participants: Option<Vec<KnowledgeMediaParticipant>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recording_link: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub started_at: Option<Option<String>>,
+}
+impl Default for KnowledgeIngestTranscription {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeIngestTranscription {
+    pub fn new() -> Self {
+        Self {
+            language: None,
+            diarize: None,
+            vocabulary: None,
+            participants: None,
+            recording_link: None,
+            started_at: None,
+        }
+    }
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+    pub fn diarize(mut self, diarize: bool) -> Self {
+        self.diarize = Some(Some(diarize));
+        self
+    }
+    pub fn diarize_null(mut self) -> Self {
+        self.diarize = Some(None);
+        self
+    }
+    pub fn vocabulary(mut self, vocabulary: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.vocabulary = Some(vocabulary.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn participants(mut self, participants: Vec<KnowledgeMediaParticipant>) -> Self {
+        self.participants = Some(participants);
+        self
+    }
+    pub fn recording_link(mut self, recording_link: impl Into<String>) -> Self {
+        self.recording_link = Some(recording_link.into());
+        self
+    }
+    pub fn started_at(mut self, started_at: impl Into<String>) -> Self {
+        self.started_at = Some(Some(started_at.into()));
+        self
+    }
+    pub fn started_at_null(mut self) -> Self {
+        self.started_at = Some(None);
         self
     }
 }
@@ -45038,6 +45211,12 @@ pub struct KnowledgeIngestInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transcription: Option<Option<KnowledgeIngestTranscription>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
@@ -45076,6 +45255,7 @@ impl KnowledgeIngestInput {
             expected_revision: None,
             allow_partial: None,
             options: None,
+            transcription: None,
             agent: None,
             session_id: None,
             source_class: None,
@@ -45140,6 +45320,14 @@ impl KnowledgeIngestInput {
     }
     pub fn options(mut self, options: KnowledgeIngestOptions) -> Self {
         self.options = Some(options);
+        self
+    }
+    pub fn transcription(mut self, transcription: KnowledgeIngestTranscription) -> Self {
+        self.transcription = Some(Some(transcription));
+        self
+    }
+    pub fn transcription_null(mut self) -> Self {
+        self.transcription = Some(None);
         self
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
@@ -45225,6 +45413,15 @@ impl KnowledgeIngestCancelInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeIngestMediaStatus {
+    #[serde(default = "default_knowledge_ingest_media_status_seconds")]
+    pub seconds: Option<f64>,
+    #[serde(default = "default_knowledge_ingest_media_status_transcribed_by")]
+    pub transcribed_by: Option<TranscribedByOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeIngestStatusOutput {
     pub found: bool,
     pub ingestion_id: String,
@@ -45262,6 +45459,10 @@ pub struct KnowledgeIngestStatusOutput {
     pub created_at: Option<String>,
     #[serde(default = "default_knowledge_ingest_status_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_knowledge_ingest_status_output_media")]
+    pub media: Option<KnowledgeIngestMediaStatus>,
+    #[serde(default = "default_knowledge_ingest_status_output_next_attempt_at")]
+    pub next_attempt_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56316,6 +56517,18 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub created_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_author: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub tags: Option<Vec<String>>,
     pub payload: String,
     #[serde(
@@ -56357,6 +56570,8 @@ impl KnowledgeSourceWorkerPutInput {
             source_link: None,
             mime_type: required.mime_type,
             modified_at: None,
+            created_at: None,
+            source_author: None,
             tags: None,
             payload: required.payload,
             payload_encoding: None,
@@ -56379,6 +56594,14 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn modified_at(mut self, modified_at: impl Into<String>) -> Self {
         self.modified_at = Some(modified_at.into());
+        self
+    }
+    pub fn created_at(mut self, created_at: impl Into<String>) -> Self {
+        self.created_at = Some(created_at.into());
+        self
+    }
+    pub fn source_author(mut self, source_author: impl Into<String>) -> Self {
+        self.source_author = Some(source_author.into());
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -93527,6 +93750,124 @@ impl OrgUpdateInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddOutput {
+    pub person: String,
+    pub alias: PersonAlias,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasAddInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasAddOutput>, crate::CallFailure> {
+        client.call("person.alias_add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmOutput {
+    pub ticket: String,
+    pub expires_in_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub alias_id: String,
+}
+impl AliasConfirmInput {
+    pub fn new(alias_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            alias_id: alias_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasConfirmOutput>, crate::CallFailure> {
+        client.call("person.alias_confirm", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveOutput {
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasRemoveInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasRemoveOutput>, crate::CallFailure> {
+        client.call("person.alias_remove", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PolicyCheckOutputDecision {
@@ -111502,6 +111843,12 @@ fn default_low_confidence_span_offset_ms() -> Integer {
 fn default_discussion_hit_low_confidence_spans() -> Vec<LowConfidenceSpan> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_transcribed_by_out_lost() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_hit_transcribed_by() -> Option<TranscribedByOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_discussion_hit_offset_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -112354,6 +112701,9 @@ fn default_discussion_document_confidence_available() -> bool {
 }
 fn default_discussion_document_low_confidence_spans() -> Vec<LowConfidenceSpan> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_document_transcribed_by() -> Option<TranscribedByOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_participant_email() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -113311,6 +113661,12 @@ fn default_user_summary_has_password_auth() -> bool {
 }
 fn default_user_summary_is_service_account() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_person_alias_proved_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_user_summary_aliases() -> Vec<PersonAlias> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_admin_users_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -119299,6 +119655,9 @@ fn default_knowledge_format_media_types() -> Vec<String> {
 fn default_knowledge_format_available() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_format_max_media_seconds() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_formats_output_formats() -> Vec<KnowledgeFormat> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -119340,6 +119699,9 @@ fn default_knowledge_grep_output_next_cursor() -> Option<String> {
 }
 fn default_knowledge_ingest_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_ingest_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_ingest_cancel_output_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -119397,6 +119759,18 @@ fn default_knowledge_ingest_status_output_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_ingest_status_output_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_ingest_media_status_seconds() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_ingest_media_status_transcribed_by() -> Option<TranscribedByOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_ingest_status_output_media() -> Option<KnowledgeIngestMediaStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_ingest_status_output_next_attempt_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_document_totals_live() -> Option<Integer> {

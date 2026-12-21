@@ -92,6 +92,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard's Trackers list on the Repositories page: a person decides what the
         # namespace reads.
         "tracker.source.set_audience",
+        # A person proves their own email alias by signing in with it, from a form their
+        # browser posts: a ticket in a chat proves nothing.
+        "person.alias_confirm",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

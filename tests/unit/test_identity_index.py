@@ -25,6 +25,12 @@ from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
+@pytest.fixture(autouse=True)
+def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No person holds a signed-in email as a verified alias."""
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+
+
 @pytest.fixture
 def router(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     """A cell with a router, which answers every identity route and records it."""

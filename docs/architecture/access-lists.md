@@ -331,9 +331,9 @@ for an address no account ties to is the address itself. An address that ties to
 one account names no one person, so it is answered `identity_ambiguous` alone.
 
 `reads` is true when the person reads the namespace and either the namespace holds the
-document or a copy's list admits the person within its source's bound, judged by the rule
-a read applies. The person reads the namespace as the gate would admit a sign-in of
-theirs, from what is stored, never from a token's claim:
+document and reads serve it, or a copy's list admits the person within its source's bound,
+judged by the rule a read applies. The person reads the namespace as the gate would admit
+a sign-in of theirs, from what is stored, never from a token's claim:
 
 - a grant: their own on the namespace, on a shared collection also a group's or
   everyone's, there or on a collection above it; or the namespace is their personal one.
@@ -357,6 +357,13 @@ deployment opens to the whole org, which needs no grant. A copy a worker keeps f
 owner admits its owner alone, as a read admits it. A source's own authority, such as a
 crawl's delegation or a connection, is not checked again.
 
+A copy that every read leaves out is `copy_withheld` and admits nobody: the copy of a
+source assigned to a worker whose connection nobody verified within the bound, or one a
+switch to `access: mirrored` left in the namespace while its retirement waits
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
+Each copy is judged at the namespace and address that store it, against the stamps a read
+compares; a mirror holds no stamp, so a mirrored copy is judged by its own list alone.
+
 A namespace admin explains the items of the namespace's shared sources, the ones no person
 owns; a platform admin explains any item, a person's connected source included. Which
 sources the caller may explain is decided from the registry before any document row is
@@ -373,7 +380,9 @@ access decision:
   (`org_admin`, `platform_admin`), the second for a person with a verified email in the
   org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
-  `membership_stale`), never which group.
+  `membership_stale`), never which group;
+- whether reads withhold a copy of the item (`copy_withheld`), whoever the person is: its
+  source's state, which `knowledge.source.list` shows a viewer of an assigned source.
 
 | Code                 | Meaning                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------ |
@@ -385,6 +394,7 @@ access decision:
 | `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
 | `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it               |
 | `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
+| `copy_withheld`      | Reads leave the copy out: its source went unverified, or switched to mirrored access |
 | `list_unread`        | The copy has no current access list: nobody reads it                                 |
 | `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
 | `anyone`             | The list admits anyone                                                               |
@@ -401,6 +411,11 @@ copy is org-wide or link-shared, its source does not set `discover_org_wide`, an
 list's owner, email and group entries do not name the person. `reads` is unchanged by it,
 since a fetch by the copy's address serves it.
 
-Each code appears once, in the table's order. A grant, admin role, list, membership or
-directory row that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code: a failed
-grant read is never `no_namespace_grant`.
+Each code appears once, in the table's order. A grant, admin role, list, membership,
+directory row or copy stamp that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no
+code: a failed grant read is never `no_namespace_grant`, and an unread stamp is never
+`copy_withheld`, though a read leaves the copy out while its stamps are unread. A namespace
+that holds more assigned sources or switches than one stamp read returns
+([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)) has its
+stamps unread on every request, so an explain of a copy address there refuses until it
+holds fewer.

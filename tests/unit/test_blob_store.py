@@ -168,9 +168,9 @@ def test_unreferenced_is_one_namespace_after_a_cursor(monkeypatch: pytest.Monkey
     assert got == blobs.Unreferenced(["a" * 64], "") and seen["sequential"] is False
     sql = seen["sql"]
     assert "HAVING max(created_at) < now64(3) - INTERVAL {age:UInt32} SECOND" in sql
-    # the originals, the documents naming them, the uploads and jobs holding them, and the
-    # archive import jobs holding their parts
-    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 5
+    # the originals, the documents naming them, the uploads and jobs holding them, the ended
+    # jobs that release a media upload, and the archive import jobs holding their parts
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 6
     assert "loom.knowledge_uploads" in sql and "loom.knowledge_ingestions" in sql
     assert "loom.knowledge_source_archive_imports" in sql
     assert "sha256 > {after:String}" in sql and "FROM loom.documents FINAL" in sql

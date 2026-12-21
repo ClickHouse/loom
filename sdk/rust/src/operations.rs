@@ -6538,6 +6538,60 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options).await
     }
+    /// Call `person.alias_add`.
+    pub async fn person_alias_add(
+        &self,
+        request: crate::AliasAddInput,
+    ) -> Result<crate::AliasAddOutput, crate::Error> {
+        self.person_alias_add_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_add` with per-request options and metadata.
+    pub async fn person_alias_add_with_options(
+        &self,
+        request: crate::AliasAddInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasAddOutput>, crate::CallFailure> {
+        self.call("person.alias_add", &request, options).await
+    }
+    /// Call `person.alias_remove`.
+    pub async fn person_alias_remove(
+        &self,
+        request: crate::AliasRemoveInput,
+    ) -> Result<crate::AliasRemoveOutput, crate::Error> {
+        self.person_alias_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_remove` with per-request options and metadata.
+    pub async fn person_alias_remove_with_options(
+        &self,
+        request: crate::AliasRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasRemoveOutput>, crate::CallFailure> {
+        self.call("person.alias_remove", &request, options).await
+    }
+    /// Call `person.alias_confirm`.
+    pub async fn person_alias_confirm(
+        &self,
+        request: crate::AliasConfirmInput,
+    ) -> Result<crate::AliasConfirmOutput, crate::Error> {
+        self.person_alias_confirm_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_confirm` with per-request options and metadata.
+    pub async fn person_alias_confirm_with_options(
+        &self,
+        request: crate::AliasConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
+        self.call("person.alias_confirm", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,

@@ -32,10 +32,12 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.observability.metrics import record_upstream_answer
 from server.settings import settings
 
+# The word that says a put takes `created_at` and `source_author` and stores them.
+PUT_DATES: Final = "put_dates"
 # The words every claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed. The claim adds
 # a word that holds only while every live process serves it, as `access_lists`.
-WORKER_FEATURES: Final = ("budget_reservations", CONTRACT_V2)
+WORKER_FEATURES: Final = ("budget_reservations", CONTRACT_V2, PUT_DATES)
 # Whom a worker turn's reservation is held for: the share every sync turn of the budget
 # splits.
 PRINCIPAL: Final = "sync"

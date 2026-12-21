@@ -132,6 +132,56 @@ type AggregateRow struct {
 	Metric float64            `json:"metric"`
 }
 
+// AliasAddInput is a model used by Loom operations.
+type AliasAddInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasAddOutput is a model used by Loom operations.
+type AliasAddOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Person      string             `json:"person"`
+	Alias       PersonAlias        `json:"alias"`
+	Changed     bool               `json:"changed"`
+}
+
+// AliasConfirmInput is a model used by Loom operations.
+type AliasConfirmInput struct {
+	Org     string `json:"org"`
+	AliasID string `json:"alias_id"`
+}
+
+// AliasConfirmOutput is a model used by Loom operations.
+type AliasConfirmOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Ticket      string             `json:"ticket"`
+	ExpiresInS  int64              `json:"expires_in_s"`
+}
+
+// AliasRemoveInput is a model used by Loom operations.
+type AliasRemoveInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasRemoveOutput is a model used by Loom operations.
+type AliasRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+}
+
 // AllowlistRow is a model used by Loom operations.
 type AllowlistRow struct {
 	MemoryKeyA string `json:"memory_key_a"`
@@ -6937,36 +6987,38 @@ type DirectoryPrefix struct {
 
 // DiscussionDocument is a model used by Loom operations.
 type DiscussionDocument struct {
-	Kind                string                   `json:"kind"`
-	Title               *string                  `json:"title,omitempty"`
-	Topic               *string                  `json:"topic,omitempty"`
-	ItemTime            Optional[string]         `json:"item_time,omitempty"`
-	RecordingLink       Optional[string]         `json:"recording_link,omitempty"`
-	RecordingFiles      *int64                   `json:"recording_files,omitempty"`
-	TimePrecision       string                   `json:"time_precision"`
-	ConfidenceAvailable *bool                    `json:"confidence_available,omitempty"`
-	LowConfidenceSpans  *[]LowConfidenceSpan     `json:"low_confidence_spans,omitempty"`
-	Participants        *[]DiscussionParticipant `json:"participants,omitempty"`
-	Turns               *[]Turn                  `json:"turns,omitempty"`
-	NextTurnsCursor     Optional[string]         `json:"next_turns_cursor,omitempty"`
+	Kind                string                     `json:"kind"`
+	Title               *string                    `json:"title,omitempty"`
+	Topic               *string                    `json:"topic,omitempty"`
+	ItemTime            Optional[string]           `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]           `json:"recording_link,omitempty"`
+	RecordingFiles      *int64                     `json:"recording_files,omitempty"`
+	TimePrecision       string                     `json:"time_precision"`
+	ConfidenceAvailable *bool                      `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan       `json:"low_confidence_spans,omitempty"`
+	TranscribedBy       Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
+	Participants        *[]DiscussionParticipant   `json:"participants,omitempty"`
+	Turns               *[]Turn                    `json:"turns,omitempty"`
+	NextTurnsCursor     Optional[string]           `json:"next_turns_cursor,omitempty"`
 }
 
 // DiscussionHit is a model used by Loom operations.
 type DiscussionHit struct {
-	Kind                string               `json:"kind"`
-	Title               *string              `json:"title,omitempty"`
-	Topic               *string              `json:"topic,omitempty"`
-	ItemTime            Optional[string]     `json:"item_time,omitempty"`
-	RecordingLink       Optional[string]     `json:"recording_link,omitempty"`
-	RecordingFiles      *int64               `json:"recording_files,omitempty"`
-	TimePrecision       string               `json:"time_precision"`
-	ConfidenceAvailable *bool                `json:"confidence_available,omitempty"`
-	LowConfidenceSpans  *[]LowConfidenceSpan `json:"low_confidence_spans,omitempty"`
-	OffsetText          *string              `json:"offset_text,omitempty"`
-	Turns               *[]Turn              `json:"turns,omitempty"`
-	TurnCount           *int64               `json:"turn_count,omitempty"`
-	Speakers            *[]string            `json:"speakers,omitempty"`
-	TurnsTruncated      *bool                `json:"turns_truncated,omitempty"`
+	Kind                string                     `json:"kind"`
+	Title               *string                    `json:"title,omitempty"`
+	Topic               *string                    `json:"topic,omitempty"`
+	ItemTime            Optional[string]           `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]           `json:"recording_link,omitempty"`
+	RecordingFiles      *int64                     `json:"recording_files,omitempty"`
+	TimePrecision       string                     `json:"time_precision"`
+	ConfidenceAvailable *bool                      `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan       `json:"low_confidence_spans,omitempty"`
+	TranscribedBy       Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
+	OffsetText          *string                    `json:"offset_text,omitempty"`
+	Turns               *[]Turn                    `json:"turns,omitempty"`
+	TurnCount           *int64                     `json:"turn_count,omitempty"`
+	Speakers            *[]string                  `json:"speakers,omitempty"`
+	TurnsTruncated      *bool                      `json:"turns_truncated,omitempty"`
 }
 
 // DiscussionParticipant is a model used by Loom operations.
@@ -9737,10 +9789,11 @@ type KnowledgeEntryRefusal struct {
 
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat struct {
-	Format     string         `json:"format"`
-	Extensions *[]string      `json:"extensions,omitempty"`
-	MediaTypes *[]string      `json:"media_types,omitempty"`
-	Available  Optional[bool] `json:"available,omitempty"`
+	Format          string          `json:"format"`
+	Extensions      *[]string       `json:"extensions,omitempty"`
+	MediaTypes      *[]string       `json:"media_types,omitempty"`
+	Available       Optional[bool]  `json:"available,omitempty"`
+	MaxMediaSeconds Optional[int64] `json:"max_media_seconds,omitempty"`
 }
 
 // KnowledgeFormatsInput is the request to knowledge.formats.
@@ -9930,23 +9983,30 @@ type KnowledgeIngestCancelOutput struct {
 
 // KnowledgeIngestInput is the request to knowledge.ingest.
 type KnowledgeIngestInput struct {
-	Org              string                      `json:"org"`
-	Namespace        string                      `json:"namespace"`
-	UploadID         *string                     `json:"upload_id,omitempty"`
-	SourceURI        string                      `json:"source_uri"`
-	Title            *string                     `json:"title,omitempty"`
-	Description      *string                     `json:"description,omitempty"`
-	Tags             *[]string                   `json:"tags,omitempty"`
-	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
-	SourceLink       Optional[string]            `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
-	ExpectedRevision Optional[int64]             `json:"expected_revision,omitempty"`
-	AllowPartial     *bool                       `json:"allow_partial,omitempty"`
-	Options          *KnowledgeIngestOptions     `json:"options,omitempty"`
-	Agent            *string                     `json:"agent,omitempty"`
-	SessionID        *string                     `json:"session_id,omitempty"`
-	SourceClass      Optional[string]            `json:"source_class,omitempty"`
-	RecheckHidden    *bool                       `json:"recheck_hidden,omitempty"`
+	Org              string                                 `json:"org"`
+	Namespace        string                                 `json:"namespace"`
+	UploadID         *string                                `json:"upload_id,omitempty"`
+	SourceURI        string                                 `json:"source_uri"`
+	Title            *string                                `json:"title,omitempty"`
+	Description      *string                                `json:"description,omitempty"`
+	Tags             *[]string                              `json:"tags,omitempty"`
+	Metadata         *map[string]json.RawMessage            `json:"metadata,omitempty"`
+	SourceLink       Optional[string]                       `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]                       `json:"source_modified_at,omitempty"`
+	ExpectedRevision Optional[int64]                        `json:"expected_revision,omitempty"`
+	AllowPartial     *bool                                  `json:"allow_partial,omitempty"`
+	Options          *KnowledgeIngestOptions                `json:"options,omitempty"`
+	Transcription    Optional[KnowledgeIngestTranscription] `json:"transcription,omitempty"`
+	Agent            *string                                `json:"agent,omitempty"`
+	SessionID        *string                                `json:"session_id,omitempty"`
+	SourceClass      Optional[string]                       `json:"source_class,omitempty"`
+	RecheckHidden    *bool                                  `json:"recheck_hidden,omitempty"`
+}
+
+// KnowledgeIngestMediaStatus is a model used by Loom operations.
+type KnowledgeIngestMediaStatus struct {
+	Seconds       Optional[float64]          `json:"seconds,omitempty"`
+	TranscribedBy Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
 }
 
 // KnowledgeIngestOptions is a model used by Loom operations.
@@ -10001,6 +10061,18 @@ type KnowledgeIngestStatusOutput struct {
 	CancelRequested  *bool                                `json:"cancel_requested,omitempty"`
 	CreatedAt        Optional[string]                     `json:"created_at,omitempty"`
 	UpdatedAt        Optional[string]                     `json:"updated_at,omitempty"`
+	Media            Optional[KnowledgeIngestMediaStatus] `json:"media,omitempty"`
+	NextAttemptAt    Optional[string]                     `json:"next_attempt_at,omitempty"`
+}
+
+// KnowledgeIngestTranscription is a model used by Loom operations.
+type KnowledgeIngestTranscription struct {
+	Language      *string                      `json:"language,omitempty"`
+	Diarize       Optional[bool]               `json:"diarize,omitempty"`
+	Vocabulary    *[]string                    `json:"vocabulary,omitempty"`
+	Participants  *[]KnowledgeMediaParticipant `json:"participants,omitempty"`
+	RecordingLink *string                      `json:"recording_link,omitempty"`
+	StartedAt     Optional[string]             `json:"started_at,omitempty"`
 }
 
 // KnowledgeInspectInput is the request to knowledge.inspect.
@@ -10270,6 +10342,12 @@ type KnowledgeLiveResults struct {
 	Results *[]KnowledgeLiveHit  `json:"results,omitempty"`
 	Sources *[]LiveSourceOutcome `json:"sources,omitempty"`
 	Reason  *string              `json:"reason,omitempty"`
+}
+
+// KnowledgeMediaParticipant is a model used by Loom operations.
+type KnowledgeMediaParticipant struct {
+	Name  string  `json:"name"`
+	Email *string `json:"email,omitempty"`
 }
 
 // KnowledgeMoveInput is the request to knowledge.move.
@@ -11841,6 +11919,8 @@ type KnowledgeSourceWorkerPutInput struct {
 	SourceLink       *string                                 `json:"source_link,omitempty"`
 	MimeType         string                                  `json:"mime_type"`
 	ModifiedAt       *string                                 `json:"modified_at,omitempty"`
+	CreatedAt        *string                                 `json:"created_at,omitempty"`
+	SourceAuthor     *string                                 `json:"source_author,omitempty"`
 	Tags             *[]string                               `json:"tags,omitempty"`
 	Payload          string                                  `json:"payload"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
@@ -18668,6 +18748,33 @@ type PendingForMeEntry struct {
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
 }
 
+// PersonAlias is a model used by Loom operations.
+type PersonAlias struct {
+	AliasID  string           `json:"alias_id"`
+	Address  string           `json:"address"`
+	State    string           `json:"state"`
+	Origin   string           `json:"origin"`
+	ProvedAt Optional[string] `json:"proved_at,omitempty"`
+}
+
+// PersonAliasAddInput is the request to person.alias_add.
+type PersonAliasAddInput = AliasAddInput
+
+// PersonAliasAddOutput is the response from person.alias_add.
+type PersonAliasAddOutput = AliasAddOutput
+
+// PersonAliasConfirmInput is the request to person.alias_confirm.
+type PersonAliasConfirmInput = AliasConfirmInput
+
+// PersonAliasConfirmOutput is the response from person.alias_confirm.
+type PersonAliasConfirmOutput = AliasConfirmOutput
+
+// PersonAliasRemoveInput is the request to person.alias_remove.
+type PersonAliasRemoveInput = AliasRemoveInput
+
+// PersonAliasRemoveOutput is the response from person.alias_remove.
+type PersonAliasRemoveOutput = AliasRemoveOutput
+
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef struct {
 	DecisionID string `json:"decision_id"`
@@ -23922,6 +24029,13 @@ type TrackerTestSignalOutput struct {
 	ResolvedFrom       *string                       `json:"resolved_from,omitempty"`
 }
 
+// TranscribedByOut is a model used by Loom operations.
+type TranscribedByOut struct {
+	Backend string    `json:"backend"`
+	Model   string    `json:"model"`
+	Lost    *[]string `json:"lost,omitempty"`
+}
+
 // Transfer is a model used by Loom operations.
 type Transfer struct {
 	ID          string                     `json:"id"`
@@ -24440,6 +24554,7 @@ type UserSummary struct {
 	LastActive       Optional[string]     `json:"last_active,omitempty"`
 	HasPasswordAuth  *bool                `json:"has_password_auth,omitempty"`
 	IsServiceAccount Optional[bool]       `json:"is_service_account,omitempty"`
+	Aliases          *[]PersonAlias       `json:"aliases,omitempty"`
 }
 
 // ValidBasis is a model used by Loom operations.

@@ -9,12 +9,15 @@ import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
 from loom_source_worker.conformance.fixtures import fixtures_digest
+from loom_source_worker.mapping import digest, load
 from table_fakes import secret
+from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
 _CANARY = "cnry-7d1f"
 
@@ -123,3 +126,83 @@ def test_the_fixtures_digest_is_the_one_a_spec_pins(
     assert capsys.readouterr().out == fixtures_digest(fixtures) + "\n"
     assert _qualify(monkeypatch, "--fixtures-digest", str(tmp_path / "absent")) == 2
     assert "fixtures refused: missing" in capsys.readouterr().err
+
+
+def _mapping_file(tmp_path: Path, raw: dict[str, Any]) -> Path:
+    path = tmp_path / "mapping.json"
+    path.write_text(json.dumps(raw))
+    return path
+
+
+def test_a_mapping_is_qualified_on_its_recording(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--offline --mapping` does not prove a read mapping's claimed words on
+    the recording its block pins, its live operations included, under its digest."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    fixtures = _recording(tmp_path, {"ids": ids, "live_ops": ["page_count"]})
+    raw = _claiming(fixtures, ["listing", "live_ops"], live_ops=[_PAGE_COUNT])
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    head, *words = capsys.readouterr().out.splitlines()
+    assert head == f"spec {digest(load(path.read_bytes()))}  stage offline"
+    assert words == [
+        f"{'listing':<22} proven  (fixtures)",
+        f"{'live_ops':<22} proven  (fixtures)",
+    ]
+
+
+def test_a_mapping_that_cannot_be_qualified_here_exits_2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a mapping over the complexity budget or refused by the format is
+    qualified, or its refusal is not the text a host's run stops with or echoes a value
+    of the file; or when a mapping is qualified live here, or with a feature this worker
+    does not run."""
+    raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
+    error = "loom-source-sync qualify: error: "
+    over = {**raw, "list": {**raw["list"], "id_path": f"$..{_CANARY}"}}
+    path = _mapping_file(tmp_path, over)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    err = capsys.readouterr().err
+    assert err == f"{error}mapping refused by the expressions rule at list.id_path\n"
+
+    text = json.dumps(raw)
+    path.write_text(text[:-1] + " " * (66_560 - len(text)) + "}")
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    assert capsys.readouterr().err == f"{error}mapping refused by the size rule at $\n"
+
+    path.write_text(json.dumps(raw)[:-1] + f', "version": "{_CANARY}"}}')
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    refused = f"{error}the mapping is refused: a key written twice at version\n"
+    assert capsys.readouterr().err == refused
+    path = _mapping_file(tmp_path, {**raw, "list": {**raw["list"], "lag_s": _CANARY}})
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"{error}the mapping is refused: ") and "list.lag_s" in err
+    assert _CANARY not in err
+
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--live", "--mapping", str(path)) == 2
+    assert capsys.readouterr().err == f"{error}a read mapping qualifies live on its host's turn\n"
+
+    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
+    follow_ups = {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]}
+    path = _mapping_file(tmp_path, {**raw, "fetch": follow_ups})
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    assert capsys.readouterr().err == f"{error}this worker does not run follow_ups\n"
+
+
+def test_a_mapping_with_no_conformance_block_loads_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a mapping that loads and claims no word, as every version 1 mapping
+    does, exits other than 0, or does not print its digest and that it loads on stdout,
+    as text and as JSON."""
+    path = _EXAMPLE / "mapping.json"
+    spec = digest(load(path.read_bytes()))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    loads = f"spec {spec}  the mapping loads, and holds no conformance block to qualify\n"
+    assert capsys.readouterr() == (loads, "")
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path), "--json") == 0
+    assert json.loads(capsys.readouterr().out) == {"conformance": None, "spec_digest": spec}

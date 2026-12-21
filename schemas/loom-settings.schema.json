@@ -1300,6 +1300,11 @@
           "type": "number",
           "description": "Seconds a repository job's egress tunnel may move no byte before it is closed."
         },
+        "code_egress_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel may reach on a loopback or private address, such as a self-hosted git server or package registry (never a link-local or instance-metadata address); \"\" = none. The tunnel's ports still apply."
+        },
         "code_egress_slot_wait_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
@@ -4093,6 +4098,13 @@
           "type": "integer",
           "description": "How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all."
         },
+        "knowledge_identity_alias_max_per_person": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",
@@ -4650,10 +4662,82 @@
           "type": "integer",
           "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
         },
+        "knowledge_stt_cap_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of a namespace's daily spend cap transcription may use; past it jobs wait over_budget."
+        },
+        "knowledge_stt_daily_audio_seconds": {
+          "default": 86400,
+          "maximum": 8640000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait over_quota, and 0 transcribes nothing."
+        },
+        "knowledge_stt_jobs_in_flight": {
+          "default": 2,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Transcription calls running at once across the deployment; more jobs wait their turn."
+        },
+        "knowledge_stt_max_media_bytes": {
+          "default": 2147483648,
+          "maximum": 17179869184,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Largest audio or video a job transcribes, in bytes; larger fails too_large before the call. An upload is bound first by knowledge_upload_max_bytes."
+        },
+        "knowledge_stt_max_media_seconds": {
+          "default": 14400,
+          "maximum": 43200,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound that holds is the lower of this and the transcriber's max_media_seconds."
+        },
+        "knowledge_stt_price_per_minute_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "USD per audio minute of a remote transcription route; unset, a remote route is not called and its jobs fail stt_unpriced."
+        },
+        "knowledge_stt_timeout_factor": {
+          "default": 1.0,
+          "maximum": 4.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "A call's deadline: the longest media transcribed times this, plus 300 s; a call past it is cut and retried."
+        },
         "knowledge_text_index_merges": {
           "default": false,
           "type": "boolean",
           "description": "Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process."
+        },
+        "knowledge_transcribe_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "The worker that transcribes audio and video jobs, beside the ingest worker."
+        },
+        "knowledge_transcribe_idle_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start."
+        },
+        "knowledge_transcribe_interval_seconds": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between transcribe passes, and between the fills of a running pass."
         },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
@@ -4666,7 +4750,7 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored."
+          "description": "Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once."
         },
         "knowledge_upload_ttl_seconds": {
           "default": 86400,

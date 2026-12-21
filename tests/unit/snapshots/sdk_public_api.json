@@ -2269,6 +2269,23 @@
             ]
           }
         },
+        "person": {
+          "class": "PersonOps",
+          "methods": {
+            "alias_add": [
+              "body",
+              "options"
+            ],
+            "alias_confirm": [
+              "body",
+              "options"
+            ],
+            "alias_remove": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "policy": {
           "class": "PolicyOps",
           "methods": {
@@ -3742,7 +3759,8 @@
           "options",
           "source_link",
           "source_modified_at",
-          "source_class"
+          "source_class",
+          "transcription"
         ],
         "ingest_cancel": [
           "ingestion_id"

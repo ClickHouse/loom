@@ -1,11 +1,11 @@
 """Document formats and the format a source is read as, from what the caller says
 about it: a declared format, else the file name's extension, else its media type,
 else `text`. A file of a server format (a transcript upload) is converted by the
-server; every other format is sent to an extractor service. Audio and video are
-named apart (`media_format_of`): they go to a transcriber, and `format_of` never
-reads them. The settings check extractor routes against these names, so they live
-in `core`. The server reads no byte of the original to decide; the extractor checks
-the content and refuses a name that claims another format (`format_mismatch`).
+server; audio and video (`MEDIA_FORMATS`) go to a transcriber by a route of their own;
+every other format (`KNOWN_FORMATS`) is sent to an extractor service. The settings
+check extractor routes against these names, so they live in `core`. The server reads no
+byte of the original to decide; the extractor checks the content and refuses a name that
+claims another format (`format_mismatch`).
 
 Pure and I/O-free.
 """
@@ -163,20 +163,14 @@ def extension_of(name: str) -> str:
     return base.rsplit(".", 1)[-1].lower() if "." in base else ""
 
 
-def media_format_of(name: str, media_type: str = "") -> str:
-    """`audio` or `video` when `name`'s extension, else its media type, names one;
-    '' when neither does."""
-    by_name = _MEDIA_EXTENSIONS.get(extension_of(name))
-    return by_name or _MEDIA_MEDIA_TYPES.get(media_type_of(media_type), "")
-
-
 def format_of(name: str, media_type: str = "", declared: str = "") -> str:
     """The format to read `name` as: the declared one, else a `.transcript.json` name's,
     else its extension's, else its media type's, a server format's name before an
-    extractor's. A declared format outside KNOWN_FORMATS and SERVER_FORMATS, or a
-    legacy Office name with none declared, is a ValueError."""
+    extractor's and an extractor's before a transcriber's. A declared format outside
+    KNOWN_FORMATS, SERVER_FORMATS and MEDIA_FORMATS, or a legacy Office name with none
+    declared, is a ValueError."""
     if declared:
-        if declared not in KNOWN_FORMATS and declared not in SERVER_FORMATS:
+        if declared not in (*KNOWN_FORMATS, *SERVER_FORMATS, *MEDIA_FORMATS):
             raise ValueError(f"unknown format {declared!r}")
         return declared
     if name.casefold().endswith(TRANSCRIPT_JSON_SUFFIX):
@@ -188,6 +182,16 @@ def format_of(name: str, media_type: str = "", declared: str = "") -> str:
     return (
         _SERVER_EXTENSIONS.get(ext)
         or _EXTENSIONS.get(ext)
+        or _MEDIA_EXTENSIONS.get(ext)
         or _SERVER_MEDIA_TYPES.get(media)
-        or _MEDIA_TYPES.get(media, DEFAULT_FORMAT)
+        or _MEDIA_TYPES.get(media)
+        or _MEDIA_MEDIA_TYPES.get(media, DEFAULT_FORMAT)
     )
+
+
+def read_format(name: str, media_type: str = "", declared: str = "") -> str:
+    """`format_of`, or '' for a name or a declared format it refuses."""
+    try:
+        return format_of(name, media_type, declared)
+    except ValueError:
+        return ""

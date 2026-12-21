@@ -80,13 +80,13 @@ other reader sees whether it is declared and proven, with no reason.
 ## Qualification
 
 A qualification runs the conformance harness of the source worker
-(`source_worker/loom_source_worker/conformance/`) over a spec: a worker's reader profile,
-or a native kind's adapter in CI. The spec claims its words in a `conformance` block and
-names the fixtures they are judged on, recorded from the upstream once before and once
-after a few seeded changes (epochs `e0` and `e1`). Each claimed word runs its criterion
-on a fresh reader over one epoch of the recording, through a fake upstream that answers
-only what was recorded: a request the fixtures do not hold fails the word
-`fixture_miss`.
+(`source_worker/loom_source_worker/conformance/`) over a spec: a worker's reader profile
+or [read mapping](source-mapping.md#version-2), or a native kind's adapter in CI. The
+spec claims its words in a `conformance` block and names the fixtures they are judged
+on, recorded from the upstream once before and once after a few seeded changes (epochs
+`e0` and `e1`). Each claimed word runs its criterion on a fresh reader over one epoch of
+the recording, through a fake upstream that answers only what was recorded: a request
+the fixtures do not hold fails the word `fixture_miss`.
 
 | Word                   | Holds when, on the fixtures                                                                                                                                 | Live check                                                       |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |

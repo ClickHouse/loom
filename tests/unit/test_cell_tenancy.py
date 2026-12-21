@@ -1386,6 +1386,8 @@ ROUTES: dict[str, str] = {
     "/mcp/server-card GET": "discovery document: no data",
     "/oauth/agent-claim GET": "the claim page: no data",
     "/oauth/agent-claim POST": "named",
+    "/oauth/alias-confirm POST": "starts an IdP round trip for the alias its sealed ticket "
+    "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
     "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
     "/oauth/device GET": "the device page: no data",
     "/oauth/device POST": "device sign-in: the account is this cell's",
@@ -1490,6 +1492,7 @@ ROUTES: dict[str, str] = {
     # (`caller_home.answers_here`), as MCP's defaults do.
     "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
+    "/v1/me/aliases GET": "token",
     "/v1/operations GET": "the op catalogue",
     "/v1/task/watch GET": "named",
     "/v1/whoami GET": "describes the caller's own token: no org's data",
@@ -2818,6 +2821,7 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
         written.append(kw["org"])
 
     monkeypatch.setattr(jit, "accounts_naming", _none)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr(jit, "free_name", _free)
     monkeypatch.setattr(self_signup, "provision_account", _provision)
     monkeypatch.setattr(
