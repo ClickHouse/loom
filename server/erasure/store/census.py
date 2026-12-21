@@ -255,9 +255,10 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
 )
 
 # The code tables whose rows a change's author wrote, or that read a change by its author
-# (`code_pr_decision_reads`, by the change's number). A person's census counts their rows
-# by the code-host logins matched to the person (`speaker_code_rows`), so a person erasure
-# with such a row left fails; no step of it erases them.
+# (`code_pr_decision_reads`, by the change's number): a person erasure's step for them
+# strips the text of the rows of the code-host logins matched to the person, and its
+# census (`speaker_saga.speaker_residue`) counts those that still hold text.
+CODE_ROWS_STEP = "speaker.code_rows"
 CODE_AUTHOR_TABLES: tuple[str, ...] = tuple(CODE_ROWS)
 
 _CENSUS: tuple[Substrate, ...] = (
@@ -847,8 +848,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
     ),
     # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
-    # user axis (the rows are the repository's, not a subject's).
-    *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
+    # user axis (the rows are the repository's, not a subject's). The change history names
+    # its authors by their code-host logins, so a person erasure counts those tables too.
+    *(
+        Substrate(
+            table,
+            None,
+            "code_index.purge",
+            None,
+            speaker_step=CODE_ROWS_STEP if table in CODE_AUTHOR_TABLES else "",
+        )
+        for table in CODE_INDEX_TABLES
+    ),
     # The vocabulary refs anchored in a code namespace hold copies of its declaration heads
     # and member lines, no memory content: they leave with the code namespace, as its
     # index does. Its `namespace` column is the vocabulary's namespace, whose erasure
@@ -1547,12 +1558,7 @@ _REQUESTER = (
 # tests/unit/test_every_table_is_classified.py finds each such table by its columns.
 PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.assistant_service": "none: the assistant's own service account address",
-    **dict.fromkeys(
-        CODE_AUTHOR_TABLES,
-        "none: no person erasure step erases the code plane's rows; the person's census "
-        "counts those of the code-host logins matched to the person, and fails while one "
-        "is left",
-    ),
+    **dict.fromkeys(CODE_AUTHOR_TABLES, CODE_ROWS_STEP),
     "loom.code_repo_groups": "none: its members are repository namespaces, not people",
     # A Loom user's connected upstream account: its id and sealed address.
     "loom.connected_accounts": _PRINCIPALS,
