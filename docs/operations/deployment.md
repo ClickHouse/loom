@@ -1031,14 +1031,15 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     searches waiting for one inference at most, and with three orgs reranking at once
     one can still answer `busy`.
   - **Before the wait, by when the running inference should end.** That end is the
-    running inference's text at its alias's last rate. A search whose rerank timeout
-    ends before then keeps its order at once, even when its own alias has no rate yet:
-    with both aliases served, the first search of one can answer `busy` while the
-    other's inference runs. A search of another org than the running inference's also
-    keeps its order at once when its `search.query` section deadline, less 500 ms, comes
-    before then; only its own waits on providers or live sources move that deadline.
-    Waiting on that chance, it would keep the wait from the next search of the
-    inference's org, which cannot take it back.
+    running inference's start plus its text at its alias's last rate; while that alias
+    has no rate there is none, and the rate check below counts from now. A search whose
+    rerank timeout ends before then keeps its order at once, even when its own alias has
+    no rate yet: with both aliases served, the first search of one can answer `busy`
+    while the other's inference runs. A search of another org than the running
+    inference's also keeps its order at once when its `search.query` section deadline,
+    less 500 ms, comes before then; only its own waits on providers or live sources move
+    that deadline. Waiting on that chance, it would keep the wait from the next search
+    of the inference's org, which cannot take it back.
   - **The rate.** A search that finds the slot taken keeps its order, before its wait or
     after it, when it has less time left than the alias's last finished inference took
     for as much text. Before the wait, what is left counts from when the running
