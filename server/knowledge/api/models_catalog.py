@@ -525,8 +525,8 @@ class PushedSet(BaseModel):
     # The namespace whose documents carry the tag.
     namespace: str
     # The tag: a set of documents written to the namespace that no source or repository
-    # wrote.
-    tag: str
+    # wrote. A writer chose it, so it is content.
+    tag: Annotated[str, CONTENT]
     # Its documents every reader of the namespace may read.
     documents: int
     # The newest date of those documents, a document's ingest time standing for the date

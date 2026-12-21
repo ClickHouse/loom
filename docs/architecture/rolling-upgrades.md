@@ -13041,7 +13041,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this
   build's cursor reads on as this build does or names `cursor` in `ignored_args`
-  (`catalog_cursor_across`, rule 587; skipped where the base build has no catalogue);
+  (`catalog_cursor_across`, rule 594; skipped where the base build has no catalogue);
 - this build lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers `loom_fetch` as an
