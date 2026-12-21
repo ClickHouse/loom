@@ -117,22 +117,28 @@ Where the lines go:
 | The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server          |
 | The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` for the last, then `helm upgrade`, which rolls the pods |
 
-**The embedder is a setting of its own.** The four lines do not choose it:
+**The embedder is a setting of its own.** The four lines do not choose it, and a
+provider named in `LOOM_EMBEDDING_PROVIDER` (the chart's `embedding.provider`) is used
+whatever the model's name, so for the local model that setting is unset or `local`.
+What each install starts with:
 
 - Loom Lite's defaults and the stack's `.env` already name the local model
   (`LOOM_EMBEDDING_MODEL=local`).
 - A server from source embeds with a fake embedder until that line is set
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
+  With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
+  kept, the `.env` made from `.env.example` sets 3072, and Health lists
+  `embedding_dim_mismatch` for a width that is not the model's.
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
   refused when its key is set, and without the key it is the fake embedder. To embed
   locally, set `embedding.model: local` and `embedding.dim: 384`, the width of
-  `bge-small`: the chart always sets the dimension, which has to be the model's. The
-  image holds that model's files in `/app/models`, so the chart needs no volume for
-  them; [providers](deployment.md#providers) says where another alias's files go. On a
-  running release a change of `embedding.*` does not roll
-  ([changing what cannot roll](kubernetes.md#changing-what-cannot-roll)).
+  `bge-small`, with `embedding.provider` empty: the chart always sets the dimension,
+  which has to be the model's. The image holds that model's files in `/app/models`, so
+  the chart needs no volume for them; [providers](deployment.md#providers) says where
+  another alias's files go. On a running release a change of `embedding.*` does not
+  roll ([changing what cannot roll](kubernetes.md#changing-what-cannot-roll)).
 
 **Hosts to list.** On Loom Lite the document extractor is on loopback, so the allowlist
 stays empty. On the standalone stack the extractor is another host
