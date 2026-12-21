@@ -11374,6 +11374,12 @@ type KnowledgeSourceListInput struct {
 	Namespace  string          `json:"namespace"`
 }
 
+// KnowledgeSourceListOrgInput is the request to knowledge.source.list_org.
+type KnowledgeSourceListOrgInput = SourceListOrgInput
+
+// KnowledgeSourceListOrgOutput is the response from knowledge.source.list_org.
+type KnowledgeSourceListOrgOutput = SourceListOrgOutput
+
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
 	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
@@ -18714,6 +18720,17 @@ type OrgListOutput struct {
 	Unregistered *[]string          `json:"unregistered,omitempty"`
 }
 
+// OrgLiveRow is a model used by Loom operations.
+type OrgLiveRow struct {
+	Namespace   string            `json:"namespace"`
+	Name        string            `json:"name"`
+	Engine      string            `json:"engine"`
+	Breaker     string            `json:"breaker"`
+	OpenedAt    Optional[string]  `json:"opened_at,omitempty"`
+	Outcomes24H *map[string]int64 `json:"outcomes_24h,omitempty"`
+	OrgCap      *int64            `json:"org_cap,omitempty"`
+}
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput struct {
 	Org string `json:"org"`
@@ -18803,6 +18820,19 @@ type OrgSetRetentionInput struct {
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = OrgRetentionOutput
+
+// OrgSourceRow is a model used by Loom operations.
+type OrgSourceRow struct {
+	Namespace    string                        `json:"namespace"`
+	Name         string                        `json:"name"`
+	Kind         string                        `json:"kind"`
+	State        *string                       `json:"state,omitempty"`
+	LastSyncedAt Optional[string]              `json:"last_synced_at,omitempty"`
+	LagBoundS    Optional[int64]               `json:"lag_bound_s,omitempty"`
+	Detail       *string                       `json:"detail,omitempty"`
+	Rate         Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	CanRetry     *bool                         `json:"can_retry,omitempty"`
+}
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection struct {
@@ -21898,6 +21928,7 @@ type SearchOutput struct {
 	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
 	Applied       *[]Applied                           `json:"applied,omitempty"`
+	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
@@ -22804,6 +22835,31 @@ type SourceJobs struct {
 	Latest          IngestJob `json:"latest"`
 	Current         IngestJob `json:"current"`
 	Replaced        *bool     `json:"replaced,omitempty"`
+}
+
+// SourceListOrgInput is a model used by Loom operations.
+type SourceListOrgInput struct {
+	Org      string           `json:"org"`
+	Rows     *string          `json:"rows,omitempty"`
+	PageSize *int64           `json:"page_size,omitempty"`
+	Cursor   Optional[string] `json:"cursor,omitempty"`
+}
+
+// SourceListOrgOutput is a model used by Loom operations.
+type SourceListOrgOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
+	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
 }
 
 // SourceNote is a model used by Loom operations.

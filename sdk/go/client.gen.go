@@ -2696,6 +2696,12 @@ type KnowledgeSourceKindOptions = wire.KnowledgeSourceKindOptions
 // KnowledgeSourceListInput is the request to knowledge.source.list.
 type KnowledgeSourceListInput = wire.KnowledgeSourceListInput
 
+// KnowledgeSourceListOrgInput is the request to knowledge.source.list_org.
+type KnowledgeSourceListOrgInput = wire.KnowledgeSourceListOrgInput
+
+// KnowledgeSourceListOrgOutput is the response from knowledge.source.list_org.
+type KnowledgeSourceListOrgOutput = wire.KnowledgeSourceListOrgOutput
+
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput = wire.KnowledgeSourceListOutput
 
@@ -4400,6 +4406,9 @@ type OrgListInput = wire.OrgListInput
 // OrgListOutput is the response from org.list.
 type OrgListOutput = wire.OrgListOutput
 
+// OrgLiveRow is a model used by Loom operations.
+type OrgLiveRow = wire.OrgLiveRow
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput = wire.OrgModelCallsInput
 
@@ -4435,6 +4444,9 @@ type OrgSetRetentionInput = wire.OrgSetRetentionInput
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
+
+// OrgSourceRow is a model used by Loom operations.
+type OrgSourceRow = wire.OrgSourceRow
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection = wire.OrgSsoConnection
@@ -5470,6 +5482,12 @@ type SourceDecisions = wire.SourceDecisions
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
+
+// SourceListOrgInput is a model used by Loom operations.
+type SourceListOrgInput = wire.SourceListOrgInput
+
+// SourceListOrgOutput is a model used by Loom operations.
+type SourceListOrgOutput = wire.SourceListOrgOutput
 
 // SourceNote is a model used by Loom operations.
 type SourceNote = wire.SourceNote
@@ -9869,6 +9887,16 @@ func (s KnowledgeService) SourceList(ctx context.Context, opts ...Option[Knowled
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceListOutput](s.client, ctx, "knowledge.source.list", in)
+}
+
+// SourceListOrg calls knowledge.source.list_org.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceListOrg(ctx context.Context, opts ...Option[KnowledgeSourceListOrgInput]) (*KnowledgeSourceListOrgOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceListOrgOutput](s.client, ctx, "knowledge.source.list_org", in)
 }
 
 // SourceLive calls knowledge.source.live.
@@ -14554,6 +14582,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.import_archive":        {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
+	"knowledge.source.list_org":              {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},
@@ -14994,7 +15023,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"reply_chars", ""}},
+	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},

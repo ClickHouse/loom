@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
@@ -136,6 +136,26 @@ def found_nothing_usable(answer: Any) -> bool:
     if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
         return True
     return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
+
+
+# The code a search answers a page handle with that is unknown, expired, of a version
+# this build does not read or parked for another caller.
+PAGE_EXPIRED: Final = "page_expired"
+# What a client reads of an expired page: what happened and the one call that helps.
+PAGE_EXPIRED_TEXT: Final = (
+    "This page is no longer available: it expired or belongs to another search. Run the "
+    "search again without page to get fresh results."
+)
+
+
+def page_expired_result() -> dict[str, Any]:
+    """The tool result of an expired page: an error a client shows its model, which names
+    the fresh search to run, with the code in its structured block."""
+    return {
+        "content": [{"type": "text", "text": PAGE_EXPIRED_TEXT}],
+        "isError": True,
+        "structuredContent": {"abstain_code": PAGE_EXPIRED, "message": PAGE_EXPIRED_TEXT},
+    }
 
 
 class _SentText:
@@ -349,6 +369,8 @@ async def _success_response(
         replay_headers={"X-Loom-Transport": "mcp"},
     )
 
+    if isinstance(result_dict, dict) and result_dict.get("abstain_code") == PAGE_EXPIRED:
+        return request_work.flag_response(_ok(req_id, page_expired_result()))
     if op.name == "search.query":
         return request_work.flag_response(_ok(req_id, await _search_answer(call, result)))
 

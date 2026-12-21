@@ -32,8 +32,6 @@ _NARROW = "the hits a cut leaves out are not parked: narrow the call to read the
 _FITS_ITSELF = "it fits itself to the budget and names what it left out in its own answer"
 _NEVER_CUT = "never cut: a reply past its budget is refused"
 NO_RESUME = {
-    "search.query": _NARROW,
-    "knowledge.search": _NARROW,
     "memory.search": _NARROW,
     "insights.query": "rows are not paged: narrow `limit` or `sql`",
     "code.read": _FITS_ITSELF,

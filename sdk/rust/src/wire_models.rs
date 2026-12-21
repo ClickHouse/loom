@@ -848,6 +848,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("knowledge.source.list_org", true, false, &["org"], &[]),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
         "knowledge.access.explain",
@@ -3082,6 +3083,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_hidden", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
+            ("page", ""),
             ("reply_chars", ""),
         ],
     ),
@@ -3244,6 +3246,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "instance.transfer.list",
     "knowledge.access.explain",
     "knowledge.reports.list",
+    "knowledge.source.list_org",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -54600,6 +54603,174 @@ impl KnowledgeSourceListInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum OrgSourceRowState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSourceRow {
+    pub namespace: String,
+    pub name: String,
+    pub kind: String,
+    #[serde(default = "default_org_source_row_state")]
+    pub state: OrgSourceRowState,
+    #[serde(default = "default_org_source_row_last_synced_at")]
+    pub last_synced_at: Option<String>,
+    #[serde(default = "default_org_source_row_lag_bound_s")]
+    pub lag_bound_s: Option<Integer>,
+    #[serde(default = "default_org_source_row_detail")]
+    pub detail: String,
+    #[serde(default = "default_org_source_row_rate")]
+    pub rate: Option<KnowledgeSourceRate>,
+    #[serde(default = "default_org_source_row_can_retry")]
+    pub can_retry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgLiveRowBreaker {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "half_open")]
+    HalfOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgLiveRow {
+    pub namespace: String,
+    pub name: String,
+    pub engine: String,
+    pub breaker: OrgLiveRowBreaker,
+    #[serde(default = "default_org_live_row_opened_at")]
+    pub opened_at: Option<String>,
+    #[serde(default = "default_org_live_row_outcomes_24h")]
+    pub outcomes_24h: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_org_live_row_org_cap")]
+    pub org_cap: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceListOrgOutput {
+    #[serde(default = "default_source_list_org_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_source_list_org_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_source_list_org_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_source_list_org_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_source_list_org_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_source_list_org_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_source_list_org_output_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_source_list_org_output_sources")]
+    pub sources: Vec<OrgSourceRow>,
+    #[serde(default = "default_source_list_org_output_live")]
+    pub live: Vec<OrgLiveRow>,
+    #[serde(default = "default_source_list_org_output_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceListOrgInputRows {
+    #[serde(rename = "synced")]
+    Synced,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceListOrgInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rows: Option<SourceListOrgInputRows>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page_size: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for SourceListOrgInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SourceListOrgInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            rows: None,
+            page_size: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn rows(mut self, rows: SourceListOrgInputRows) -> Self {
+        self.rows = Some(rows);
+        self
+    }
+    pub fn page_size(mut self, page_size: impl Into<Integer>) -> Self {
+        self.page_size = Some(page_size.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SourceListOrgOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.list_org", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSourceLiveOutputStatus {
     #[serde(rename = "ok")]
     Ok,
@@ -103645,6 +103816,8 @@ pub struct SearchOutput {
     pub live: Option<LiveSearchResults>,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
+    #[serde(default = "default_search_output_abstain_code")]
+    pub abstain_code: Option<String>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -124006,6 +124179,63 @@ fn default_knowledge_source_list_output_accepts_sources() -> bool {
 fn default_knowledge_source_list_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_source_list_org_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_list_org_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_source_list_org_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_state() -> OrgSourceRowState {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_org_source_row_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_lag_bound_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_source_row_rate() -> Option<KnowledgeSourceRate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_can_retry() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_source_list_org_output_sources() -> Vec<OrgSourceRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_live_row_opened_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_live_row_outcomes_24h() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_org_live_row_org_cap() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_list_org_output_live() -> Vec<OrgLiveRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_list_org_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_live_output_document() -> Option<KnowledgeSourceLiveDocument> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -130906,6 +131136,9 @@ fn default_search_output_live() -> Option<LiveSearchResults> {
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_search_output_abstain_code() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")

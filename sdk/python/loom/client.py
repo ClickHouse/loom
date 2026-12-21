@@ -2316,6 +2316,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.list", body, **options),
         )
 
+    async def source_list_org(
+        self, body: _ops.KnowledgeSourceListOrgBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceListOrgOutput:
+        """`knowledge.source.list_org`."""
+        return cast(
+            "_ops.KnowledgeSourceListOrgOutput",
+            await self._agent.call("knowledge.source.list_org", body, **options),
+        )
+
     async def source_live(
         self, body: _ops.KnowledgeSourceLiveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceLiveOutput:

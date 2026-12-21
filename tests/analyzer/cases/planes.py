@@ -609,8 +609,8 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     # conversation.get {ref}: where the session is, then its window from either source.
     await L.session_source(ORG, [NS, "team"], "s1", ch=ch)
     writers = ["human:me@x"] if f else None
-    await L.conversation_window(ORG, NS, "t1", 1, 7, writers=writers, ch=ch)
-    await L.evidence_window(ORG, NS, "s1", 1, 7, writers=writers, ch=ch)
+    await L.conversation_window(ORG, NS, "t1", range(1, 8), writers=writers, ch=ch)
+    await L.evidence_window(ORG, NS, "s1", range(1, 8), writers=writers, ch=ch)
 
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
