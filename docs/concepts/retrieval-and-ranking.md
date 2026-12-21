@@ -152,7 +152,7 @@ behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
 (jina-reranker-v1-tiny-en), and `jina-v1-turbo` (jina-reranker-v1-turbo-en), both
 Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
 together. It scores the first 30 candidates of the pool, or the run of them it expects
-to score within the rerank timeout or before its caller's cut, names a partial head as
+to score within the rerank timeout or by its caller's fixed cut, names a partial head as
 `partly_reranked` in `degraded` (in `code.search`, one whose end its request's
 `deadline_ms` set, before the rerank timeout and any fixed cut such as a fan-out's own
 timeout, in `partial_reason` instead), orders the scored ones by score (ties in fused
@@ -167,10 +167,10 @@ everywhere, is fetched from `huggingface.co` the first time a search names it, w
 model directory is writable and the host is reachable; under the Helm chart's read-only
 root filesystem that takes a derived image or a writable directory ([local
 reranker](../operations/deployment.md#providers)). Searches keep their fused order until
-it lands. While a model loads, or when the process's one inference and its one wait leave
-a search no turn in time, it keeps its fused order and says so in `degraded` ([local
-reranker turns](../operations/deployment.md#providers)). The query an inference reads is
-cut to its first 2,000 characters.
+it lands. While a model loads, or when the process's one inference and its one wait
+leave a search no turn in time, it keeps its fused order and says so in `degraded`
+([local reranker turns](../operations/deployment.md#providers)). The query an inference
+reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

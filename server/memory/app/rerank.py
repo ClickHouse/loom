@@ -541,8 +541,8 @@ def _none_started(
     candidates: list[RerankCandidate], budget: Callable[[str], None] | None, spent: str
 ) -> list[RerankCandidate]:
     """The kept order of a builtin:local rerank that started no inference for want of time:
-    the budget's cut (`_budget_cut_and_spent`), or a note of what the checks spent. No provider was
-    waited on: a kept order, not a failed call."""
+    the budget's cut (`_budget_cut_and_spent`), or a note of what the checks spent. No
+    provider was waited on: a kept order, not a failed call."""
     if budget is not None:
         _degradations.unkeepable()
         budget(_NONE_SCORED)

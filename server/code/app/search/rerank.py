@@ -55,12 +55,12 @@ async def _rerank_stage(
         budget.drop("rerank skipped")
         return ranked, frozenset()
     loop = asyncio.get_running_loop()
-    named: list[str] = []  # what builtin:local scored, named as this budget's cut
+    named = False  # whether builtin:local named what it scored as this budget's cut
 
-    def cut_head(scored: str) -> None:
-        named.append(scored)
-        if budget is not None:
-            budget.drop(f"rerank {scored}")
+    def cut_head(scored: str) -> None:  # passed only under a budget
+        nonlocal named
+        named = True
+        budget.drop(f"rerank {scored}")
 
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:

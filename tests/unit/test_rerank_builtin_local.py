@@ -2562,13 +2562,14 @@ async def test_a_code_search_fan_out_member_that_finds_the_slot_free_answers_bef
 
 
 @pytest.mark.asyncio
-async def test_an_inference_judges_its_next_batch_by_its_text_too(
+async def test_an_inference_prices_its_next_batch_by_its_characters(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A long passage after short ones takes longer than any batch before it: the run judges
-    the next batch by its own seconds per character over that batch's text as well. Two
-    short pairs take 1.04 s each and the long one 3.93 s, so with 5 s the run stops before
-    it, where the slowest batch so far would have let it run to 6.01 s."""
+    """A long passage after short ones takes longer than any batch before it: the run
+    prices the next batch by its characters at the slowest seconds per character so far.
+    Two short pairs take 1.04 s each and the long one 3.93 s, so with 5 s the run stops
+    before it, where a per-pair price from the slowest batch so far (1.04 s) would have
+    let it run to 6.01 s."""
     await _loaded()
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
