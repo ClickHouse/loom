@@ -7,8 +7,8 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`, and the registry read that decides a
-retired repository's delete, which needs the registry's own read, has its case below.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry's reads of whether a
+namespace is a repository's, which the unit fixtures stand in for, have their case below.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import pytest
 from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app.index import repo_registry
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -34,7 +35,7 @@ from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification, ontology_refs
+from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.app import access_explain, source_access, source_search
@@ -602,18 +603,24 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 }
 
 
-@pytest.mark.registry_rows  # the registry's own point read is the statement
-async def test_a_retired_repository_is_asked_again_by_a_decision_read(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.registry_rows  # the registry's own reads are the statements
+@pytest.mark.parametrize("self_service", [True, False])
+async def test_the_registry_reads_of_a_repository_namespace_are_decision_reads(
+    monkeypatch: pytest.MonkeyPatch, self_service: bool
 ) -> None:
-    """The read under a retired repository's lease that decides whether the vocabulary
-    reconcile pass deletes its ref rows: current, and with the condition cache off."""
+    """Whether a namespace is a repository's admits or refuses platform or org admin
+    authority on it and decides whether a retired repository's ref rows are deleted: the
+    point read and the read of an org's namespaces are current and send the condition
+    cache off, with self-service on and for the gate's read with it off."""
     client = _SettingsRecorder()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
-    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", True)
-    assert not await ontology_refs._added_again("acme", "code-gone")
-    [(_sql, sent)] = client.sent
-    assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
+    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", self_service)
+    off_too = not self_service
+    assert not await repo_registry.registered("acme", "code-gone", self_service_off_too=off_too)
+    assert not await repo_registry.registered_namespaces("acme", self_service_off_too=off_too)
+    assert len(client.sent) == 2
+    for _sql, sent in client.sent:
+        assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
     assert not ch.decision_reads_var.get()
 
 

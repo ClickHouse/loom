@@ -26,7 +26,7 @@ from server.code.app.index import erasing
 from server.code.app.repo_scope import repositories_by_id, retired_code_namespace
 from server.code.domain.index.repos import registry_unread, repo_for_namespace
 from server.core import governance_journal, leases, org_registry
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.identity.app.code_refs import ResolvedRef, resolve_stored
 from server.identity.domain.code_refs import ref_key, split_stored
@@ -445,16 +445,6 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
         await code.write_worker_cursors({RECONCILE_START: cut}, namespace=CURSOR_NS)
 
 
-async def _added_again(org: str, cns: str) -> bool:
-    """Whether the registry holds an active repository under `cns` now, asked once its
-    lease is held: it may have been added again since the pass's read. A decision
-    statement: a wrong "no" deletes an active repository's rows."""
-    from server.code.app.index.repo_registry import registered
-
-    with decision_reads():
-        return await registered(org, cns)
-
-
 async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     """Delete the rows and owed items of each listed code namespace whose retirement the
     registry holds, under its lease, after one registry read made now that sees every
@@ -463,7 +453,7 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     repository added again since, so it deletes nothing and says so in `result.errors`;
     neither does an unread registry. A namespace registered again by the time its lease
     is held is left."""
-    from server.code.app.index.repo_registry import read_registry
+    from server.code.app.index.repo_registry import read_registry, registered
 
     listed = set(await store.code_namespaces(live=False)) | await owed_code_namespaces()
     unconfigured = sorted(
@@ -485,7 +475,9 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
-                if await erasing.being_erased(org, cns) or await _added_again(org, cns):
+                # asked again here, by a read of the store: the repository may have been
+                # added again since the pass's read
+                if await erasing.being_erased(org, cns) or await registered(org, cns):
                     continue
                 # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
                 # it wrote the retirement.
