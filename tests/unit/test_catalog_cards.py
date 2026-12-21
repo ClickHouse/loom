@@ -226,6 +226,7 @@ class _World:
     pins: list[datetime | None] = field(default_factory=list)  # each clocks read's pin
     sets: SetsRead = field(default_factory=SetsRead)
     sets_reads: int = 0
+    now: datetime = NOW  # the catalogue's clock
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -340,7 +341,7 @@ class _World:
         monkeypatch.setattr(catalog.request_work, "mark_mirrored", mark_mirrored)
         monkeypatch.setattr(catalog, "current_auth", lambda: AUTH)
         monkeypatch.setattr(settings, "auth_required", True)
-        monkeypatch.setattr(catalog, "utc_now", lambda: NOW)
+        monkeypatch.setattr(catalog, "utc_now", lambda: self.now)
         return self
 
 
@@ -1021,8 +1022,8 @@ def test_the_entries_bound_ends_a_page_that_reads_on_by_cursor(
         ("chat", ["channel:c", "channel:a"])
     ]
     assert third.next is None and third.cut is None and not third.truncated
-    # A later page reads the stats its first page read: those written at or before it.
-    assert set(world.pins[-1:]) == {WRITTEN}
+    # A later page reads the stats its first page read: those written by the time it read.
+    assert set(world.pins[-1:]) == {NOW}
     assert "continued" not in first.sources[0].model_dump(mode="json")
     assert second.sources[0].model_dump(mode="json")["continued"] is True
 
@@ -1368,7 +1369,7 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
         assert page.cut.reason == "reply_budget" and page.cut.remaining
     assert pages[-1].cut is None
     # Each page after the first reads the stats the first page read.
-    assert {p for p in world.pins if p is not None} == {WRITTEN}
+    assert {p for p in world.pins if p is not None} == {NOW}
 
 
 def test_a_budget_too_small_for_the_first_entry_names_the_least_that_serves_it(
@@ -1439,14 +1440,14 @@ def test_a_later_page_orders_by_the_counts_its_first_page_read(
     )
     second = _ask(fields=["items"], cursor=first.next.arguments["cursor"])
     assert [i.key for c in second.sources for i in c.items] == ["channel:p", "channel:b"]
-    assert second.set_changed is None and WRITTEN in world.pins
+    assert second.set_changed is None and NOW in world.pins
     monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 100)
     fresh = _ask(fields=["items"])
     assert [i.key for i in _card(fresh, "chat").items] == ["channel:a", "channel:b", "channel:c"]
     assert _card(fresh, "chat").documents == 110
 
 
-LATER = NOW - timedelta(minutes=1)  # when a refresh after a chain's first page wrote
+LATER = NOW + timedelta(minutes=1)  # when a refresh after a chain's first page wrote
 
 
 def _generation_of(world: _World, src: KnowledgeSource) -> list[dict[str, Any]]:
@@ -1463,12 +1464,13 @@ def _generation_of(world: _World, src: KnowledgeSource) -> list[dict[str, Any]]:
 def _refreshed(
     world: _World, src: KnowledgeSource, at: str, rows: list[dict[str, Any]], when: datetime = LATER
 ) -> None:
-    """A refresh of `src` at `when`: `rows` as its new item and count generations, and the
-    clocks row that names them."""
+    """A refresh of `src` at `when`, the catalogue's clock moved to it: `rows` as its new
+    item and count generations, and the clocks row that names them."""
     world.stats += [{**r, "computed_at": when} for r in rows]
     body = json.loads(_clocks(src, at)["body"])
     body["items"]["at"] = body["counts"]["at"] = when.isoformat()
     world.stats.append({**_clocks(src, at), "computed_at": when, "body": json.dumps(body)})
+    world.now = when
 
 
 def _chain(first: KnowledgeCatalogOutput, **over: Any) -> list[KnowledgeCatalogOutput]:
@@ -1548,8 +1550,8 @@ def test_a_cursor_with_an_edited_time_serves_nothing_a_fresh_read_hides(
 
 
 def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World) -> None:
-    """A chain's first page may lie CHAIN_MAX_S behind the newest stats a later page reads,
-    and no further."""
+    """A chain's first page may have read CHAIN_MAX_S before the newest stats a later page
+    reads, and no earlier."""
     world.platform = True
     with bind_budget(ReplyBudget(4500, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
@@ -1557,16 +1559,36 @@ def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World
         assert _ask(cursor=_with_time(cursor, oldest)).sources
         with pytest.raises(CursorInvalidError):
             _ask(cursor=_with_time(cursor, oldest - 1))
-        # A refresh long after the first page ends its chain too.
+        # A refresh more than CHAIN_MAX_S after the first page read ends its chain too.
         _refreshed(
             world,
             SHARED,
             NS,
             _generation_of(world, SHARED),
-            WRITTEN + timedelta(seconds=catalog.CHAIN_MAX_S + 1),
+            NOW + timedelta(seconds=catalog.CHAIN_MAX_S + 1),
         )
         with pytest.raises(CursorInvalidError):
             _ask(cursor=cursor)
+
+
+def test_a_first_page_over_stale_stats_starts_a_chain_its_own_count_does_not_end(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose only stats row is its `sets` row, written more than CHAIN_MAX_S
+    ago: the first page starts a count, which writes a new row right after it, and the
+    next page is served, not refused."""
+    world.sources = {NS: []}
+    _with_sets(world)
+    stale = NOW - timedelta(seconds=catalog.CHAIN_MAX_S + 1)
+    world.sets = dataclasses.replace(world.sets, newest=stale)
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask()
+    assert first.next is not None
+    world.sets = dataclasses.replace(world.sets, newest=NOW + timedelta(seconds=1))
+    world.now = NOW + timedelta(seconds=2)
+    second = _ask(cursor=first.next.arguments["cursor"])
+    assert _entries(second) == [("pushed", "archive:chat"), ("pushed", "archive:old")]
+    assert second.set_changed is None
 
 
 def test_the_least_budget_a_refusal_names_serves_a_page_sent_as_reply_chars(

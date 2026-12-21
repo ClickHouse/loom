@@ -156,13 +156,14 @@ async def card_lifecycles(
         if row is None or row.get("archived_on") is None:
             out.append(None)
             continue
-        found = CardLifecycle(
-            status="archived" if domain.in_force(row["archived_on"], today) else "current",
-            archived_on=row["archived_on"],
-            preferred=served_of(held, reachable),
+        out.append(
+            CardLifecycle.of_card(
+                status="archived" if domain.in_force(row["archived_on"], today) else "current",
+                archived_on=row["archived_on"],
+                preferred=served_of(held, reachable),
+                named=held,
+            )
         )
-        found._named = tuple(held)
-        out.append(found)
     return out
 
 

@@ -418,16 +418,16 @@ def _identity(r: ShownStat) -> tuple[str, str, str, str, str]:
 
 
 async def read_held(
-    org: str, read: Mapping[GenerationOf, datetime], now: Mapping[GenerationOf, datetime]
+    org: str, read: Mapping[GenerationOf, datetime], current: Mapping[GenerationOf, datetime]
 ) -> HeldRows:
-    """The rows of the generations `read` names that the generations standing `now` still
-    hold: every row of one that still stands, none of one with no generation now, and of
-    one replaced since, the rows whose item and access list its successor holds too. A
-    later page of a catalogue reads its first page's generations, so its entries sort by
-    the same counts, and serves none of their rows the newest no longer holds: an item
-    removed since, or an access list its copies no longer carry, admits no reader. One
-    read when no generation was replaced."""
-    replaced = {g: at for g, at in now.items() if read.get(g, at) != at}
+    """The rows of the generations `read` names that the generations standing now
+    (`current`) still hold: every row of one that still stands, none of one with no
+    generation now, and of one replaced since, the rows whose item and access list its
+    successor holds too. A later page of a catalogue reads its first page's generations,
+    so its entries sort by the same counts, and serves none of their rows the newest no
+    longer holds: an item removed since, or an access list its copies no longer carry,
+    admits no reader. One read when no generation was replaced."""
+    replaced = {g: at for g, at in current.items() if read.get(g, at) != at}
     found = catalog_store.read_stats(org, [(*g, at) for g, at in read.items()])
     successors: list[ShownStat] = []
     if replaced:
@@ -446,7 +446,7 @@ async def read_held(
     kept = {_identity(r) for r in successors}
 
     def whole(g: tuple[str, str, str]) -> bool:
-        return g in now and (cut_from is None or g[:2] < cut_from)
+        return g in current and (cut_from is None or g[:2] < cut_from)
 
     def served(r: ShownStat) -> bool:
         row = _identity(r)

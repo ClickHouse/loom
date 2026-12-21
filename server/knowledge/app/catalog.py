@@ -17,12 +17,12 @@ An answer is a list of entries in one fixed order (`catalog_fill`): the cards, t
 channels waiting for their notice, the described items, the other items, the summary
 lines and the pushed sets. A page takes them in that order under the reply budget, and a
 cut page's `next` carries a cursor that reads on after its last entry. Every page of one
-chain reads the stats rows its first page read (those written at or before the newest it
-read), so the counts an item sorts by do not move between pages, and serves of them only
-the rows the newest generations still hold, so an item removed or an access list changed
-since admits no reader. A page whose entries differ from the first page's answers
-`set_changed`, and never serves an entry at or before its cursor again. A cursor whose
-first page read stats more than CHAIN_MAX_S older than the newest is refused.
+chain reads the stats rows its first page read (those written before it began), so the
+counts an item sorts by do not move between pages, and serves of them only the rows the
+newest generations still hold, so an item removed or an access list changed since admits
+no reader. A page whose entries differ from the first page's answers `set_changed`, and
+never serves an entry at or before its cursor again. A cursor whose first page read more
+than CHAIN_MAX_S before the newest stats row is refused.
 """
 
 from __future__ import annotations
@@ -124,8 +124,8 @@ from server.settings import settings
 
 OP = "knowledge.catalog"
 CATALOG_ENTRIES_MAX = 5_000  # not a setting: the entries one page carries
-# not a setting: how far the stats a chain's first page read may lie behind the newest a
-# later page reads; an older cursor is refused, so no chain serves old counts for long.
+# not a setting: how long before the newest stats row a later page reads its chain's first
+# page may have read; an older cursor is refused, so no chain serves old counts for long.
 CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
 DOCUMENTS_SET = "documents"  # a document source's one data set
@@ -829,8 +829,8 @@ class _Read:
     # The namespaces each coverage reason concerns, of the parts left unread.
     unread: dict[str, set[str]] = field(default_factory=dict)
     lint_ignored: bool = False
-    # The newest stats row now: the time a first page pins its chain to, and a later
-    # page checks its cursor's time against (`_check_chain`).
+    # The newest stats row now, which a later page checks its cursor's time against
+    # (`_check_chain`).
     newest: datetime | None = None
 
     def left(self, reason: str, namespace: str) -> None:
@@ -1155,9 +1155,9 @@ def _page(
 
 
 def _check_chain(position: CatalogPosition, newest: datetime | None) -> None:
-    """Refuse a cursor whose first page read stats more than CHAIN_MAX_S older than the
-    newest a later page reads: its time is the client's to send, and the counts it pins
-    would be that old."""
+    """Refuse a cursor whose first page read more than CHAIN_MAX_S before the newest
+    stats row a later page reads: its time is the client's to send, and the counts it
+    pins would be that old."""
     latest = catalog_page.epoch_ms(newest)
     if latest is not None and latest - position.at_ms > CHAIN_MAX_S * 1000:
         raise CursorInvalidError(
@@ -1167,6 +1167,7 @@ def _check_chain(position: CatalogPosition, newest: datetime | None) -> None:
 
 
 async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
+    started = utc_now()
     auth = current_auth()
     namespaces = await _namespaces(input)
     digest = _filters(input, namespaces, auth)
@@ -1204,9 +1205,11 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     if position is not None:
         at_ms, first = position.at_ms, position.generations
     else:
-        # The newest stats row read, or this read's time when it read none, so a later
-        # page reads no row written after it.
-        at_ms, first = catalog_page.epoch_ms(read.newest or utc_now()), generations
+        # When this read began, or the newest row it read if its writer's clock ran ahead:
+        # a later page reads every row this one read and none written since, such as the
+        # count of sets it started, and its chain's age counts from here (`_check_chain`).
+        newest = catalog_page.epoch_ms(read.newest) or 0
+        at_ms, first = max(catalog_page.epoch_ms(started), newest), generations
     out = KnowledgeCatalogOutput(
         coverage=present_coverage([leg], empty=not every, view="summary"),
         ignored_args=["lint"] if read.lint_ignored else None,

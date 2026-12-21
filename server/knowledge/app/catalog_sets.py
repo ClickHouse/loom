@@ -74,8 +74,8 @@ class SetsRead:
 
     # {namespace: its `pushed` and `repo_set` rows}, of the generation that stands.
     rows: dict[str, list[ShownStat]] = field(default_factory=dict)
-    # The newest `sets` row now: the time a first page pins its chain to, and a later
-    # page checks its cursor's time against; None for none.
+    # The newest `sets` row now, which a later page checks its cursor's time against;
+    # None for none.
     newest: datetime | None = None
     # Namespaces with no generation standing: never counted, or last counted more than
     # STANDS_MAX_S ago. An unpinned read starts their refresh, and a later read lists them.

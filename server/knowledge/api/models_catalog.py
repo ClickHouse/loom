@@ -6,6 +6,7 @@ card of each source (`knowledge.catalog`; docs/features/knowledge.md, Catalogue)
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, get_args
 
@@ -92,9 +93,27 @@ class CardLifecycle(BaseModel):
     archived_on: date | None = None
     # The sources that replace it, as namespace/name, only those the caller reaches.
     preferred: list[str] = Field(default_factory=list)
-    # Every replacement the card row names, the caller's reach aside: with `archived_on`,
-    # what an edit of the card changes of its lifecycle. Never served.
     _named: tuple[str, ...] = PrivateAttr(default=())
+
+    @classmethod
+    def of_card(
+        cls,
+        status: Literal["current", "archived"],
+        archived_on: date,
+        preferred: list[str],
+        named: Sequence[str],
+    ) -> CardLifecycle:
+        """The lifecycle a card row holds, serving the replacements the caller reaches in
+        `preferred` and keeping every one the row names in `named`."""
+        out = cls(status=status, archived_on=archived_on, preferred=preferred)
+        out._named = tuple(named)
+        return out
+
+    @property
+    def named(self) -> tuple[str, ...]:
+        """Every replacement the card row names, the caller's reach aside: with
+        `archived_on`, what an edit of the card changes of its lifecycle. Never served."""
+        return self._named
 
 
 class SourceCardSummary(BaseModel):

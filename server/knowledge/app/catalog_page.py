@@ -81,7 +81,7 @@ def _version(card: CatalogCard) -> dict[str, Any]:
     held = card.model_dump(mode="json", include=_CARD_FIELDS)
     if (life := card.lifecycle) is not None:
         archive = life.model_dump(mode="json", include={"archived_on"})
-        held["lifecycle"] = {**archive, "preferred": list(life._named)}
+        held["lifecycle"] = {**archive, "preferred": list(life.named)}
     return held
 
 

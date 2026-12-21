@@ -16,10 +16,10 @@ entries a page reaches are measured. An entry no cursor can name (`resumable`: a
 thousands of characters of text, such as a pushed set's tag) is never served, since no
 page could read on past it.
 
-The cursor is `{"v": 1, "ph": <phase>, "k": <the last key served>, "t": <the newest
-stats time the first page read, ms>, "g": <the digest of the first page's entries>,
-"f": <the filters digest>}` in the envelope `server.core.cursor_envelope`. It holds a
-position, never a scope: every page reads what its caller may read now.
+The cursor is `{"v": 1, "ph": <phase>, "k": <the last key served>, "t": <when the first
+page read the stats, ms>, "g": <the digest of the first page's entries>, "f": <the
+filters digest>}` in the envelope `server.core.cursor_envelope`. It holds a position,
+never a scope: every page reads what its caller may read now.
 """
 
 from __future__ import annotations
@@ -200,7 +200,7 @@ def entries_digest(entries: Iterable[Entry]) -> str:
 class CatalogPosition:
     phase: int  # the rank of the phase of the last entry served
     key: Key  # the last entry's key
-    at_ms: int  # the newest stats time the first page read, ms; its read's time for none
+    at_ms: int  # when the first page read the stats, ms: a later page reads those written by then
     generations: str  # the first page's `entries_digest`
 
     @property
