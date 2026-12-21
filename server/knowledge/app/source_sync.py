@@ -725,7 +725,7 @@ async def run_sync(
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
     embedder, extractor or store outage holds this process (`dependency_holds`), no turn,
     mirrored leg or mining starts (`_held`); a source whose upstream its last turn held
-    waits out the hold unless a sync was asked for since (`_upstream_held`)."""
+    waits out the hold unless a sync request was recorded since (`_upstream_held`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     found = await store.all_active_sources()
@@ -797,11 +797,11 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 
 def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now: datetime) -> bool:
-    """Whether the source's last turn held its upstream past `now` and no sync was asked
-    for since the hold began: a person's request ends an upstream hold. The hold is never
-    longer than `failures.HOLD_MAX_S`, so the source turns again within a pass or two.
-    Read from the namespace row, which a mirrored source's turn writes the hold to as
-    well (`_write_mirrored_state`)."""
+    """Whether the source's last turn held its upstream past `now` and no sync request was
+    recorded since the hold began: a request recorded since ends an upstream hold. The
+    hold is never longer than `failures.HOLD_MAX_S`, so the source turns again within a
+    pass or two. Read from the namespace row, which a mirrored source's turn writes the
+    hold to as well (`_write_mirrored_state`)."""
     detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
     held = detail.get("dependency_hold")
     if not isinstance(held, dict) or held.get("dependency") != "upstream":
