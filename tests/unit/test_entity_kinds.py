@@ -1,8 +1,9 @@
 """Entity kinds and the records of a kind, pure: the spec checks, a stored spec read back,
 the record a write stores (no contact in clear, only declared attributes, match values
 as keyed hashes with lookup aliases), a record fitting only the spec and kind it was
-built for and only in the form `record_input` builds, the digest that decides whether a record changed, the tie rule, and the
-refusal of an entity address where only names are decided."""
+built for and only in the form and bounds `record_input` builds, the digest that decides
+whether a record changed, the tie rule, and the refusal of an entity address where only
+names are decided."""
 
 from __future__ import annotations
 
@@ -179,6 +180,7 @@ def test_a_record_fits_the_spec_and_kind_it_was_built_for_only() -> None:
 
 
 TICKET_KEY = "ticket:" + "a" * 64
+EMAIL_KEY = "email:" + "b" * 64
 
 
 @pytest.mark.parametrize(
@@ -195,12 +197,48 @@ TICKET_KEY = "ticket:" + "a" * 64
         pytest.param({"match_keys": ("ticket:BILL",)}, id="match-key-not-hashed"),
         pytest.param({"match_keys": ("a" * 64,)}, id="match-key-without-name"),
         pytest.param({"person_keys": ("ada@example.com",)}, id="person-key-not-hashed"),
+        pytest.param({"person_keys": ("c" * 64,)}, id="person-key-of-no-contact-match-key"),
+        pytest.param({"key": " billing"}, id="key-not-trimmed"),
+        pytest.param({"key": "/x"}, id="key-no-address-holds"),
+        pytest.param({"key": "bill\x00ing"}, id="key-control-character"),
+        pytest.param({"key": "b" * (ek.KEY_CHARS_MAX + 1)}, id="key-too-long"),
+        pytest.param({"aliases": ("entity:service/ payments",)}, id="alias-not-canonical"),
+        pytest.param({"lookup_aliases": ("entity:service/ BILL",)}, id="lookup-not-canonical"),
+        pytest.param({"names": ("Billing",) * (ek.NAMES_MAX + 1)}, id="too-many-names"),
+        pytest.param({"names": ("b" * (ek.NAME_CHARS_MAX + 1),)}, id="name-too-long"),
+        pytest.param(
+            {"aliases": tuple(f"entity:service/a-{i}" for i in range(ek.ALIASES_MAX + 1))},
+            id="too-many-aliases",
+        ),
+        pytest.param(
+            {
+                "lookup_aliases": tuple(
+                    f"entity:service/t-{i}" for i in range(2 * ek.MATCH_VALUES_MAX + 1)
+                )
+            },
+            id="too-many-lookup-aliases",
+        ),
+        pytest.param(
+            {
+                "match_keys": (
+                    EMAIL_KEY,
+                    *(f"ticket:{i:064x}" for i in range(ek.MATCH_VALUES_MAX + 1)),
+                )
+            },
+            id="too-many-values-of-one-match-key",
+        ),
+        pytest.param(
+            {"attributes": (("tier", "1" * (ek.ATTRIBUTE_CHARS_MAX + 1)),)},
+            id="attribute-too-long",
+        ),
+        pytest.param({"partition": "p" * (ek.PARTITION_CHARS_MAX + 1)}, id="partition-too-long"),
     ],
 )
 def test_a_record_not_in_the_form_record_input_builds_fits_no_spec(fields: dict[str, Any]) -> None:
     """A writer takes a record whatever built it, so the spec check holds the contact
     rule itself: no value in clear holds a contact, and every match and person key is a
-    keyed hash."""
+    keyed hash. It holds `record_input`'s bounds too, and takes a key only in the form its
+    address holds, so the record is stored under the key its address and aliases name."""
     spec = EntitySpec(
         key_pattern=".+",
         match_keys=[{"name": "ticket"}, {"name": "email", "contact": True}],  # type: ignore[list-item]
@@ -209,7 +247,9 @@ def test_a_record_not_in_the_form_record_input_builds_fits_no_spec(fields: dict[
     )
     record = ek.RecordInput(
         key="billing",
-        match_keys=(TICKET_KEY, "email:" + "b" * 64),
+        aliases=("entity:service/payments",),
+        lookup_aliases=("entity:service/BILL",),
+        match_keys=(TICKET_KEY, EMAIL_KEY),
         person_keys=("b" * 64,),
         attributes=(("tier", "1"),),
     )

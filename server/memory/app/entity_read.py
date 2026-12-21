@@ -42,7 +42,8 @@ Outcome = Literal["exact", "verified", "suggested", "tied", "unresolved"]
 @dataclass(frozen=True)
 class Resolution:
     # canonical record addresses, at most TARGETS_MAX: the first by address of a tie
-    # past it, noted `identity: entity_targets_capped`
+    # past it, noted `identity: entity_targets_capped`; a key two namespaces hold ties,
+    # its address named once
     targets: tuple[str, ...]
     strength: Literal["strong", "lead"] | None
     outcome: Outcome
@@ -120,9 +121,10 @@ def _keys(refs: Iterable[EntityRef]) -> dict[str, set[str]]:
 async def resolve(org: str, addresses: Sequence[str]) -> dict[str, Resolution]:
     """Each entity address among `addresses` resolved to the records it names: by its
     own key or a record's declared alias (`exact`), or by a record's lookup alias, the
-    address of one of its verified match values (`verified`); several records are each a
-    lead (`tied`, the first TARGETS_MAX by address), none `unresolved`. Another address
-    is absent from the answer. ValueError past MAX_ADDRESSES."""
+    address of one of its verified match values (`verified`); several records, one key
+    held in two readable namespaces included, are each a lead (`tied`, the first
+    TARGETS_MAX by address), none `unresolved`. Another address is absent from the
+    answer. ValueError past MAX_ADDRESSES."""
     if len(addresses) > MAX_ADDRESSES:
         raise ValueError(f"resolve takes at most {MAX_ADDRESSES} addresses")
     parsed = _parsed(addresses)
@@ -153,24 +155,28 @@ async def resolve(org: str, addresses: Sequence[str]) -> dict[str, Resolution]:
     )
     out: dict[str, Resolution] = {}
     for a, ref in parsed.items():
-        # target address -> whether its own key or a declared alias reached it
-        targets = dict.fromkeys((r.address for r in held.get((ref.kind, ref.key), ())), True)
+        # (namespace, target address) -> whether its own key or a declared alias reached it
+        targets = {(r.namespace, r.address): True for r in held.get((ref.kind, ref.key), ())}
         for (ns, t), exact in aliased[a].items():
             for r in held.get((t.kind, t.key), ()):
                 if r.namespace == ns:
-                    targets[r.address] = targets.get(r.address, False) or exact
+                    found = (ns, r.address)
+                    targets[found] = targets.get(found, False) or exact
         out[a] = _outcome(targets)
     return out
 
 
-def _outcome(targets: Mapping[str, bool]) -> Resolution:
+def _outcome(targets: Mapping[tuple[str, str], bool]) -> Resolution:
+    """The resolution of the records reached, each by its namespace and address: a key
+    two namespaces hold is two records, so it ties."""
     if not targets:
         return UNRESOLVED
     if len(targets) > 1:
-        if len(targets) > TARGETS_MAX:
+        addresses = sorted({address for _ns, address in targets})
+        if len(addresses) > TARGETS_MAX:
             degradations.partial("identity", "entity_targets_capped")
-        return Resolution(tuple(sorted(targets)[:TARGETS_MAX]), "lead", "tied")
-    [(address, exact)] = targets.items()
+        return Resolution(tuple(addresses[:TARGETS_MAX]), "lead", "tied")
+    [((_ns, address), exact)] = targets.items()
     return Resolution((address,), "strong", "exact" if exact else "verified")
 
 
@@ -208,27 +214,33 @@ async def _joined(
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """(namespace, key) of each of `records` -> the addresses of the other records of its
     namespace and kind that hold one of its match keys, the first JOINED_MAX by key: one
-    read per namespace and kind. The read serves the first JOINED_MAX + 1 holders of each
-    match key, the record itself among them at most once, so it holds every record's
-    first JOINED_MAX others whatever the other keys' holders number. The caller read the
-    records, so their namespaces are readable."""
-    groups: dict[tuple[str, str], list[EntityRecord]] = defaultdict(list)
+    read per kind, binding the namespaces of its records. The read serves the first
+    JOINED_MAX + 1 holders of each match key in each namespace, the record itself among
+    them at most once, so it holds every record's first JOINED_MAX others whatever the
+    other keys' holders number. The caller read the records, so their namespaces are
+    readable."""
+    groups: dict[str, list[EntityRecord]] = defaultdict(list)
     for r in records:
         if r.match_keys:
-            groups[(r.namespace, r.kind)].append(r)
+            groups[r.kind].append(r)
     out: dict[tuple[str, str], tuple[str, ...]] = {}
-    for (ns, kind), group in groups.items():
+    for kind, group in groups.items():
         holders = await store.by_match_keys(
             org,
-            [ns],
+            sorted({r.namespace for r in group}),
             kind,
             sorted({m for r in group for m in r.match_keys}),
             history_days=settings.knowledge_entity_catalog_history_days,
             limit=JOINED_MAX + 1,
         )
         for r in group:
-            others = {h.address for m in r.match_keys for h in holders.get(m, ()) if h.key != r.key}
-            out[(ns, r.key)] = tuple(sorted(others)[:JOINED_MAX])
+            others = {
+                h.address
+                for m in r.match_keys
+                for h in holders.get((r.namespace, m), ())
+                if h.key != r.key
+            }
+            out[(r.namespace, r.key)] = tuple(sorted(others)[:JOINED_MAX])
     return out
 
 

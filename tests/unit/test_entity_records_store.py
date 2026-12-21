@@ -2,7 +2,7 @@
 text, the owners read decides, the row builder fills every column, a key read serves
 every record asked for and a match-key read bounds each key's holders alone; a write
 waits for the fleet and the link writers, refuses what no record of the kind can be and
-an actor holding a contact, refuses a record its kind's stored spec does not take or that
+an actor that is no pipeline's, refuses a record its kind's stored spec does not take or that
 holds a contact in clear, holds the kind's lease around the owners read so two origins
 racing for one key cannot both write it, refuses a key another origin owns live, stores
 only new or changed records with their aliases first, and keeps a record's first
@@ -27,6 +27,7 @@ from server.memory.app import entity_key
 from server.memory.app import entity_records as app
 from server.memory.domain import entity_kinds as ek
 from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION, EntitySpec
+from server.memory.domain.provenance import cli_actor
 from server.memory.store import entity_records as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -38,6 +39,7 @@ SERVICE = EntitySpec(
     identity_attributes=["tier"],
 )
 ORIGIN = "catalog:repos/list"
+ACTOR = cli_actor("entity-import")  # a pipeline's own actor
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +62,7 @@ def test_the_row_builder_fills_every_column() -> None:
         "service",
         ORIGIN,
         _record("billing", names=["Billing"], match_values={"ticket": ["BILL"]}),
-        actor="sa:catalog",
+        actor=ACTOR,
         source_class="external",
         first_seen=T0,
         now=T0,
@@ -113,7 +115,7 @@ async def test_every_served_read_applies_the_history_window() -> None:
         in by_keys.sql
     )
     assert "hasAny(match_keys, {mks:Array(String)})" in by_match.sql
-    assert "LIMIT {limit:UInt32} BY mk" in by_match.sql
+    assert "LIMIT {limit:UInt32} BY mk, namespace" in by_match.sql
     assert by_match.params["limit"] == 9
 
 
@@ -156,31 +158,35 @@ async def test_a_key_read_serves_every_record_asked_for() -> None:
     assert sorted((r.namespace, r.key) for r in got) == sorted((n, k) for n in nss for k in keys)
 
 
-async def test_a_match_key_read_bounds_the_holders_of_each_key_alone() -> None:
+async def test_a_match_key_read_bounds_the_holders_of_each_key_in_each_namespace() -> None:
+    """One statement binds every namespace; the holders come back by namespace and key."""
     ch = RecordingCH().on(
         "FROM loom.entity_records FINAL",
         [
             _row("eng", "a", mk="ticket:1", match_keys=["ticket:1", "ticket:2"]),
             _row("eng", "b", mk="ticket:1", match_keys=["ticket:1"]),
+            _row("ops", "c", mk="ticket:1", match_keys=["ticket:1"]),
             _row("eng", "a", mk="ticket:2", match_keys=["ticket:1", "ticket:2"]),
         ],
     )
     got = await store.by_match_keys(
         "acme",
-        ["eng"],
+        ["ops", "eng"],
         "service",
         ["ticket:2", "ticket:1"],
         history_days=1,
         limit=9,
         ch=ch,  # type: ignore[arg-type]
     )
-    assert {m: [r.key for r in rs] for m, rs in got.items()} == {
-        "ticket:1": ["a", "b"],
-        "ticket:2": ["a"],
+    assert {at: [r.key for r in rs] for at, rs in got.items()} == {
+        ("eng", "ticket:1"): ["a", "b"],
+        ("ops", "ticket:1"): ["c"],
+        ("eng", "ticket:2"): ["a"],
     }
     (stmt,) = ch.statements("FROM loom.entity_records FINAL")
     assert "ARRAY JOIN arrayIntersect(match_keys, {mks:Array(String)}) AS mk" in stmt.sql
     assert stmt.params["mks"] == ["ticket:1", "ticket:2"]
+    assert stmt.params["nss"] == ["eng", "ops"]
 
 
 async def test_a_read_with_nothing_to_find_sends_no_statement() -> None:
@@ -282,7 +288,7 @@ class Records:
         origin: str = ORIGIN,
         ns: str = "eng",
         kind: str = "service",
-        actor: str = "sa:catalog",
+        actor: str = ACTOR,
     ) -> Any:
         return app.put_records("acme", ns, kind, origin, rows, actor=actor, source_class="external")
 
@@ -317,6 +323,8 @@ async def test_a_write_waits_for_the_fleet_and_the_link_writers(
         ({"kind": "person"}, "kind_needs_person_erasure"),
         ({"origin": "manual"}, "origin_invalid"),
         ({"actor": "human:ada@example.com"}, "actor_invalid"),
+        ({"actor": "human:ada"}, "actor_invalid"),
+        ({"actor": "process:inventory-bot"}, "actor_invalid"),
     ],
 )
 async def test_a_write_no_record_of_the_kind_can_take_is_refused(
@@ -402,7 +410,7 @@ async def test_new_records_are_written_with_their_aliases_first(records: Records
     ]
     assert owned["entity:service/search"] == []
     row = records.rows["billing"]
-    assert (row["origin"], row["actor"], row["source_class"]) == (ORIGIN, "sa:catalog", "external")
+    assert (row["origin"], row["actor"], row["source_class"]) == (ORIGIN, ACTOR, "external")
     assert row["first_seen"] == row["last_seen"]
 
 

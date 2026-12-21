@@ -22,6 +22,7 @@ from server.core.keyed_hash import CONTACT_RE, contains_contact
 from server.knowledge.app import item_links_write
 from server.memory.app import entity_records as app
 from server.memory.domain import entity_kinds as ek
+from server.memory.domain.provenance import cli_actor
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.schema_ddl import column_names
 
@@ -144,7 +145,13 @@ async def test_the_seed_written_through_the_writer_stores_no_contact(
     with caplog.at_level(logging.INFO):
         for (kind, origin), rows in batches.items():
             out = await app.put_records(
-                org, namespace, kind, origin, rows, actor="sa:directory", source_class="external"
+                org,
+                namespace,
+                kind,
+                origin,
+                rows,
+                actor=cli_actor("entity-import"),
+                source_class="external",
             )
             assert out.written == len(rows) and not out.refused
     records = ch.inserted("entity_records")

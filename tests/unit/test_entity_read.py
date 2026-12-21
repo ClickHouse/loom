@@ -1,11 +1,12 @@
 """Resolving entity addresses: an address's own key or a record's declared alias reaches
-its record exactly, a lookup alias reaches it as verified, several records tie (at most
-TARGETS_MAX, a cut noted) and none leaves it unresolved, whatever the number of records a
-batch reaches, the key read binding each kind's namespaces and keys apart; only namespaces of
-the kind the caller may read are bound into the reads, one whose grant cannot be checked
-is left out and noted, none with sign-in on and no caller bound, an address's alias rows are bounded per address and a cut is
-noted, and a record describes itself with the records joined to it by a verified key,
-however many hold another record's keys."""
+its record exactly, a lookup alias reaches it as verified, several records tie (one key
+held in two namespaces included; at most TARGETS_MAX, a cut noted) and none leaves it
+unresolved, whatever the number of records a batch reaches, the key read binding each
+kind's namespaces and keys apart; only namespaces of the kind the caller may read are
+bound into the reads, one whose grant cannot be checked is left out and noted, none with
+sign-in on and no caller bound; an address's alias rows are bounded per address and a cut
+is noted; and a record describes itself with the records of its namespace joined to it by
+a verified key, however many hold another record's keys, in one read per kind."""
 
 from __future__ import annotations
 
@@ -65,6 +66,7 @@ class World:
         self.alias_reads: list[list[str]] = []
         # (namespaces, kind, keys) of each key read
         self.key_reads: list[tuple[list[str], str, list[str]]] = []
+        self.match_reads: list[list[str]] = []
         self.windows: list[int] = []
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
@@ -92,13 +94,18 @@ class World:
 
         async def by_match_keys(
             org: str, namespaces: Sequence[str], kind: str, mks: Sequence[str], **kw: Any
-        ) -> dict[str, list[EntityRecord]]:
+        ) -> dict[tuple[str, str], list[EntityRecord]]:
+            self.match_reads.append(list(namespaces))
             held = sorted(
                 (r for r in self.records if r.namespace in namespaces and r.kind == kind),
-                key=lambda r: (r.namespace, r.key),
+                key=lambda r: r.key,
             )
-            out = {m: [r for r in held if m in r.match_keys][: kw["limit"]] for m in mks}
-            return {m: rs for m, rs in out.items() if rs}
+            out = {
+                (ns, m): [r for r in held if r.namespace == ns and m in r.match_keys][: kw["limit"]]
+                for ns in namespaces
+                for m in mks
+            }
+            return {at: rs for at, rs in out.items() if rs}
 
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(entity_read, "kind_namespaces", kind_namespaces)
@@ -160,6 +167,21 @@ async def test_two_records_one_address_reaches_tie_as_leads(world: World) -> Non
     got = await entity_read.resolve("acme", ["entity:service/billing"])
     assert got["entity:service/billing"] == entity_read.Resolution(
         ("entity:service/billing", "entity:service/billing-api"), "lead", "tied"
+    )
+
+
+async def test_one_key_held_in_two_readable_namespaces_ties_as_a_lead(world: World) -> None:
+    """Two namespaces' records of one key are two records, each its own origin's: the
+    address is a lead, named once, and strong only once one namespace alone holds it."""
+    world.records += [_record("eng", "billing"), _record("ops", "billing")]
+    got = await entity_read.resolve("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"] == entity_read.Resolution(
+        ("entity:service/billing",), "lead", "tied"
+    )
+    world.reach["ops"] = False
+    got = await entity_read.resolve("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"] == entity_read.Resolution(
+        ("entity:service/billing",), "strong", "exact"
     )
 
 
@@ -274,9 +296,10 @@ async def test_a_batch_reaching_more_than_500_records_resolves_every_address(
 ) -> None:
     """The key read serves every readable hit, however many: 400 addresses reach 600
     records, the last of them (by namespace and key) included, so an address held only
-    there resolves, and one with its key's record there and a lookup alias elsewhere
-    stays tied instead of resolving strongly to the alias's record. The read binds the
-    kind's namespaces once and the keys once, never their product."""
+    there resolves, one held in both namespaces ties, and one with its key's record there
+    and a lookup alias elsewhere stays tied instead of resolving strongly to the alias's
+    record. The read binds the kind's namespaces once and the keys once, never their
+    product."""
     world.kinds["service"] = ("eng", "ops")
     keys = [f"svc-{i:03}" for i in range(400)]
     world.records += [_record("eng", k) for k in keys[:200]] + [_record("ops", k) for k in keys]
@@ -295,7 +318,11 @@ async def test_a_batch_reaching_more_than_500_records_resolves_every_address(
     assert all(r.params["nss"] == ["eng", "ops"] for r in reads)
     assert sorted(k for r in reads for k in r.params["keys"]) == sorted([*keys, "billing"])
     assert len(got) == 400
-    for k in keys[:399]:
+    for k in keys[:200]:  # a record in each namespace
+        assert got[f"entity:service/{k}"] == entity_read.Resolution(
+            (f"entity:service/{k}",), "lead", "tied"
+        ), k
+    for k in keys[200:399]:
         assert got[f"entity:service/{k}"] == entity_read.Resolution(
             (f"entity:service/{k}",), "strong", "exact"
         ), k
@@ -332,6 +359,27 @@ async def test_an_address_past_its_alias_bound_is_cut_there_and_noted(
     RecordingCH().on("FROM loom.address_aliases FINAL", answer[1:]).install(monkeypatch)
     assert len(await entity_link_reads.entity_alias_rows("acme", [1, 2], ["eng"])) == bound + 2
     assert noted == []
+
+
+async def test_the_joins_of_records_in_several_namespaces_take_one_read_per_kind(
+    world: World,
+) -> None:
+    """A record joins the holders of its keys in its own namespace only, and one read
+    binds every namespace the records are in."""
+    world.records += [
+        _record("eng", "billing", match=["ticket:aa"]),
+        _record("eng", "billing-v2", match=["ticket:aa"]),
+        _record("ops", "billing", match=["ticket:aa"]),
+        _record("ops", "billing-ops", match=["ticket:aa"]),
+        _record("eng", "search", match=["ticket:bb"]),
+        _record("ops", "search-ops", match=["ticket:bb"]),
+    ]
+    joined = await entity_read.joined("acme", ["entity:service/billing", "entity:service/search"])
+    assert joined == {
+        "entity:service/billing": ["entity:service/billing-ops", "entity:service/billing-v2"],
+        "entity:service/search": [],
+    }
+    assert world.match_reads == [["eng", "ops"]]
 
 
 async def test_a_records_joins_are_not_crowded_out_by_another_records_holders(

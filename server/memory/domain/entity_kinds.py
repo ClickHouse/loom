@@ -426,31 +426,56 @@ def _aliases(kind: str, own: str, aliases: Sequence[str], dropped: Counter[str])
 
 
 def fits_spec(kind: str, spec: EntitySpec, record: RecordInput) -> bool:
-    """Whether `spec` and `kind` take `record` in the form `record_input` builds: a key the
-    key pattern matches in full, attributes of declared names, each match key
-    `<declared name>:<keyed hash>`, person keys that are keyed hashes and only where a
-    contact match key is declared (a person kind's alone, as `validate_spec` holds),
-    aliases of `kind` alone, and no contact in any value stored in clear. A writer checks
-    a record against the spec it read, which may not be the one the record was built
-    from, and whatever built it: no plain contact reaches an entity table."""
+    """Whether `spec` and `kind` take `record` in the form `record_input` builds: a key in
+    the form its address holds that the key pattern matches in full, the bounds of one
+    record's row, attributes of declared names, each match key `<declared name>:<keyed
+    hash>`, each person key the hash of one of its contact match keys (a person kind's
+    alone, as `validate_spec` holds), aliases in canonical form and of `kind` alone, and
+    no contact in any value stored in clear. A writer checks a record against the spec it
+    read, which may not be the one the record was built from, and whatever built it: no
+    plain contact reaches an entity table, and every address the write builds holds."""
     allowed = set(spec.identity_attributes) | set(spec.context)
     declared = {m.name for m in spec.match_keys}
+    contact = {m.name for m in spec.match_keys if m.contact}
+    keyed = [mk.partition(":") for mk in record.match_keys]
     own = f"{ENTITY_SCHEME}{kind}/"
     return (
-        _key_matcher(spec.key_pattern).fullmatch(record.key) is not None
+        _is_canonical(own + record.key)
+        and _key_matcher(spec.key_pattern).fullmatch(record.key) is not None
+        and _bounded(record, len(declared))
         and all(name in allowed for name, _ in record.attributes)
-        and all(_keyed_under(mk, declared) for mk in record.match_keys)
-        and (not record.person_keys or any(m.contact for m in spec.match_keys))
-        and all(map(is_keyed, record.person_keys))
-        and all(a.startswith(own) for a in record.lookup_aliases)
-        and all((ref := parse_entity(a)) is None or ref.kind == kind for a in record.aliases)
+        and all(name in declared and is_keyed(hashed) for name, _, hashed in keyed)
+        and set(record.person_keys) <= {hashed for name, _, hashed in keyed if name in contact}
+        and all(a.startswith(own) and _is_canonical(a) for a in record.lookup_aliases)
+        and all(
+            _is_canonical(a) and ((ref := parse_entity(a)) is None or ref.kind == kind)
+            for a in record.aliases
+        )
         and not any(map(contains_contact, _in_clear(record)))
     )
 
 
-def _keyed_under(mk: str, declared: set[str]) -> bool:
-    name, _, hashed = mk.partition(":")
-    return name in declared and is_keyed(hashed)
+def _is_canonical(address: str) -> bool:
+    """Whether `address` is its own canonical form (an entity address, the one
+    `entity_address` builds); False for one `canonical` refuses."""
+    try:
+        return canonical(address) == address
+    except ValueError:
+        return False
+
+
+def _bounded(record: RecordInput, match_names: int) -> bool:
+    """Whether `record` keeps the bounds `record_input` holds one record's row to."""
+    per_name = Counter(mk.partition(":")[0] for mk in record.match_keys)
+    return (
+        len(record.partition) <= PARTITION_CHARS_MAX
+        and len(record.names) <= NAMES_MAX
+        and all(len(n) <= NAME_CHARS_MAX for n in record.names)
+        and len(record.aliases) <= ALIASES_MAX
+        and max(per_name.values(), default=0) <= MATCH_VALUES_MAX
+        and len(record.lookup_aliases) <= MATCH_VALUES_MAX * match_names
+        and all(len(value) <= ATTRIBUTE_CHARS_MAX for _, value in record.attributes)
+    )
 
 
 def _in_clear(record: RecordInput) -> Iterator[str]:

@@ -26,7 +26,6 @@ from server.auth import machines
 from server.core import leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
-from server.core.keyed_hash import contains_contact
 from server.core.naming import is_reserved_name
 from server.identity.app.namespace_ontology import entity_kind
 from server.knowledge.app import item_links_write
@@ -41,6 +40,7 @@ from server.memory.domain.entity_kinds import (
     digest,
     fits_spec,
 )
+from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.store import entity_records as store
 
 log = logging.getLogger(__name__)
@@ -85,8 +85,9 @@ async def put_records(
     sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
     stores entity records and links, and while another write of the kind in the namespace
     keeps its lease; ValidationError for a mirror's or a code store's namespace, a kind
-    with no spec, a person kind, an origin of another form, an actor holding a contact (a
-    pipeline writes records, never a person's address) or more than PUT_ROWS_MAX rows; and
+    with no spec, a person kind, an origin of another form, an actor that is no pipeline's
+    own (`provenance.is_pipeline_actor`: no user axis covers a record, so a principal
+    stored on one would outlive its person's erasure) or more than PUT_ROWS_MAX rows; and
     EntityKeyUnavailable while the entity hash key cannot load."""
     if not (
         await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
@@ -115,9 +116,9 @@ async def put_records(
         raise ValidationError(
             "origin is catalog:<source>/<operation> or stream:<source>", reason="origin_invalid"
         )
-    if contains_contact(actor):
+    if not is_pipeline_actor(actor):
         raise ValidationError(
-            "the actor of an entity record write names a pipeline, never a contact",
+            "entity records are written as a pipeline's own actor, never a principal",
             reason="actor_invalid",
             field="actor",
         )

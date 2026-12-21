@@ -501,7 +501,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # Entity records: the identity rows of a namespace's entity kinds, written by catalogues
     # and identity streams, their match-key values keyed hashes only. A namespace erasure
     # deletes them. No user axis: a person kind's records are refused until a user's
-    # erasure reaches them, so no record holds a person's contact.
+    # erasure reaches them, so no record holds a person's contact, and the writer stores
+    # a pipeline's own actor only, never a principal.
     Substrate("loom.entity_records", None, "entity_records.delete", None, sequential=True),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(

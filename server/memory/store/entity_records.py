@@ -70,14 +70,14 @@ _BY_KEYS: Final = (
     "AND key IN {keys:Array(String)} "
     f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
-# A row per held match key, at most `limit` holders of each, so one key's many holders
-# never crowd out another key's.
+# A row per held match key, at most `limit` holders of each in each namespace, so one key's
+# many holders never crowd out another key's, nor one namespace's another's.
 _BY_MATCH_KEYS: Final = (
     f"SELECT mk, {_RECORD} FROM {TABLE} FINAL "
     "ARRAY JOIN arrayIntersect(match_keys, {mks:Array(String)}) AS mk "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
     "AND hasAny(match_keys, {mks:Array(String)}) "
-    f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk"
+    f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk, namespace"
 )
 
 
@@ -225,13 +225,15 @@ async def by_match_keys(
     history_days: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> dict[str, list[EntityRecord]]:
-    """Each of `match_keys` -> the served records of `kind` in `namespaces` that hold it,
-    by namespace and key, at most `limit` of each key; a key no record holds is absent."""
+) -> dict[tuple[str, str], list[EntityRecord]]:
+    """(namespace, match key) for each of `namespaces` and `match_keys` -> the served
+    records of `kind` in that namespace that hold that key, by key, at most `limit` of
+    each; a pair no record holds is absent. Each statement binds every namespace and a
+    chunk of keys."""
     if not namespaces or not match_keys:
         return {}
     client = ch or _default_client()
-    out: dict[str, list[EntityRecord]] = {}
+    out: dict[tuple[str, str], list[EntityRecord]] = {}
     for part in ch_params.chunks(sorted(set(match_keys))):
         rows = await client.query_all(
             _BY_MATCH_KEYS,
@@ -245,5 +247,5 @@ async def by_match_keys(
             },
         )
         for r in rows:
-            out.setdefault(str(r["mk"]), []).append(_record(r))
+            out.setdefault((str(r["namespace"]), str(r["mk"])), []).append(_record(r))
     return out

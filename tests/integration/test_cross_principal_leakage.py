@@ -15819,6 +15819,7 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     from server.knowledge.store.item_links import ENTITY_ALIASES_PER_KEY
     from server.memory.app import entity_read, entity_records
     from server.memory.domain.entity_kinds import EntitySpec, record_input
+    from server.memory.domain.provenance import cli_actor
     from server.operations.base import Role
 
     async def opened(*_: Any) -> bool:
@@ -15854,7 +15855,7 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
                 record_input(org, "service", spec, key=k, aliases=["entity:service/pay"])
                 for k in keys
             ],
-            actor="sa:inventory",
+            actor=cli_actor("entity-import"),
             source_class="external",
         )
 

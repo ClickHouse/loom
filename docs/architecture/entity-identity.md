@@ -185,9 +185,9 @@ batch of one origin's records of one kind:
    `rollout_incomplete`), and loads the entity hash key.
 2. It refuses a mirror's or code store's namespace (`namespace_kind`), a kind with no spec
    (`kind_unknown`), a person kind until a person erasure reaches its records
-   (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`), an actor that
-   holds a contact (`actor_invalid`: a pipeline writes records) and more than 50,000 records
-   (`limit`).
+   (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`), an actor that is
+   no pipeline's own (`actor_invalid`: no user erasure reaches a record, so a principal stored on
+   one would outlive its person's erasure) and more than 50,000 records (`limit`).
 3. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
    writes of one kind never interleave: of two origins writing the same new key, the second
    reads the first's row. A write that finds the lease held past 30 seconds answers 503 with a
@@ -202,12 +202,13 @@ batch of one origin's records of one kind:
 
 Before the lease, each record is checked against the spec the write read, which may not be the
 one the record was built from, and against the form `record_input` builds, whatever built it: a
-key the key pattern does not match, an attribute or match key of a name the spec does not declare,
-a match key or person key that is no keyed hash, a person key where the spec declares no contact
-match key, an alias of another kind, or a contact in any value stored in clear is counted as
-`spec_mismatch` and not written. A key given twice in one batch is
-counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
-refused by reason (`foreign_origin` included) and what was dropped.
+key not in the form its address holds or that the key pattern does not match, a record past one
+of `record_input`'s bounds, an attribute or match key of a name the spec does not declare, a match
+key that is no keyed hash, a person key that is not the hash of one of its contact match keys, an
+alias not in canonical form or of another kind, or a contact in any value stored in clear is
+counted as `spec_mismatch` and not written. A key given twice in one batch is counted as
+`duplicate_key`. The answer counts what was written, what was unchanged, what was refused by
+reason (`foreign_origin` included) and what was dropped.
 
 ## The entity hash key
 
@@ -237,9 +238,11 @@ addresses and answers each with its targets, the record addresses it names:
 
 1. The namespaces of each address's kind are those whose accepted entity type of that name has a
    spec (`kind_namespaces`, cached per process, at most 100 per kind, past which the answer
-   carries `entity_namespaces_capped`). Of those, a read keeps the ones the caller may read
-   (`authz.row_reach`, viewer). One whose grant cannot be checked is left out and noted
-   `entity_reach_unverified`; a record or alias outside the readable namespaces is never read.
+   carries `entity_namespaces_capped`). Of those, a read keeps the ones the caller bound to the
+   call may read (`authz.readable_among`, viewer). One whose grant cannot be checked is left out
+   and noted `entity_reach_unverified`; a record or alias outside the readable namespaces is never
+   read. With sign-in on and no caller bound, no namespace is readable and nothing resolves; with
+   sign-in off, every namespace of the kind is.
 2. One read of `loom.address_aliases` by the addresses' keys finds the entity alias rows in
    those namespaces, at most 32 per address by namespace and canonical address. An address with
    more is cut there and the answer carries `entity_aliases_capped`.
@@ -248,12 +251,13 @@ addresses and answers each with its targets, the record addresses it names:
    An alias row's target counts only in the alias row's namespace. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 
-One target reached by its own key or a declared alias is `exact`; one reached only by a lookup
-alias is `verified`; both are `strong`. Several targets are `tied`, each a `lead`, at most 10 by
-address; a tie past that is cut there and the answer carries `entity_targets_capped`. None is
+One record reached by its own key or a declared alias is `exact`; one reached only by a lookup
+alias is `verified`; both are `strong`. Several records are `tied`, each address a `lead`, at
+most 10 by address; a tie past that is cut there and the answer carries `entity_targets_capped`.
+A key held in two readable namespaces is two records, so it ties, its address named once. None is
 `unresolved`. `describe` serves one record and the records joined to it, the others of its
 namespace and kind that hold one of its match keys (at most 8, one hop). `joined` answers the
-same for a list of addresses.
+same for a list of addresses, with one read of the holders per kind.
 
 `entity.decide` and `entity.history` decide on and list stored names. An `entity:` value in
 `entity` or `other` is refused with 422 `entity_address_unsupported` and its `field`, since no

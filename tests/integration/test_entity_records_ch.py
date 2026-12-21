@@ -27,6 +27,7 @@ from server.knowledge.domain.addresses import key as alias_key
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_records
 from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec, record_input
+from server.memory.domain.provenance import cli_actor
 from server.memory.store import entity_records as store
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
@@ -40,6 +41,7 @@ SERVICE = EntitySpec(
     identity_attributes=["tier"],
 )
 ORIGIN = "catalog:inventory/services"
+ACTOR = cli_actor("entity-import")  # a pipeline's own actor
 
 
 @pytest.fixture
@@ -70,7 +72,7 @@ def register_kind(ch_client: Any, org: str, *namespaces: str, spec: EntitySpec =
 
 async def put(org: str, ns: str, *records: Any, origin: str = ORIGIN) -> Any:
     return await entity_records.put_records(
-        org, ns, "service", origin, list(records), actor="sa:inventory", source_class="external"
+        org, ns, "service", origin, list(records), actor=ACTOR, source_class="external"
     )
 
 
@@ -108,7 +110,7 @@ async def test_a_write_reads_back_whole_with_its_aliases_in_both_tables(ch_clien
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "actor": "sa:inventory",
+        "actor": ACTOR,
         "source_class": "external",
         "kind": "service",
         "key": "billing",
@@ -179,8 +181,8 @@ async def test_the_key_match_key_and_alias_reads_take_their_indexes(ch_client: A
         holders = await store.by_match_keys(
             org, [ns], "service", list(held[0].match_keys), history_days=30, limit=2
         )
-    [(mk, two)] = holders.items()
-    assert mk == held[0].match_keys[0] and [r.key for r in two] == ["svc-00", "svc-03"]
+    [(at, two)] = holders.items()
+    assert at == (ns, held[0].match_keys[0]) and [r.key for r in two] == ["svc-00", "svc-03"]
 
     def explain(sql: str, **params: Any) -> str:
         return "\n".join(
