@@ -165,7 +165,8 @@ def _refuse_before_rollout() -> None:
         raise AbsorbRefused(
             f"a live replica of this deployment runs a build before migration "
             f"{ABSORB_MIGRATION}, or no replica's heartbeat was read: the last pass lands the "
-            "orgs' bots with their flags, which an earlier build leaves out of a bot's tokens. "
+            "orgs' bots with their flags, which a build before the flags leaves out of a bot's "
+            "tokens. "
             "Finish the rollout, with a server of this build serving, and run it again"
         )
 

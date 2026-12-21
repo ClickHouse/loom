@@ -13254,8 +13254,8 @@ in ClickHouse as before.
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
      pass refuses while a replica runs below 325 or no heartbeat is read, and is run again
-     after the rollout: it lands the orgs' bots with their flags, which an earlier build
-     leaves out of a bot's tokens (rule 598). N's boot refuses stores a move recorded as
+     after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
+     before them leaves out of a bot's tokens. N's boot refuses stores a move recorded as
      moved (`server/core/moved_away.py`); a build before N does not read that record, so a
      moved deployment's old stores stay stopped. A source an absorb fenced whole stays
      fenced only while it runs N or later: a build before N does not read the record that
