@@ -430,7 +430,8 @@ async def chat_completions(request: Request) -> Any:
         row.write(e)
         _raise_failure(e, row.request_id)
     held = _Held(ticket, row, slots)
-    held.answer.request_id, held.answer.ignored_args = row.request_id, ignored
+    held.answer.request_id = row.request_id
+    held.answer.ignored_args = ignored
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"

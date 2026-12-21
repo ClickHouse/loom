@@ -148,8 +148,9 @@ class AssistantAnswer:
     from an older server.
 
     `completion`: how it ran (`AssistantCompletion`), None from an older server.
-    `ignored_args`: the options sent that the server did not read, such as
-    `loom.answer_chars` from a server that takes none; the answer stands without them."""
+    `ignored_args`: the options sent that the server did not read, such as `loom.colour`;
+    the answer stands without them. A server that predates options sends no completion,
+    so with `completion` None the options sent may not have been read."""
 
     text: str
     run_id: str

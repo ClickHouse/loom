@@ -274,20 +274,23 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 
 The cost is the answer's model turns priced from their reported usage, plus its tool
 calls' costs as their receipts observed them, plus every estimate: the reservation of a
-model turn or tool send that reported no usage. Its status is `estimated` when an
-estimate is in it and `reported` when none is. It is `unknown`, with `cost_usd` null, when
-the route has no verified price or the sum is not finite: an unknown cost is never 0. It
-is not the ceiling's figure, which counts a reported send at its reservation when that is
-larger. `usage.cache_read` and `usage.cache_write` are the figures of the ledger row's
-`out_cache_read_tokens` and `out_cache_write_tokens`, and `cost.summary` by `run_id` sums
-the same prompt-cache tokens as `cache_read_tokens` and `cache_write_tokens`.
+tool send that reported no usage. A model turn that reports no usage fails its answer, so
+no completion holds one. Its status is `estimated` when an estimate is in it and
+`reported` when none is. It is `unknown`, with `cost_usd` null, when the route has no
+verified price or the sum is not finite: an unknown cost is never 0. It is not the
+ceiling's figure, which counts a reported send at its reservation when that is larger.
+`usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
+`out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` sums
+them as `cache_read_tokens` and `cache_write_tokens`, plus the prompt-cache tokens of the
+model calls its tool ops made, whose rows carry the same run id.
 
 The fields sit under `completion`, so an older SDK that folds an unknown event as a chunk
 reads no `usage` from it and keeps its token counts. Unlike the events before it,
 `loom.done` carries no `choices`: a client that refuses an event with `choices` after
 `loom.citations`, as text arriving after the final event, reads the stream to its end. An
-answer refused in its checks ends with its error event and sends no `loom.done`. `loom.assistant.cost_status` counts each
-completed answer by its status ([telemetry](../features/observability/telemetry.md)).
+answer refused in its checks ends with its error event and sends no `loom.done`.
+`loom.assistant.cost_status` counts each completed answer by its status
+([telemetry](../features/observability/telemetry.md)).
 
 ### Steps
 

@@ -402,8 +402,8 @@ def _model_scan_sql(
     `ops`, `errors` and latency are of the ops that called it, so an op of two models
     counts in both rows; `unpriced_ops` are the ops whose calls of that model had no price.
     `primary_ops`, `primary_errors` and `primary_unpriced_ops` count each op once, under
-    its first entry, the costliest; `response_tokens` and the cache columns count each
-    op's there too."""
+    its first entry, the costliest; `response_tokens` and the response-cache columns count
+    each op's there too. The prompt-cache tokens are each entry's own."""
     inner_dims = select_dims([d for d in dims if d != "model"])
     outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
     selected = (

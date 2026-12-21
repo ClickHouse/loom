@@ -35,6 +35,7 @@ from server.observability import cost_accumulator, metrics, provider_budget
 from server.observability.event_args import request_work_columns
 from server.settings import settings
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
@@ -139,18 +140,6 @@ def test_a_tool_send_that_reported_no_usage_makes_the_cost_an_estimate(
     assert (got.cost_usd, got.cost_status) == (round(booked, 6), "estimated")
 
 
-def test_a_model_turn_with_unknown_usage_counts_its_reservation_as_an_estimate() -> None:
-    """A successful answer never holds such a turn (its usage check refuses it), so the
-    estimate is the accounting's own."""
-    state = agent.State()
-    turn = model.Turn()
-    turn.sent = True
-    span = SimpleNamespace(record_accounting=lambda **_: None)
-    agent._account(state, turn, PRICED, 0.25, span)
-    assert state.estimated_usd == state.spent == 0.25
-    assert state.model_cost_usd == 0 and state.turns == 0
-
-
 def test_an_all_reported_answer_costs_its_turns_as_priced_plus_its_tools_receipts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -237,14 +226,23 @@ def test_usage_sums_every_turn_and_agrees_with_the_ledger(
 def test_queue_time_counts_from_arrival_and_duration_from_the_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The runtime and `request_work` read `time.perf_counter`, which only the tool call
+    # moves, by the 250 ms it takes.
+    clock = ManualClock(t=1_000.0)
+    monkeypatch.setattr(time, "perf_counter", clock)
+
+    def slow(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        clock.advance(0.25)
+        return {"results": []}
+
     waited = runtime.Ticket(
-        "acme", "acme-handbook", "answer-token", 1, "viewer", received=time.perf_counter() - 1.5
+        "acme", "acme-handbook", "answer-token", 1, "viewer", received=clock.t - 1.5
     )
-    _, events = run_answer(monkeypatch, "hi", turns=[Turn(text=ABSTAIN, stall=0.05)], ticket=waited)
+    turns = [Turn(calls=[(SEARCH, {"query": "q"})]), ABSTAIN]
+    _, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=slow, ticket=waited)
     got = AssistantCompletion.model_validate(_done(events)["completion"])
-    assert got.queue_ms >= 1500 and got.duration_ms >= 50
     # The wait is not in the answer's own time.
-    assert got.duration_ms < 1500
+    assert (got.queue_ms, got.duration_ms) == (1500, 250)
 
 
 # ---- options

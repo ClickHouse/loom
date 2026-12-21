@@ -18,7 +18,15 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import { scopeOf, type AnswerScope, type Citation, type Completion, type Step, type Support } from "../../api/assistantChat";
+import {
+  amountOf,
+  scopeOf,
+  type AnswerScope,
+  type Citation,
+  type Completion,
+  type Step,
+  type Support,
+} from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
@@ -176,10 +184,9 @@ function storedScope(t: Turn): Turn {
 function keptCompletion(raw: unknown): Completion | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const c = raw as Record<string, unknown>;
-  const amount = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
-  if (!amount(c.durationMs)) return undefined;
+  if (amountOf(c.durationMs) === null) return undefined;
   if (c.costStatus === "unknown" && c.costUsd === null) return c as unknown as Completion;
-  if ((c.costStatus === "reported" || c.costStatus === "estimated") && amount(c.costUsd))
+  if ((c.costStatus === "reported" || c.costStatus === "estimated") && amountOf(c.costUsd) !== null)
     return c as unknown as Completion;
   return undefined;
 }

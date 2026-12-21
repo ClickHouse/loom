@@ -145,8 +145,9 @@ export interface AssistantAnswer {
   coverage: Record<string, unknown> | null;
   /** How it ran; null from an older server. */
   completion: AssistantCompletion | null;
-  /** The options sent that the server did not read, such as `loom.answer_chars` from a server
-   *  that takes none; the answer stands without them. */
+  /** The options sent that the server did not read, such as `loom.colour`; the answer stands
+   *  without them. A server that predates options sends no completion, so with `completion`
+   *  null the options sent may not have been read. */
   ignoredArgs: string[];
 }
 

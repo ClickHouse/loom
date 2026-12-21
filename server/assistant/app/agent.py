@@ -41,8 +41,9 @@ class State:
     # reported cost, which overstates what a reported send cost.
     spent: float = 0.0
     # What the answer cost, in parts: its reported model turns as priced, and the
-    # reservations of the model turns and tool sends that reported no usage, which are
-    # estimates. The tool calls' reported costs are on their receipts.
+    # reservations of the tool sends that reported no usage, which are estimates (a model
+    # turn that reports none fails its answer). The tool calls' reported costs are on
+    # their receipts.
     model_cost_usd: float = 0.0
     estimated_usd: float = 0.0
     # The reported turns' uncached input tokens, and their reasoning tokens while every
@@ -118,7 +119,6 @@ def _account(
         # A failed in-flight request has unknown spend. Its failed answer row holds
         # the reservation estimate, never invented token counts or a free call.
         state.spent += reserve
-        state.estimated_usd += reserve
         cost_accumulator.report_charge(model, reserve, estimated=True)
         generation.record_accounting(
             usage_status="unknown", price_model=model, estimated_cost=reserve

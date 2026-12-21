@@ -136,10 +136,11 @@ class Answer:
     # What its searches covered, from the receipts it held when its tool loop ended.
     searched: list[str] = field(default_factory=list)
     coverage: Coverage | None = None
-    # The request's id, its wait from arrival to the answer's start, and how the answer
-    # ran (`completion.build`), set once its checks pass.
+    # The request's id, set when the answer opens, and its wait from arrival to the
+    # answer's start, set when its loop starts.
     request_id: str = ""
     queue_ms: int = 0
+    # How the answer ran (`completion.build`), set once its checks pass.
     completion: AssistantCompletion | None = None
     # The request's options this build does not read, which its last event names.
     ignored_args: list[str] = field(default_factory=list)

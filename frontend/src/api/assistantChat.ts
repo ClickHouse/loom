@@ -129,15 +129,17 @@ export interface Completion {
   durationMs: number;
 }
 
-const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+/** `v` when it is a finite number of zero or more, else null. */
+export const amountOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 
 /** The completion `loom.done` carried; null when it holds no time. A cost with a status this
  *  dashboard does not know, or none, reads as unknown. */
 export function completionOf(raw: unknown): Completion | null {
   if (!isRecord(raw)) return null;
-  const durationMs = count(raw.duration_ms);
+  const durationMs = amountOf(raw.duration_ms);
   if (durationMs === null) return null;
-  const cost = count(raw.cost_usd);
+  const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
   return cost !== null && status
     ? { costUsd: cost, costStatus: status, durationMs }
