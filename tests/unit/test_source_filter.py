@@ -55,22 +55,46 @@ REGISTRY = [
 ]
 
 
+def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> list[tuple[Any, ...]]:
+    """`rows` as the store's active sources, read as `selectable_sources_in` and
+    `active_names_in` read them: only those of the caller's org and of the namespaces
+    asked for, by the names and kinds sent, a mirrored one naming no mirror. Each read is
+    recorded with what it was asked for."""
+    reads: list[tuple[Any, ...]] = []
+
+    async def selectable(
+        org: str, namespaces: Sequence[str], *, names: Sequence[str] = (), kinds: Sequence[str] = ()
+    ) -> list[KnowledgeSource]:
+        reads.append(("sources", list(names), list(kinds)))
+        return [
+            s
+            for s in rows
+            if s.org == org
+            and s.namespace in namespaces
+            and (not names or s.name in names)
+            and (not kinds or s.kind in kinds)
+        ]
+
+    async def readable_names(org: str, namespaces: Sequence[str]) -> list[str]:
+        reads.append(("names",))
+        return sorted({s.name for s in rows if s.org == org and s.namespace in namespaces})
+
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", selectable)
+    monkeypatch.setattr(source_filter.store, "active_names_in", readable_names)
+    return reads
+
+
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
-    """The store's active sources, read as `selectable_sources_in` reads them: only those of
-    the namespaces it is asked for, a mirrored one naming no mirror; and the live mirrors
-    of the namespaces asked for (`MIRRORS`)."""
+    """The store's active sources (`_stored`), and the live mirrors of the namespaces
+    asked for (`MIRRORS`)."""
     rows = list(REGISTRY)
-
-    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
-        assert org == ORG
-        return [s for s in rows if s.namespace in namespaces]
 
     async def live(org: str, namespaces: list[str]) -> dict[str, str]:
         assert org == ORG
         return {ns: MIRRORS[ns] for ns in namespaces if ns in MIRRORS}
 
-    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    _stored(monkeypatch, rows)
     monkeypatch.setattr(source_filter.mirrors, "live_mirrors", live)
     return rows
 
@@ -122,12 +146,10 @@ def test_another_orgs_source_in_a_namespace_of_the_same_name_is_unknown(
     """Another org registers `partner-wiki` on its own `team` namespace. Fails when the
     registry is read for any org but the caller's, so that source is selected by its name
     or its kind, or named among the suggestions."""
-    rows = [_source("team-wiki"), dataclasses.replace(_source("partner-wiki"), org="globex")]
-
-    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
-        return [s for s in rows if s.org == org and s.namespace in namespaces]
-
-    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    _stored(
+        monkeypatch,
+        [_source("team-wiki"), dataclasses.replace(_source("partner-wiki"), org="globex")],
+    )
     refused = _refusal(["partner-wiki"])
     detail = refused.to_detail()
     assert (detail["reason"], detail["index"]) == ("unknown_source", 0)
@@ -154,6 +176,24 @@ def test_sources_and_kinds_both_hold(registry: list[KnowledgeSource]) -> None:
     none = _resolve(kinds=["calendar"])
     assert none.sources == () and none.homes == () and none.namespaces == frozenset()
     assert _resolve() is None
+
+
+def test_a_filter_reads_only_the_sources_it_names(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """Fails when a filter reads every source of the namespaces the caller reads, not
+    those its names select, or with no name those of its kinds; when a name of another
+    kind is refused as unknown; or when the readable names are read but to rank a
+    refusal's suggestions."""
+    reads = _stored(monkeypatch, registry)
+    both = _resolve(["team-wiki", "team-docs"], ["drive"])
+    assert [s.name for s in both.sources] == ["team-docs"]
+    by_kind = {s.name for s in _resolve(kinds=["drive"]).sources}
+    assert by_kind == {"team-docs", "restricted-docs", "unhomed-docs"}
+    assert reads == [("sources", ["team-wiki", "team-docs"], []), ("sources", [], ["drive"])]
+    reads.clear()
+    _refusal(["team-wikki"])
+    assert reads == [("sources", ["team-wikki"], []), ("names",)]
 
 
 def test_the_homes_mark_a_sources_documents_where_they_live(

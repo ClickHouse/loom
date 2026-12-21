@@ -13244,8 +13244,9 @@ in ClickHouse as before.
      `VALIDATION_FAILED`; the SDKs raise their not-applied error on such an answer. N
      refuses a query that holds no word and sends no filter, such as `?`, which N-1
      serves by relevance, with 422 `ORDER_RECENT_NEEDS_A_WORD`; a page of a call N-1
-     served is read in the order N-1 served it, and no page runs the order rule or the
-     limits below again.
+     served is read in the order N-1 served it, and no page runs the order rule again.
+     Of the limits below, only a memory page, which searches with its own call's fields,
+     runs them; its `next` sends no `top_k`, `sources` or `kinds`.
      `search_top_k_max` starts at 100, N-1's fixed bound, so a mixed fleet refuses the
      same `top_k`, N-1 with its pydantic body and N with `reason` `limit_exceeded`.
      Raise it past 100 only once every replica runs N. N serves `knowledge.search` with
@@ -13411,9 +13412,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `search.query` naming a source the caller cannot read is refused `unknown_source` by
   this build and served by a base build without the field, which names `sources` in
   `ignored_args`, on which the Python SDK raises `NotAppliedError`; this build lists an
-  empty `query` under a filter newest first, and serves `knowledge.search` with `order:
-  "recent"` in `hybrid` mode lexical, naming the mode in `applied`, where such a base
-  build refuses both; such a base build answers this build's page of a search by date
+  empty `query` under a filter newest first, and serves `knowledge.search` with
+  `order: "recent"` in `hybrid` mode lexical, naming the mode in `applied`, where such a
+  base build refuses both; such a base build answers this build's page of a search by date
   `page_expired` with no hits, and refuses its page of a listing with no word on `query`
   (`search_filters_across`, rule 594; a base build that knows the fields answers as this
   build does);

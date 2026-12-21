@@ -7,7 +7,7 @@ every document of its source newest first page by page, with and without a reply
 and says when the listing changed, a page after a revoked grant serves none of that
 namespace's documents, a literal search by date lists the same documents on both ops,
 `top_k` past its setting is refused over HTTP and clamped over MCP, and a search by date
-serves the options it cannot honour off and names them.
+serves the options it cannot honour off and names them, over HTTP and MCP.
 
 A source's documents carry `source:<name>`, as its syncs tag them; the source is
 registered where the server keeps it (`_sources.put_source`) and synced a minute ago
@@ -501,17 +501,21 @@ async def test_a_search_by_date_serves_a_default_reranker_off_and_names_the_mode
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """With a reranker every search uses by default, a `search.query` and a
-    `knowledge.search` by date. Fails when either is refused, is not served newest first,
-    its documents leg does not report the reranker skipped for the order, or `applied`
-    does not name the lexical mode it was served in; or when a search with no word, no
-    `contains` and no filter is served instead of refused naming `knowledge.list`."""
+    `knowledge.search` by date, and a `loom_search` tool call by date, a field its listed
+    schema leaves out. Fails when any is refused, an op's answer is not served newest
+    first, its documents leg does not report the reranker skipped for the order, or
+    `applied` (the tool call's structured result) does not name the lexical mode it was
+    served in; or when a search with no word, no `contains` and no filter is served
+    instead of refused naming `knowledge.list`."""
     me = minted_identity(mint_test_token, "recent-clamps")
     at = {"org": me["org"], "namespace": me["namespace"]}
     admin = mint_test_token(org=me["org"], roles=["admin"])
+    token = mint_test_token(org=me["org"], namespaces=[me["namespace"]])
     setting = {"name": "knowledge_search_rerank_default"}
     async with (
         _client(control_plane_url, me["token"]) as http,
         _client(control_plane_url, admin) as operator,
+        _client(control_plane_url, token) as tool,
     ):
         await _write(http, at, [_entry(f"doc/{n}", "harbour pilot", n) for n in (1, 2)])
         asked = {**at, "query": "harbour pilot", "namespace_scope": "this", "order": "recent"}
@@ -530,6 +534,18 @@ async def test_a_search_by_date_serves_a_default_reranker_off_and_names_the_mode
                 assert leg["rerank"]["reason"] == "order_recent", (op, leg)
                 served = {a["field"]: a["served"] for a in out.get("applied") or []}
                 assert served.get("search_mode") == "lexical", (op, out.get("applied"))
+            arguments = {"query": "harbour pilot", "order": "recent", "sections": ["knowledge"]}
+            result = await _mcp(tool, arguments)
+            assert not result.get("isError"), result
+            structured = result["structuredContent"]
+            served = {a["field"]: a["served"] for a in structured.get("applied") or []}
+            assert served.get("search_mode") == "lexical", structured.get("applied")
+            legs = structured["coverage"]["legs"]
+            (leg,) = [leg for leg in legs if leg["leg"] == "knowledge"]
+            assert (leg["rerank"]["state"], leg["rerank"]["reason"]) == (
+                "skipped",
+                "order_recent",
+            ), leg
         finally:
             await _post(operator, "admin/settings.set", {**setting, "clear": True})
             await overrides_adopted()

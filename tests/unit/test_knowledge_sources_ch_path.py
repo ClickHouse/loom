@@ -82,6 +82,10 @@ CALLS: dict[str, Call] = {
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
     "coverage_sources_in": lambda ch: sources.coverage_sources_in(ORG, [NS], limit=5, ch=ch),
     "selectable_sources_in": lambda ch: sources.selectable_sources_in(ORG, [NS], ch=ch),
+    "selectable_sources_in_named": lambda ch: sources.selectable_sources_in(
+        ORG, [NS], names=["docs"], kinds=["gdrive"], ch=ch
+    ),
+    "active_names_in": lambda ch: sources.active_names_in(ORG, [NS], ch=ch),
     "collection_sources": lambda ch: sources.collection_sources(
         ORG, hidden=["c/x"], limit=5, ch=ch
     ),

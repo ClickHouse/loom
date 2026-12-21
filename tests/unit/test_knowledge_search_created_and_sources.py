@@ -181,6 +181,24 @@ def _source(name: str, **fields: Any) -> KnowledgeSource:
     )
 
 
+def _registered(monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]) -> None:
+    """`registry` as the store's active sources, read as the source filter reads them:
+    those of the namespaces asked for, by the names and kinds sent."""
+
+    async def selectable(
+        org: str, namespaces: Sequence[str], *, names: Sequence[str] = (), kinds: Sequence[str] = ()
+    ) -> list[KnowledgeSource]:
+        return [
+            s
+            for s in registry
+            if s.namespace in namespaces
+            and (not names or s.name in names)
+            and (not kinds or s.kind in kinds)
+        ]
+
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", selectable)
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -198,14 +216,11 @@ async def test_a_filter_that_selects_no_source_reads_no_chunk(
     reads the order statement or a chunk, or answers anything but an empty page."""
     registry = [_source("team-wiki"), _source("unhomed-docs", access=MIRRORED_ACCESS)]
 
-    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
-        return [s for s in registry if s.namespace in namespaces]
-
     async def no_mirror(org: str, namespaces: list[str]) -> dict[str, str]:
         return {}
 
     ch = _world(monkeypatch, [_row("new", 9)], dated={"new"})
-    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    _registered(monkeypatch, registry)
     monkeypatch.setattr(source_filter.mirrors, "live_mirrors", no_mirror)
     out = await ks.handle_knowledge_search(_input(**fields))
     assert out.results == [] and out.next_cursor is None
@@ -224,13 +239,10 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
         *(_source(f"wiki-{n}", namespace=f"ns-{n}") for n in range(3)),
     ]
 
-    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
-        return [s for s in registry if s.namespace in namespaces]
-
     async def fan_out(_input: Any) -> tuple[list[str], list[str]]:
         return ["team", "ns-0", "ns-1"], ["ns-2", "ops"]
 
-    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    _registered(monkeypatch, registry)
     monkeypatch.setattr(ks, "_search_scope", fan_out)
     scope = await ks.resolve_scope(_input(sources=["ops-wiki"]))
     assert (scope.namespaces, scope.skipped) == (("ops",), ())
@@ -250,15 +262,12 @@ async def test_a_selected_source_alone_judges_the_coverage(
     the answer as incomplete for its state."""
     registry = [_source("team-wiki"), _source("archive")]
 
-    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
-        return [s for s in registry if s.namespace in namespaces]
-
     async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
         listed = (_listed("archive", "not_syncing"), _listed("team-wiki", "current"))
         return {ns: listed if ns == "team" else () for ns in namespaces}
 
     _world(monkeypatch, [_row("new", 9)], dated={"new"})
-    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    _registered(monkeypatch, registry)
     monkeypatch.setattr(coverage_sources, "_read", states)
     out = await ks.handle_knowledge_search(_input(sources=["team-wiki"]))
     assert out.coverage is not None

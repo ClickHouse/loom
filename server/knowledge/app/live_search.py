@@ -620,12 +620,15 @@ async def _unlisted(
 ) -> list[tuple[str, str]]:
     """The status and reason of each `(namespace, name)` of `names`, none among the
     caller's connected registrations and each in a namespace the request reads, from one
-    read of the active sources of their namespaces: no active source is `not_found`,
-    another person's connection is skipped with `owner`, any other source with `kind`."""
+    read of the active sources of those names in their namespaces, without secrets: no
+    active source is `not_found`, another person's connection is skipped with `owner`,
+    any other source with `kind`."""
     if not names:
         return []
     try:
-        active = await source_store.active_sources_in(org, sorted({ns for ns, _ in names}))
+        active = await source_store.selectable_sources_in(
+            org, sorted({ns for ns, _ in names}), names=sorted({name for _, name in names})
+        )
     except Exception:  # noqa: BLE001 — a failed registry read exposes no detail and stops none of the caller's own sources
         if _expired(deadline):
             raise TimeoutError from None

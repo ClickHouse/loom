@@ -108,12 +108,12 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.match == "all":
         check_every_token(knowledge_bm25.tokenize(input.query))
     # A page continues the call that parked it in the order that call was served in, and
-    # runs neither the limits nor the order rule: a setting may have been lowered since,
-    # and the build that served it may have taken a query with no word and no filter,
-    # which any other call is refused for. A memory page continues a search by relevance,
-    # the one order that searches memory, whatever words its query holds; a listing's
-    # page continues one by date (`parked.search_query_recent_page`). A first call is
-    # checked here, before the short path of a time field too.
+    # does not run the order rule: the build that served it may have taken a query with
+    # no word and no filter, which any other call is refused for. A memory page continues
+    # a search by relevance, the one order that searches memory, whatever words its query
+    # holds; a listing's page continues one by date (`parked.search_query_recent_page`).
+    # A first call is checked for its limits here, before the short path of a time field
+    # too; a page once its version is read.
     if input.page.strip():
         served = continued_order(input, "relevance")
     else:
@@ -162,6 +162,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
+        # The pages above run on their first call's stored arguments, which a setting
+        # lowered since must not refuse; a memory page searches with this call's own.
+        check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
         memory_page = found
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)

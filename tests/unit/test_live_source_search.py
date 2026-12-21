@@ -681,7 +681,8 @@ def named(native, monkeypatch):
     so the leg reaches it by the registry read. `answers[name]` is the hits a source
     returns, an exception it raises, or `_BLOCK` for one that never answers."""
     native.sources, native.registry, native.answers = [], {}, {}
-    native.asked, native.registry_reads, native.valid = [], [], True
+    native.asked, native.registry_reads, native.registry_names = [], [], []
+    native.valid = True
     native.provider_calls = SimpleNamespace(started=0, closed=0)
 
     def add(name, *, hits=1, listed=True, **change):
@@ -705,10 +706,11 @@ def named(native, monkeypatch):
         async def run(self, callback):
             return await callback(native.access)
 
-    async def active_sources_in(org, namespaces):
+    async def selectable_sources_in(org, namespaces, *, names=(), kinds=()):
         native.events.append("registry")
         native.registry_reads.append((org, list(namespaces)))
-        found = [s for (ns, _), s in native.registry.items() if ns in namespaces]
+        native.registry_names.append(list(names))
+        found = [s for (ns, n), s in native.registry.items() if ns in namespaces and n in names]
         if failed := next((s for s in found if isinstance(s, Exception)), None):
             raise failed
         return [s for s in found if s.active]
@@ -737,7 +739,7 @@ def named(native, monkeypatch):
     async def revalidate(selected, access, hit, *, deadline):
         return native.valid
 
-    monkeypatch.setattr(live_search.source_store, "active_sources_in", active_sources_in)
+    monkeypatch.setattr(live_search.source_store, "selectable_sources_in", selectable_sources_in)
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr(live_search.live_provider_search, "search", search)
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
@@ -829,8 +831,9 @@ async def test_a_source_the_caller_can_list_but_not_search_is_skipped_with_kind_
         ("theirs", "skipped", 0, "owner"),
         ("removed", "not_found", 0, ""),
     ]
-    # The five names cost one read of the registry.
+    # The five names cost one read of the registry, of those names alone.
     assert named.asked == [] and named.registry_reads == [("org", ["allowed"])]
+    assert named.registry_names == [["assigned", "crawl", "registered", "removed", "theirs"]]
 
 
 async def test_each_skip_predicate_has_its_reason(named, monkeypatch):

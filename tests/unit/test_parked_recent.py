@@ -199,7 +199,9 @@ def test_the_change_check_reads_one_row_written_after_the_listing() -> None:
     """Fails when the check's statement does not bound the write time first, so it reads
     partitions written before the listing; when it misses a row written later in the
     second the listing was read, which a write time of whole seconds stores as that
-    second; or when it reads more than one row."""
+    second; when it bounds `ingested_at` too, which the copy of a document moved or
+    re-tagged into the listing's scope keeps from its source row, so that write reads as
+    no change; or when it reads more than one row."""
     sql, params = source_candidates.recent_statement(
         ["org = {org:String}"],
         {"org": ORG},
@@ -208,9 +210,7 @@ def test_the_change_check_reads_one_row_written_after_the_listing() -> None:
         list_all=True,
     )
     prewhere = sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0].strip()
-    assert prewhere == (
-        "created_at >= {written:DateTime} AND ingested_at >= {written:DateTime} AND 1"
-    )
+    assert prewhere == "created_at >= {written:DateTime} AND 1"
     assert params["written"] == LISTED and params["page_k"] == 1
 
 
@@ -621,9 +621,10 @@ async def test_a_page_reads_in_the_order_its_first_call_was_served_in(
     """A first call with no word and no filter, which an older build served by relevance.
     Fails when its memory page, its page of parked documents, or a later page of a listing
     runs the order rule again and refuses it midway, or reads in another order; when the
-    memory page is refused for a `top_k` past a setting lowered since its first call; or
-    when the memory page skips its memory section as a query with no word, so it serves
-    no memory hit."""
+    memory page as its section's `next` sends it is refused under a setting lowered since
+    its first call, or one that sends a `top_k` past the setting is served, since a memory
+    page searches with its own call's fields; or when the memory page skips its memory
+    section as a query with no word, so it serves no memory hit."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
     from server.settings import settings
 
@@ -661,7 +662,11 @@ async def test_a_page_reads_in_the_order_its_first_call_was_served_in(
     monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
-    out = await handler.handle_search(asked.model_copy(update={"page": "page/x@0"}))
+    with pytest.raises(LimitExceededError) as refused:
+        await handler.handle_search(asked.model_copy(update={"page": "page/x@0"}))
+    assert refused.value.to_detail()["field"] == "top_k"
+    page = SearchInput(org=ORG, namespace=NS, query="?", sections=["memory"], page="page/x@0")
+    out = await handler.handle_search(page)
     assert [h["memory_key"] for h in out.memory["results"]] == ["rota"]
     legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
     assert legs["memory"] == ("searched", None) and out.applied == []

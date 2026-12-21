@@ -39,6 +39,7 @@ from server.knowledge.api.models_docset import (
     DateBasis,
     LiteralPass,
     LiteralText,
+    SourceKind,
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
@@ -146,7 +147,7 @@ class SearchInput(ReplyChars, PerItemInput):
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
     # both must hold. At most `search_sources_max` kinds. Empty = every kind.
-    kinds: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # relevance: best first. recent: newest first by last change; the knowledge section
     # reads by words in date order with no reranker and pages past `top_k` by its
     # `cut.next`, conversations list newest first, and memory, profile and tracker are

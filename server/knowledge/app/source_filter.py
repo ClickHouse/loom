@@ -64,27 +64,36 @@ async def resolve(
     refuse: bool = True,
 ) -> SourceSelection | None:
     """The active sources of `readable` that `sources` and `kinds` name, both holding;
-    None when neither is sent. The first name of `sources` that no readable active source
-    has is refused, before any other read; with `refuse` off it selects nothing, as on a
-    later page of a listing, which serves what is left and says the listing changed. A
-    mirrored source keeps the copies in its namespace's live mirror; in a namespace with
-    none it holds no copy to keep."""
+    None when neither is sent. Only the named sources are read, or with no name those of
+    the kinds sent. The first name of `sources` that no readable active source has is
+    refused, before any other read; with `refuse` off it selects nothing, as on a later
+    page of a listing, which serves what is left and says the listing changed. A mirrored
+    source keeps the copies in its namespace's live mirror; in a namespace with none it
+    holds no copy to keep."""
     if not sources and not kinds:
         return None
-    active = await store.selectable_sources_in(org, readable)
+    if not sources:
+        found = await store.selectable_sources_in(org, readable, kinds=kinds)
+        return SourceSelection.of(await mirrors.homed_all(org, found))
+    # A name is judged whatever its kind, so the kinds narrow the named sources after.
+    named = await store.selectable_sources_in(org, readable, names=sources)
     if refuse:
-        names = sorted({s.name for s in active})
-        known = set(names)
-        for index, name in enumerate(sources):
-            if name not in known:
-                nearest = difflib.get_close_matches(name, names, n=NEAREST_SOURCES_MAX)
-                raise unknown_source("sources", index, nearest)
-    named, of_kind = set(sources), set(kinds)
+        await _refuse_unknown(org, readable, sources, {s.name for s in named})
+    of_kind = set(kinds)
+    kept = [s for s in named if not of_kind or s.kind in of_kind]
+    return SourceSelection.of(await mirrors.homed_all(org, kept))
 
-    def wanted(src: KnowledgeSource) -> bool:
-        return (not named or src.name in named) and (not of_kind or src.kind in of_kind)
 
-    return SourceSelection.of(await mirrors.homed_all(org, [s for s in active if wanted(s)]))
+async def _refuse_unknown(
+    org: str, readable: Sequence[str], sources: Sequence[str], known: set[str]
+) -> None:
+    """Refuse the first name of `sources` not in `known`, with the readable names close
+    to it, which only a refusal reads."""
+    for index, name in enumerate(sources):
+        if name not in known:
+            names = await store.active_names_in(org, readable)
+            nearest = difflib.get_close_matches(name, names, n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest)
 
 
 __all__ = ["SourceSelection", "resolve"]

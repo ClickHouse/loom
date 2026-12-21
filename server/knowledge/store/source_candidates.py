@@ -210,15 +210,15 @@ def recent_statement(
     `held` makes the ordinary pass a statement that counts its withheld copies
     (`assigned_source.counted_columns`). `written_after` keeps only the rows written in
     its second or after, the first condition: with a `page_k` of 1, whether a document
-    changed since a listing was read at that time. Both write times hold whole seconds,
-    so a row written later in that second is kept, and one written earlier in it reads
-    as a change too. A row is stored no earlier than its write (`created_at` >=
-    `ingested_at`), so the bound on `created_at` prunes the partitions written before
-    it."""
+    changed since a listing was read at that time. `created_at` holds whole seconds, so
+    a row written later in that second is kept, and one written earlier in it reads as a
+    change too. Every chunk write stamps it, the copy a move or a tag rewrite writes
+    included, which keeps its source row's `ingested_at` (`chunks.copy_revision`), and it
+    is the partition key, so the bound prunes the partitions written before it."""
     params = _named(params)
     position = ""
     if written_after is not None:
-        position = "created_at >= {written:DateTime} AND ingested_at >= {written:DateTime} AND "
+        position = "created_at >= {written:DateTime} AND "
         params["written"] = written_after.replace(microsecond=0)
     columns, rows = counted_columns(held)
     constants, limit, tail = columns, "LIMIT {page_k:UInt32}" + rows, ""
