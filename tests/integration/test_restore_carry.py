@@ -45,6 +45,7 @@ _TABLES = (
 _DELETED = "the vault code is 4417"
 _PATTERN = "forbidden-phrase-carried"
 _HEAD_SECRET = "the gate code is 9921"
+_REWRITE = "the safe code is 5512"
 
 
 @pytest.fixture
@@ -995,7 +996,9 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     assert not await o.served("u", "k")
 
 
-@pytest.mark.parametrize("history", ["copied after the write", "copied before it"])
+@pytest.mark.parametrize(
+    "history", ["copied after the write", "copied before it", "written again after the delete"]
+)
 async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1011,7 +1014,9 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     row of the key, and rows search serves without one. After the backup the store
     deleted the key. The apply retires them as the delete did, which `memory.search_trace`
     then no longer returns; the dry run counts them and leaves them, and a second apply
-    finds none left."""
+    finds none left. When the store wrote the key again after the delete and the backup
+    copied the derived tables after that write, they hold its rows live and the deleted
+    value's retired: the apply leaves them, as the delete never removed them."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1035,10 +1040,17 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     # Longer than a search row's excerpt: it is chunked too.
     value = f"the first head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
     written = await o.call("memory.set", {**k, "value": value})
+    again = history == "written again after the delete"
+    if again:
+        assert (await o.call("memory.delete", k))["tombstoned"]
+        await asyncio.sleep(1.1)  # its chunks are created after the delete's second
+        rewrite = f"the rewrite: {_REWRITE}. " + " ".join(f"line {i}" for i in range(400))
+        await o.call("memory.set", {**k, "value": rewrite})
     late = (*_TABLES, "memory_chunks")
     backup |= {t: _rows(ch_client, o.org, t) for t in late if t not in early}
     ended = datetime.now(UTC)
-    assert (await o.call("memory.delete", k))["tombstoned"]
+    if not again:
+        assert (await o.call("memory.delete", k))["tombstoned"]
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -1054,17 +1066,18 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
         "AND position(content, {s:String}) > 0",
     }
 
-    def held() -> dict[str, int]:
-        return {t: _count(ch_client, sql, o.org, k=key, s=_HEAD_SECRET) for t, sql in live.items()}
+    def held(text: str = _HEAD_SECRET) -> dict[str, int]:
+        return {t: _count(ch_client, sql, o.org, k=key, s=text) for t, sql in live.items()}
 
     async def traced() -> list[str]:
         body = {**k, "query": _HEAD_SECRET, "top_k": 20}
         hits = (await o.call("memory.search_trace", body))["results"]
         return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
 
-    copied = held()
-    assert all(copied.values()) and not await o.served("u", key), copied
-    assert await traced()
+    copied, kept = held(), held(_REWRITE)
+    assert all(copied.values()) is not again and not await o.served("u", key), copied
+    assert all(kept.values()) is again, kept
+    assert bool(await traced()) is not again
     statuses = []
     for apply in (False, True, True):
         with pipeline_actor(cli_actor("restore-carry")):
@@ -1077,10 +1090,14 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
         assert written["memory_id"] in line, line
         statuses.append(line.split(": ", 1)[1])
         assert held() == ({"search": 0, "chunks": 0} if apply else copied), out
-        assert bool(await traced()) is not apply, out
+        assert held(_REWRITE) == kept, out
+        assert bool(await traced()) is not (apply or again), out
     retired = "only the rows derived from the key: the copy does not hold it"
     skipped = "skipped: the copy does not hold the key"
-    assert statuses == [f"would issue, {retired}", f"issued, {retired}", skipped]
+    if again:
+        assert statuses == [skipped] * 3
+    else:
+        assert statuses == [f"would issue, {retired}", f"issued, {retired}", skipped]
 
 
 @pytest.mark.parametrize(

@@ -12,7 +12,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -870,6 +870,7 @@ async def redact_version_with_copies(
     announce: bool = True,
     restored: bool = False,
     shared_carried: Sequence[tuple[str, int, int]] = (),
+    kept_records: Collection[str] = (),
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -883,9 +884,12 @@ async def redact_version_with_copies(
     was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
-    and `shared_carried` names shared copies of the key the copy may hold no row of
-    (`_scrub_shared_copies`). Returns the answer and the later versions of the key
-    scrubbed with the named one, which `loom restore-carry` ends with it."""
+    `shared_carried` names shared copies of the key the copy may hold no row of
+    (`_scrub_shared_copies`), and `kept_records` the typed records of the key the store
+    holds, which the redaction there kept, though the copy's history may lack the version
+    they were written with (`_purge_kind_records`). Returns the answer and the later
+    versions of the key scrubbed with the named one, which `loom restore-carry` ends with
+    it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -949,6 +953,7 @@ async def redact_version_with_copies(
             announce=announce,
             restored=restored,
             shared_carried=shared_carried,
+            kept_records=kept_records,
         )
 
 
@@ -967,6 +972,7 @@ async def _scrub_version(
     announce: bool,
     restored: bool,
     shared_carried: Sequence[tuple[str, int, int]],
+    kept_records: Collection[str],
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1002,7 +1008,9 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    records = await _purge_kind_records(org, target, [version, *copies], head_now)
+    records = await _purge_kind_records(
+        org, target, [version, *copies], head_now, kept=kept_records
+    )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -1096,11 +1104,17 @@ def schemas_of(memory_type: str | None, tags: Sequence[str]) -> tuple[str, ...]:
 
 
 async def _purge_kind_records(
-    org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
+    org: str,
+    target: HistoryTarget,
+    redacted: list[int],
+    head_now: MemoryRow | None,
+    *,
+    kept: Collection[str] = (),
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
-    (`redaction_lineage.records_of_versions`); returns how many records. A version of any
+    (`redaction_lineage.records_of_versions`), but those `kept` names; returns how many
+    records. A version of any
     other memory reads no record table, and a key with no record of its writer reads
     nothing more. A failed read or purge raises: the redaction is not reported as made
     with a record left."""
@@ -1125,7 +1139,8 @@ async def _purge_kind_records(
     if head_now is not None:
         memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
     history = await memory_repo.key_versions(key, sorted(memory_ids))
-    record_ids = records_of_versions(history, redacted, records, live=live)
+    tied = records_of_versions(history, redacted, records, live=live)
+    record_ids = [r for r in tied if r not in kept]
     if not record_ids:
         return 0
     await memory_repo.purge_kind_records(

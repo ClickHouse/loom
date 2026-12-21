@@ -1711,18 +1711,27 @@ async def tombstone_by_id(
     )
 
 
-async def procedure_runs_held(
-    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+async def delete_procedure_runs_before(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    before: datetime,
+    *,
+    apply: bool,
+    ch: _CHClient | None = None,
 ) -> int:
-    """How many runs `delete_procedure_runs_by_key` deletes: a dry run of `loom
-    restore-carry` counts them."""
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT count() AS n FROM loom.procedure_runs WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND memory_key = {key:String}",
-        params={"org": org, "ns": namespace, "key": memory_key},
+    """Hard-delete one procedure's runs recorded at or before `before`, as a delete of the
+    procedure then deleted its ledger (`delete_procedure_runs_by_key`): `loom
+    restore-carry` in a copy that holds no row of the key. A run recorded after it is a
+    later write's. Returns how many; without `apply`, counted and left."""
+    return await delete_by_key(
+        "loom.procedure_runs",
+        "org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
+        "AND ts <= {before:DateTime64(3)}",
+        {"org": org, "ns": namespace, "key": memory_key, "before": before},
+        apply=apply,
+        ch=ch,
     )
-    return int(rows[0]["n"]) if rows else 0
 
 
 async def delete_procedure_runs_by_key(

@@ -1317,9 +1317,11 @@ history holds when the backup copied it after the head, and under a placeholder 
 finishes a tombstone an earlier apply of the file wrote and stopped after (it retires the
 rows derived from the value and writes the audit row), retires what a backup that copied
 `loom.memory` before a deleted key was written holds derived from it, when the copy holds
-no row of the key (its search rows below the tombstone of the file's last delete of the
-key, its `memory.set` chunks that no live head of the copy writes, a kind's active records
-and a procedure's runs, by the tombstone's type; the dry run counts them), and scrubs
+no row of the key, as the file's deletes of the key retired it and no later write's (its
+search rows below the tombstone of the one that removed the newest version, the active
+records of a kind its writer wrote below it, by the types of the rows the deletes removed,
+and its `memory.set` chunks that no live head of the copy writes and a procedure's runs,
+from before the last of them; the dry run counts them), and scrubs
 again a version the copy holds unredacted, or holds scrubbed by a redaction that may not
 have reached its derived rows and no apply has ended since, in place when it is the copy's
 head (the write that replaced it was lost with the restore), read by the head's own mark

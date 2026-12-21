@@ -105,12 +105,21 @@ def _close_kind_records(writers: str) -> str:
 
 # Retires each key's record unless its writer still has a live row of the kind under the key.
 _TOMBSTONE_KIND_RECORDS = _close_kind_records(_LIVE_WRITERS)
-# The records it retires, counted.
-_KIND_RECORDS_TO_TOMBSTONE = f"""
+# One writer's active records at a key from before a version: those a delete of the
+# writer's row at that version closed. `loom restore-carry` closes them in a copy that
+# holds no row of the key (`close_writer_records`), and counts them first.
+_CLOSE_WRITER_RECORDS = (
+    _CLOSE_ACTIVE_RECORD_OF
+    + """
+  AND version < {ver:UInt64}
+"""
+    + _SEQUENTIAL
+)
+_WRITER_RECORDS = f"""
 SELECT count() AS n FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
-  AND memory_key IN {{keys:Array(String)}}
-  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
+  AND memory_key = {{key:String}}{_OF_WRITER}
+  AND version < {{ver:UInt64}}
 {_SEQUENTIAL}"""
 # Supersedes it unless that row still stands: a superseded row keeps no record.
 _SUPERSEDE_KIND_RECORDS = _close_kind_records(_STANDING_WRITERS)
@@ -541,15 +550,41 @@ async def supersede_active_record(
     )
 
 
-async def kind_records_to_tombstone(
-    org: str, namespace: str, keys: list[str], *, schema: str, ch: _CHClient | None = None
+async def close_writer_records(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    writer: tuple[str, str, str],
+    *,
+    schema: str,
+    version: int,
+    apply: bool,
+    ch: _CHClient | None = None,
 ) -> int:
-    """How many records `tombstone_kind_records` closes on the ClickHouse authority: a
-    dry run of `loom restore-carry` counts them."""
+    """Close, tombstoned, the active records of `schema` that `writer` (agent, user and
+    session) wrote under the key before `version`, as a delete of its row at that version
+    closed them (`tombstone_kind_records`), on the ClickHouse authority: `loom
+    restore-carry` in a copy that holds no row of the key. A record written or updated at
+    or after it is a later write's. Returns how many; without `apply`, counted and left."""
     ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "schema": schema, "keys": keys}
-    rows = await ch.query_all(_KIND_RECORDS_TO_TOMBSTONE, params=params)
-    return int(rows[0]["n"]) if rows else 0
+    agent, user_id, session_id = writer
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "schema": schema,
+        "key": memory_key,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "ver": version,
+    }
+    rows = await ch.query_all(_WRITER_RECORDS, params=params)
+    held = int(rows[0]["n"]) if rows else 0
+    if held and apply:
+        now = naive_utc_now_seconds()
+        params |= {"status": "tombstoned", "close": now, "now": now, "tombstoned_at": now}
+        await ch.execute(_CLOSE_WRITER_RECORDS, params=params)
+    return held
 
 
 async def tombstone_kind_records(

@@ -153,13 +153,14 @@ async def tombstone_set_chunks(
     now: datetime | None = None,
     strong: bool = False,
     apply: bool = True,
+    before: datetime | None = None,
 ) -> int:
     """Tombstone `user_id`'s live memory.set chunks of the key (and the '-'
     ones) except those in `keep` (`(chunk_index, content_sha256)` pairs the
-    caller is about to re-insert live), or only those in `only` when given. `strong`
-    reads them with sequential consistency. Each tombstone is a replacing row
-    (`_chunk_state_row`). Returns the number of tombstones written, or without `apply`
-    the number it would write."""
+    caller is about to re-insert live), or only those in `only` when given, and with
+    `before` (naive UTC) only those created by then. `strong` reads them with sequential
+    consistency. Each tombstone is a replacing row (`_chunk_state_row`). Returns the
+    number of tombstones written, or without `apply` the number it would write."""
     if ch is None:
         from server.core.ch import get_client
 
@@ -173,6 +174,8 @@ async def tombstone_set_chunks(
         ident = (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256")))
         if ident in keep or (only is not None and ident not in only):
             continue
+        if before is not None and r.get("created_at") is not None and r["created_at"] > before:
+            continue  # a later write's
         tombstones.append(_chunk_state_row(r, org=org, namespace=namespace, stamp=stamp))
     if tombstones and apply:
         await _insert_chunk_states(ch, tombstones)

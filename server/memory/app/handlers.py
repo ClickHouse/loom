@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -1142,17 +1142,24 @@ async def retire_tombstoned(tombstone: Any) -> None:
 
 
 async def retire_headless(
-    key: tuple[str, str, str, str, str, str], memory_type: str, *, version: int, apply: bool
+    key: tuple[str, str, str, str, str, str],
+    memory_types: Collection[str],
+    *,
+    version: int,
+    before: datetime,
+    apply: bool,
 ) -> bool:
-    """What a delete that wrote its tombstone at `version` retired of `key`, a key a
-    restored copy holds no row of, strictly: a backup that copied loom.memory before the
-    key was written and the derived tables after holds rows of a value the copy lacks,
-    which search serves without a head. As `_retire_derived` retires them: the key's
-    search rows below `version`, its user's memory.set chunks that no live head of the
-    copy writes (`copy_heads_chunks`: no row of the key is left to tell its own by), a
-    kind's active records whose writer has no live row and a procedure's runs, by the
-    tombstone's `memory_type`. Without `apply`, counted and left. Returns whether the
-    copy held any. `loom restore-carry` runs it on the ClickHouse authority only."""
+    """What the deletes of `key` retired, the last of them tombstoning it at `version` and
+    `before` (naive UTC, to the second), when a restored copy holds no row of the key:
+    a backup that copied loom.memory before the key was written and the derived tables
+    after holds rows of a value the copy lacks, which search serves without a head. As
+    `_retire_derived` retires them, strictly, and none a later write made: the key's
+    search rows below `version`; its user's memory.set chunks created by `before` that no
+    live head of the copy writes (`copy_heads_chunks`: no row of the key is left to tell
+    its own by); and, by the deleted rows' `memory_types`, a kind's active records its
+    writer wrote below `version` and a procedure's runs recorded by `before`. Without
+    `apply`, counted and left. Returns whether the copy held any. `loom restore-carry`
+    runs it on the ClickHouse authority only."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
@@ -1160,45 +1167,37 @@ async def retire_headless(
     ch = get_client()
     live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True)
     vectors = any(int(r.get("version") or 0) < version for r in live)
-    keep = await _set_chunks.copy_heads_chunks(key, None)
-
-    async def chunks(*, apply: bool) -> int:
-        return await _set_chunks.tombstone_set_chunks(
-            org=org,
-            namespace=namespace,
-            memory_key=memory_key,
-            user_id=str(user_id or "-"),
-            keep=keep,
-            ch=ch,
-            strong=True,
-            apply=apply,
-        )
-
-    held = await chunks(apply=False) > 0
-    schema = KINDS[memory_type].schema if memory_type in KIND_TYPES else None
-    records = schema is not None and (
-        await memory_repo.kind_records_to_tombstone(
-            org, namespace, [memory_key], schema=schema, ch=ch
-        )
-        > 0
-    )
-    runs = memory_type == "procedural" and (
-        await memory_repo.procedure_runs_held(org, namespace, memory_key, ch=ch) > 0
-    )
-    if not apply:
-        return vectors or held or records or runs
-    if vectors:
+    if vectors and apply:
         ts = datetime.now(UTC).replace(tzinfo=None)
         await memory_repo.tombstone_embeddings_for_key(*key, ts=ts, version=version, ch=ch)
-    if held:
-        await chunks(apply=True)
-    if records and schema is not None:
-        await memory_repo.tombstone_kind_records(
-            org, namespace, [memory_key], schema=schema, version=version, ch=ch
+    chunks = await _set_chunks.tombstone_set_chunks(
+        org=org,
+        namespace=namespace,
+        memory_key=memory_key,
+        user_id=str(user_id or "-"),
+        keep=await _set_chunks.copy_heads_chunks(key, None),
+        ch=ch,
+        strong=True,
+        apply=apply,
+        before=before,
+    )
+    held = 0
+    for schema in sorted({KINDS[t].schema for t in memory_types if t in KIND_TYPES}):
+        held += await memory_repo.close_writer_records(
+            org,
+            namespace,
+            memory_key,
+            (agent, user_id, session_id),
+            schema=schema,
+            version=version,
+            apply=apply,
+            ch=ch,
         )
-    if runs:
-        await memory_repo.delete_procedure_runs_by_key(org, namespace, memory_key, ch=ch)
-    return vectors or held or records or runs
+    if "procedural" in memory_types:
+        held += await memory_repo.delete_procedure_runs_before(
+            org, namespace, memory_key, before, apply=apply, ch=ch
+        )
+    return vectors or chunks > 0 or held > 0
 
 
 async def _carried_retire(row: Any, *, version: int, trace: str | None) -> None:
