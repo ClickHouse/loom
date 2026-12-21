@@ -94,6 +94,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
+    READS_AS,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
@@ -110,6 +111,7 @@ from server.knowledge.domain.sources import (
     state_key,
     stored_config,
     stored_items,
+    stored_reads_as,
     worker_source_marker,
 )
 from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
@@ -376,6 +378,31 @@ def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+# The sources whose stored reads_as mapping did not read, each logged once an hour: every
+# list, turn and read plan reads the row again.
+_UNREAD_MAPPINGS: TtlCache[str, bool] = TtlCache(
+    3600.0, name="knowledge.unread_reads_as", maxsize=1024
+)
+
+
+def _reads_as(row: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    """A row's `reads_as` mapping, from a native row's options or a worker row's history
+    options, the same column. One that does not read back maps nothing, so no bot reads
+    through it."""
+    found = stored_reads_as(str(row.get("options_json") or ""))
+    if found is not None:
+        return found
+    source_id = str(row.get("source_id") or "")
+    if source_id not in _UNREAD_MAPPINGS:
+        _UNREAD_MAPPINGS.put(source_id, True)
+        log.warning(
+            "knowledge source %s/%s: its stored reads_as does not read; it maps nothing",
+            log_value(str(row.get("namespace") or "")),
+            log_value(str(row.get("name") or "")),
+        )
+    return {}
+
+
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
@@ -428,6 +455,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         rate_budget=_rate_budget(row, native),
         # Every mode keeps it in the same column, a worker row in its history bytes.
         discover_org_wide=discovers_org_wide(str(row.get("options_json") or "")),
+        reads_as=_reads_as(row),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -979,6 +1007,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
+            **({READS_AS: src.reads_as} if src.reads_as else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True

@@ -1,0 +1,164 @@
+"""Where a mirrored source keeps its `reads_as` mapping: a native row in its options
+beside the others, an assigned row in its history options beside its discovery switch, a
+row whose mapping does not read maps nothing, a retired row keeps none, and only a mirrored
+source shared by its namespace or assigned to a worker takes one. Pure: the columns are
+built and read back with no store."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from server.core.errors import BadConfigError
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    decode_assigned_source,
+    encode_assigned_source,
+    with_discovery,
+    with_reads_as,
+)
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    READS_AS,
+    KnowledgeSource,
+    retired,
+    stored_reads_as,
+    with_option,
+)
+from server.knowledge.store import sources as store
+
+SID = "11111111-2222-4333-8444-555555555555"
+
+
+def test_a_stored_mapping_reads_back_and_one_that_does_not_maps_nothing() -> None:
+    stored = with_option("{}", READS_AS, {"support": ("group:eng",)})
+    assert stored_reads_as(stored) == {"support": ("group:eng",)}
+    assert stored_reads_as("{}") == {}
+    assert stored_reads_as("not json") == {}
+    # A value that no longer parses reads as None: the store maps nothing for it.
+    assert stored_reads_as(json.dumps({READS_AS: {"Bad Label": ["group:eng"]}})) is None
+    assert stored_reads_as(json.dumps({READS_AS: ["group:eng"]})) is None
+
+
+def test_an_option_set_keeps_every_other_key_and_an_empty_one_drops_its_key() -> None:
+    both = with_option('{"discover_org_wide":true}', READS_AS, {"support": ["group:eng"]})
+    assert json.loads(both) == {"discover_org_wide": True, READS_AS: {"support": ["group:eng"]}}
+    assert with_option(both, READS_AS, {}) == '{"discover_org_wide":true}'
+    assert with_option('{"discover_org_wide":true}', "discover_org_wide", False) == "{}"
+
+
+def _native(**changes: Any) -> KnowledgeSource:
+    fields: dict[str, Any] = {"access": MIRRORED_ACCESS, "credential_mode": "shared"}
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="drive",
+        kind="gdrive",
+        source_id=SID,
+        **{**fields, **changes},
+    )
+
+
+def _round_trip(src: KnowledgeSource) -> KnowledgeSource:
+    """`src` as the store writes its columns and reads them back."""
+    history = src.worker_history
+    if history is not None and src.active:
+        columns = store._history_columns(src, history)  # as `insert_assigned_source` writes
+    else:
+        columns = store._raw_columns(src)
+    return store._source(store._row(src, columns))
+
+
+def test_a_native_row_keeps_its_mapping_beside_its_other_options() -> None:
+    mapping = {"support": ("group:eng", "user:ann@example.com")}
+    src = _native(reads_as=mapping, discover_org_wide=True, mine_decisions=False)
+    back = _round_trip(src)
+    assert back.reads_as == mapping
+    assert back.discover_org_wide and not back.mine_decisions
+    assert READS_AS not in store._raw_columns(_native())["options_json"]
+
+
+def test_a_row_whose_mapping_does_not_read_maps_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    row = store._row(_native(), store._raw_columns(_native()))
+    row["options_json"] = json.dumps({READS_AS: {"support": ["team:eng"]}})
+    assert store._source(row).reads_as == {}
+    assert store._source(row).reads_as == {}
+    # Logged once per source within the hour, never with the principals it holds.
+    said = [r.getMessage() for r in caplog.records if "reads_as" in r.getMessage()]
+    assert len(said) == 1 and "team:eng" not in said[0]
+
+
+def _assigned(**changes: Any) -> KnowledgeSource:
+    return encode_assigned_source(
+        org="acme",
+        namespace="docs",
+        name="notes",
+        source_id=SID,
+        worker_subject="sa:fleet:scout",
+        registrant="sa:host-control",
+        access=MIRRORED_ACCESS,
+        config=AssignedSourceConfig(
+            version=1,
+            reader="pages",
+            ref="notes-1",
+            generation=1,
+            profile_digest="ab" * 32,
+            selection="selected",
+            changed_since=False,
+            max_documents=2000,
+            paused=False,
+            permission_lag_bound_s=7200,
+        ),
+        items=(AssignedItem(id="page-1"),),
+        **changes,
+    )
+
+
+def test_an_assigned_row_keeps_its_mapping_and_discovery_in_its_history_options() -> None:
+    mapping = {"support": ("group:eng",)}
+    row = with_reads_as(with_discovery(_assigned(), True), mapping)
+    decode_assigned_source(row)
+    back = _round_trip(row)
+    assert back.reads_as == mapping and back.discover_org_wide
+    # A discovery switch keeps the mapping, and a mapping cleared keeps the switch.
+    off = _round_trip(with_discovery(row, False))
+    assert off.reads_as == mapping and not off.discover_org_wide
+    cleared = with_reads_as(row, {})
+    assert cleared.worker_history is not None
+    assert cleared.worker_history.options_json == '{"discover_org_wide":true}'
+    assert _assigned(reads_as=mapping, discover_org_wide=True) == row
+
+
+def test_a_retired_row_holds_no_mapping() -> None:
+    mapping = {"support": ("user:ann@example.com",)}
+    native = retired(_native(reads_as=mapping), pending_delete=True)
+    assert native.reads_as == {} and READS_AS not in store._raw_columns(native)["options_json"]
+    worker = retired(_assigned(reads_as=mapping, discover_org_wide=True), pending_delete=False)
+    assert worker.reads_as == {} and worker.worker_history is not None
+    assert worker.worker_history.options_json == '{"discover_org_wide":true}'
+
+
+@pytest.mark.parametrize(
+    ("changes", "takes"),
+    [
+        ({}, True),
+        ({"access": NAMESPACE_ACCESS}, False),
+        ({"credential_mode": "connected", "owner_subject": "ann@example.com"}, False),
+        ({"credential_mode": "crawl"}, False),
+    ],
+)
+def test_only_a_shared_mirrored_or_an_assigned_source_takes_a_mapping(
+    changes: dict[str, Any], takes: bool
+) -> None:
+    src = _native(**changes)
+    if takes:
+        source_ops._require_mappable(src)
+        source_ops._require_mappable(_assigned())
+    else:
+        with pytest.raises(BadConfigError, match="reads_as applies"):
+            source_ops._require_mappable(src)

@@ -139,6 +139,14 @@ def register_bot_cli(sub: Any) -> None:
         "exactly",
     )
     p_create.add_argument(
+        "--reads-as",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="An identity label a namespace admin may map, on a mirrored source, to "
+        "principals its lists name (repeatable, at most 16)",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -198,6 +206,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             acting_for=args.acting_for,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
+            reads_as=args.reads_as,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -246,6 +255,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  flags: {flags}")
         if bot["delegation"]:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+        if bot["reads_as"]:
+            print(f"  reads as: {', '.join(bot['reads_as'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (

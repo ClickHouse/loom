@@ -11725,6 +11725,7 @@ export interface KnowledgeSourceInspectOutput {
   uri_prefix?: string;
   mine_decisions?: boolean;
   discover_org_wide?: boolean;
+  reads_as?: Record<string, string[]> | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -12450,6 +12451,8 @@ export interface KnowledgeSourceUpdateInput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
+  reads_as?: Record<string, string[]> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -12486,6 +12489,9 @@ export interface KnowledgeSourceUpdateOutput {
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
+  /** The source's reads_as mapping as stored after a call that sent it; null for any other call. */
+  reads_as?: Record<string, string[]> | null;
+  labels_without_bot?: string[] | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {

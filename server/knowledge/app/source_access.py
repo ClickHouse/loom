@@ -8,25 +8,43 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.reader_identity import ReaderIdentity, reader_subject, resolve_reader
+from server.auth.reader_identity import (
+    BotReader,
+    ReaderIdentity,
+    bot_name,
+    bot_reader,
+    reader_subject,
+    resolve_reader,
+)
 from server.core import per_item_scope, pg, request_work
 from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.knowledge.app import coverage_tally
 from server.knowledge.domain import access_list
-from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
+from server.knowledge.domain.access_list import (
+    UNREAD,
+    AccessList,
+    allows,
+    candidate_keys,
+    from_json,
+)
 from server.knowledge.domain.assigned_source import assigned_bound_s, decode_assigned_source
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    is_worker_source,
+    stored_reads_as,
+)
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -40,6 +58,30 @@ def now() -> datetime:
 
 # One access list of a mirrored source's copies: (mirror, source id, the stored list).
 AccessSet = tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class Mapped:
+    """Who a bot reads a source's copies as: the principals the source's `reads_as` maps
+    the bot's labels to, its users by email and its groups by name."""
+
+    emails: frozenset[str] = frozenset()
+    groups: frozenset[str] = frozenset()
+
+
+NO_MAPPING: Final = Mapped()
+
+
+def mapped_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
+    """What an `active_sources` row read with its options maps `labels` to, the union over
+    the labels; NO_MAPPING for a row that maps none of them, or whose mapping does not
+    read."""
+    mapping = stored_reads_as(str(row.get("options_json") or "")) or {}
+    named = {p for label in labels for p in mapping.get(label, ())}
+    return Mapped(
+        frozenset(p.removeprefix("user:") for p in named if p.startswith("user:")),
+        frozenset(p.removeprefix("group:") for p in named if p.startswith("group:")),
+    )
 
 
 @dataclass(frozen=True)
@@ -88,6 +130,12 @@ class ReadPlan:
     # by its own list's age, and no listing is read.
     document_bounds: dict[tuple[str, str], int] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
+    # A bot reading on its own token, which reads as no person (`reader` is None): a copy
+    # whose list names a principal its labels are mapped to on the copy's source is read
+    # as that principal. `mappings` holds those principals by (mirror, source id), for the
+    # sources that map any.
+    bot: BotReader | None = None
+    mappings: dict[tuple[str, str], Mapped] = field(default_factory=dict)
     # For a read that counts the copies a stale list holds back (`acl_stale`): a group
     # read past the bound is kept with its time, and a source whose listing is past it
     # goes to `stale_sources`. `current` refuses their copies, and the reader is told of
@@ -146,6 +194,23 @@ class ReadPlan:
         """The sources whose mirror the request reads: the discovery scope, and the
         sources whose copies it counts for a stale listing (`stale_sources`)."""
         return self.discovery_sources | self.stale_sources
+
+    def discovery_keys(self) -> list[str]:
+        """The coarse `access_keys` a discovery statement keeps: those the reader's
+        identity matches (`candidate_keys`); for a bot reading through mappings,
+        `anyone`, any list with a group when a source maps a group, and each mapped email
+        with the Unicode bucket; else `anyone` alone. The strict check per source still
+        decides, so an email one source maps never admits a copy of another."""
+        reader = self.discovery_reader
+        if reader is not None or not self.mappings:
+            return candidate_keys(
+                subject=reader.subject if reader else "",
+                emails=reader.emails if reader else frozenset(),
+                domains=reader.domains if reader else frozenset(),
+            )
+        keys = ["anyone"] + ["group"] * any(m.groups for m in self.mappings.values())
+        emails = sorted({e for m in self.mappings.values() for e in m.emails})
+        return keys + (["email_unicode", *("e:" + e for e in emails)] if emails else [])
 
     def serves(self, namespace: str, source: str) -> bool:
         """Whether the plan holds a current listing for the source registered on
@@ -209,8 +274,26 @@ class ReadPlan:
 
     def _admits(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether `item`'s access list admits the reader, counting the groups read
-        within the bound at `at`, or every group read with `at` None."""
+        within the bound at `at`, or every group read with `at` None. A bot reading through
+        its mappings is admitted as the principals its copy's source maps it to: never as
+        the list's owner, a domain or a group its source does not map."""
         reader = self.reader
+        bot, mapping = self.bot, self.mappings.get((item.namespace, item.source_id))
+        if reader is None and bot is not None and mapping is not None:
+            return allows(
+                item.access,
+                subject=bot.subject,
+                emails=mapping.emails,
+                groups=frozenset(
+                    name
+                    for name, read_at in item.groups
+                    if name in mapping.groups
+                    and (
+                        at is None
+                        or fresh(read_at, at, settings.knowledge_source_acl_stale_seconds)
+                    )
+                ),
+            )
         return allows(
             item.access,
             subject=reader.subject if reader else "",
@@ -269,7 +352,7 @@ class ReadPlan:
         bound = [s for s in dict.fromkeys(sets) if (s[0], s[1]) in self.sources]
         lists = {s: from_json(s[2]) for s in bound}
         wanted = sorted({(ns, sid, g) for (ns, sid, _), a in lists.items() for g in a.groups})
-        groups = await self._fresh_groups(wanted, reader) if reader and reader.emails else {}
+        groups = await self._fresh_groups(wanted)
         owners: dict[str, str] = {}
         out: set[AccessSet] = set()
         for (ns, sid, raw), access in lists.items():
@@ -363,8 +446,9 @@ class ReadPlan:
                 }
             ),
             workers=_worker_copies(),
+            mappings=self.bot is not None,
         )
-        snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale)
+        snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale, bot=self.bot)
         snapshot._auth = self._auth
         snapshot._fixed_reader = self._fixed_reader
         snapshot._scope_frozen = True
@@ -396,7 +480,7 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
-        self.reader = snapshot.reader
+        self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
         await self._refresh_scope()
@@ -431,7 +515,7 @@ class ReadPlan:
             if r.get("org") == self.org and (r["namespace"], r["source_uri"]) in pairs
         }
         permissions = {p: from_json(r.get("access_json") or "") for p, r in docs.items()}
-        groups = await self._groups(docs, permissions, reader, sources)
+        groups = await self._groups(docs, permissions, sources)
         out = []
         owners: dict[str, str] = {}
         for candidate in candidates:
@@ -474,34 +558,44 @@ class ReadPlan:
         self,
         docs: dict[tuple[str, str], dict[str, Any]],
         permissions: dict[tuple[str, str], AccessList],
-        reader: ReaderIdentity | None,
         sources: dict[tuple[str, str], str],
     ) -> dict[tuple[str, str], dict[str, datetime]]:
-        if reader is None or not reader.emails:
-            return {}
         wanted = [
             (ns, source_id(uri, docs[(ns, uri)]["tags"]), group)
             for (ns, uri), access in permissions.items()
             for group in access.groups
             if (ns, source_id(uri, docs[(ns, uri)]["tags"])) in sources
         ]
-        return await self._fresh_groups(wanted, reader)
+        return await self._fresh_groups(wanted)
 
     async def _fresh_groups(
-        self, wanted: list[tuple[str, str, str]], reader: ReaderIdentity
+        self, wanted: list[tuple[str, str, str]]
     ) -> dict[tuple[str, str], dict[str, datetime]]:
-        """Of the `wanted` (mirror, source id, group) triples, the groups that hold one of the
-        reader's emails, by (mirror, source id), each with when it was read: only a read
-        within the bound, or under `keeps_stale` any read. A source assigned to a worker
-        subject reads no membership (`document_bounds`), so its groups admit nobody."""
+        """Of the `wanted` (mirror, source id, group) triples, the groups that admit the
+        plan's reader, by (mirror, source id), each with when it was read: for a person, a
+        group that holds one of the reader's emails; for a bot reading through its
+        mappings, a group its source maps the bot to, whoever its members: the mapping
+        says the bot reads as the group, and a current row proves the group still exists
+        upstream. Only a read within the bound counts, or under `keeps_stale` any read,
+        and never a deleted row. A source assigned to a worker subject reads no
+        membership (`document_bounds`), so its groups admit nobody."""
+        reader = self.reader
         wanted = [w for w in wanted if (w[0], w[1]) not in self.document_bounds]
+        if reader is None:
+            wanted = [w for w in wanted if w[2] in self.mappings.get(w[:2], NO_MAPPING).groups]
+        elif not reader.emails:
+            return {}
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
         requested, at = set(wanted), now()
         # A group read past the bound is kept with its time under `keeps_stale`:
         # `current` leaves it out and `stale_counted` counts it.
         for row in rows:
-            if member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
+            if (
+                group_current(row, requested, at, keep_stale=self.keeps_stale)
+                if reader is None
+                else member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale)
+            ):
                 key = (row["namespace"], row["source_id"])
                 found.setdefault(key, {})[row["group"]] = row["read_at"]
         return found
@@ -510,6 +604,23 @@ class ReadPlan:
 def _address(item: Admitted) -> tuple[str, str]:
     """The copy's own address: its mirror and its source URI."""
     return item.candidate["namespace"], item.candidate["source_uri"]
+
+
+def group_current(
+    row: dict[str, Any],
+    requested: set[tuple[str, str, str]],
+    at: datetime,
+    *,
+    keep_stale: bool = False,
+) -> bool:
+    """Whether a `group_members` row proves its group still exists upstream: a
+    (namespace, source_id, group) asked for, not deleted, and read within
+    `knowledge_source_acl_stale_seconds` of `at` (or at any time with `keep_stale`)."""
+    return (
+        (row["namespace"], row["source_id"], row["group"]) in requested
+        and not row["deleted"]
+        and (keep_stale or fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds))
+    )
 
 
 def member_evidence(
@@ -521,14 +632,9 @@ def member_evidence(
     keep_stale: bool = False,
 ) -> bool:
     """Whether a `group_members` row proves a reader with `emails` is in its group: a
-    (namespace, source_id, group) asked for, not deleted, read within
-    `knowledge_source_acl_stale_seconds` of `at` (or at any time with `keep_stale`), and
-    listing one of `emails`."""
-    return (
-        (row["namespace"], row["source_id"], row["group"]) in requested
-        and not row["deleted"]
-        and (keep_stale or fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds))
-        and not emails.isdisjoint(email.strip().lower() for email in row["members"])
+    current row (`group_current`) listing one of `emails`."""
+    return group_current(row, requested, at, keep_stale=keep_stale) and not emails.isdisjoint(
+        email.strip().lower() for email in row["members"]
     )
 
 
@@ -648,7 +754,9 @@ async def prepare(
         with sequential_reads():
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
-            sources = await store.active_sources(org, namespaces, workers=_worker_copies())
+            sources = await store.active_sources(
+                org, namespaces, workers=_worker_copies(), mappings=bool(bot_name(auth))
+            )
             if not sources:
                 return plan
             if serves:
@@ -658,6 +766,8 @@ async def prepare(
                 plan.marked = True
             with private_work():
                 plan._reader_subject = reader_subject(auth)
+                # Only a bot's own token reads its row: every other token costs no read.
+                plan.bot = await bot_reader(auth, org)
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
@@ -914,6 +1024,9 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         if len(by_original.get(s["namespace"], [])) == 1
     }
     pairs = {pair: s["namespace"] for pair, s in rows_of.items()}
+    if plan.bot is not None:
+        principals = {pair: mapped_principals(s, plan.bot.labels) for pair, s in rows_of.items()}
+        plan.mappings = {pair: m for pair, m in principals.items() if m != NO_MAPPING}
     plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
     plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))
     # An assigned source's copies carry their own list's time: no listing is read.

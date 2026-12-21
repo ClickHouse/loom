@@ -1,4 +1,5 @@
-"""The person a verified credential may read mirrored document lists as."""
+"""The person a verified credential may read mirrored document lists as, and the bot that
+reads them through the identity labels its row declares."""
 
 from dataclasses import dataclass
 from typing import Any
@@ -35,6 +36,52 @@ class ReaderIdentity:
     subject: str
     emails: frozenset[str]
     domains: frozenset[str]
+
+
+@dataclass(frozen=True)
+class BotReader:
+    """A registered bot reading on its own token: its subject (`sa:<name>`) and the
+    identity labels its row declares, which a namespace administrator maps, on a mirrored
+    source, to principals that source's lists name."""
+
+    subject: str
+    labels: tuple[str, ...]
+
+
+def bot_name(auth: AuthInfo | None) -> str:
+    """The name of the bot `auth` is when it may read mirrored lists through its labels:
+    a bot (`sa:<name>`, no agent's) on its own token, which acts for nobody, names no end
+    user, was made from no other token and reads as no person (`reader_subject`), on a
+    deployment that requires sign-in; '' for every other credential. Reads nothing."""
+    if (
+        auth is None
+        or not settings.auth_actually_required()
+        or not auth.is_service_account
+        or auth.impersonated_by
+        or auth.creator
+        or auth.parents
+        or auth.act
+        or auth.agent_principal
+        or auth.read_user_id
+        or reader_subject(auth)
+    ):
+        return ""
+    name = auth.subject.removeprefix("sa:")
+    return name if name != auth.subject and ":" not in name else ""
+
+
+async def bot_reader(auth: AuthInfo | None, org: str) -> BotReader | None:
+    """The bot `auth` is (`bot_name`) with the labels its row in `org` declares
+    (`bot_flags.for_subject`), never the token's, so a replace that changes them reaches
+    its next request. None for every other credential, which costs no row read, and for a
+    bot that declares no label. BackendUnavailableError when the row cannot be read."""
+    name = bot_name(auth)
+    if not name or auth is None:
+        return None
+    from server.auth import bot_flags
+
+    labels = (await bot_flags.for_subject(org, name)).reads_as
+    return BotReader(auth.subject, labels) if labels else None
 
 
 async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIdentity | None:

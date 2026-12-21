@@ -1070,6 +1070,7 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
         check=admits_none,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

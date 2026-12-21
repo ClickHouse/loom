@@ -40,6 +40,7 @@ def _args(key: Path) -> argparse.Namespace:
         acting_for="attribution",
         delegation="",
         redirect_uri=[],
+        reads_as=[],
         replace=False,
         clear_flags=False,
     )
@@ -415,6 +416,24 @@ def test_a_delegating_bot_is_saved_with_its_redirect_uris(monkeypatch, tmp_path,
     assert bots._cmd_create(args) == 0
     assert saved[0]["delegation"] == "consented" and saved[0]["redirect_uris"] == [_CALLBACK]
     assert f"delegation: consented, back to {_CALLBACK}" in capsys.readouterr().out
+
+
+def test_a_bot_is_saved_with_the_labels_it_reads_as(monkeypatch, tmp_path, capsys) -> None:
+    saved: list[Any] = []
+
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
+        saved.append(bot)
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    args = _args(tmp_path / "bot.pem")
+    args.reads_as = ["support-desk", "billing"]
+    assert bots._cmd_create(args) == 0
+    assert saved[0]["reads_as"] == ["support-desk", "billing"]
+    assert "reads as: support-desk, billing" in capsys.readouterr().out
+    args = _args(tmp_path / "again.pem")
+    args.reads_as = ["Support"]
+    assert bots._cmd_create(args) == 2
+    assert "reads_as: lower-case letters" in capsys.readouterr().err
 
 
 def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(

@@ -62549,6 +62549,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_discover_org_wide")]
     pub discover_org_wide: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
+    pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -64559,6 +64561,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_update_output_contract")]
     pub contract: Option<ContractView>,
+    #[serde(default = "default_knowledge_source_update_output_reads_as")]
+    pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_knowledge_source_update_output_labels_without_bot")]
+    pub labels_without_bot: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65336,6 +65342,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub reads_as: Option<Option<std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceUpdateInput {
@@ -65380,6 +65392,7 @@ impl KnowledgeSourceUpdateInput {
             secret_allow_patterns: None,
             exclude_authors: None,
             discover_org_wide: None,
+            reads_as: None,
             include_per_item: None,
         }
     }
@@ -65676,6 +65689,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn discover_org_wide_null(mut self) -> Self {
         self.discover_org_wide = Some(None);
+        self
+    }
+    pub fn reads_as(mut self, reads_as: std::collections::HashMap<String, Vec<String>>) -> Self {
+        self.reads_as = Some(Some(reads_as));
+        self
+    }
+    pub fn reads_as_null(mut self) -> Self {
+        self.reads_as = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -141767,6 +141788,10 @@ fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
 fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_reads_as(
+) -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -142594,6 +142619,13 @@ fn default_knowledge_source_update_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_contract() -> Option<ContractView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_reads_as(
+) -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {

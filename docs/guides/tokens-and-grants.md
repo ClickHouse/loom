@@ -1063,6 +1063,15 @@ tokens, its delegation tokens included. A replace names every flag the bot keeps
 leaves out a flag or attribute the bot carries is refused, naming each as its option is
 spelled, unless it sends `--clear-flags` (`clear_flags: true`) to drop them.
 
+A bot also carries identity labels (`--reads-as LABEL`, repeatable, at most 16;
+`reads_as` on the route): lower-case letters, digits, `.`, `_` or `-`, at most 64
+characters, each named once. A label grants nothing by itself. A namespace administrator
+maps it, on a mirrored source, to principals that source's lists name, and the bot's own
+token then reads that source's copies those principals may read
+([read mirrored documents](headless-bots.md#5-read-mirrored-documents)). The labels live
+on the bot's row, never in its token, and show in `loom bot list` and
+`/v1/admin/bots.list`; changing them is a replace like any flag's.
+
 ### Acting for a person: attribution or strict
 
 A trusted caller acts for a person with `X-Loom-On-Behalf-Of` (see the aggregator above).

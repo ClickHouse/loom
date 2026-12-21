@@ -1964,9 +1964,14 @@ _MIRRORS = "loom.knowledge_mirrors"
 _RETIREMENTS = "loom.knowledge_source_retirements"
 _EXCLUSIONS = "loom.knowledge_source_exclusions"
 _CRAWL = "credential_mode = 'crawl'"
-# A registry row a retirement still changes: active, or holding a credential.
+# A row's options that hold a reads_as mapping, whose principals a retired row keeps not.
+_MAPS = (
+    "(pg_input_is_valid(options_json, 'jsonb') "
+    "AND jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as')"
+)
+# A registry row a retirement still changes: active, holding a credential or a mapping.
 _UNRETIRED = (
-    f"(active OR credential_enc <> '' OR secret_enc <> '' OR ({_CRAWL} "
+    f"(active OR credential_enc <> '' OR secret_enc <> '' OR {_MAPS} OR ({_CRAWL} "
     "AND (approval_enc <> '' OR registrant_subject <> '')))"
 )
 
@@ -1986,7 +1991,8 @@ async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str
             f"UPDATE {_SOURCES} SET active = false, credential_enc = '', secret_enc = '', "
             f"approval_enc = CASE WHEN {_CRAWL} THEN '' ELSE approval_enc END, "
             f"registrant_subject = CASE WHEN {_CRAWL} THEN '' ELSE registrant_subject END, "
-            f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' ELSE options_json END, "
+            f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' "
+            f"WHEN {_MAPS} THEN (options_json::jsonb - 'reads_as')::text ELSE options_json END, "
             "updated_at = now(), version = version + 1 "
             f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {_UNRETIRED}",
             org,
@@ -4503,10 +4509,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the cluster's similarity thresholds per embedding space; no tenant data."
     ),
     _SOURCES: (
-        "the document-source registry: names, ids, upstream item ids, options, the admin and "
-        "owner subjects and sealed credentials; no memory or document content; retired with "
-        "its credentials cleared by the namespace erasure (`pg_knowledge_sources.retire`), "
-        "deleted by an owner's deletion and with the org."
+        "the document-source registry: names, ids, upstream item ids, options (a reads_as "
+        "mapping among them, which names emails and groups), the admin and owner subjects "
+        "and sealed credentials; no memory or document content; retired with its "
+        "credentials and mapping cleared by the namespace erasure "
+        "(`pg_knowledge_sources.retire`), deleted by an owner's deletion and with the org."
     ),
     _MIRRORS: (
         "which `acl-` namespaces hold a namespace's mirrored documents: names only, no "
