@@ -44,6 +44,7 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import retrieve_task
+from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -430,6 +431,18 @@ def refuse_unstorable(values: Mapping[str, Any]) -> None:
                 f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
                 field=name,
             )
+
+
+class Args:
+    """A statement's parameters, numbered as they are bound: `args(value)` binds `value`
+    and answers its placeholder, `$n`."""
+
+    def __init__(self, *first: Any) -> None:
+        self.values: list[Any] = list(first)
+
+    def __call__(self, value: Any) -> str:
+        self.values.append(value)
+        return f"${len(self.values)}"
 
 
 # A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
@@ -1940,16 +1953,20 @@ async def retry_lock_waits[T](
 ) -> T:
     """Await `attempt`, trying again after a lock wait past `lock_timeout`, or one of
     `busy`, the error the attempt answers such a wait with, five tries in all; the last
-    one's error is raised."""
+    one's error is raised. A corrupted page or index fails every try alike, so its error
+    is raised at once, even when `busy` names InternalServerError, its parent."""
     import asyncpg
 
     waits = (asyncpg.exceptions.LockNotAvailableError, *busy)
+    corrupt = (asyncpg.exceptions.DataCorruptedError, asyncpg.exceptions.IndexCorruptedError)
     attempts = 5
     for n in range(1, attempts):
         try:
             return await attempt()
-        except waits:
-            log.warning("%s waited too long for a lock; retrying", what)
+        except corrupt:
+            raise
+        except waits as e:
+            log.warning("%s: %s; trying again", what, error_line(e))
             await sleep(n)
     return await attempt()
 
@@ -2038,6 +2055,11 @@ LOCK_RECORD_KEYS = (
 # (`server/knowledge/store/pg_reports.py`) must hold it shared, so it waits only for one
 # erasure page.
 REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
+
+# The advisory lock of an org's corrections (`$1` the org), as REPORTS_LOCK_KEY is the
+# reports': each transaction of their erasure step holds it alone, and a caller of a
+# `loom.corrections` write (`server/knowledge/store/pg_corrections.py`) must hold it shared.
+CORRECTIONS_LOCK_KEY = "hashtextextended('loom.corrections/' || $1::text, 0)"
 
 
 async def _lock_namespaces(

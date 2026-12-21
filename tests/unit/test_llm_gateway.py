@@ -861,6 +861,7 @@ _HOST_LISTS = (
     "LOOM_INFERENCE_GATEWAY_HOSTS",
     "LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS",
     "LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS",
+    "LOOM_CODE_EGRESS_PRIVATE_HOSTS",
 )
 
 
@@ -884,8 +885,10 @@ def test_a_private_host_list_loads_names_and_address_literals(
     listed = "Box.Local., bücher.local, my_classifier, 127.0.0.1, ::1"
     monkeypatch.setenv("LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS", listed)
     monkeypatch.setenv("LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS", listed)
+    monkeypatch.setenv("LOOM_CODE_EGRESS_PRIVATE_HOSTS", listed)
     loaded = Settings(_env_file=None)  # type: ignore[call-arg]
     spelled = {"box.local", "xn--bcher-kva.local", "my_classifier", "127.0.0.1", "::1"}
+    assert loaded.code_egress_private_host_set() == spelled
     assert loaded.memory_classify_private_host_set() == spelled
     assert loaded.memory_webhook_private_host_set() == spelled
 

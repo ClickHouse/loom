@@ -58,6 +58,12 @@ from server.llm.customer import ModelCallsDisabled, switched_off
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
+from server.observability.traffic_class import (
+    BENCH,
+    INTERACTIVE,
+    PRODUCTION,
+    current_traffic_class,
+)
 from server.operations.base import Role
 from server.settings import settings
 
@@ -348,8 +354,12 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
     with the caller's token, subject or sign-in session. The auth-off single user has no
     token to delegate from: its answer's token is minted with the same role, namespace
-    and lifetime (`_answer_claims`)."""
+    and lifetime (`_answer_claims`). Either token carries the answer's traffic class, so
+    its tool calls run in the class the answer was classed in; a worker's `background`
+    is never minted."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+    cls = current_traffic_class()
+    claimed = cls if cls in (PRODUCTION, INTERACTIVE, BENCH) else None
     if single_user(auth):
         claims = _answer_claims(auth, org, namespace)
         return mint_token(
@@ -363,6 +373,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             consumer=ASSISTANT_CONSUMER,
             jti=jti,
             session_protection=protected_for(auth),
+            traffic_class=claimed,
         )
     delegated = await delegate(
         auth,
@@ -383,6 +394,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
         reads_as_creator=bool(reader and reader == delegated.creator),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
+        traffic_class=claimed,
     )
 
 

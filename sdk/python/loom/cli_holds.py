@@ -63,6 +63,7 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "optout": "opted out",
         "erasure": "erased",
         "attribution_opt_out": "attribution opt-out",
+        "held_purge": "held value purged",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
         "source_retired": "source retired",
@@ -81,8 +82,8 @@ STORE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
 )
 # The causes whose released documents stay restorable for 89 days.
 RESTORE_WINDOW_CAUSES: Final = ("source_retired", "store_retired")
-# What follows "deleted for good", for the privacy causes and the attribution opt-out,
-# whose purge of a meeting's older versions an audit row names.
+# What follows "deleted for good": for the privacy causes, and for each cause a purge of a
+# document's older versions names in its audit row.
 CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
     {
         "retention": "by the source's retention",
@@ -92,6 +93,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
         "optout": "by the opt-out reaction",
         "erasure": "by an erasure",
         "attribution_opt_out": "for the attribution opt-out",
+        "held_purge": "by the purge of a held value",
         "credential_revoked": "after its credential was revoked",
         "source_removed": "with its source",
     }
@@ -653,22 +655,16 @@ def list_command(args: argparse.Namespace) -> str:
 
 def _repository(value: str) -> str | None:
     """What a repository option sends and prints for `value`, its value as read
-    (`_checkout.without_user_info`): what names the repository in it
-    (`_checkout.repo_reference`), the host and path of a remote or a host/owner/name,
-    and a `repo:<id>`, an id or another name as given. The server derives a hold's
-    repository id from the value it is sent alone, so that reduction goes only where
-    the server reads in it the host/owner/name it reads in the value
-    (`_checkout.canonical_remote`). Where it reads another repository in the reduction
-    (a host in brackets, a `:` left in a part) or none (a name of `.git` alone, which
-    it cuts), the value goes as read. None for a value that names no repository
-    (`_checkout.unnamed`), and for one that would go as read and holds an `@`, since
-    what stands before it can be a login."""
-    if _checkout.unnamed(value):
+    (`_checkout.without_user_info`), by the rule of every command whose operation
+    resolves the repository from the value it is sent (`_checkout.repo_sent`): the
+    host and path of a remote or a host/owner/name where both builds that serve during
+    an upgrade read it as the value, else the value as read, and a `repo:<id>`, an id
+    or another name as given. None for a value nothing is sent for: one that names no
+    repository, and one that would go as read and holds an `@`."""
+    try:
+        return _checkout.repo_sent(value)
+    except ValueError:
         return None
-    named = _checkout.repo_reference(value)
-    if _checkout.canonical_remote(named) == _checkout.canonical_remote(value):
-        return named
-    return None if "@" in value else value
 
 
 def _name_repositories(args: argparse.Namespace) -> str:

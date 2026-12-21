@@ -18,6 +18,8 @@ secret with a domain separator) and never returned over the wire.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
@@ -25,7 +27,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.code.domain.index.remote import parse_remote
+from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
     WHOLE_TREE,
     RepoConfig,
@@ -36,6 +38,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -45,6 +48,9 @@ logger = logging.getLogger("loom.code_index.repo_registry")
 _LOADED_AT: float = -1e12
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
 _NS_MAX = 63
+# The length the readable part of a mirror's directory name is cut to.
+# not a setting: a change renames every registry mirror, which each host then clones again.
+_MIRROR_NAME_MAX = 40
 
 
 def valid_repo(repo: str) -> bool:
@@ -78,18 +84,42 @@ def namespace_for(repo: str, branch: str) -> str:
     return ns[:_NS_MAX].rstrip("-")
 
 
-def git_dir_for(repo: str) -> str:
-    """One bare mirror per repository, shared by its branches."""
-    parts = repo.split("/")
-    key = "__".join(_slug(part) for part in parts)
-    return os.path.join(settings.code_repos_root, f"{key}.git")
+def _named(readable: str, *identity: str) -> str:
+    """`<readable>_<digest>`, the digest the first 32 hex characters of sha256 over the
+    JSON list of `identity`. The digest decides the name; `readable` is for the person
+    who lists the directory. A namespace and a slug of a repository's name hold no
+    underscore, so neither `checkout-<namespace>` nor the slugs of a name spell it."""
+    digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+    return f"{readable}_{digest[:32]}"
 
 
-def checkout_dir_for(namespace: str) -> str:
-    """The entry's own compiler-tier working tree, beside the mirrors. An entry
+def git_dir_for(org: str, repo: str, git_remote: str) -> str:
+    """One bare mirror per org and repository, shared by the repository's branches in
+    that org: `<name>_<digest>.git`, the digest over the org and `repo_key` of the name
+    and the remote the entry is fetched from, the name the key's last path part."""
+    key = repo_key(repo, git_remote)
+    name = _slug(key.rsplit("/", 1)[-1])[:_MIRROR_NAME_MAX].rstrip("-") or "repo"
+    return os.path.join(settings.code_repos_root, f"{_named(name, org, key)}.git")
+
+
+def _row_remote(r: Mapping[str, Any], repo: str) -> str:
+    """The remote a registry row's entry is fetched from: the row's own, or the one its
+    name gives for a row that holds none."""
+    return str(r.get("git_remote") or remote_for(repo))
+
+
+def row_git_dir(r: Mapping[str, Any]) -> str:
+    """`git_dir_for` of a registry row, with the remote its entry is fetched from."""
+    repo = str(r.get("repo") or "")
+    return git_dir_for(str(r.get("org") or ""), repo, _row_remote(r, repo))
+
+
+def checkout_dir_for(org: str, namespace: str) -> str:
+    """The entry's own compiler-tier working tree, beside the mirrors, one per org and
+    namespace: `checkout-<namespace>_<digest>`, the digest over the two. An entry
     without one would fall back to `code_scip_checkout_dir`, the operator entry's
     checkout, and a tier pass would check this repository out over it."""
-    return os.path.join(settings.code_repos_root, f"checkout-{namespace}")
+    return os.path.join(settings.code_repos_root, _named(f"checkout-{namespace}", org, namespace))
 
 
 def remote_for(repo: str) -> str:
@@ -156,14 +186,15 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
     classification = str(r.get("classification") or "standard")
     restricted = classification == "restricted"
     policy = str(r.get("join_policy") or ("approval" if restricted else "open"))
+    org = str(r.get("org") or "")
     repo = str(r.get("repo") or "")
     namespace = str(r.get("namespace") or "")
     return RepoConfig(
-        org=str(r.get("org") or ""),
+        org=org,
         namespace=namespace,
         repo=repo,
-        git_dir=git_dir_for(repo),
-        git_remote=str(r.get("git_remote") or remote_for(repo)),
+        git_dir=row_git_dir(r),
+        git_remote=_row_remote(r, repo),
         git_branch=str(r.get("git_branch") or "master"),
         # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
         # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
@@ -171,7 +202,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
-        scip_checkout_dir=checkout_dir_for(namespace),
+        scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,
@@ -610,6 +641,20 @@ def parse_ls_remote(text: str) -> dict[str, Any]:
     return {"default_branch": default, "branches": branches}
 
 
+def _path_unread(repo: str, remote: str, returncode: int, said: str) -> ValueError:
+    """A failed read of the repository at a path on this host. git's words name the path,
+    which the operator configured and the caller did not name, so they go to the server
+    log, the operator's, and the sentence says whom to ask. No token and no proxy
+    password reaches the read of a path, so the words hold neither."""
+    logger.warning(
+        "git ls-remote of %s at %s exited %s: %s", repo, remote, returncode, said.strip()[-600:]
+    )
+    return ValueError(
+        f"could not read the repository {quoted_name(repo)} at its path (the server log "
+        "has git's reason); ask the operator who configured it"
+    )
+
+
 async def _ls_remote(
     repo: str,
     token: str,
@@ -622,16 +667,31 @@ async def _ls_remote(
     """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
-    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet."""
+    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
+    A remote that is a path on this host (an operator entry's, or the copy of it a
+    branch's row holds) is named as the clone and the fetch name it (`job_remote`,
+    `upload_pack_args`), so the three read one repository."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
-    from server.code.app.index.gitrepo import auth_env, remote_access
+    from server.code.app.index.gitrepo import (
+        auth_env,
+        is_local_remote,
+        job_remote,
+        remote_access,
+        upload_pack_args,
+    )
     from server.code.app.index.sandbox import run_job
 
-    remote = git_remote or remote_for(repo)
-    provider = parse_remote(remote).provider
+    remote = job_remote(git_remote or remote_for(repo))
+    local = is_local_remote(remote)
+    # A path has no provider to name. Any other remote is parsed here for the provider
+    # the sentences below name. `code.repo.add_branch` asked this parse of the same text
+    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
+    # their own parse built, which this one refuses where the host is a bracketed IPv6
+    # address: the built URL has no brackets.
+    provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
-            ["git", "ls-remote", flag, remote, *refs],
+            ["git", "ls-remote", *upload_pack_args(remote), flag, remote, *refs],
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
@@ -644,6 +704,8 @@ async def _ls_remote(
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
         said = err.decode(errors="replace")
+        if local:
+            raise _path_unread(repo, remote, done.returncode, said)
         # An add's first contact with the remote: the operator's git proxy is named when
         # it is what refused.
         if refused := refused_by_proxy(said):

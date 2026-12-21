@@ -48,7 +48,8 @@ Reads take no lease: they read `FINAL`.
   address under `repo-doc:<id>:`, live or deleted, whatever its tags. It goes by the
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
-  `repo:<id>` tag, its 10-hex id or its git remote, and is stored as the id;
+  `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
+  and a name, and is stored as the id;
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 
@@ -102,8 +103,9 @@ read reaches a mirror.
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
-   `knowledge.move` and `knowledge.source.exclude` call `assert_not_held` before they
-   write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
+   `knowledge.move`, `knowledge.source.exclude` and a `knowledge.source.held` purge,
+   which deletes a document's versions below its rewrite, call `assert_not_held` before
+   they write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone

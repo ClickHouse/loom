@@ -7,20 +7,24 @@ never run in CI:
         --caller package.module:factory --mapping mapping.json \
         --out source_worker/tests/fixtures/mapped/<server id> \
         --scope <id> --empty-scope <id> --document <id> --missing <id> --truncated <id> \
-        [--denied <id>] [--name <text> ...]
+        [--denied <id>] [--name <text> ...] [--epoch <name> ...]
 
 `factory()` returns the `ToolCaller`. The recorder lists the scope, which must fill
 exactly two pages, lists what changed since, which must fit one page, lists the empty
 scope and fetches the documents. It writes one file a call, each
 `{name, arguments, result}`, beside `tools.json` (the mapped tools as advertised,
 without their descriptions) and `expected.json` (what the reader makes of the
-recording).
+recording). With `--epoch e0` (or `e1`, ...) it writes into `<out>/<epoch>/`, the layout
+of a spec's conformance fixtures. With `--epoch e0 --epoch e1` it records the epochs in
+turn, the upstream before and after the changes the fixtures' manifest names: after
+each one it waits for Enter while the person makes the next epoch's changes.
 
 Every upstream id, every cursor and every given name is replaced by a neutral value,
-the same wherever it recurs, so the second page is still asked for by the first page's
-cursor. A UUID is found in either spelling; any other value is replaced as written and
-as a link spells it. A number is never replaced. Tool definitions are not rewritten:
-their digest is what a mapping pins.
+the same wherever it recurs, in every epoch of one run, so the second page is still
+asked for by the first page's cursor and a document keeps its value in `e1` when an
+earlier one was deleted. A UUID is found in either spelling; any other value is
+replaced as written and as a link spells it. A number is never replaced. Tool
+definitions are not rewritten: their digest is what a mapping pins.
 """
 
 from __future__ import annotations
@@ -59,6 +63,8 @@ UUID_RE = re.compile(
     r"[0-9a-fA-F]{12}(?![0-9A-Za-z])"
 )
 _SECONDS = 120
+# The name of an epoch directory, as `loom_source_worker.conformance.fixtures` reads it.
+EPOCH = re.compile(r"[a-z0-9_-]{1,32}")
 
 
 def upstream_ids(text: str) -> list[str]:
@@ -162,8 +168,9 @@ class _Tape:
         return result
 
 
-class _Neutral:
-    """Replaces each upstream value by a neutral one, the same wherever it recurs."""
+class Neutral:
+    """Replaces each upstream value by a neutral one, the same wherever it recurs: one
+    instance for every epoch of a run."""
 
     def __init__(self) -> None:
         self._values: dict[str, str] = {}
@@ -236,11 +243,14 @@ async def record(
     truncated: str,
     denied: str | None = None,
     names: Sequence[str] = (),
+    neutral: Neutral | None = None,
 ) -> None:
+    """Record into `out`, replacing values through `neutral`: pass an earlier epoch's,
+    so that one upstream value keeps one neutral value in both."""
     listing = mapping.listing
     if listing is None:
         raise SystemExit("the recorder needs a mapping with a listing")
-    tape, neutral = _Tape(caller), _Neutral()
+    tape, neutral = _Tape(caller), neutral or Neutral()
     files: dict[str, dict[str, Any]] = {}
     deadline = asyncio.get_running_loop().time() + _SECONDS
     mapped = (mapping.fetch.tool, listing.tool)
@@ -303,6 +313,13 @@ async def record(
     write_json(out / "expected.json", made)
 
 
+def _epoch(name: str) -> str:
+    """An epoch's directory name, as a fixtures manifest lists it."""
+    if not EPOCH.fullmatch(name):
+        raise argparse.ArgumentTypeError("an epoch is 1-32 of a-z, 0-9, _ and -")
+    return name
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Record a mapped server as test fixtures.")
     parser.add_argument("--caller", required=True, help="package.module:factory")
@@ -312,23 +329,38 @@ def main() -> None:
         parser.add_argument(flag, required=True)
     parser.add_argument("--denied")
     parser.add_argument("--name", action="append", default=[])
+    parser.add_argument(
+        "--epoch",
+        type=_epoch,
+        action="append",
+        default=[],
+        help="write into <out>/<epoch>/; several are recorded in turn",
+    )
     args = parser.parse_args()
     module, _, factory = args.caller.partition(":")
     caller = getattr(importlib.import_module(module), factory)()
-    asyncio.run(
-        record(
-            caller,
-            load(args.mapping.read_bytes()),
-            args.out,
-            scope=args.scope,
-            empty_scope=args.empty_scope,
-            document=args.document,
-            missing=args.missing,
-            truncated=args.truncated,
-            denied=args.denied,
-            names=args.name,
-        )
-    )
+    mapping = load(args.mapping.read_bytes())
+
+    async def recorded() -> None:
+        neutral = Neutral()
+        for at, epoch in enumerate(args.epoch or [""]):
+            if at:
+                await asyncio.to_thread(input, f"Make the changes of {epoch}, then press Enter: ")
+            await record(
+                caller,
+                mapping,
+                args.out / epoch,
+                scope=args.scope,
+                empty_scope=args.empty_scope,
+                document=args.document,
+                missing=args.missing,
+                truncated=args.truncated,
+                denied=args.denied,
+                names=args.name,
+                neutral=neutral,
+            )
+
+    asyncio.run(recorded())
 
 
 if __name__ == "__main__":

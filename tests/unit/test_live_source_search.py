@@ -459,6 +459,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     from server.memory.app.served_reads import search_query_keys
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
@@ -469,12 +470,14 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         auth=None,
         mcp_session_id="",
         request_id="req-live",
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected
     async with _request(native.auth):
         output = await indexed.handle_search(request)
-        answer = _search_answer(call, output)
+        answer = await _search_answer(call, output)
     assert output.live is not None
     assert search_query_keys(request, output) == []
     assert json.loads(answer["content"][0]["text"]) == {"mirrored": True}

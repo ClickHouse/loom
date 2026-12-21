@@ -20,6 +20,7 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "optout": "opted out",
         "erasure": "erased",
         "attribution_opt_out": "attribution opt-out",
+        "held_purge": "held value purged",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
         "source_retired": "source retired",

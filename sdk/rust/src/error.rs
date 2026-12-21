@@ -84,7 +84,9 @@ pub enum ErrorKind {
 impl ErrorKind {
     fn of(status: u16, code: &str) -> Self {
         let class = match code {
-            "VALIDATION_FAILED" => Self::Validation,
+            // A document write whose text holds a credential-shaped value under a secret
+            // policy of refuse: `ApiError::code` reads SECRET_REFUSED.
+            "VALIDATION_FAILED" | "SECRET_REFUSED" => Self::Validation,
             "AUTH_INVALID" | "AUTH_INSUFFICIENT" => Self::Auth,
             "RESOURCE_NOT_FOUND" => Self::NotFound,
             "RATE_LIMITED" => Self::RateLimited,
@@ -717,6 +719,11 @@ mod tests {
                 ErrorKind::Validation,
             ),
             (422, json!({}), ErrorKind::Validation),
+            (
+                422,
+                json!({"code": "SECRET_REFUSED"}),
+                ErrorKind::Validation,
+            ),
             (401, json!({}), ErrorKind::Auth),
             (403, json!({"code": "MODEL_CALL_REFUSED"}), ErrorKind::Auth),
             (404, json!({"code": "AUTH_INSUFFICIENT"}), ErrorKind::Auth),

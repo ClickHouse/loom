@@ -33,7 +33,7 @@ CLICKHOUSE_OLD_GAPS = {
 # Numbers two merged Postgres files share. A merged file is never renamed: a deployed
 # ledger that applied it refuses a build without its name (`pg_migrate.plan`). Both files
 # apply, in the order of their names; nothing else may take a pinned number.
-POSTGRES_MERGED_REPEATS = {117}
+POSTGRES_MERGED_REPEATS = {117, 133}
 
 
 def test_four_digit_prefix_sorts_after_three_digit() -> None:

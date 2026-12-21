@@ -136,6 +136,37 @@ async def ready_after(
     )
 
 
+async def ready_namespaces(org: str, *, limit: int, ch: _CHClient | None = None) -> list[str]:
+    """The namespaces of `org` that hold a ready registration with an approved spec, by
+    name: where a caller's suggestions may come from, once its reach admits them."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND deleted = 0 AND check_state = 'ready' "
+        "AND active_spec != '' ORDER BY namespace LIMIT {lim:UInt32}",
+        params={"org": org, "lim": limit},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def ready_heads(
+    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """The ready registrations with an approved spec in `namespaces`, the first `limit` by
+    namespace and name (`namespace`, `source_name`, `active_spec`), and how many there are
+    in all."""
+    if not namespaces:
+        return [], 0
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_name, active_spec, count() OVER () AS total "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
+        "AND check_state = 'ready' AND active_spec != '' "
+        "ORDER BY namespace, source_name LIMIT {lim:UInt32}",
+        params={"org": org, "nss": list(namespaces), "lim": limit},
+    )
+    return rows, int(rows[0]["total"]) if rows else 0
+
+
 async def due_for_check(
     recheck_s: int, *, refused: Sequence[str], limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

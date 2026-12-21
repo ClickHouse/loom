@@ -424,6 +424,15 @@ def test_transport_is_required_and_duplicate_profiles_are_refused(config):
         _parse_settings(json.dumps(config).encode())
 
 
+def test_a_key_written_twice_refuses_start_up(config):
+    """Fails when a configuration that writes a key twice, even with one value, starts."""
+    raw = json.dumps(config)
+    _parse_settings(raw.encode())
+    twice = raw.replace('"mount": ', '"mount": "worker-connections", "mount": ')
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        _parse_settings(twice.encode())
+
+
 @pytest.mark.parametrize(
     "raw", [b'{"vault":{"origin":"a","origin":"b"}}', b"{}\xff", b" " * (_CONFIG_BYTES + 1)]
 )

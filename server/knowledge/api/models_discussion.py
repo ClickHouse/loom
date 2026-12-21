@@ -86,6 +86,20 @@ class DiscussionParticipant(BaseModel):
     )
 
 
+class TranscribedByOut(BaseModel):
+    """The transcriber that wrote a machine transcript, and what the transcript lacks."""
+
+    backend: str = Field(
+        description="The transcriber's backend: local, or openai_compatible for a remote endpoint."
+    )
+    model: str = Field(description="The speech model's name as the transcriber declares it.")
+    lost: list[str] = Field(
+        default_factory=list,
+        description="What this machine transcript lacks: any of speakers, word_times, "
+        "word_confidence and visual.",
+    )
+
+
 class _DiscussionFields(BaseModel):
     kind: Literal["meeting", "chat"] = Field(
         description="meeting for a transcript; chat for a Slack thread or channel-day, an "
@@ -122,6 +136,11 @@ class _DiscussionFields(BaseModel):
         default_factory=list,
         description="Words below the deployment's confidence threshold, counted as turn char "
         "ranges are; empty when the format has no confidence.",
+    )
+    transcribed_by: TranscribedByOut | None = Field(
+        default=None,
+        description="The transcriber that wrote a machine transcript (backend, model, and what "
+        "it lacks); null for a store's or an uploaded transcript.",
     )
 
 
@@ -176,5 +195,6 @@ __all__ = [
     "DiscussionHit",
     "DiscussionParticipant",
     "LowConfidenceSpan",
+    "TranscribedByOut",
     "Turn",
 ]

@@ -45,6 +45,7 @@ SPEC = KindSpec(
     kind_tag_prefixes=(),
     document_id=document_id,
     synced_at=synced_at,
+    authors_unkeyed=True,
 )
 
 __all__ = ["SPEC", "document_id", "synced_at"]

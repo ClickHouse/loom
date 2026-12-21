@@ -298,16 +298,16 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{TABLE}"): 1,
         ("", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The pre-copy's staging tables, its scope's own rows replaced in its transaction (the
-    # document heads and catalog rows inserted a page at a time), and an erasure's or an org
-    # deletion's removal from the copy, each over a fixed list of the copy's tables.
+    # A scope's rows the pre-copy replaces in its transaction (the document heads and
+    # catalog rows inserted a page at a time), and an erasure's or an org deletion's removal
+    # from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
-        ("_staging", "INSERT INTO", "{name}"): 1,
         ("_scope_insert", "INSERT INTO", "loom.{table}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/core/authority_copy.py": {
         ("_forget", "DELETE FROM", "loom.{table}"): 1,
+        ("forget_summaries", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "UPDATE", "loom.{table}"): 1,
     },
@@ -317,9 +317,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
     # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
     # document-source registry's retirement, with its retirement queue and exclusion lists,
-    # push setup delete and mirror forget, each on its own table; the knowledge reports'
-    # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
-    # loom.knowledge_reports).
+    # push setup delete and mirror forget, each on its own table; the knowledge reports' and
+    # the corrections' pages, a delete by namespace, a delete and a clear by user
+    # (`_REPORTS`, loom.knowledge_reports; `_CORRECTIONS`, loom.corrections).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -333,6 +333,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("forget_pg_knowledge_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
         ("", "DELETE FROM", "{_REPORTS}"): 2,
         ("", "UPDATE", "{_REPORTS}"): 1,
+        ("", "DELETE FROM", "{_CORRECTIONS}"): 2,
+        ("", "UPDATE", "{_CORRECTIONS}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -479,11 +481,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write", "INSERT INTO", "{TABLE}"): 1,
         ("copy", "INSERT INTO", "{TABLE}"): 1,
     },
-    # The knowledge reports under the Postgres authority: a report's first head, the boot's
-    # page copy and an update at the version read, each on `TABLE`, loom.knowledge_reports.
-    "server/knowledge/store/pg_reports.py": {
-        ("", "INSERT INTO", "{TABLE}"): 2,
-        ("", "UPDATE", "{TABLE}"): 1,
+    # The record heads under the Postgres authority: a record's first head, the boot's page
+    # copy and an update at the version read, each on `table`, loom.knowledge_reports
+    # (`pg_reports`) or loom.corrections (`pg_corrections`).
+    "server/knowledge/store/pg_heads.py": {
+        ("HeadTable.__init__", "INSERT INTO", "{table}"): 2,
+        ("HeadTable.__init__", "UPDATE", "{table}"): 1,
     },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
@@ -510,6 +513,15 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
+    # The held values a document's new revision no longer holds, those a write whose
+    # document row did not land put in, the older versions of a purged value's row, and
+    # the decisions a purge of a document's older versions stores again at its floor.
+    "server/knowledge/store/held_items.py": {
+        ("carry_decisions", "INSERT INTO", "{TABLE}"): 1,
+        ("drop_superseded", "DELETE FROM", "{TABLE}"): 1,
+        ("restore", "DELETE FROM", "{TABLE}"): 1,
+        ("retire_absent", "DELETE FROM", "{TABLE}"): 1,
+    },
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
         ("delete_build", "DELETE FROM", "{GAPS}"): 1,

@@ -17,12 +17,23 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.source_contract import WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
+from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -175,6 +186,18 @@ class KnowledgeSourceWorkerItem(BaseModel):
     id: str
 
 
+class KnowledgeSourceWorkerQualify(BaseModel):
+    """The server asks the turn to qualify its source's spec: run the conformance harness
+    on the spec's recorded fixtures and against the upstream before the listing, and send
+    the report with the turn's last commit."""
+
+    # Where the harness runs: `live`, the recorded fixtures and then the upstream.
+    stage: Literal["live"] = "live"
+    # `first`: no report is stored for the spec's digest; `retry`: the stored one failed a
+    # word on what a later run may not meet, such as the upstream's answer to a live check.
+    reason: Literal["first", "retry"]
+
+
 class KnowledgeSourceWorkerTurn(BaseModel):
     """The source a claimed turn syncs, as its assignment registered it."""
 
@@ -204,6 +227,19 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
     excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
+    # read by the readers its upload's access list admits, and an upload without one is
+    # not stored.
+    access: Literal["namespace", "mirrored"] = "namespace"
+    # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
+    # turn lists everything, and a document whose stored list is older than half of this
+    # is uploaded again. 0 for `namespace`.
+    permission_lag_bound_s: int = 0
+    # From a server that lists `contract_v2`: qualify the spec before this turn's listing.
+    # None asks for no qualification.
+    qualify: KnowledgeSourceWorkerQualify | None = Field(
+        None, exclude_if=lambda qualify: qualify is None
+    )
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -233,7 +269,11 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     attention: list[KnowledgeSourceWorkerAttention] = Field(default_factory=list)
     # What this server serves of the worker protocol, one word each: a worker sends a field
     # only when its word is listed. `budget_reservations`: the turn ops answer and renew a
-    # `budget`, and `knowledge.source.worker.renew` is served.
+    # `budget`, and `knowledge.source.worker.renew` is served. `access_lists`: a put takes
+    # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
+    # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
+    # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
+    # takes `created_at` and `source_author` and stores them.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -265,6 +305,17 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         "total its `absent` observations add up to over the turn's commits; 0 until the "
         "listing completed.",
     )
+    access_missing: int = Field(
+        default=0,
+        ge=0,
+        description="Documents not stored: a mirrored source's upload had no usable access list.",
+    )
+    withheld_n1: int = Field(
+        default=0,
+        ge=0,
+        description="Documents the worker kept back: they carry an access list and the "
+        "server stores none.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -283,6 +334,92 @@ class KnowledgeSourceWorkerObservation(BaseModel):
         description="`gone`: the upstream said the id no longer exists; `denied`: it "
         "refused the document to the connection; `absent`: a listing did not return it.",
     )
+
+
+REPORT_REASON_MAX = 64  # not a setting: the commit op's bound on a report's reason
+REPORT_FIXTURE_MAX = 128  # not a setting: the commit op's bound on a fixture's name
+REPORT_VERSION_MAX = 64  # not a setting: the commit op's bound on a report's API version
+REPORT_CHECKS_MAX = 4  # not a setting: the checks a report carries beside its words
+_REASON = r"^[a-z0-9_:.-]*$"
+
+
+class KnowledgeSourceWorkerWordResult(ClosedModel):
+    """One capability word as the conformance harness judged it."""
+
+    model_config = _PRIVATE
+
+    word: Word = Field(..., description="The capability word.")
+    outcome: Literal["proven", "failed", "not_claimed"] = Field(
+        ...,
+        description="`proven`: its criterion held; `failed`: it did not; `not_claimed`: the "
+        "spec does not claim the word.",
+    )
+    reason: str = Field(
+        "",
+        max_length=REPORT_REASON_MAX,
+        pattern=_REASON,
+        description="With `failed`: the rule the word broke, a code; '' otherwise.",
+    )
+    fixture: str = Field(
+        "",
+        max_length=REPORT_FIXTURE_MAX,
+        pattern=r"^[A-Za-z0-9_./-]*$",
+        description="The name of the fixtures directory the word was judged on; '' for none.",
+    )
+
+
+class KnowledgeSourceWorkerCheck(ClosedModel):
+    """A check the report carries beside its words, which proves no word."""
+
+    model_config = _PRIVATE
+
+    name: Literal["mcp_conformance"] = Field(..., description="The check.")
+    outcome: Literal["passed", "failed", "not_run"] = Field(..., description="Its outcome.")
+    reason: str = Field(
+        "",
+        max_length=REPORT_REASON_MAX,
+        pattern=_REASON,
+        description="With `failed`: the rule it broke, a code; '' otherwise.",
+    )
+
+
+class KnowledgeSourceWorkerQualification(ClosedModel):
+    """The conformance report of the spec a turn ran: every capability word once."""
+
+    model_config = _PRIVATE
+
+    spec_digest: str = Field(
+        ..., pattern=r"^[0-9a-f]{64}$", description="The SHA-256 of the spec the report judged."
+    )
+    stage: Literal["offline", "live"] = Field(
+        ...,
+        description="`offline`: on the recorded fixtures alone; `live`: on them and then "
+        "against the upstream.",
+    )
+    api_version: str = Field(
+        "",
+        max_length=REPORT_VERSION_MAX,
+        pattern=r"^[A-Za-z0-9._:-]*$",
+        description="The upstream API version the report ran against; '' when unknown.",
+    )
+    results: list[KnowledgeSourceWorkerWordResult] = Field(
+        ...,
+        min_length=1,
+        max_length=len(WORDS),
+        description=f"Each capability word once, {len(WORDS)} at most.",
+    )
+    checks: list[KnowledgeSourceWorkerCheck] = Field(
+        default_factory=list,
+        max_length=REPORT_CHECKS_MAX,
+        description=f"Checks beside the words, at most {REPORT_CHECKS_MAX}.",
+    )
+    ran_at: AwareDatetime = Field(..., description="When the harness ran, with an offset.")
+
+    @model_validator(mode="after")
+    def _each_word_once(self) -> KnowledgeSourceWorkerQualification:
+        if len({r.word for r in self.results}) != len(self.results):
+            raise ValueError("results name each word once")
+        return self
 
 
 class KnowledgeSourceWorkerCommitInput(BaseModel):
@@ -356,6 +493,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
             "fallbacks and redirects followed or refused; None keeps the last turn's.",
         )
     )
+    qualification: KnowledgeSourceWorkerQualification | None = Field(
+        None,
+        description="With `done`, on a turn whose claim named `qualify`: the conformance "
+        "report of the spec the turn ran, stored when its `spec_digest` is the assigned "
+        "profile's digest.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -374,6 +517,10 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # of the source's copies one turn may retire: none of them was retired, and the
     # turn sends no further one. 0 when none is held.
     absent_held: int = 0
+    # For a commit that carried `qualification`: `stored`; `other_digest` when the report
+    # judged another spec than the assigned one, which is not stored; `not_last_commit`
+    # for a commit without `done`. '' for a commit without one.
+    qualification: Literal["", "stored", "other_digest", "not_last_commit"] = ""
     # With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share;
     # a resend under the same idempotency key answers it again when the budget may no
     # longer hold it, so a worker takes no share from a resend's answer.
@@ -424,6 +571,9 @@ class KnowledgeSourceWorkerStoredItem(BaseModel):
     content_sha256: str
     # Whether the copy's chunks are live: one that is not is uploaded again.
     searchable: bool
+    # When the copy's access list was read upstream, ISO 8601; '' for a copy stored
+    # without one.
+    access_checked_at: str = ""
 
 
 class KnowledgeSourceWorkerStoredOutput(BaseModel):
@@ -450,7 +600,13 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
     document another writer made is at the copy's address. The copy carries the three
     tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
-    `source-id:<id>`) and after them the upload's `tags`."""
+    `source-id:<id>`) and after them the upload's `tags`. On a mirrored source (the
+    claim's `access`) the copy is stored in the namespace's mirror, read by the readers
+    `access` admits, and a document without `access`, or with one this server cannot
+    store, is not stored and answers `access_missing` with its `reason`; at the same
+    revision, text and tags, a changed list, or one older than half the turn's
+    `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
+    a namespace source `access` is refused as invalid input."""
 
     model_config = _PRIVATE
 
@@ -492,9 +648,22 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     )
     modified_at: str = Field(
         "",
-        max_length=40,
+        max_length=MAX_DATE_CHARS,
         description="When the host last changed the document, ISO 8601 with an offset; "
         "'' for unknown, and not stored when before 1970 or from 2100 on.",
+    )
+    created_at: str = Field(
+        "",
+        max_length=MAX_DATE_CHARS,
+        description="When the host created the document, ISO 8601 with an offset; '' for "
+        "unknown, and not stored at the epoch instant, before 1970 or from 2100 on.",
+    )
+    source_author: str = Field(
+        "",
+        max_length=512,
+        description="Who created the document at the host, as a display name; stored on one "
+        f"line cut at {MAX_AUTHOR_CHARS} characters, and not stored when it holds an email "
+        "address.",
     )
     tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
         default_factory=list,
@@ -513,15 +682,23 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     payload_encoding: Literal["identity", "gzip"] = Field(
         "identity", description="How `payload` carries the text."
     )
+    access: AccessListIn | None = Field(
+        None,
+        description="Who may read the document, as the upstream listed it: required on a "
+        "mirrored source, refused on a namespace source.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
-    # `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`.
+    # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`.
     status: str
-    # With `stored` and `unchanged`: the copy's address in the namespace.
+    # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
+    # With `access_missing`: `absent`, `too_many_entries` or `checked_at`. Left out of
+    # every other answer, so a worker that sends no list reads the answer it read before.
+    reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
 

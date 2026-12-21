@@ -110,7 +110,9 @@ async def _spans(mp: pytest.MonkeyPatch) -> Any:
     from server.memory.app import spans
 
     mp.setattr(spans, "best_spans", _boom)
-    return await ks._narrow_spans(SimpleNamespace(), [0.1], [SimpleNamespace(content="x")])  # type: ignore[arg-type, list-item]
+    # A hit's text is judged by where it is stored (`hit_documents.stored_at`).
+    hit = SimpleNamespace(content="x", namespace="team", source_uri="doc://x", _stored_at=None)
+    return await ks._narrow_spans(SimpleNamespace(), [0.1], [hit])  # type: ignore[arg-type, list-item]
 
 
 async def _live_publish(mp: pytest.MonkeyPatch) -> Any:

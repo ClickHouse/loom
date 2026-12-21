@@ -187,8 +187,11 @@ server/knowledge/app/hold_release.py::_finish_scrubs::1                         
 server/knowledge/app/hold_release.py::_finish_scrubs::2                                logged_only_nonanswer  # one namespace's delete of a scrubbed hold's older versions; the next pass tries again
 server/knowledge/app/hold_release.py::_judge::1                                        logged_only_nonanswer  # one cause's evaluator failing keeps its records deferred; the release leg goes on
 server/knowledge/app/hold_release.py::_guarded::1                                      logged_only_nonanswer  # one namespace's release failing keeps its records deferred; the next round walks it again
+server/knowledge/app/ingest.py::_media_format::timeout::1                              answer  # a transcriber not read in time is listed with available null, the value knowledge.formats answers for a service it could not read
+server/knowledge/app/ingest.py::_queue_media::timeout::1                               answer  # a transcriber not read in time queues the job pending, as one that cannot be read: the transcribe stage reads its route again
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
+server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
@@ -199,6 +202,7 @@ server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1    
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
+server/knowledge/app/person_directory.py::member_names::1                              noted_by_caller  # an unanswered users.info: the person preview sets no_display_name on none of the member ids the pass left unnamed, and answers the workspace's chat sources as directory_unreadable
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
 server/knowledge/app/read_item.py::read_once::timeout::1                               deadline  # the account checkout ran out of time: the fresh read answers deadline, with no state read
@@ -207,6 +211,11 @@ server/knowledge/app/removal_requests.py::release_for_erasure::1                
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
 server/knowledge/app/revalidation.py::run_phase::1                                     logged_only_nonanswer  # the sync turn's revalidation pass; recorded as its error, the rotation kept, retried next turn
+server/knowledge/app/screening.py::HeldWrite.undo::1                                   write  # taking back the held rows of a write whose document row did not land; the write answers with its own error
+server/knowledge/app/screening.py::_detect_all::1                                      fail_closed  # a detector failure holds the whole text, or refuses it before the rollout gate; no part is stored readable
+server/knowledge/app/screening.py::_screen_all::1                                      fail_closed  # a screening failure holds the whole text, or refuses it before the rollout gate; no part is stored readable
+server/knowledge/app/screening.py::after_stored::1                                     write  # the retirement of the held rows a stored write's text dropped; the write stands and answers, and the rows go with the document's purge
+server/knowledge/app/screening.py::masked::1                                           fail_closed  # a title, a description, a section path's heading or a table's cell or column name the detector fails on is stored as one mask
 server/knowledge/app/slack_release.py::_heads_checked::1                               logged_only_nonanswer  # the release leg's Slack evaluator: unread heads keep the would-be cancels deferred, asked again next pass
 server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_release.py::credential_revoked::1                           logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
@@ -214,8 +223,9 @@ server/knowledge/app/slack_sources.py::_title::1                                
 server/knowledge/app/source_access.py::ReadPlan.admits::1                              fail_closed  # an access-set read: its failure fails the plan and admits no set, so no mirrored count is shown and the catalogue notes mirror_unread
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::ReadPlan.count_stale::1                         fail_closed  # a stale listing's count read: its failure invalidates the plan as a failed check does, so no copy is served or counted from it
+server/knowledge/app/source_access.py::_assigned_mirror_eligible::1                    fail_closed  # an unverifiable assignment admits no mirror leg, as a refused one
+server/knowledge/app/source_access.py::_connected_eligible::1                          fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
-server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
 server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
 server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers no_access
@@ -247,6 +257,7 @@ server/knowledge/app/source_retirements.py::_expire_unverified::1               
 server/knowledge/app/source_retirements.py::_in_request::1                             write  # knowledge.source.remove's own retirement or removal for good of a source's copies; the removal is committed and documents_pending counts what is live
 server/knowledge/app/source_retirements.py::_judge::1                                  logged_only_nonanswer  # the source-retirement worker's copy age scan; one source's failure is counted
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
+server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted and finds no stale source
 server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -286,7 +297,7 @@ server/knowledge/app/source_titles.py::collect::1                               
 server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
-server/knowledge/app/source_worker_turns.py::_put::refused::2                         answer  # put answers status over_budget: nothing was written and the status says so
+server/knowledge/app/source_worker_turns.py::_store_upload::refused::2                 answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
 server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
@@ -608,7 +619,7 @@ server/memory/app/search/assemble.py::_assemble_final_hits::5                   
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
 server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
-server/memory/app/search/output.py::_serve_parked_page::1                              telemetry
+server/memory/app/search/output.py::_embedder_name::1                                  telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback

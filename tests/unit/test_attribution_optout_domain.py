@@ -212,3 +212,19 @@ def test_an_erasure_blanks_the_adder_and_keeps_the_entry() -> None:
         (other.sha256, other.added_by),
     ]
     assert forget_adder(stored, frozenset({"human:admin@example.com"}))[1] == 0
+
+
+def test_an_erasure_run_again_leaves_an_entry_added_after_it_completed() -> None:
+    """A replay names the second its erasure completed in: an entry the same person added
+    in a later second is a new write and keeps its adder; one added in that second or
+    before loses it."""
+    completed = AT + timedelta(days=1)
+    forms = frozenset({"human:admin@example.com"})
+    before = _entry("ana@example.com")
+    within = _entry("ben@example.com", at=completed + timedelta(milliseconds=999))
+    later = _entry("cy@example.com", at=completed + timedelta(seconds=1))
+    stored, n = forget_adder(encode([before, within, later]), forms, completed)
+    assert n == 2
+    assert [e.added_by for e in decode(stored)] == ["", "", later.added_by]
+    assert forget_adder(stored, forms, completed)[1] == 0
+    assert forget_adder(stored, forms)[1] == 1  # a saga names no completion

@@ -34,7 +34,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_runs_active
+from loom import _checkout, cli, cli_runs_active
 from loom.cli_person import AGENT_MARKERS, UNREAD_QUESTION
 
 from server.identity.api.models import NamespaceListMineInput
@@ -46,6 +46,8 @@ from server.tasks.api.models_run import (
     RunGetOutput,
 )
 from tests.unit.docs_cli import DEFAULT_ROUTE, default_namespace_reply
+from tests.unit.git_repo import git
+from tests.unit.test_checkout import NOT_SENT, SENT, reads_alike
 from tests.unit.test_cli_curator import _wired
 
 ME = "human:sam"
@@ -661,9 +663,8 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
     assert (code, out) == (2, "")
     assert err == "loom runs: pass --repo; this checkout has no origin that names a repository\n"
     assert server.calls == []
-    monkeypatch.setattr(
-        "loom._checkout.find", lambda: SimpleNamespace(remote="github.com/acme/api")
-    )
+    origin = SimpleNamespace(remote="github.com/acme/api", origin="https://github.com/acme/api")
+    monkeypatch.setattr("loom._checkout.find", lambda: origin)
     code, out, _ = _loom(capsys, "--pr", "812")
     assert code == 0 and out.startswith("acme/api\n")
     assert server.sent("run.active")[-1]["repos"] == ["github.com/acme/api"]
@@ -695,6 +696,61 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
             cli.main(["runs", "--pr", bad, "--repo", "acme/api"])
         assert refused.value.code == 2
     capsys.readouterr()
+
+
+def test_pr_in_a_checkout_of_a_nested_repository_sends_every_part_of_its_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--pr`, run in a checkout whose origin's path has more than two parts,
+    sends a repository that leaves a part out or holds a part of the user info: the
+    command names the checkout as it names a `--repo` of the origin's URL."""
+    url = "https://ci:made-up@git.example/acme/1234/api.git"
+    work = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(work))
+    (work / "a.py").write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "first")
+    git(work, "remote", "add", "origin", url)
+    monkeypatch.chdir(work)
+    server = _serve(monkeypatch, tmp_path, _Server([]))
+    for argv in (["--pr", "812"], ["--pr", "812", "--repo", url]):
+        code, _, err = _loom(capsys, *argv)
+        assert (code, err) == (0, "")
+        assert server.sent("run.active")[-1]["repos"] == ["git.example/acme/1234/api"]
+    assert "made-up" not in json.dumps(server.calls)
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_pr_names_a_repository_by_a_text_both_builds_read_as_the_one_given(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    typed: str,
+    sent: str | None,
+    named: str,
+) -> None:
+    """Fails when `--pr`, for a `--repo` or a checkout's origin written `host:path` whose
+    path holds a `:`, sends its host and path, a text the two builds that serve during
+    an upgrade read as two repositories: such a value goes as read, and one that holds
+    an `@` ends the command with a line that holds none of it."""
+    work = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(work))
+    (work / "a.py").write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "first")
+    if named == "origin":
+        git(work, "remote", "add", "origin", typed)
+    monkeypatch.chdir(work)
+    server = _serve(monkeypatch, tmp_path, _Server([]))
+    given = ("--repo", typed) if named == "--repo" else ()
+    code, out, err = _loom(capsys, "--pr", "812", *given)
+    if sent is None:
+        line = NOT_SENT if given else _checkout.ORIGIN_NOT_SENT
+        assert (code, out, err) == (2, "", f"loom runs: {line}\n") and server.calls == []
+        return
+    assert (code, err) == (0, "")
+    assert server.sent("run.active")[-1]["repos"] == [sent] and reads_alike(typed, sent)
 
 
 def test_pr_refuses_a_server_that_does_not_filter_by_it(

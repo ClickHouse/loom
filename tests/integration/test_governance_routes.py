@@ -3,9 +3,10 @@ the deployment's ClickHouse: a restrictive record before the write (its insert e
 the write's begins), a widening one after it, both for a write that does both, none for an
 ordinary change, and none with no journal store. A disabled bot, a SCIM deactivation and a
 first tenant quota cut each restrict, and a first quota raise widens, as a repository quota
-over a default of none does. The store helpers and route handlers run in this process
-(`stores`), with the ClickHouse outbox as the journal's: the server under test may run
-with none."""
+over a default of none does; lowering the permission-lag cap of mirrored sources restricts
+and raising it widens, on the deployment. The store helpers and route handlers run in this
+process (`stores`), with the ClickHouse outbox as the journal's: the server under test may
+run with none."""
 
 from __future__ import annotations
 
@@ -288,6 +289,38 @@ async def test_a_repository_quota_over_no_room_widens_and_its_clear_restricts(
         ("widening", {"value": {"old": 0, "new": 5}}),
         ("restrictive", {"value": {"old": 5, "new": 0}}),
     ]
+
+
+async def test_the_permission_lag_cap_restricts_when_lowered_and_widens_when_raised(
+    journal: Any,
+) -> None:
+    """Through the change `/v1/admin/settings.set` makes, each step against the value in
+    force before it; the override is cleared after, which raises the cap to its default.
+    The values, both below the cap in force, stay above every bound the suite's sources
+    use."""
+    from server.insights.app import settings_changes
+    from server.settings import settings
+
+    name = "knowledge_source_permission_lag_max_seconds"
+    before = getattr(settings, name)
+    lowered, raised = before // 4, before // 2
+    seen = []
+    try:
+        for value in (lowered, raised):
+            rid = _request()
+            await settings_changes.change(name, value, actor="admin:ops")
+            (record,) = await _records(journal, rid)
+            (entry,) = json.loads(record["body"])["rows"]
+            seen.append((record["effect"], record["filed_on"], record["org"], entry["fields"]))
+    finally:
+        rid = _request()
+        await settings_changes.change(name, clear=True, actor="admin:ops")
+    (cleared,) = await _records(journal, rid)
+    assert seen == [
+        ("restrictive", "deployment", "", {"value": {"old": before, "new": lowered}}),
+        ("widening", "deployment", "", {"value": {"old": lowered, "new": raised}}),
+    ]
+    assert cleared["effect"] == "widening"
 
 
 async def test_a_scim_deactivation_restricts(journal: Any, monkeypatch: pytest.MonkeyPatch) -> None:

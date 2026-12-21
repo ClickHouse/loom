@@ -188,7 +188,8 @@ class AuthorizationClaims:
     # (claude-code | codex), stamped on its rows; '' = none. Never delegated.
     capture_origin: str = ""
     # `traffic_class` claim: the operator's override of the
-    # class every request under this token runs as — production |
+    # class every request under this token runs as, or the class of the
+    # answer an assistant answer token serves — production |
     # interactive | bench. '' = the namespace row (then the request's hint,
     # then interactive) decides.
     traffic_class: str = ""

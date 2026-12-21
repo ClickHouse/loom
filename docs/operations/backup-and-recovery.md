@@ -148,6 +148,18 @@ plan. It refuses:
   append, so the plain MergeTree tables (`audit_log`, `agent_events`) would hold every row
   twice.
 
+The staging copy keeps its table's CHECK constraints, so a row the target refuses fails
+its insert with code 469 and the run stops at that table. `loom.documents` refuses a
+document that holds an access list outside a mirror
+([the mirror](../architecture/document-sources.md#the-mirror)), which only a backup taken
+before that constraint can hold; `documents` loads first, so such a run attaches nothing.
+`loom migrate --dry-run` with the new build, pointed at the source database, names each
+namespace that holds them: delete them there (`knowledge.delete`, or
+`knowledge.source.remove` with `delete_documents`) and take the backup again. Without the
+source, restore into a new database, whose tables take the rows: `loom migrate` on it
+names them too, and refuses until they are deleted there with the build before the
+constraint.
+
 Both tools resolve their ClickHouse target like the server (`LOOM_CH_*` from the
 environment or `.env`, each overridable by `--host`, `--port`, `--user`, `--database`,
 `--secure`), refuse to run when no host is named, and read the password from
@@ -723,8 +735,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   of since
   ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
   user erasure the reconcile then runs again revokes the user's grants, takes the user off
-  the invitations they made and out of their groups, retires their personal collection and
-  takes their id off the collections they made;
+  the invitations they made and out of their groups, retires their personal collection,
+  takes their id off the collections they made and blanks them as the admin who added an
+  entry of a namespace's attribution opt-out list by the time the erasure completed, which
+  keeps the entry;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -745,10 +759,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
-  on the restored copy, and every redaction ClickHouse records after the point; a
-  redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. What was written after the point is lost, as with any
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
+  user erasure's step that blanks the admin who added an attribution opt-out entry
+  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
+  in no ledger row, so it runs with every such erasure and changes only a list that still
+  names the user on an entry added by the second the erasure completed in) on the
+  restored copy, and every redaction ClickHouse records after the point; a redacted
+  version that is the copy's live head again (the write that replaced it was lost) is
+  scrubbed in place, and so is the plan item of the correction that published it, which
+  the copy may still hold. What was written after the point is lost, as with any
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
@@ -873,8 +892,9 @@ it held are listed as parked by `GET /v1/health?include=postgres` until a run co
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
-user's personal collection, the collections they made), so a run with every process stopped
-ends with the mirror equal to the head.
+user's personal collection, the collections they made, a namespace whose attribution
+opt-out list they added an entry to), so a run with every process stopped ends with the
+mirror equal to the head.
 
 ### Republication
 
@@ -949,18 +969,26 @@ store](#restoring-one-store)) and run the reconcile on that copy: what was writt
 point is lost, as after any restore. A grant, a group and a collection tree row are dated by
 their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
 erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
-so it is not such a write. The count dates a memory revision by its oldest row in
+so it is not such a write. Nor is its rewrite of a registry row whose attribution opt-out
+list names the user as the admin who added an entry: it takes one second above the row's
+`updated_at`, never the clock, so the row counts for its owner's erasure only once such
+rewrites, one second each, carry its `updated_at` to the second after that erasure
+completed. An entry the same user added to such a list in a second after the erasure
+completed is a write made after it: the erasure run again leaves that entry as it is, its
+adder included. The reconcile counts no entry of a list: adding one writes the registry
+row, which counts only when it is the user's personal collection or a collection that
+names them as its owner. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
 counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
-counted rows before you restore. A revision `loom authority migrate` copied from ClickHouse
-has no `ts` (its `audit` in `loom.memory_revisions` is `{"migrated": true}`) and is never
-such a copy: its `committed_at` is its version's time, when it was written. The journal is
-the only dated record of a memory write, and its partitions drop past the
-[horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it dropped a row of an
-erasure's scope dated after the erasure, of any namespace of the org for a user's erasure,
-those writes cannot be counted: the refusal names the erasure with
+counted rows before you restore. A write made before `loom authority migrate` moved its
+namespace has no row in `loom.memory_journal` or `loom.memory_revisions`: the namespace's
+journal floor holds the time of its newest version, so the reconcile treats those writes as
+ones the journal dropped (below). The journal is the only dated record of a memory write,
+and its partitions drop past the [horizon](#the-postgres-journal-and-a-clickhouse-restore).
+Once it dropped a row of an erasure's scope dated after the erasure, of any namespace of the
+org for a user's erasure, those writes cannot be counted: the refusal names the erasure with
 `writes the journal dropped`. After a failover the deployment ran on for longer than the
 horizon, expect to restore from a backup. A source worker approval keeps no write time, so
 the reconcile sees one given on the promoted node only through the worker's enrolment that
@@ -1029,7 +1057,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `306_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `316_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such
   command ran after it (the file's `receipts_from`, below), and refuses a time later than
   now. The file holds every refusal fingerprint, the tombstone of
@@ -1039,7 +1067,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   written again above its tombstone. It also names each erasure but a session's that the
   store completed and whose request is older than the ledger it reads, with its scope and
   its latest completion, by its `erasure.completed` receipt, which a saga writes before
-  its completed row (a build before migration 306 wrote it best effort after), or by its
+  its completed row (a build before migration 316 wrote it best effort after), or by its
   ledger row in the day before the ledger's TTL drops it. A delete is
   told by the hash of the value its refusal holds, and a refusal names no key: an expiry
   or a supersession of a key keeps a value its identity deleted under another key, and no
@@ -1149,13 +1177,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 305 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 315 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 305 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 315 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have
   no receipt once the ledger drops its row. The file holds erasures from the last beat of
-  a process of any build to 305 in `loom.instances`, which keeps it for good, plus the
-  time it may have run on after it, or from when migration `306_erasure_receipts.sql` was
+  a process of any build to 315 in `loom.instances`, which keeps it for good, plus the
+  time it may have run on after it, or from when migration `316_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats

@@ -89,7 +89,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
     async def handler(input: Any) -> Any:
         served.users.append(
             (
-                genai.request_identity().get("user_id", ""),
+                genai.admitted_identity().get("user_id", ""),
                 customer.attribution().user_id,
                 ledger_identity(served.op.name, served.sent)["user_id"],
             )

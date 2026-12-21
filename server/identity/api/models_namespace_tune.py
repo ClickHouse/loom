@@ -8,12 +8,13 @@ selected, each named by its id, and answers what happened to each."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingEvidence
+from server.operations.reply_shape import ReplyChars
 
 # The settings a proposal can change. Extraction rules are drafted as the per-request
 # instructions, the only place they live per writer: the operator extraction policy
@@ -30,14 +31,21 @@ TuneTarget = Literal[
     "settings.knowledge_chunking",
     "settings.document_extractors_json",
 ]
+# Where `namespace.tune` drafts from.
+TuneSource = Literal["memories", "code"]
 
 
-class NamespaceTuneInput(BaseModel):
+def _memories() -> list[TuneSource]:
+    return ["memories"]
+
+
+class NamespaceTuneInput(ReplyChars):
     """Draft changes to a namespace's rules, categories, guide, ontology and document
     settings. The rules, categories and guide come from what its rows and the audit show,
     the ontology from its entity graph, and the chunking and extractor settings from its
-    documents. Read-only: nothing is changed, and each draft names the write that would
-    apply it for a person to approve."""
+    documents; with `sources` "code", entity types also come from the domain types in
+    the namespace's indexed repositories. Read-only: nothing is changed, and each draft
+    names the write that would apply it for a person to approve."""
 
     org: str
     namespace: str
@@ -60,6 +68,17 @@ class NamespaceTuneInput(BaseModel):
     # most about, for the org's admin or an admin of the namespace, under its spend cap
     # (default false).
     draft_entity_types: bool = False
+    # Where drafts come from: "memories" (the rows, the audit, the entity graph and the
+    # documents; the default) and "code" (entity types from the domain types in the
+    # namespace's indexed repositories, with code refs; no model call).
+    sources: list[TuneSource] = Field(default_factory=_memories, min_length=1, max_length=2)
+    # Entity types drafted from code, most used first, 0 to 50 (default 20).
+    max_code_proposals: int = Field(default=20, ge=0, le=50)
+    # The repositories to draft from code, at most 8, in any form `--repo` takes; empty:
+    # the namespace's repositories.
+    code_repos: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=8
+    )
 
 
 class TuneApply(BaseModel):
@@ -84,6 +103,20 @@ class TuneApply(BaseModel):
     guard: str
 
 
+class TuneCodeSymbol(BaseModel):
+    """One definition a draft from code names, which its code refs point at."""
+
+    # The repository, as owner/name.
+    repo: str
+    path: str
+    qualified_name: str
+    # The index's kind: table, view, model, struct, record, class, enum, type, interface.
+    kind: str
+    # The definitions outside tests that use it: live calls, uses_type, inherits, reads
+    # and writes edges into it, one per using definition.
+    uses: int
+
+
 class TuneEvidence(BaseModel):
     """The rows a proposal rests on and the rows it must keep working for."""
 
@@ -105,6 +138,13 @@ class TuneEvidence(BaseModel):
     # For a document draft, the source_uri of documents or sources that show the problem,
     # at most `sample_limit`; `supporting_count` counts them all.
     documents: list[str] = Field(default_factory=list)
+    # For a draft from code, the definitions that name it, at most 8; `supporting_count`
+    # counts them.
+    code_symbols: list[TuneCodeSymbol] = Field(default_factory=list)
+    # For a draft from code: its name is one common word, so once accepted a prompt
+    # matches it only when it writes the word as code, until it has an alias of two or
+    # more words.
+    code_only: bool = False
 
 
 class ChunkStats(BaseModel):
@@ -192,7 +232,8 @@ class TuneProposal(BaseModel):
     # entry, the agents whose rows extraction wrote; for a category or the guide, every
     # agent that wrote live rows.
     affected_agents: list[str] = Field(default_factory=list)
-    # None when the namespace's writers could not be read.
+    # None when the namespace's writers were not read: their read failed, or `sources` is
+    # "code" alone, which reads no memory row.
     affected_agents_total: int | None = 0
     # Always "future": a setting shapes the memories written after it changes.
     effect: Literal["future"] = "future"
@@ -203,7 +244,8 @@ class TuneProposal(BaseModel):
     # Further writes the change needs, in order after `apply`.
     apply_also: list[TuneApply] = Field(default_factory=list)
     # The write that declines the draft, for an ontology draft: the same name registered
-    # as tombstoned, which no later draft proposes again; null for other drafts.
+    # as tombstoned with the drafted description and code refs, so a restore brings them
+    # back and no later draft proposes it again; null for other drafts.
     reject: TuneApply | None = None
     # The deterministic before/after a chunking draft rests on; null for other drafts.
     preview: ChunkingPreview | None = None
@@ -213,13 +255,35 @@ class TuneProposal(BaseModel):
     refs: list[str] = Field(default_factory=list)
 
 
+TuneCodeSkipReason = Literal[
+    "rollout_incomplete",
+    "no_repository",
+    "repository_unknown",
+    "not_indexed",
+    "all_taken",
+    "none_qualify",
+]
+
+
+class TuneCodeSkip(BaseModel):
+    # Why drafting from code drafted nothing, or less: `rollout_incomplete` (a replica
+    # cannot store code refs yet), `no_repository` (the namespace has no repository you
+    # can read), `repository_unknown` (a `code_repos` entry names none you can read),
+    # `not_indexed` (a repository has no index yet), `all_taken` (every name the code
+    # suggests is registered) or `none_qualify` (no domain type qualifies).
+    reason: TuneCodeSkipReason
+    # The repository the cause names, as owner/name or as `code_repos` wrote it; "" when
+    # it names none.
+    repo: str = ""
+
+
 class NamespaceTuneOutput(BaseModel):
     org: str
     namespace: str
     # When the drafts were read (UTC).
     computed_at: datetime
     # The drafts, extraction instructions first, then categories, the guide, ontology
-    # entries, chunking and extractor routes.
+    # entries, chunking and extractor routes, then the entity types drafted from code.
     proposals: list[TuneProposal] = Field(default_factory=list)
     # The guide's current revision (0: none written), which a guide draft's
     # `expected_revision` carries; None when the guide could not be read.
@@ -239,6 +303,9 @@ class NamespaceTuneOutput(BaseModel):
     # Sections that drafted nothing, as "section: reason": a read that failed, or evidence
     # that rules the draft out. A skipped section is not the same as nothing to draft.
     skipped: list[str] = Field(default_factory=list)
+    # The causes of the code source drafting nothing or less, one each, beside their
+    # `skipped` lines, for a surface that words them itself.
+    code_skipped: list[TuneCodeSkip] = Field(default_factory=list)
     # True when `draft_entity_types` called the model. Every other draft is built from
     # the rows, the documents, the audit and the current settings, with no model.
     model_used: bool = False

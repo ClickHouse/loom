@@ -189,6 +189,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.covering",
         {"org": "o", "namespace": "n", "repo": _TRUNK, "path": _FILE},
     ),
+    # A report is a Postgres head under its authority: both read it there.
+    "knowledge.reports.get": (
+        "knowledge.reports.get",
+        {"org": "o", "namespace": "n", "report_id": "r"},
+    ),
+    "knowledge.reports.list": ("knowledge.reports.list", {"org": "o", "namespace": "n"}),
     "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
     "knowledge.dataset_approve": (
         "knowledge.dataset_approve",
@@ -200,6 +206,25 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
     # The registry its cards are read from is Postgres's under its authority.
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
+    # The namespace's mirrored sources are read from the registry, Postgres's under its
+    # authority, before the item's document head.
+    "knowledge.access.explain": (
+        "knowledge.access.explain",
+        {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
+    ),
+    # The source it names is read from the registry, Postgres's under its authority,
+    # before any held row is read or written.
+    "knowledge.source.held": (
+        "knowledge.source.held",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "src",
+            "action": "purge",
+            "item_id": "ab",
+            "confirm": "ab",
+        },
+    ),
     "knowledge.source.remove": (
         "knowledge.source.remove",
         {"org": "o", "namespace": "n", "name": "src", "confirm": "src"},
@@ -259,8 +284,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.query_history.list",
             "knowledge.query_history.remove",
             "knowledge.reads",
-            "knowledge.reports.get",
-            "knowledge.reports.list",
             "knowledge.schema_checks.get",
             "knowledge.schema_checks.list",
             "knowledge.source.add",

@@ -182,8 +182,9 @@ async def _page(request: Request, status_code: int = 200) -> Response:
     # Single-user identity with auth_required left true is still auth-off.
     auth_disabled = not settings.auth_actually_required()
     # Auth off: the default namespace needs its loom.namespaces row (cached), and the page
-    # acts as the single user every no-token call acts as: its subject and the org
-    # `with_single_user_identity` fills in. A signed-in page carries neither.
+    # acts as the single user, under any identity provider: its subject and the org
+    # `with_single_user_identity` fills in for a call without a token on a single-user
+    # server. A signed-in page carries neither.
     default_ns = settings.default_namespace
     auth_off_identity = ""
     if auth_disabled:

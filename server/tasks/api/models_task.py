@@ -27,6 +27,7 @@ from server.core.webhook_secrets import (
     webhook_secret_ref_ok,
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.operations.reply_shape import ReplyChars
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
@@ -200,7 +201,7 @@ class InboxRegisterOutput(BaseModel):
     created: bool
 
 
-class InboxListInput(_Caller):
+class InboxListInput(_Caller, ReplyChars):
     """Inboxes the caller may see: those owned by ``namespace`` (the
     authorized namespace) plus, with ``mine_everywhere``, every inbox in the
     org the caller may post to: one whose owner namespace the caller can write,
@@ -279,7 +280,7 @@ class InboxPolicySetOutput(BaseModel):
     removed: bool = False
 
 
-class InboxPolicyListInput(_Caller):
+class InboxPolicyListInput(_Caller, ReplyChars):
     # The inbox whose rules to list; one the caller cannot read answers 404.
     inbox: str
 
@@ -546,7 +547,7 @@ class TaskReassignOutput(BaseModel):
 # ============================================================
 
 
-class TaskGetInput(_Caller):
+class TaskGetInput(_Caller, ReplyChars):
     # The task to read.
     task_id: str
 
@@ -558,7 +559,7 @@ class TaskGetOutput(BaseModel):
     task: TaskPayload | None = None
 
 
-class TaskListInput(_Caller):
+class TaskListInput(_Caller, ReplyChars):
     """Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks
     the caller posted anywhere in the org."""
 
@@ -595,7 +596,7 @@ class TaskListOutput(BaseModel):
     truncated: bool
 
 
-class TaskCountsInput(_Caller):
+class TaskCountsInput(_Caller, ReplyChars):
     # Count one inbox; None counts every inbox owned by `namespace`.
     inbox: str | None = None
     # Also count the open questions of these namespaces, at most 20, in one read; a
@@ -641,7 +642,7 @@ class TaskCountsOutput(BaseModel):
     question_namespaces_read: list[str] = Field(default_factory=list)
 
 
-class TaskHistoryInput(_Caller):
+class TaskHistoryInput(_Caller, ReplyChars):
     # The task whose events to read.
     task_id: str
     # At most this many events, 1-1000, oldest first.
@@ -655,7 +656,7 @@ class TaskHistoryOutput(BaseModel):
     events: list[TaskEventPayload]
 
 
-class TaskUpdatesInput(_Caller):
+class TaskUpdatesInput(_Caller, ReplyChars):
     """The sender's cursor: events on tasks this caller posted (or, with
     ``inbox``, every event in an inbox the caller owns) after ``since_seq``."""
 

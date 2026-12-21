@@ -420,8 +420,8 @@ the pool's share, where the review brief's stored sections wait
 ### Traffic classes
 
 Every call has a class: `production`, `interactive` (default), `bench` or `background`
-(set by the supervisor, never by a request). It comes from the token claim, else the
-namespace registry, else the request hint. It changes scheduling, never results:
+(set by the supervisor, never by a request). It comes from the token claim, else, for a
+call with a token, the namespace registry, else the request hint. It changes scheduling, never results:
 
 - ClickHouse read settings per class (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`): `production`
   priority 1, `interactive` 2, `background` 5 with 3 threads, `bench` 10 with 4 threads.
@@ -708,7 +708,7 @@ Each op declares how its requests are shed as the request pool fills
   `criticality` names the request's class. When a batch or background request is refused
   before the pool is full, its message says the server is shedding that class. Besides
   the SDKs, the source worker waits such a refusal out once, and the dashboard,
-  `loom ingest-transcript` and `loom import-okf` send the call once more after
+  `loom ingest-transcript` and `loom import` send the call once more after
   `retry_after_s`, so a bulk action or an import outlasts a short burst.
 - **The shares are live settings.** A background share below the batch share is refused.
   A share of 0 admits a request of that class only while no other request is in flight.

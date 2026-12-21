@@ -65,6 +65,8 @@ async def collect_leg(
 
     async def take(batch: list[dict[str, Any]]) -> None:
         for item in await plan.check(batch, chunks=True):
+            if not plan.discoverable(item):
+                continue  # a fetch by address still serves it
             family = _family(item)
             key = (*family, int(item.candidate["chunk_idx"]))
             if after is not None:
@@ -134,8 +136,9 @@ def _statement(
     one of the query's literal terms."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
-    # Mirror namespaces hold no source assigned to a worker subject, so this
-    # read takes the scope without the check of `search._where`.
+    # A mirror copy of a source assigned to a worker subject is judged by its own list's
+    # age (`ReadPlan.current`), so this read takes the scope without the copy stamp check
+    # of `search._where`.
     leg_query = replace(query, namespaces=mirrors, literal_leg=leg == "literal")
     where, params = _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
@@ -195,7 +198,7 @@ async def discover(
     )
     if plan.failed or plan.unread:
         return {}
-    return await recheck(plan, dict(zip(legs, pools, strict=True)))
+    return await recheck(plan, dict(zip(legs, pools, strict=True)), discovery=True)
 
 
 async def hydrate(
@@ -203,15 +206,17 @@ async def hydrate(
     pools: dict[store.Leg, list[Admitted]],
     *,
     model: str,
+    discovery: bool,
     embedded_only: bool = True,
 ) -> dict[store.Leg, list[Hydrated]]:
-    """Keep text private until its exact key passes the post-fetch permission check."""
+    """Keep text private until its exact key passes the post-fetch permission check;
+    `discovery` as `recheck` takes it."""
     if plan.failed or plan.unread:
         return {}
     set_query_tag("knowledge.mirror.hydrate")
     try:
         with private_work(), sequential_reads():
-            checked = await recheck(plan, pools)
+            checked = await recheck(plan, pools, discovery=discovery)
             keys = list(
                 dict.fromkeys(
                     store.chunk_key(item.candidate) for pool in checked.values() for item in pool
@@ -228,7 +233,7 @@ async def hydrate(
                     if key not in wanted or key in rows:
                         raise ValueError("ambiguous hydrated chunk")
                     rows[key] = row
-            checked = await recheck(plan, checked)
+            checked = await recheck(plan, checked, discovery=discovery)
             return {
                 leg: [
                     Hydrated(item, rows[store.chunk_key(item.candidate)])
@@ -243,9 +248,11 @@ async def hydrate(
 
 
 async def recheck(
-    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]]
+    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]], *, discovery: bool
 ) -> dict[store.Leg, list[Admitted]]:
-    """Re-read retained permissions before content use, keeping each leg's own scores."""
+    """Re-read retained permissions before content use, keeping each leg's own scores.
+    `discovery` for a search, which also drops a copy search leaves out (`discoverable`),
+    as `collect_leg` does; a read by address keeps it."""
     set_query_tag("knowledge.mirror.recheck")
     unique = {
         store.chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
@@ -257,8 +264,13 @@ async def recheck(
         admitted.update({store.chunk_key(item.candidate): item for item in checked})
     if plan.failed or plan.unread:
         return {}
-    # A listing or group snapshot may expire while another batch is rechecked.
-    admitted = {key: item for key, item in admitted.items() if plan.current(item)}
+    # A listing or group snapshot may expire, or a source turn `discover_org_wide` off,
+    # while another batch is rechecked.
+    admitted = {
+        key: item
+        for key, item in admitted.items()
+        if plan.current(item) and (not discovery or plan.discoverable(item))
+    }
     return {
         leg: [
             replace(

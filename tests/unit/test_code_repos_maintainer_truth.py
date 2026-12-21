@@ -321,6 +321,8 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
     class _CH:
         async def query_all(self, sql, params=None):
             statements.append(" ".join(sql.split()))
+            if "SELECT person, address FROM loom.person_aliases" in sql:  # no email alias
+                return []
             if "contact_email" in sql:  # the alias pair
                 return [{"owner_email": ME, "contact_email": "me@example.com"}]
             if "FROM loom.namespaces FINAL" in sql:

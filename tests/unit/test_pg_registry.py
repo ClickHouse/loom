@@ -478,6 +478,48 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     )
 
 
+async def test_an_erasures_rewrite_takes_one_second_above_the_stored_row(
+    owing: _Owing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an erasure's rewrite of a head is versioned as a writer's, by the clock:
+    the row's `updated_at` then no longer dates its last write by a writer, which the
+    check after a Postgres failover reads. Every other write keeps the clock."""
+    from types import SimpleNamespace
+
+    from server.auth import namespace_rows
+    from server.core import governance_journal
+
+    stored = pg_registry.head_values(_row(title="old"))
+    upserts: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        return dict(stored)
+
+    async def execute(sql: str, *args: Any) -> None:
+        upserts.append(sql)
+
+    async def governed(table: str, rows: Any, write: Any, **kw: Any) -> Any:
+        return await write()
+
+    def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
+        return held and {**held, "title": "new"}
+
+    monkeypatch.setattr(owing, "fetchrow", fetchrow)
+    monkeypatch.setattr(owing, "execute", execute)
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(governance_journal, "governed_write", governed)
+    await namespace_rows.write("acme", [_row()], edit=edit, keep_date=True)
+    await namespace_rows.write("acme", [_row()], edit=edit)
+    await pg_registry.change("acme", "ns", edit)
+    await pg_registry.write([_row()])
+    kept, *clocked = upserts
+    assert kept.count("updated_at = n.updated_at + interval '1 second' RETURNING") == 1
+    assert "clock_timestamp" not in kept
+    assert len(clocked) == 3
+    assert all("updated_at = GREATEST(n.updated_at + interval '1 second'" in s for s in clocked)
+    assert all("date_trunc('second', clock_timestamp())" in s for s in clocked)
+
+
 async def test_an_edit_serves_on_a_head_a_later_build_added_a_column_to(
     owing: _Owing, monkeypatch: pytest.MonkeyPatch
 ) -> None:

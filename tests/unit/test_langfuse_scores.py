@@ -18,6 +18,7 @@ import pytest
 
 from server.clients import _http
 from server.observability import langfuse_scores as scores
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +102,27 @@ def test_sampled_out_traces_get_no_scores(monkeypatch: pytest.MonkeyPatch) -> No
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_trace_where_diagnostics_are_not_public_gets_no_scores(
+    monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A `code.ask` under private work, or later in a marked request, ends spans the
+    processor does not export: a score would name a trace Langfuse never receives, and a
+    full queue would count its drop. None is posted until diagnostics are public again."""
+    _configure(monkeypatch)
+    _fake_trace(monkeypatch, "5" * 32)
+    ask: dict[str, Any] = {
+        "source": "synthesized",
+        "coverage": "full",
+        "retrieval_confidence": 0.7,
+        "namespace": "ns",
+    }
+    with not_public(kind):
+        assert scores.record_ask_scores(**ask) == 0
+        assert scores.post_score(trace_id="5" * 32, name="judge", value=1.0) is False
+    assert scores.record_ask_scores(**ask) == 3
 
 
 def test_sampling_gate_matches_the_span_processor(

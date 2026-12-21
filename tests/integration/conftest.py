@@ -363,12 +363,16 @@ async def _store_state_on_the_shared_loop(
     tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
     the test left on the shared loop: while it is open, a close on any other loop refuses,
     `_in_process.run`'s among them. The close runs after the forgetting, since state on
-    another loop makes it refuse too. No autouse fixture takes `monkeypatch`, so what a
-    test patched is put back before it reads."""
+    another loop makes it refuse too, and under the Postgres authority after the work the
+    test left running, which would open the pool again. No autouse fixture takes
+    `monkeypatch`, so what a test patched is put back before it reads."""
     from server.core import pg
+    from tests.integration import _in_process
 
     yield
     forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    if pg.enabled():
+        await _in_process.drain()
     await pg.close_pool()
     if forgotten:
         pytest.fail(forgotten, pytrace=False)
@@ -505,9 +509,13 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     assert check is not None, (
         f"the server's governance bypasses were not read: ops.health {response.status_code}"
     )
+
+    def line(s: dict[str, Any]) -> str:
+        value = f" value {s['value']!r}" if s["value"] else ""
+        return f"{s['kind']} {s['table']} {s['field']}{value} from {s['site']} ({s['count']}x)"
+
     assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
-        f"{s['kind']} {s['table']} {s['field']} from {s['site']} ({s['count']}x)"
-        for s in check["data"]["sites"]
+        line(s) for s in check["data"]["sites"]
     )
 
 

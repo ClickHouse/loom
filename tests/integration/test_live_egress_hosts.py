@@ -48,9 +48,11 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
     from server.live.app import egress_hosts, registrations
 
     host = _live_targets.host()
-    # The target listens on loopback, which the check never refuses: here it reads as remote.
+    # The target listens on loopback, which the check never refuses: here it reads as remote,
+    # and as no endpoint setting's host (an extractor on loopback would list it).
     loopback = hosts.is_loopback_host
     monkeypatch.setattr(hosts, "is_loopback_host", lambda h: h != host and loopback(h))
+    monkeypatch.setattr(hosts, "configured_hosts", lambda: frozenset())
     monkeypatch.setattr(hosts, "_observers", [])
     monkeypatch.setattr(hosts, "_approved", {})
     _mode(monkeypatch, "report", "")

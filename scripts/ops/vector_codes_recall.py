@@ -595,8 +595,8 @@ class Probe:
 
     # -- the settings in force -------------------------------------------------------
     def adopt_served_settings(self) -> None:
-        """Set the served model configuration on this process's settings, then the
-        stored setting overrides, and print each served field with its source."""
+        """Adopt live settings and the served model configuration, then print each
+        served field with its source."""
         from server.insights.app import provider_runtime
         from server.insights.store.provider_configuration import configurations
 
@@ -604,7 +604,8 @@ class Probe:
 
         async def load() -> dict[str, Any]:
             rows = await configurations(ch=reader)  # type: ignore[arg-type]
-            # before any field is set: the environment's values are captured here
+            # The saved model's host may be allowed by a live override.
+            await settings_overrides.refresh(ch=reader)  # type: ignore[arg-type]
             try:
                 served = provider_runtime.served_settings(rows)
             # each is why the server holds model work or refuses to start
@@ -613,7 +614,6 @@ class Probe:
             for name, value in served.items():
                 setattr(settings, name, value)
             code_tables.reset()
-            await settings_overrides.refresh(ch=reader)  # type: ignore[arg-type]
             return served
 
         for name in asyncio.run(load()):

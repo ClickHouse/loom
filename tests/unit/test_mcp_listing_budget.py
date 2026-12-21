@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
+from server.code.domain.bundle import MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -173,7 +173,7 @@ def test_code_read_describes_its_directory_bundle_on_every_profile(profile):
     properties = tool["inputSchema"]["properties"]
     assert "one bundle" in properties["prefix"]["description"]
     assert f"over MCP at most {MCP_MAX}" in properties["token_budget"]["description"]
-    assert f"never over {MCP_EFFECTIVE_MAX}" in properties["token_budget"]["description"]
+    assert "and the reply budget" in properties["token_budget"]["description"]
     assert "child directory" in properties["count_only"]["description"]
 
 
@@ -696,11 +696,12 @@ def test_roster_sizes_derive_from_the_registry():
 # description adds net on coding: the text that tells a client how to keep a standing fact,
 # the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
-# sentences on what its coverage says of an empty answer, and the 9 of the clause that ends
-# its `contains` description.
+# sentences on what its coverage says of an empty answer, the 9 of the clause that ends
+# its `contains` description, and the 28 of its sentence on reading a document hit without
+# `next` whole.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_462
+CODING_CEILING = 10_490
 COMPACT_CEILING = 4_034
 
 
@@ -764,13 +765,17 @@ def test_listing_budget_chars_over_four():
     # `loom_search`'s `contains` description ends with the clause that the sections which
     # cannot match text are skipped (9 tokens), on every listing here: an agent must tell
     # that `contains` leaves out the memory, profile, tracker and live sections.
-    assert _tok({"tools": _listing("core", True)}) <= 8_621
+    # `loom_search`'s sentence that a document hit without `next` is read whole by
+    # knowledge.get of its `source_uri` and `namespace` (28 tokens), on every listing here
+    # and the coding and atomic ones: the default whole-document read is left out of
+    # each hit.
+    assert _tok({"tools": _listing("core", True)}) <= 8_649
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_153
+    assert _tok({"tools": _listing("core", False)}) <= 5_181
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -792,7 +797,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_550
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_578
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1150,9 +1155,10 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `supersedes` field 18 more.
     # The sentence on unconfirmed meeting and chat decisions (118 tokens).
     # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
-    # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens).
-    # The clause that ends `loom_search`'s `contains` description (9 tokens).
-    assert _tok({"tools": union}) <= 13_242
+    # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
+    # and on reading a document hit without `next` whole (28 tokens). The clause that
+    # ends `loom_search`'s `contains` description (9 tokens).
+    assert _tok({"tools": union}) <= 13_270
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

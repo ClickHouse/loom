@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.reply_shape import ReplyChars
 
 
 class ProcedureAddInput(BaseModel):
@@ -54,7 +55,7 @@ class ProcedureAddOutput(BaseModel):
     version: int
 
 
-class ProcedureMatchInput(BaseModel):
+class ProcedureMatchInput(ReplyChars):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope
@@ -163,7 +164,7 @@ class ProcedureMatchOutput(BaseModel):
     score: float = 0.0
 
 
-class ProcedureListInput(BaseModel):
+class ProcedureListInput(ReplyChars):
     org: str
     namespace: str
     agent: str = "*"
@@ -407,7 +408,7 @@ class ProcedureForkOutput(BaseModel):
     forked_from: dict[str, Any] = Field(default_factory=dict)
 
 
-class ProcedureLocateInput(BaseModel):
+class ProcedureLocateInput(ReplyChars):
     org: str
     namespace: str
     agent: str = "*"

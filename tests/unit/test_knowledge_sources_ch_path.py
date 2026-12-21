@@ -108,6 +108,7 @@ CALLS: dict[str, Call] = {
     "assigned_sources_page": lambda ch: sources.assigned_sources_page(("", "", ""), ch=ch),
     "insert_source": lambda ch: sources.insert_source(SOURCE, ch=ch),
     "sources_with_gap_above": lambda ch: sources.sources_with_gap_above(5, limit=3, ch=ch),
+    "count_bound_above": lambda ch: sources.count_bound_above(21_600, ch=ch),
     "failing_sources": lambda ch: sources.failing_sources(
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
@@ -237,6 +238,29 @@ def test_names_by_id_binds_a_summarys_5000_sources_in_parameters_that_each_fit(
     assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
     assert [i for value in bound.values() for i in value] == ids
     assert all(f"toString(source_id) IN {{{name}:Array(String)}}" in sent.sql for name in bound)
+
+
+@pytest.mark.parametrize(
+    ("assignment", "terms"),
+    [
+        ({"paused": True, "permission_lag_bound_s": 7200}, (True, 7200)),
+        ({"paused": False}, (False, 0)),
+        ({"paused": "yes", "permission_lag_bound_s": True}, (False, 0)),
+        ({"permission_lag_bound_s": -5}, (False, 0)),
+        ("not an object", (False, 0)),
+    ],
+)
+def test_the_postgres_page_reads_the_assignment_as_clickhouse_does(
+    assignment: Any, terms: tuple[bool, int]
+) -> None:
+    """Fails when the copy age scan's page under the Postgres authority reads another
+    pause flag or stated bound than ClickHouse's `JSONExtractBool` and `JSONExtractUInt`
+    read from the stored assignment: a source paused, or judged by another bound, on one
+    authority alone."""
+    config_json = json.dumps({sources.ASSIGNMENT: json.dumps(assignment)})
+    read = sources._assignment_terms(config_json)
+    assert (read["paused"], read["stated_bound_s"]) == terms
+    assert sources._assignment_terms("{") == {"paused": False, "stated_bound_s": 0}
 
 
 def _capture() -> None:

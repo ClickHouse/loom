@@ -128,7 +128,11 @@ async def test_a_span_window_past_the_limit_is_cut_and_still_narrows(
     of the search loses its span."""
     e = TokenEmbedder(limit=64)
     long_sentence = "Alpha " + _words(100) + "."
-    hit = SimpleNamespace(content=f"{long_sentence} Beta one. Gamma two.", span="")
+    content = f"{long_sentence} Beta one. Gamma two."
+    # A hit's text is judged by where it is stored (`hit_documents.stored_at`).
+    hit = SimpleNamespace(
+        content=content, span="", namespace="team", source_uri="d", _stored_at=None
+    )
     await knowledge_search._narrow_spans(e, [1.0] * e.dim, [hit])  # type: ignore[arg-type, list-item]
     assert hit.span
     ((first, *_),) = e.calls

@@ -784,15 +784,17 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected, a call without one acts as the single user, and so
-  # does the dashboard. identity_provider=single-user forces auth off regardless.
+  # missing tokens are not rejected, and the dashboard acts as the single user. An op
+  # call without one acts as the single user under the single-user identity provider,
+  # which auth off infers; under another, it names its org, and a code call takes
+  # code_org when that is set. identity_provider=single-user forces auth off regardless.
   # [restart]
   # auth_required: true
 
-  # Where an auth-off call that names no namespace lands, and the namespace the
-  # dashboard opens by default (provisioned at boot). Ignored when auth is required;
-  # `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex
-  # digits) are reserved and rejected. [restart]
+  # Where a call without a token that names no namespace lands on a single-user server,
+  # and the namespace the dashboard opens by default (provisioned at boot). Ignored when
+  # auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+  # and 24 hex digits) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -1483,7 +1485,8 @@ settings:
   # code_self_service_platform_admin_only: false
 
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
-  # GitHub repository, shared by its branches). [restart]
+  # repository of an org, shared by its branches) and keeps its compiler-tier checkout
+  # (one per entry). [restart]
   # code_repos_root: "var/code_repos/self"
 
   # Numeric gid of the prepared var/code_repos: mirror and checkout directories in it
@@ -1608,10 +1611,13 @@ settings:
 
   # True lets a host without the sandbox add and fetch a self-service entry with a
   # network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it
-  # gets no compiler tier. Refused at load without
-  # code_self_service_platform_admin_only, where a request can carry no principal (auth
-  # off, or mcp_auth_mode open), and with code_sandbox_required. False: such an entry
-  # needs the sandbox. [restart]
+  # gets no compiler tier. It also lets that host add a branch of an operator entry
+  # whose remote is a path on the server; what such a branch runs there, under either
+  # value, is in "Without the sandbox" in code-index-operations.md. Refused at load
+  # without code_self_service_platform_admin_only, where a request can carry no
+  # principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False:
+  # an entry with a network remote needs the sandbox, and so does adding any entry.
+  # [restart]
   # code_self_service_git_unsandboxed: false
 
   # Largest file one process of a sandboxed repository job may write, in MiB (a pack or
@@ -1976,6 +1982,18 @@ settings:
   # first. 0 = every pod warms up before it joins, as a single workers pod should; the
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
+
+  # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+  # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+  # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+  # lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
+  # code_shard_group: ""
+
+  # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+  # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace
+  # no group lists is in the default group; one listed twice, or a bad group name, is
+  # refused at startup. Restart-only. [restart]
+  # code_shard_group_namespaces: ""
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
@@ -3056,6 +3074,12 @@ settings:
   # [live]
   # code_egress_idle_timeout_s: 300.0
 
+  # Comma-separated hostnames or IP literals, no port, that a repository job's egress
+  # tunnel may reach on a loopback or private address, such as a self-hosted git server
+  # or package registry (never a link-local or instance-metadata address); "" = none.
+  # The tunnel's ports still apply. [restart]
+  # code_egress_private_hosts: ""
+
   # Seconds a repository job's connection waits for a free egress tunnel slot. [live]
   # code_egress_slot_wait_s: 5.0
 
@@ -3684,6 +3708,22 @@ settings:
   # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
 
+  # --- knowledge reports ---
+
+  # Under the Postgres authority, the most reports a list, fold or reported-targets
+  # count reads; past it the answer says so (truncated, too_large). A list or fold at an
+  # address named without its kind reads up to this many of each kind, then keeps this
+  # many. ClickHouse-only reads all. [live]
+  # knowledge_reports_scan_cap: 20000
+
+  # --- knowledge corrections ---
+
+  # Under the Postgres authority, the most corrections one page of
+  # knowledge.corrections.list reads from its index before it applies the other filters;
+  # a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the
+  # namespace whole. [live]
+  # knowledge_corrections_scan_cap: 20000
+
   # --- chunking ---
 
   # Tokens of the serving embedder in one window of a prose document, context included;
@@ -3719,10 +3759,16 @@ settings:
   # skew. [restart]
   # knowledge_orphan_chunk_min_age_seconds: 3600
 
+  # What a document write does with a credential-shaped value in its text when its
+  # source sets no secret policy: redact masks it, hold seals it apart and leaves a
+  # placeholder that agent reads never serve, refuse stores no such document. [live]
+  # knowledge_secret_policy_default: "redact"
+
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
   # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused
-  # with 413 before any of it is stored. [live]
+  # with 413 before any of it is stored. A replica holds about five times this in memory
+  # at once. [live]
   # knowledge_upload_max_bytes: 67108864
 
   # Seconds an upload stays ingestible; the originals sweep keeps its bytes until then,
@@ -3756,6 +3802,47 @@ settings:
   # as low confidence beside the text; marks are made when the transcript is stored.
   # [live]
   # knowledge_transcript_low_confidence: 0.6
+
+  # Longest audio or video a job transcribes, in seconds; longer fails too_long. The
+  # bound that holds is the lower of this and the transcriber's max_media_seconds.
+  # [live]
+  # knowledge_stt_max_media_seconds: 14400
+
+  # Largest audio or video a job transcribes, in bytes; larger fails too_large before
+  # the call. An upload is bound first by knowledge_upload_max_bytes. [live]
+  # knowledge_stt_max_media_bytes: 2147483648
+
+  # Transcription calls running at once across the deployment; more jobs wait their
+  # turn. [live]
+  # knowledge_stt_jobs_in_flight: 2
+
+  # A call's deadline: the longest media transcribed times this, plus 300 s; a call past
+  # it is cut and retried. [live]
+  # knowledge_stt_timeout_factor: 1.0
+
+  # Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait
+  # over_quota, and 0 transcribes nothing. [live]
+  # knowledge_stt_daily_audio_seconds: 86400
+
+  # Share of a namespace's daily spend cap transcription may use; past it jobs wait
+  # over_budget. [live]
+  # knowledge_stt_cap_share: 0.5
+
+  # USD per audio minute of a remote transcription route; unset, a remote route is not
+  # called and its jobs fail stt_unpriced. [live]
+  # knowledge_stt_price_per_minute_usd: null
+
+  # The worker that transcribes audio and video jobs, beside the ingest worker.
+  # [restart]
+  # knowledge_transcribe_enabled: true
+
+  # Seconds between transcribe passes, and between the fills of a running pass.
+  # [restart]
+  # knowledge_transcribe_interval_seconds: 5
+
+  # Seconds between transcribe passes when the last one started no call, and between the
+  # fills of a running pass once one found nothing to start. [restart]
+  # knowledge_transcribe_idle_interval_seconds: 30
 
   # Days a mail reply and the message it answers may lie apart, in either order, and
   # still share a thread; a reply further apart starts a thread of its own. A thread
@@ -3982,6 +4069,18 @@ settings:
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
 
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored above this is read as this value until it is raised again. Below
+  # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+  # refused. A runtime override of it is set by a platform admin and journalled: raising
+  # it widens. [live]
+  # knowledge_source_permission_lag_max_seconds: 21600
+
+  # Most aliases (extra email addresses an org admin enters for a person) one person
+  # holds, pending and verified together; an alias past it is refused. [live]
+  # knowledge_identity_alias_max_per_person: 10
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4199,6 +4298,25 @@ settings:
   # [live]
   # live_cache_max_entries: 10000
 
+  # Seconds a live.query request waits for its calls when it names no deadline_ms. At
+  # most live_query_deadline_max_s. [live]
+  # live_query_deadline_s: 30.0
+
+  # Most seconds a live.query request may wait; a longer deadline_ms is lowered to this
+  # and named in applied. At most 600, the shipped proxy's read timeout, which is also
+  # the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK
+  # timeout raised. [live]
+  # live_query_deadline_max_s: 120.0
+
+  # Most calls one live.query request may hold; more is refused with 422 naming this
+  # setting. At most 256, the wire bound of calls. [live]
+  # live_query_max_calls: 16
+
+  # Most bytes of row JSON Loom reads for one live call; reading stops there and the
+  # call reads cut_off: bytes. A call also stops at its process's bound on the live rows
+  # it holds, a 32nd of the process's memory share. [live]
+  # live_result_max_bytes: 67108864
+
   # Run the live_registration_check worker, which runs each live source's checklist
   # again. Off, no source is checked again, so each stops serving at its check's maximum
   # age. [restart]
@@ -4239,6 +4357,12 @@ settings:
   # Seconds loom_search's tracker leg (similar issues and PRs) may take before the
   # answer goes without it. [live]
   # mcp_loom_search_tracker_timeout_s: 3.0
+
+  # Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only
+  # lowers it. Common MCP clients move a text over 50,000 characters to a file, and the
+  # Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it
+  # cuts a reply past about 100,000 characters. [live]
+  # mcp_reply_max_chars: 48000
 
   # Sub-floor rows in loom_search: "drop" serves only what clears the floor; "readmit"
   # (the memory.search default) pads top_k with below-threshold rows the reader is told
@@ -6182,11 +6306,13 @@ settings:
 
   # A principal's first write into a namespace with no loom.namespaces row inserts one:
   # owner = the person whose own token wrote (none on a name already in use, for a
-  # service account's or delegated token, or from a token of another org), `kind =
-  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first
-  # write into a new name of another alphabet than lowercase letters, digits and
-  # hyphens, with no rows stored under it, answers 422; with this off, a write registers
-  # nothing, so that refusal does not apply. [restart]
+  # service account's or delegated token, or from a token of another org; on a
+  # single-user server, a write without a token names the single user, granted admin),
+  # `kind = 'bench'` under a bench prefix for a token's write (never without one),
+  # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of
+  # another alphabet than lowercase letters, digits and hyphens, with no rows stored
+  # under it, answers 422; with this off, a write registers nothing, so that refusal
+  # does not apply. [restart]
   # namespace_autoregister_enabled: true
 
   # Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into
@@ -6195,8 +6321,8 @@ settings:
   # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
 
   # Comma-separated name prefixes of throwaway harness namespaces: stamped `kind =
-  # 'bench'` by `namespace.register` (when no kind is given) and auto-register, and
-  # scanned by `namespaces-gc`. [restart]
+  # 'bench'` by `namespace.register` (when no kind is given) and a token's first write,
+  # and scanned by `namespaces-gc`. [restart]
   # namespace_bench_prefixes: "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
 
   # namespace_gc: `kind = 'bench'` namespaces with live memory and no write for
@@ -6571,8 +6697,8 @@ settings:
 
   # JSON {class: fraction}: a traffic class carved into its own bucket of the base cap ×
   # fraction, so a bench sweep never spends production's budget. Class = token
-  # `traffic_class` claim, else namespace row, else request hint, else interactive.
-  # Absent class = 1.0 (base bucket). [restart]
+  # `traffic_class` claim, else namespace row (for a call with a token), else request
+  # hint, else interactive. Absent class = 1.0 (base bucket). [restart]
   # ratelimit_class_fractions: '{"bench": 0.5}'
 
   # Requests one org may have in flight at once, deployment-wide. Each process holds its

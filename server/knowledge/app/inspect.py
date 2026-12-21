@@ -202,7 +202,9 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "unembedded_chunks": (
-        # No wire op writes a chunk without its vector, so a hit is never a write in flight.
+        # No wire op writes a chunk without its vector, so a hit is never a write in flight;
+        # a chunk that holds a held value's placeholder has none on purpose and is not
+        # counted (`screen.held_unembedded`).
         RuleContract("system_state", 1),
         "unembedded",
         "Live documents with a live chunk that has no vector: search does not return that chunk.",
@@ -350,7 +352,9 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
         "counted. Search serves the source's earlier revision, or nothing for a first "
         "ingestion, until it publishes; a published transcript's job waiting out a store "
         "outage to write its turn map (retrying) has its document served already, and a "
-        "cancel does not stop it.",
+        "cancel does not stop it. An audio or video job waiting for the namespace's audio "
+        "quota or spend share, a busy transcriber or an unread opt-out list is counted too "
+        "(reported as retrying; its code names the wait).",
         "Wait for the worker: it runs while document ingestion is turned on (this report "
         "says whether it is on the server that answered), and it retries a store or "
         "embedder outage up to the attempt limit." + _STATUS + " Cancel a job that is not wanted.",
@@ -381,18 +385,25 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
             "waiting to retry runs again by itself.",
         ),
         "Sources whose job failed, or waits to retry, because no extractor could take its "
-        "format: none is configured or routed for it, or the one routed to it does not take "
-        "the format, is unreachable, is slower than the server's extractor timeout, is "
-        "failing, or answered with an artifact the extractor contract does not allow.",
+        "format: none is configured or routed for it (for audio and video, no_extractor: no "
+        "transcriber is routed for it; stt_unpriced: the remote transcriber routed to it has "
+        "no price set), or the one routed to it does not take the format, is unreachable "
+        "(for audio and video, the job waits extractor_unavailable), is slower than the "
+        "server's extractor timeout, is failing, or answered with an artifact the extractor "
+        "contract does not allow.",
         "Configure an extractor for the format (a default extractor for every format without "
         "a route of its own or for its media type, or a route for this one; this report says "
-        "whether the server that answered has any extractor configured) and make sure it "
-        "answers within the server's extractor timeout with an artifact the extractor "
-        "contract allows; then, for a failed job, " + _REINGEST + "." + _STATUS,
+        "whether the server that answered has any extractor configured), set the price of a "
+        "remote transcriber, and make sure it answers within the server's extractor timeout "
+        "with an artifact the extractor contract allows; then, for a failed job, "
+        + _REINGEST
+        + "."
+        + _STATUS,
         [
             "LOOM_DOCUMENT_EXTRACTOR_URL",
             "LOOM_DOCUMENT_EXTRACTORS_JSON",
             "LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S",
+            "settings.set knowledge_stt_price_per_minute_usd",
             "ingestions.extractor_configured",
             "pending",
             "format_unavailable",
@@ -811,7 +822,8 @@ class _Inspect:
                 for r in rows
             ]
             out.live = sum(m.live for m in out.by_model)
-            out.unembedded = sum(m.live - m.embedded for m in out.by_model)
+            # A chunk that holds a held value's placeholder has no vector on purpose.
+            out.unembedded = sum(int(r["live"]) - int(r["embedded"]) - int(r["held"]) for r in rows)
             out.searchable = sum(m.embedded for m in out.by_model if m.model == model)
         return out
 

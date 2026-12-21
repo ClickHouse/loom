@@ -31,6 +31,11 @@ A profile is a JSON file: the reader to run and that reader's configuration.
   [a public documentation site](#a-public-documentation-site-from-its-sitemap), and
   `table`, for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse); a
   deployment adds its own there, as `pages` is here. The other keys are the reader's.
+  A reader class is called with the profile and the keywords `transport`, `resolve` and
+  `sleep`: what it sends every request with, resolves the origin's name with and waits
+  any delay between requests with. [Qualification](#qualify-a-profile) replays a
+  recording through them, so a class that takes only the profile fails `harness_error`
+  on each claimed word whose check reads through a reader.
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
@@ -274,6 +279,138 @@ full listing completed.
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` sets the share for the deployment, between 0
 and 1; at 1 no retirement is held
 ([configuration](../reference/configuration.md)).
+
+## Draft and check a spec
+
+The `loom-source-spec` skill of the coding-agent plugins
+(`/clickhouse-loom:loom-source-spec` under Claude Code, `$loom-source-spec` under Codex)
+drafts a read mapping from the API reference you give it. The readers a service runs
+read no mapping, so it writes a profile only for a reader you name that your worker
+runs. It maps read calls only, writes a credential only as the path of a file you
+mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
+upstream: recording fixtures and qualifying on them stay with you, where the credential
+is, and the skill only checks that your worker runs the mapping
+(`qualify --offline --mapping`).
+
+`spec-check` reads a mapping, a profile or both, offline:
+
+```bash
+loom-source-sync spec-check mapping.json --profile profile.json
+loom-source-sync spec-check --profile /etc/loom-source-sync/profiles/docs.json
+```
+
+It reads only the files it is given: no settings file, no connection, and never the
+credential file a profile names, which is held to be an absolute path and not opened.
+When both files pass, it prints each one's digest, the value a source is assigned:
+
+```text
+ok 0089bcb117000e0cc2cd0fe3349e763da4b9f3fe480e229b0f54bb3902f8a7e0  mapping.json
+ok d34bce3602eac7f89290867918809f64e3475b949c37ff2726510d6a805d65ea  profile.json
+```
+
+Otherwise each line names the file, the JSON path of the key at fault, the reason and
+a code, one line for each key:
+
+```text
+mapping.json: $.fetch.http: a call names no credential header: the worker adds it (invalid)
+mapping.json: $.fetch.http.headers.Authorization: a credential's value: name a file the operator mounts instead (credential_inline)
+mapping.json: $.list.items_path: Field required (missing)
+mapping.json: $.removed: Field required (missing)
+```
+
+| Code                | The key at the path                                                                                                                                                                                                                                                                                |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `missing`           | is required and absent                                                                                                                                                                                                                                                                             |
+| `invalid`           | is not of the format: an unknown key, a wrong type, a rule of the format or of the profile's reader                                                                                                                                                                                                |
+| `credential_inline` | holds a credential: a key named like a secret, token, password, private, access or API key, credential or authorization with a value written in the file, a value that starts `-----BEGIN`, or a value a request may carry that starts `Bearer ` or `Basic ` and a token; either start in any case |
+| `budget:<rule>`     | breaks a rule of the mapping's [complexity budget](../architecture/source-mapping.md#the-complexity-budget)                                                                                                                                                                                        |
+| `too_large`         | the file is over its size bound and is not parsed                                                                                                                                                                                                                                                  |
+
+Every value is read for a PEM block. Only a value a request may carry is read for a
+scheme: one in a call's `path`, `query`, `headers`, `body` or `arguments`, in a live
+operation's `golden` parameters or a parameter's `enum`, which fill its call, or in a
+profile's reader keys other than `drop_leading_blockquote_prefix`. Free text, such as a
+matcher's `text_prefix` or a live operation's `description`, may start with `Bearer` or
+`Basic`.
+
+A line never shows a value, since a spec may hold a token pasted by mistake. The
+command exits 0 when nothing is found, 1 with a finding, and 2 for a usage error or a
+file that cannot be read. `qualify` runs the same checks on its `--mapping` or
+`--profile` before it builds a reader, and exits 2 with the same lines on standard
+error.
+
+## Qualify a profile
+
+A source's mode rises only on the capability words a qualification proved
+([qualification](../architecture/source-contract.md#qualification)). A profile claims
+its words in a `conformance` block and names the fixtures they are judged on:
+
+```json
+{
+  "reader": "pages",
+  "origin": "https://docs.example.com",
+  "credential_file": "/run/loom-source-sync/credentials/docs-token",
+  "conformance": {
+    "words": ["listing", "revisions", "removal_evidence"],
+    "fixtures": "/etc/loom-source-sync/fixtures/docs",
+    "fixtures_sha256": "<the digest of the fixtures directory>",
+    "scopes": ["pages:read"]
+  }
+}
+```
+
+- `words`: the words the reader claims, each once.
+- `fixtures`: an absolute directory recorded from the upstream: a `manifest.json` that
+  says what each word's check expects, and the exchanges of epoch `e0`, before a few
+  seeded changes, and `e1`, after them
+  ([conformance fixtures](../architecture/source-mapping.md#recording-fixtures)).
+- `fixtures_sha256`: the directory's digest, which `--fixtures-digest` prints. Fixtures
+  that do not match it fail every claimed word. The block is part of the profile, so
+  pinning other fixtures changes the profile's digest, and the source must be assigned
+  the new one.
+- `scopes`: the scopes the profile's credential was granted, for `service_auth`.
+
+Print the digest, then qualify the profile on its fixtures, and then against its
+upstream with its own credential:
+
+```bash
+loom-source-sync qualify --fixtures-digest /etc/loom-source-sync/fixtures/docs
+loom-source-sync qualify --offline --profile /etc/loom-source-sync/profiles/docs.json
+loom-source-sync qualify --live --profile /etc/loom-source-sync/profiles/docs.json
+```
+
+Both stages first build the profile's reader class over each recorded epoch with the
+`transport`, `resolve` and `sleep` [a reader class
+takes](#1-write-a-profile-and-print-its-digest): the recording answers every request, and
+no delay between requests is waited. The profile the class is given sends through the
+recording too, so a reader that sends its credential through the profile's `upstream`
+reaches no origin. `--live` then reads the upstream with the reader the worker runs.
+
+The profile is read as the source it will serve. A reader that serves only the
+namespaces and items its profile names, as the `table` reader does, needs them named as
+the assignment will: `--namespace team-docs --item acme/widgets`, or `--item '*'` for a
+table without a `container` column. A recording whose manifest names a `scope` is read as
+that item. Without them such a reader fails each word `reader:tool_not_allowed`.
+
+Each claimed word prints a line: the word, `proven` or `failed`, and for a failure the
+rule it broke, a code such as `transient_gone:rate_limited` or `fixture_miss`. `--json`
+prints the report instead. The command reads no settings file and calls no Loom op. It
+exits 0 when every claimed word is proven, 1 when one failed, and 2 for a usage error, a
+profile that cannot be read, one [`spec-check`](#draft-and-check-a-spec) refuses, or one
+with no `conformance` block.
+
+The worker runs the same check on the source: once the source is assigned the
+profile's digest, Loom asks its turns to qualify until a report for that digest is
+stored, at most once a day, and the turn's last commit carries the report. The check
+runs before the turn's listing, within 300 seconds. Each request of its live checks
+waits for the turn's share of the upstream budget as the listing's do, and a rate limit
+the upstream answers ends the turn. A report that failed a word on what a later run may
+not meet, such as a live check the upstream answered with a rate limit, is asked for
+again a day later. A report whose time ran out is asked for once more, and after a
+second in a row not again until the profile's digest changes: the live checks of a
+`sitemap` profile wait its `delay_ms` about nine times, so one above 30,000 may not
+finish them. The catalogue shows each word declared and proven, and to a namespace admin
+the reason a word is not.
 
 ## A public documentation site from its sitemap
 

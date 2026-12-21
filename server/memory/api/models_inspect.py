@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.core.naming import SENTINEL
 from server.memory.api.models_trust import DecisionTrustOptional
+from server.operations.reply_shape import ReplyChars
 
 InspectSubject = Literal["user", "agent", "session"]
 
 
-class MemoryInspectInput(BaseModel):
+class MemoryInspectInput(ReplyChars):
     """Inspect one user, agent or session of a namespace, read-only.
 
     `subject` names which identity column `id` is matched against (`user_id`, `agent`,

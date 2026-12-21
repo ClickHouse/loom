@@ -3,6 +3,7 @@ table for the whole list, deleting the rows as a single-namespace erasure does."
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -519,6 +520,15 @@ async def test_the_census_counts_every_row_not_only_live_ones() -> None:
 # ---------------------------------------------------------------------------
 # A re-run step finds its own pending mutation.
 # ---------------------------------------------------------------------------
+
+
+def test_a_user_mutation_tag_carries_the_full_sha256_of_the_step_and_statement() -> None:
+    with erasure_mutations.saga_scope("e-123"), erasure_mutations.step_scope("memory.retire"):
+        tag = erasure_mutations.mutation_tag(
+            "loom.memory", "DELETE", "user_id = {uid:String}", {"uid": "alice"}
+        )
+    statement = b'memory.retire\nloom.memory\nDELETE\nuser_id = {uid:String}\n{"uid": "alice"}'
+    assert tag == f"erasure:e-123:{hashlib.sha256(statement).hexdigest()}"
 
 
 async def test_inside_a_saga_the_tag_is_deterministic_and_a_pending_mutation_is_awaited_not_resubmitted(

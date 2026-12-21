@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from server.core import governance_journal
 from server.core.ch import get_client
 from server.core.ch_params import chunks, fitting
-from server.core.datetimes import utc_now
+from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.past_time import kind_coverage, todays_coverage
 from server.core.ttl_cache import TtlCache
 from server.memory.api.models_facts import (
@@ -35,6 +35,7 @@ from server.memory.api.models_facts import (
     _RelatedEntity,
     _TraversalNode,
 )
+from server.memory.api.models_identity import IdentityEntry
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.provenance import writer_actor
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _query_relation(raw: str) -> str:
+def query_relation(raw: str) -> str:
     """Caller-supplied relation, normalized EXACTLY like the write path
     (memory_projections.write_entity_triples: canonicalize_verb -> canonical_relation).
     Falls back to plain lowercase when canonicalization empties the verb
@@ -151,7 +152,7 @@ def _list_filters(
         # Stored relations went through canonicalize_verb and canonical_relation at
         # write time ("works_at" -> "work_at"), so the read normalizes the same way.
         where.append("relation = {rel:String}")
-        params["rel"] = _query_relation(input.relation)
+        params["rel"] = query_relation(input.relation)
     where.append(fact_relations.interval_sql(past=input.as_of is not None))
     if input.as_of is not None:
         params["as_of"] = input.as_of
@@ -608,22 +609,40 @@ def reset_traverse_cache() -> None:
     _walks.clear()
 
 
+# A closure walks the field's cap unless it sends fewer hops: its node cap, not the hop
+# count, bounds what it reads.
+CLOSURE_HOPS = 4
+
+
+def walk_hops(input: FactsTraverseInput) -> int:
+    """The hops a walk takes: `max_hops`, whose default is 2, except for a closure that
+    did not send it, which walks `CLOSURE_HOPS`."""
+    if input.closure and "max_hops" not in input.model_fields_set:
+        return CLOSURE_HOPS
+    return int(input.max_hops)
+
+
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
     """A digest of the walk's seed and arguments, so the key does not follow the arguments
-    a request sent; the org and the namespace stay as text."""
+    a request sent; the org and the namespace stay as text. The hops are those the walk
+    takes, so a closure that sent no `max_hops` and one that sent 4 share an entry. A
+    closure keeps no per-parent top-K, stops at no hub and ranks by `co_occur` alone, so
+    closures that differ only in those fields share an entry too."""
+    trim: tuple[Any, ...] = ()
+    if not input.closure:
+        # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a
+        # walk cached under others.
+        trim = (int(input.top_k_per_hop), _hub_policy_for(input), _rank_by_for(input))
     walk = (
         input.seed_entity.strip().lower(),
-        int(input.max_hops),
-        int(input.top_k_per_hop),
+        walk_hops(input),
         int(input.min_co_occur),
         int(input.max_nodes),
         input.as_of.isoformat() if input.as_of is not None else "",
-        tuple(sorted(_query_relation(r) for r in (input.relations or []) if r.strip())),
+        tuple(sorted(query_relation(r) for r in input.relations)),
         bool(input.labeled),
-        # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a walk
-        # cached under others.
-        _hub_policy_for(input),
-        _rank_by_for(input),
+        trim,
+        input.closure or "",
     )
     digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
     return (input.org, input.namespace, digest.hexdigest())
@@ -641,7 +660,16 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     (server/memory/app/graph_write_marks.py); one still in flight after the wait counts as a
     write. A remembered walk read before the namespace's last graph write is not served, a
     walk inside the replication window after that write reads with sequential consistency,
-    and such a walk is not remembered — its edges may still be landing."""
+    and such a walk is not remembered — its edges may still be landing.
+
+    A closure's relation is checked first, against the namespace's ontology snapshot: a
+    relation unmarked or retired is refused at once, never served from the memo, and the
+    refusal neither waits for the graph projections nor reads the seed."""
+    if input.closure:
+        # Imported here: the closure module imports this one.
+        from server.memory.app.facts_closure import require_transitive
+
+        await require_transitive(input)
     return _dated(await _remembered_walk(input), input)
 
 
@@ -673,69 +701,30 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     the first hop that reaches it, via its strongest parent), so `path` is
     the shortest chain the walk found and a reader can draw the result as
     a tree.
+
+    A `closure` follows one transitive relation in one direction instead
+    (`facts_closure.closure_walk`).
     """
     ch = get_client()
-    # The seed is canonicalised the way the WRITE path stores entities (articles and
-    # possessives stripped, head noun singularised, first person -> "user"), exactly as
-    # facts.path does: a bare lower() would make "Alice's" and "The user" miss the rows
-    # written for "alice" and "user", and memory.ask's expansion step passes seeds in the
-    # question's own words. The walk leaves from every name of the seed's cluster in the
-    # namespace's identity, in every spelling a node can have for it.
-    raw = input.seed_entity.strip().lower()
-    spellings = entity_spellings(input.seed_entity) or [raw]
-    identity = await identity_app.resolve(
-        input.org, input.namespace, [input.seed_entity], op="facts.traverse", ch=ch
-    )
-    identity_app.note_capped("facts.traverse", identity, [input.seed_entity])
-    block = identity.block() or None
-    if identity.hidden(spellings[0]):
-        return FactsTraverseOutput(seed=spellings[0], nodes=[], identity=block)
-    seeds = list(identity.matching(input.seed_entity)) or spellings
+    if input.closure:
+        # Imported here: the closure module imports this one.
+        from server.memory.app.facts_closure import closure_walk
 
-    async def see(names: list[str]) -> dict[str, tuple[str, ...]]:
-        """Each name a hop reached with its cluster's names, the display name first;
-        the hidden ones left out. One more round of the identity for each hop."""
-        nonlocal identity
-        identity = await identity_app.widen(identity, names, op="facts.traverse", ch=ch)
-        hidden = await identity_app.hidden_among(identity, names, op="facts.traverse", ch=ch)
-        return {
-            n: tuple(dict.fromkeys((identity.display(n), *identity.names_for(n))))
-            for n in names
-            if n not in hidden
-        }
-
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "top_k_per_hop": int(input.top_k_per_hop),
-        "min_co": int(input.min_co_occur),
-    }
-    typed = bool(input.labeled or input.relations)
-    if input.as_of is not None:
-        params["as_of"] = input.as_of
-    # Both typed and untyped edges use half-open validity intervals.
-    interval = fact_relations.interval_sql(past=input.as_of is not None)
-    validity_predicate = f"""
-              AND {interval}
-    """
-    # Typed walk: the edge set comes from entity_triples, carrying the
-    # relation and its direction, with an optional label filter. Same
-    # aggregation, same trim — only the edge source changes.
-    relation_predicate = ""
-    if input.relations:
-        # The stored relation is the write path's canonical verb (`_query_relation`), as
-        # facts.path and facts.list filter it; a plain lower-case form would miss every
-        # inflected verb (`works_at` is stored `work_at`).
-        params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
-        relation_predicate = "AND relation IN {rels:Array(String)}"
-    supported = await _needs_support(input.org, input.namespace)
+        return await closure_walk(input, ch)
+    setup = await walk_setup(input, ch)
+    if setup.hidden:
+        return setup.unwalked()
+    params, supported = setup.params, setup.supported
+    # Typed walk: the edge set comes from entity_triples, carrying the relation and its
+    # direction, with an optional label filter. Same aggregation, same trim: only the
+    # edge source changes.
     hop: dict[str, Any] = {
-        "typed": typed,
-        "relation_predicate": relation_predicate,
-        "validity_predicate": validity_predicate,
+        "typed": bool(input.labeled or input.relations),
+        "relation_predicate": RELATIONS_SQL if input.relations else "",
+        "validity_predicate": setup.validity,
         "rank_by": _rank_by_for(input),
         "supported": supported,
-        "past": input.as_of is not None,
+        "past": setup.past,
     }
     sql = _traverse_hop_sql(**hop)
     windowed = _traverse_hop_sql(**hop, windowed=True) if supported else ""
@@ -758,7 +747,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
         _hop,
-        seed_spellings=seeds,
+        seed_spellings=setup.seeds,
         max_hops=int(input.max_hops),
         max_nodes=int(input.max_nodes),
         hub_fn=(
@@ -766,16 +755,104 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
             if (hub_degree or hub_share)
             else None
         ),
-        see=see,
+        see=setup.see,
     )
-    seed_cid = await _colour_by_community(ch, input.org, input.namespace, seed, nodes)
+    seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
         seed=seed,
         seed_community_id=seed_cid,
         nodes=nodes,
         truncated=truncated,
         hubs=hubs,
-        identity=block,
+        identity=setup.block,
+    )
+
+
+# The relation filter of a typed walk over `params["rels"]`, the write path's canonical
+# verbs (`query_relation`), as facts.path and facts.list filter it: a plain lower-case
+# form would miss every inflected verb (`works_at` is stored `work_at`).
+RELATIONS_SQL = "AND relation IN {rels:Array(String)}"
+
+
+@dataclass
+class WalkSetup:
+    """What a walk and a closure share before their first hop: the seed in the namespace's
+    identity, and the parameters and predicates of the hop statement."""
+
+    seed: str  # the seed's canonical form
+    hidden: bool  # a person hides the seed: the walk answers no node
+    block: list[IdentityEntry] | None  # the answer's identity block
+    seeds: list[str]  # the names the first hop leaves from: the seed's cluster
+    # Each name a hop reached with its cluster's names, the display name first; the hidden
+    # ones left out.
+    see: Callable[[list[str]], Awaitable[dict[str, tuple[str, ...]]]]
+    params: dict[str, Any]
+    validity: str  # the validity predicate of the edge rows
+    supported: bool  # a fact is followed only while a row stands behind it
+    past: bool  # `as_of` was sent
+
+    def unwalked(self) -> FactsTraverseOutput:
+        """The answer for a hidden seed: no node."""
+        return FactsTraverseOutput(seed=self.seed, nodes=[], identity=self.block)
+
+
+async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
+    """The seed and its identity, and the hop statement's parameters.
+
+    The seed is canonicalised the way the WRITE path stores entities (articles and
+    possessives stripped, head noun singularised, first person -> "user"), exactly as
+    facts.path does: a bare lower() would make "Alice's" and "The user" miss the rows
+    written for "alice" and "user", and memory.ask's expansion step passes seeds in the
+    question's own words. The walk leaves from every name of the seed's cluster in the
+    namespace's identity, in every spelling a node can have for it."""
+    raw = input.seed_entity.strip().lower()
+    spellings = entity_spellings(input.seed_entity) or [raw]
+    identity = await identity_app.resolve(
+        input.org, input.namespace, [input.seed_entity], op="facts.traverse", ch=ch
+    )
+    identity_app.note_capped("facts.traverse", identity, [input.seed_entity])
+    block = identity.block() or None
+    hidden = identity.hidden(spellings[0])
+    seeds = list(identity.matching(input.seed_entity)) or spellings
+
+    async def see(names: list[str]) -> dict[str, tuple[str, ...]]:
+        """Each name a hop reached with its cluster's names, the display name first;
+        the hidden ones left out. One more round of the identity for each hop."""
+        nonlocal identity
+        identity = await identity_app.widen(identity, names, op="facts.traverse", ch=ch)
+        hidden = await identity_app.hidden_among(identity, names, op="facts.traverse", ch=ch)
+        return {
+            n: tuple(dict.fromkeys((identity.display(n), *identity.names_for(n))))
+            for n in names
+            if n not in hidden
+        }
+
+    params: dict[str, Any] = {
+        "org": input.org,
+        "ns": input.namespace,
+        "top_k_per_hop": int(input.top_k_per_hop),
+        "min_co": int(input.min_co_occur),
+    }
+    if input.as_of is not None:
+        params["as_of"] = input.as_of
+    if input.relations:
+        params["rels"] = [query_relation(r) for r in input.relations]
+    # Both typed and untyped edges use half-open validity intervals.
+    interval = fact_relations.interval_sql(past=input.as_of is not None)
+    validity_predicate = f"""
+              AND {interval}
+    """
+    return WalkSetup(
+        seed=spellings[0],
+        hidden=hidden,
+        block=block,
+        seeds=seeds,
+        see=see,
+        params=params,
+        validity=validity_predicate,
+        # A hidden seed is walked no further: its support is not read.
+        supported=not hidden and await _needs_support(input.org, input.namespace),
+        past=input.as_of is not None,
     )
 
 
@@ -978,6 +1055,8 @@ async def _walk(
                 via_relation=str(r.get("relation") or ""),
                 via_direction=str(r.get("direction") or ""),
                 via_provenance=str(r.get("provenance") or ""),
+                valid_from=iso_utc_ms(r.get("valid_from")),
+                valid_to=iso_utc_ms(r.get("valid_to")),
                 hub=held_here,
                 degree=int(degree_of.get(dst, 0)),
                 path=path,
@@ -1012,7 +1091,7 @@ async def _hubs_of(kept: list[dict[str, Any]], hub_fn: Any) -> tuple[set[str], d
     return set(held), degree_of
 
 
-async def _colour_by_community(
+async def colour_by_community(
     ch: Any, org: str, namespace: str, seed: str, nodes: list[Any]
 ) -> int | None:
     """Colour by community: one lookup for the seed and every node, fail-open; a namespace
@@ -1135,7 +1214,7 @@ async def _path_search(
     typed = bool(input.labeled or input.relations)
     relation_predicate = ""
     if input.relations:
-        params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
+        params["rels"] = [query_relation(r) for r in input.relations]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = not typed and await _needs_support(input.org, input.namespace)
     past = input.as_of is not None

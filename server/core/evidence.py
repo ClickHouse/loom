@@ -1,6 +1,7 @@
 """The evidence a search hit carries beside its text: when the item was created, how far
 its source is graded to be relied on, how it matched, where its text sits in the
-document a fetch serves, where the copy came from and the hit's stable ref.
+document a fetch serves, where the copy came from and the hit's stable ref; and what a
+fetch served of a document's text (`FetchEvidence`).
 
 A value Loom does not know is null, never a guess, and no time before 1971 is served:
 an upstream that sends 0 for an unknown time, or a stored epoch, reads null.
@@ -12,9 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -59,16 +60,44 @@ class SyncedFrom(BaseModel):
 
 
 class TextRange(BaseModel):
-    """Where a hit's text sits in the text a default read serves of its document.
-
-    `knowledge.get` serves that text: characters count from 0, `char_end` exclusive,
-    and lines from 1, both ends inclusive."""
+    """A span of the text `knowledge.get` serves of a document: where a hit's text sits,
+    or what a read served. Characters count from 0, `char_end` exclusive, and lines from
+    1, both ends inclusive."""
 
     char_start: int = Field(ge=0)
     char_end: int = Field(ge=0)
-    # Null for a chunk whose metadata records no `line_start`.
+    # Null for a chunk whose metadata records no `line_start`, and for a span that holds
+    # no character.
     line_start: int | None = Field(default=None, ge=1)
     line_end: int | None = Field(default=None, ge=1)
+
+
+class FetchEvidence(BaseModel):
+    """What a document read served of the text: where it is held, how long the text is,
+    the span `content` holds and whether the pages read cover all of it."""
+
+    # The namespace the document is read in: for a mirrored copy, the reader's.
+    namespace: str | None = None
+    # Characters in the whole text the read serves from: without the passages the
+    # original hid, or with them under `include_hidden`.
+    body_total: int | None = Field(default=None, ge=0)
+    # How many lines the whole text holds, split at each line feed.
+    line_count: int | None = Field(default=None, ge=0)
+    # The span `content` holds in that text; its lines are null when it holds no
+    # character.
+    range: TextRange | None = None
+    # True when the pages of this read, this one included, cover the whole text of one
+    # version: the span starts at 0, this page ends at `body_total`, and every page read
+    # the same version.
+    complete: bool | None = None
+    # `complete` when `complete` is true, else `partial`.
+    evidence: Literal["complete", "partial"] | None = None
+
+
+def as_partial(page: Mapping[str, Any]) -> dict[str, Any]:
+    """`page`, a dumped `FetchEvidence` answer, once a cut has left out part of the text it
+    served: its pages no longer cover the whole text."""
+    return {**page, "complete": False, "evidence": "partial"}
 
 
 class AuthorRef(BaseModel):
@@ -160,9 +189,11 @@ __all__ = [
     "Authority",
     "Evidence",
     "EvidenceLevel",
+    "FetchEvidence",
     "MatchedBy",
     "SyncedFrom",
     "TextRange",
+    "as_partial",
     "clean_iso",
     "clean_time",
     "hit_ref",

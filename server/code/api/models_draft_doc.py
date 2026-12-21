@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from server.code.api.models_common import _KeepsNamedNamespace
 from server.code.domain.draft_doc import DraftTargetKind
 from server.code.domain.index.remote import RepoReference
+from server.operations.reply_shape import ReplyChars
 
 # Why a tree call stopped before its bound: a drafts cap; '' none.
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
@@ -147,7 +148,7 @@ class CodeDraftDocOutput(BaseModel):
 DraftTargetState = Literal["none", "waiting", "unknown"]
 
 
-class CodeDraftTargetsInput(BaseModel):
+class CodeDraftTargetsInput(ReplyChars):
     """The scopes Explore offers to draft for the file a person views."""
 
     org: str = Field(

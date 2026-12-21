@@ -147,20 +147,48 @@ async def reached(emails: Sequence[str], reach: Reach) -> set[tuple[str, str]]:
 async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]]:
     """`reader_identity.resolve_reader`'s accounts: the active verified accounts of `org`
     whose handle is `owner` or whose email is `subject`, in any case, each with its link's
-    signed domain and issuer ('' with none), at most 129."""
+    signed domain and issuer ('' with none), and the verified aliases of the person `owner`,
+    lower-cased as the rows keep it (`pg_alias_rows`), each a row of its person with no
+    password, domain or issuer; at most 129."""
+    from server.auth import pg_alias_rows
+
     await mode_steps.ready(STEP)
+    await mode_steps.ready(pg_alias_rows.STEP)
     return await pg.fetch_rows(
-        "SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
+        "(SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
         "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
         "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
         "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
         f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
         f"AND ({equals(folded('n.owner_email'), folded('$3::text'))} "
-        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129",
+        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129) "
+        "UNION ALL (SELECT '' AS namespace, a.person, a.address, '', '', '' "
+        "FROM loom.person_aliases AS a WHERE a.org = $1 AND a.state = 'verified' "
+        "AND a.person = $4 LIMIT 129) LIMIT 129",
         org,
         subject,
         owner,
+        owner.lower(),
     )
+
+
+# The second of a link `l` plus $4, past $3: whole seconds, as ClickHouse's toUnixTimestamp.
+_SINCE = " AND floor(extract(epoch FROM l.linked_at))::bigint + $4::bigint > $3::bigint"
+_LINKED_SINCE = (
+    "SELECT 1 AS newer FROM loom.namespaces AS n "
+    f"WHERE n.org = $1 AND {equals(folded('n.owner_email'), '$2')} AND n.active "
+    f"AND n.password_hash <> '' AND {_linked(_SINCE)} LIMIT 1"
+)
+
+
+async def linked_since(org: str, owner: str, issued: int, margin: int) -> bool:
+    """`scim_people._Decision.linked_since` on the heads: whether an active password
+    account of `owner` (lower-cased) in `org` holds a live link to the address it names
+    whose second, plus `margin`, is past `issued`. A row refuses a token, so the statement
+    is always sent (`pg.fetch`): text Postgres cannot store fails the read, where
+    `pg.fetch_rows` would answer no link."""
+    await mode_steps.ready(STEP)
+    return bool(await pg.fetch(_LINKED_SINCE, org, owner, issued, margin))
 
 
 async def linked(email: str) -> list[tuple[str, str]]:
@@ -323,8 +351,7 @@ def _columns(rows: Sequence[dict[str, Any]], at: Callable[[Any], datetime]) -> l
 async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     """Insert a page of ClickHouse's rows; a key Postgres holds already was written by the
     new build, so it is newer. A row holding text Postgres cannot store is left out and
-    logged: a missing link reaches no account, and no link keeps anyone out. The rows
-    inserted."""
+    logged: a missing link reaches no account and verifies none. The rows inserted."""
     kept = []
     for r in page:
         if not storable(r):

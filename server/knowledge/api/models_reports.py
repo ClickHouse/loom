@@ -11,6 +11,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.core.request_ids import CALLER_REQUEST_ID
 from server.memory.api.models_common import IdentityName
+from server.operations.reply_shape import ReplyChars
 
 ReportKindWire = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit files these; a removal request comes from request_removal.
@@ -171,7 +172,7 @@ class KnowledgeReportsSubmitOutput(BaseModel):
     version: int
 
 
-class KnowledgeReportsGetInput(BaseModel):
+class KnowledgeReportsGetInput(ReplyChars):
     """One report, with the problem, the suggested correction and the evidence, when you
     can read its target. A mirrored document's words need the revision it reports."""
 
@@ -332,7 +333,7 @@ class KnowledgeReportsGetOutput(BaseModel):
     report: KnowledgeReportDetail | None = None
 
 
-class KnowledgeReportsListInput(BaseModel):
+class KnowledgeReportsListInput(ReplyChars):
     """The namespace's report queue, newest change first: every report for an admin, the
     reports you filed for anyone else. Rows carry no problem text, correction or target
     state: open one with knowledge.reports.get. group_by ["target"] counts the reports,
@@ -445,7 +446,8 @@ class KnowledgeReportsListOutput(BaseModel):
     truncated: bool = Field(
         default=False,
         description="True when more reports, or with `group_by` more reported revisions,"
-        " match than `limit`; narrow the filters to see the rest.",
+        " match than `limit`, or the read reached its scan cap before it saw every"
+        " matching report; narrow the filters to see the rest.",
     )
 
 

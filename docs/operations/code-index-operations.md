@@ -175,8 +175,13 @@ place when set.
 
 The setting settles trust, not reach. In the sandbox the egress proxy refuses a remote
 whose name resolves to a loopback, private or link-local address, whatever bundle is
-set, and no setting admits one. A forge on a private address therefore indexes only as an
-operator repository on a host that does not run the sandbox (see _Without the sandbox_).
+set, unless the name is in `LOOM_CODE_EGRESS_PRIVATE_HOSTS`. That setting lists the
+hostnames or IP literals of a forge or package registry on a private address (comma
+separated, no port or wildcard, matched exactly in any case; empty by default). A listed
+host may resolve to a loopback or private address, never a link-local or
+instance-metadata one, and the proxy connects to the address it resolved, as for any
+host. Listing a host accepts that a job's clone, fetch and dependency downloads reach
+that machine from the sandbox, on the proxy's ports only.
 
 `embed_exclude` (`LOOM_CODE_EMBED_EXCLUDE` for the scalar entry, and for a
 `LOOM_CODE_REPOS_JSON` entry without its own list) applies to configured entries only: a
@@ -195,7 +200,26 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`.
+host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
+that name where the remote is a path on the machine: one that starts, after any
+remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
+`:` and a `/` or a `\`
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
+A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
+of these: its text is read as `host/owner/name`, so the entry has the id of
+`srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
+absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
+for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
+repository on github.com. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
+and one part and has no id. An
+entry with no id keeps no Markdown files as documents, the documents of a synced source
+on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
+is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
+repository Loom does not index: name it `owner/name` or `host/owner/name`
+([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
+such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -334,7 +358,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
-  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  user. Network: a host with an empty disk makes one full clone per indexed repository,
+  and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
@@ -631,6 +656,22 @@ a pod's used bytes plus the most one other pod would hand it pass 80% of its dis
 tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
+
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
+
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
+
+Changing the list and restarting moves an entry to the pods of its new group.
 
 ## Compiler tier
 
@@ -1312,8 +1353,9 @@ removes untracked and ignored files, so that checkout must hold nothing else: no
 working clone, and not the tree an operator passes to the upload harness. The worker
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
 names as the jvm tier's, or one at a path Loom derives for the entry:
-`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it or under
-`LOOM_CODE_REPOS_ROOT`, or `<base checkout>.jvm`. It refuses any other tree with kind
+`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
+`checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
+org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
 was, its `.git` and packs included; the fix names the setting to change. It marks every
 checkout it takes, and repacks only those. The build's output, roughly the size of the
@@ -1702,7 +1744,8 @@ instead (_On macOS_ below). On Linux:
   `/etc/hosts` or nsswitch, and no search domains, so a remote needs its full DNS name),
   refuses it unless **every** address
   is public (loopback, private ranges, link-local and the cloud metadata address are
-  refused, including when reached through a redirect or a `.gitmodules` URL) and
+  refused, including when reached through a redirect or a `.gitmodules` URL; a host in
+  `LOOM_CODE_EGRESS_PRIVATE_HOSTS` may also be loopback or private) and
   connects to the address it vetted. Plain HTTP has no route. One job holds at most 32
   tunnels at a time. A client inside the sandbox reaches the proxy through a local relay
   (its HTTPS proxy), which bridges at most 32 connections; one more waits until a bridge
@@ -1982,7 +2025,8 @@ Otherwise:
   ports a job connects to. The ingest pass note and `workers.status` name the skip; the
   entry resumes once the sandbox is available;
 - self-registered repositories on a local path keep the parser tier and the static
-  compiler tiers but get no build-based tier (C/C++);
+  compiler tiers but get no build-based tier
+  ([which tiers](../features/code-index/repositories.md#self-service-repositories));
 - adding a repository or a branch from the page is refused with `SANDBOX_UNAVAILABLE`.
 
 **Self-registered repositories without the sandbox.**
@@ -2085,9 +2129,10 @@ An operator entry names it in `LOOM_CODE_REPOS_JSON`; an entry with a malformed 
 skipped. `code.repo.add` and `code.repo.remote_branches` take it from a platform admin
 only: the caller `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` asks for, with or without
 that setting. A branch added with `code.repo.add_branch` inherits it, and adding one to
-such an index takes a platform admin too. Branches of one repository share a mirror: the
-ingest pass fetches them in one negotiation only where remote, token and identity are
-the same, and each host's own fetch round fetches the mirror as its first entry.
+such an index takes a platform admin too. Branches of one repository share a mirror,
+within one org for a repository added with `code.repo.add`: the ingest pass fetches them
+in one negotiation only where remote, token and identity are the same, and each host's
+own fetch round fetches the mirror as its first entry.
 
 **Repositories added with `code.repo.add`.** The proxy is used where repository jobs
 run as plain processes, and there `code.repo.remote_branches`, `code.repo.add` and

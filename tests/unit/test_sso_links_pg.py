@@ -314,7 +314,29 @@ async def test_each_read_refuses_until_the_copy_has_passed(postgres: _Postgres) 
         await sso_links.reaching("a@x.io")
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
         await pg_sso_links.write("a@x.io", [("acme", "a")], "op", linked=True)
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        await pg_sso_links.linked_since("acme", "alice", 1_700_000_000, 36)
     assert _sent(postgres, "loom.sso_links") == [] and postgres.changed == []
+
+
+async def test_the_link_time_read_joins_the_heads_and_is_sent_whatever_text_it_names(
+    postgres: _Postgres,
+) -> None:
+    """A row of the link-time read refuses a token, so no answer stands in for the read:
+    the statement is sent with text Postgres cannot store too, where it fails."""
+    postgres.answers["AS newer"] = [{"newer": 1}]
+    since = (1_700_000_000, 36)
+    assert await pg_sso_links.linked_since("acme", "alice", *since) is True
+    assert await pg_sso_links.linked_since("acme", "ali\x00ce", *since) is True
+    first, second = _sent(postgres, "AS newer")
+    assert first == (pg_sso_links._LINKED_SINCE, ("acme", "alice", *since))
+    assert second[1][1] == "ali\x00ce"
+    sql = pg_sso_links._LINKED_SINCE
+    assert "FROM loom.namespaces AS n" in sql and "FROM loom.sso_links AS l" in sql
+    # A link is matched to the address its account names, and to no address asked for.
+    assert "l.email = n.contact_email" in sql and sql.count("l.email") == 1
+    postgres.answers["AS newer"] = []
+    assert await pg_sso_links.linked_since("acme", "alice", *since) is False
 
 
 async def _copied() -> None:

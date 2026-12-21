@@ -139,10 +139,10 @@ async def test_entries_unreadable_at_the_publish_stop_it(store: Store) -> None:
 async def test_the_later_map_is_the_one_whose_text_is_stored(store: Store) -> None:
     c, title = _converted()
     item = (await ingest_run._suppressed(JOB, c, title))[0].result.item
-    assert ingest_run._stored_map(item.text, c, item) == item.turn_map
+    assert await ingest_run._stored_map(JOB, item.text, c, item) == item.turn_map
     # A hold kept the turns at the publish, and was released since.
-    assert ingest_run._stored_map(c.text, c, item) == c.turn_map
-    other = ingest_run._stored_map("a text neither gives", c, item)
+    assert await ingest_run._stored_map(JOB, c.text, c, item) == c.turn_map
+    other = await ingest_run._stored_map(JOB, "a text neither gives", c, item)
     assert other.time_precision == "section" and other.turns == ()
 
 

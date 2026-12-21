@@ -46,6 +46,8 @@ from server.erasure.app import speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
+    JOB_DELETE_STEPS,
+    MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -224,7 +226,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 306  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 316  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -1346,6 +1348,8 @@ async def _saga_namespace(
         return run
 
     for name, fn in authority_steps(NAMESPACE_STEPS):
+        if name == MEDIA_JOBS_CUT and name not in completed and completed & JOB_DELETE_STEPS:
+            continue  # resumed past the jobs' delete: no count rather than a false 0
         if name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
             await _step(name, _marked, _held(fn))
         else:

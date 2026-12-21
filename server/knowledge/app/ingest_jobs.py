@@ -15,17 +15,19 @@ deleted, which ClickHouse's TTL drops at a later merge.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
+from server.knowledge.store.ingestions import Lane
 
 # The open jobs, and the newest-saved non-pending ones, `unprojected` compares at most, each.
 UNPROJECTED_PAGE = 1_000  # not a setting: a report's bound, said when reached
-# The org whose jobs Postgres's queue last offered this process: the next pass reads the
-# first org past it (`pg_jobs.due`), so the orgs take turns.
-_last_org = ""
+# The org whose jobs Postgres's queue of each lane last offered this process: the lane's
+# next pass reads the first org past it (`pg_jobs.due`), so the orgs take turns.
+_last_org: dict[Lane, str] = {}
 
 
 async def get(org: str, namespace: str, ingestion_id: str) -> dict[str, Any] | None:
@@ -47,6 +49,14 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
     if pg.enabled():
         return await pg_jobs.open_for_source(org, namespace, source_uri)
     return bool(await ingestions.open_for_source(org, namespace, source_uri, limit=1))
+
+
+async def upload_ended(org: str, namespace: str, upload_id: str) -> bool:
+    """Whether a job of the upload has ended, from the store whose jobs the originals sweep
+    reads: that end released an audio or video upload's file."""
+    if pg.enabled():
+        return await pg_jobs.upload_ended(org, namespace, upload_id)
+    return await ingestions.upload_ended(org, namespace, upload_id)
 
 
 async def unprojected(org: str, namespace: str) -> tuple[int, bool]:
@@ -90,14 +100,52 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
     return await ingestions.cancel_requested(org, namespace, ingestion_id)
 
 
-async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> list[dict[str, Any]]:
-    """The worker's queue (`ingestions.due`); under Postgres, Postgres's queue for the org
+async def due(
+    limit: int, *, stale_after_s: float, refused: Sequence[str], lane: Lane = Lane.INGEST
+) -> list[dict[str, Any]]:
+    """The `lane`'s queue (`ingestions.due`); under Postgres, Postgres's queue for the org
     in turn (`pg_jobs.due`). Neither offers a job of the `refused` orgs
     (`org_registry.work_refused`)."""
-    global _last_org
     if not pg.enabled():
-        return await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused)
-    held = await pg_jobs.due(limit, stale_after_s=stale_after_s, refused=refused, after=_last_org)
+        return await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused, lane=lane)
+    held = await pg_jobs.due(
+        limit,
+        stale_after_s=stale_after_s,
+        refused=refused,
+        after=_last_org.get(lane, ""),
+        lane=lane,
+    )
     if held:
-        _last_org = held[0]["org"]
+        _last_org[lane] = held[0]["org"]
     return held
+
+
+async def running_in_lane(
+    org: str, namespace: str, *, lane: Lane, stale_after_s: float, other_than: str
+) -> int:
+    """How many of the namespace's jobs of `lane`, other than `other_than`, a live run
+    holds (processing, saved within `stale_after_s`), from the store that holds the jobs."""
+    if pg.enabled():
+        return await pg_jobs.running_in_lane(
+            org, namespace, lane=lane, stale_after_s=stale_after_s, other_than=other_than
+        )
+    return await ingestions.running_in_lane(
+        org, namespace, lane=lane, stale_after_s=stale_after_s, other_than=other_than
+    )
+
+
+async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
+    """How many of the namespaces' audio and video jobs wait for or run their transcription
+    (the transcribe lane's open jobs), from the store that holds the jobs."""
+    if pg.enabled():
+        return await pg_jobs.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+    return await ingestions.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+
+
+async def oldest_open(lane: Lane) -> dict[str, datetime]:
+    """When the oldest open job of `lane` of each format was queued, across every org with
+    mirrors left out (naive UTC; a format with none absent), from the store that holds the
+    jobs."""
+    if pg.enabled():
+        return await pg_jobs.oldest_open(lane)
+    return await ingestions.oldest_open(lane)

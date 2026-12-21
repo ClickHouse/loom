@@ -1,8 +1,9 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
 to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, a malformed add, or an operator's malformed update, is a bad config,
-and the mining switch named alone registers nothing again."""
+it compares items, an add stores `discover_org_wide` beside its selectors, a malformed
+add, or an operator's malformed update, is a bad config, and the mining switch named
+alone registers nothing again."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import crawl_sources, source_push, sources
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
 
 _SOURCE = KnowledgeSource(
@@ -354,6 +356,8 @@ async def test_every_source_answer_states_its_access_rule(
         "stores_copy": True,
         "later_matches": True,  # a folder lists what is in it on each pass
         "limits": ["selected_groups_only", "link_shares_not_read"],
+        "permission_lag_bound_s": None,
+        "capped": False,
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):
@@ -384,6 +388,44 @@ async def test_every_source_answer_states_its_access_rule(
         "reader_policy": "unavailable",
         "reason": "mirrored_sources_off",
         "stores_copy": True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_an_add_stores_discover_org_wide_beside_the_selectors(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """Fails when a crawl add drops `discover_org_wide`, or when the switch changes the
+    selectors its approval covers, as the stored row reads back."""
+    committed: list[KnowledgeSource] = []
+
+    async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(source: KnowledgeSource, _draft: Any) -> None:
+        committed.append(source)
+
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+        discover_org_wide=on,
+    )
+    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    [saved] = committed
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.discover_org_wide is on
+    assert stored.crawl_options == {
+        "directory_subject": "directory@example.com",
+        "subjects": [{"type": "person", "email": "one@example.com"}],
     }
 
 

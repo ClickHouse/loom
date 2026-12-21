@@ -96,12 +96,18 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     ),
     "loom.usage_acted_credits": ("expiry", "hashes of credited write/read pairs; 3-day TTL."),
     "loom.analysis_secrets": ("deployment", "insights.query's sealed key and password."),
+    "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
+    "loom.control_state": (
+        "deployment",
+        "versioned control state of a feature, one key per subject; names and ids only; its "
+        "owning feature deletes a subject's key.",
+    ),
     "loom.deployment_config": ("deployment", "the deployment's own configuration rows."),
     "loom.embedder_calibration": ("deployment", "the embedder's measured distribution."),
     "loom.frontend_assets": ("deployment", "the dashboard's built files."),
@@ -179,6 +185,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
     ),
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
+    Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -260,6 +267,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.scim_users", (("id", "text"),)),
     # The org's single sign-on links: a deleted org's account signs in nobody.
     Batch("loom.sso_links", (("namespace", "text"), ("email", "text"))),
+    # The org's people's email aliases: a deleted org's alias admits nobody.
+    Batch("loom.person_aliases", (("person", "text"), ("address", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),

@@ -9,9 +9,10 @@ from pydantic import BaseModel, Field
 
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class KnowledgeGrepInput(BaseModel):
+class KnowledgeGrepInput(ReplyChars):
     """Every line of the namespace's documents that matches a pattern, in path and line order."""
 
     org: str

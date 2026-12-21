@@ -845,6 +845,15 @@ def test_a_repo_whose_reduction_holds_an_at_sign_in_a_part_is_refused() -> None:
         assert "git.example" not in str(e.value) and "made" not in str(e.value)
 
 
+def test_a_repo_that_is_a_path_on_the_machine_is_refused() -> None:
+    """Fails when a `repo` that is a path on the machine, plain or as a `file` URL, is
+    given a tag from its folders, or when its refusal holds a part of the value."""
+    for repo in ("/srv/git/acme/api.git", "file:///srv/git/acme/api.git"):
+        with pytest.raises(ValidationError) as e:
+            instructions.normalise_repo(repo)
+        assert "srv" not in str(e.value) and "acme" not in str(e.value)
+
+
 def test_audit_subject_compact() -> None:
     url = "https://user:secret@github.com/owner/app.git"
     body = InstructionsSyncInput(

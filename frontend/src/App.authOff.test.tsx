@@ -1,6 +1,6 @@
 // With auth off the page acts as the server's single user: the subject and org the boot
-// snippet names, the ones every call without a token acts as. Its namespaces are the ones
-// list_mine grants that user; a link's or the saved pick opens only when that list names it.
+// snippet names (`authOffWhoami`). Its namespaces are the ones list_mine grants that user;
+// a link's or the saved pick opens only when that list names it.
 import { cleanup, render, waitFor } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 

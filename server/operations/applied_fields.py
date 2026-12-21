@@ -52,6 +52,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers a closure with a plain walk of the relation, both
+    # directions, trimmed per parent, with no chains, and names `closure` in
+    # `ignored_args`.
+    "facts.traverse": {"closure": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
@@ -72,7 +76,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server that stores a source's card answers it in `card`.
+    # A server a release behind stores the entry without its vocabulary fields and names
+    # them in `ignored_args`.
+    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind answers every entry, unfiltered, and names `names` in
+    # `ignored_args`.
+    "namespace.list_ontology": {"names": ""},
+    # A server a release behind drafts from the namespace's memories alone, none from
+    # code, and names the three fields in `ignored_args`.
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
+    # A server that stores a source's card answers it in `card`. A server a release behind
+    # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -86,6 +100,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied.
@@ -106,6 +121,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -128,13 +144,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied, a document without hidden
     # passages answers alike with or without `include_hidden`, and a document that is no
-    # meeting or chat answers no turns with or without `include_turns`.
+    # meeting or chat answers no turns with or without `include_turns`. A server a
+    # release behind serves the whole text for `chars`, and the first page again for a
+    # continuation's `reply_offset`.
     "knowledge.get": {
+        "chars": "",
         "draft": "",
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "reply_offset": "",
         "turns_cursor": "",
     },
     "knowledge.citations.check": {"include_turns": ""},
@@ -163,19 +183,35 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    # A recheck answers a job like an upload's ingest.
-    "knowledge.ingest": {"recheck_hidden": ""},
+    # A recheck answers a job like an upload's ingest. A server a release behind ingests an
+    # audio or video upload as text and names `transcription` in `ignored_args`, as a
+    # current one does for a file that is not audio or video.
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out.
+    # behind leaves no tag out. One a release behind answers past `reply_chars`.
     "knowledge.search": {
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "reply_chars": "",
+    },
+    # A server a release behind assigns a source every reader of the namespace reads, and
+    # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
+    # `discover_org_wide` stores none and names it there.
+    "knowledge.source.worker_assign": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+    },
+    "knowledge.source.worker_assign_preview": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
@@ -222,7 +258,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`.
     "search.query": {
         "contains": "",
         "contains_whole": "",
@@ -231,6 +267,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "reply_chars": "",
         "since": "",
         "tags_every": "",
         "until": "",

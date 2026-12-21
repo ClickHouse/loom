@@ -27,7 +27,7 @@ or retired. The head row is written once the tree is brought over, so a pass its
 cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
 replica that cloned it again compares with the same stored documents.
 
-The documents follow the entry's id, which its remote names. A comparison under
+The documents follow the entry's id, which the entry names. A comparison under
 another id than the head row names, or under a row that names none, reads the
 addresses of this actor's documents under every other id before its writes. A file it
 writes that has such a document, under no legal hold and with no erasure waiting on
@@ -76,9 +76,9 @@ they change compares again, which retires a document no hold keeps any more. A
 retirement kept because the holds could not be read leaves the head row as it was, so
 the next pass compares again.
 
-Off, on an entry that is no longer the repository's trunk, or on one whose remote names
-no id, the same comparison runs with nothing selected: it retires the documents the leg
-wrote, under every id.
+Off, on an entry that is no longer the repository's trunk, or on one that names no id,
+the same comparison runs with nothing selected: it retires the documents the leg wrote,
+under every id.
 
 The target is the trunk, or a collection of the org the option names. A comparison
 into a collection retires every document the leg wrote in the trunk, whatever its id,
@@ -289,6 +289,18 @@ async def _refusal(cfg: Any, head: str, tree: Mapping[str, str]) -> Callable[[st
         return await gitrepo.show_file(git_dir, sha, name, max_bytes=max_bytes)
 
     return (await load_denylist(cfg, head, show)).reason
+
+
+async def _selection(
+    cfg: Any, head: str, paths: Sequence[str], bound: int
+) -> tuple[dict[str, str], int]:
+    """The files at `head` that the entry's deny rules take and `paths` select, at most
+    `bound` (path -> blob id), and how many past `bound` were left out."""
+    tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
+    refused = await _refusal(cfg, head, tree)
+    return docs.selected(
+        {path: blob for path, blob in tree.items() if not refused(path)}, paths, bound
+    )
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -581,13 +593,7 @@ async def _bring_over(
             # compares again.
             keeps.result.cut(f"{cfg.namespace}:documents@fleet unread", cfg=cfg)
             return None
-        tree = await gitrepo.ls_tree_blobs(cfg.git_dir, comparison.head)
-        refused = await _refusal(cfg, comparison.head, tree)
-        wanted, left_out = docs.selected(
-            {path: blob for path, blob in tree.items() if not refused(path)},
-            comparison.options.paths,
-            bound,
-        )
+        wanted, left_out = await _selection(cfg, comparison.head, comparison.options.paths, bound)
     # An entry with no id has no prefix of its own to compare.
     compared = await _compare(comparison, wanted, budget) if rid else (0, {}, [], {})
     if compared is None:
