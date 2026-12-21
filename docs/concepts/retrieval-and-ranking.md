@@ -155,16 +155,16 @@ together. It scores the first 30 candidates of the pool, or the run of them it e
 to score within the rerank timeout or before its caller's cut, names a partial head as
 `partly_reranked` in `degraded` (in `code.search`, one its request's `deadline_ms`
 shortened in `partial_reason` instead), orders the scored ones by score (ties in fused
-order) and keeps the rest after them in fused order. A deployment serves the aliases `LOOM_LOCAL_RERANKERS` lists
-(`jina-v1-tiny` by default; empty turns it off), where the `local-embedder` extra is
-installed (the image and Loom Lite have it). A name the server cannot run (an alias it
-does not serve, or any alias without fastembed) is refused (422), as is a code or
-knowledge search default naming one at start. Its files are pinned by sha256, and only
-the image carries `jina-v1-tiny`. Any alias whose files are missing, `jina-v1-tiny` on
-Loom Lite and a source install and `jina-v1-turbo` everywhere, is fetched from
-`huggingface.co` the first time a search names it, where its model directory is writable
-and the host is reachable; under the Helm chart's read-only root filesystem that takes a
-derived image or a writable directory ([local
+order) and keeps the rest after them in fused order. A deployment serves the aliases
+`LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
+`local-embedder` extra is installed (the image and Loom Lite have it). A name the server
+cannot run (an alias it does not serve, or any alias without fastembed) is refused
+(422), as is a code or knowledge search default naming one at start. Its files are
+pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are
+missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
+everywhere, is fetched from `huggingface.co` the first time a search names it, where its
+model directory is writable and the host is reachable; under the Helm chart's read-only
+root filesystem that takes a derived image or a writable directory ([local
 reranker](../operations/deployment.md#providers)). Searches keep their fused order until
 it lands. While a model loads, or when the process's one inference and its one wait leave
 a search no turn in time, it keeps its fused order and says so in `degraded` ([local
