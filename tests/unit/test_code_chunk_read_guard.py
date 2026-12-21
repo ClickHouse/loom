@@ -37,6 +37,7 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/compaction.py:optimize_final": _ALL,
     "server/code/store/index/prefix_twin.py:fill_twin": _ALL,
     "server/code/store/index/search.py:exact_rerank_by_ids": _STORE,
+    "server/code/store/index/content_store.py:_with_the_stores_vectors": "reads the store's own rows",
     "server/code/store/index/content_store.py:own_chunk_rows": "binds the branch's view itself",
     "server/code/store/index/content_store.py:drop_chunk_rows": "deletes the branch's own rows",
     "server/code/app/index/store_sweep.py:_free": "frees the store's own rows",
