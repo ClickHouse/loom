@@ -1621,17 +1621,20 @@ class _Cut:
 class _RerankingSection:
     """A search.query section (`memory` unless named) whose run reranks `cands` with
     builtin:local under a rerank timeout past the section's deadline, as memory.search's
-    and knowledge.search's do."""
+    and knowledge.search's do, for the org the search addresses (`org`)."""
 
-    def __init__(self, cands: list[R.RerankCandidate], name: str = "memory") -> None:
+    def __init__(
+        self, cands: list[R.RerankCandidate], name: str = "memory", org: str = "o"
+    ) -> None:
         self.cands = cands
         self.name = name
+        self.org = org
 
     def applies(self, plan: Any) -> LegCoverage | None:
         return None
 
     async def run(self, plan: Any) -> sections.SectionResult:
-        found = await _local(self.cands, timeout_s=5)
+        found = await _local(self.cands, timeout_s=5, org=self.org)
         return sections.SectionResult(
             self.name, found, LegCoverage(leg=self.name, state="searched")
         )
@@ -1697,6 +1700,54 @@ async def test_search_querys_memory_and_knowledge_sections_both_rerank(
     assert [c.content_excerpt for c in results["memory"].value] == ["b 2", "a 1"]
     assert [c.content_excerpt for c in results["knowledge"].value] == ["d 4", "c 3"]
     assert len(stub_model.calls) == 2 and degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_a_search_query_section_another_org_displaces_answers_with_its_hits_as_busy(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Org a's search.query runs its memory and knowledge sections at once: one section's
+    inference holds the slot and the other waits for it. Org b's search takes that wait,
+    and a's waiting section answers with its hits in their fused order and the busy note,
+    while a's other section reranks and b's search runs after it."""
+    await _loaded()
+    memory, knowledge = _cands("a 1", "b 2"), _cands("c 3", "d 4")
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+    sections.register_section(_RerankingSection(memory, "memory", org="a"))
+    sections.register_section(_RerankingSection(knowledge, "knowledge", org="a"))
+    turns = local_rerank._turns()
+    other_cands = _cands("o 1", "o 2")
+
+    async def _other() -> tuple[list[R.RerankCandidate], list[str]]:
+        degradations.begin()
+        return await _local(other_cands, timeout_s=5, org="b"), degradations.current()
+
+    stub_model.hold = threading.Event()
+    degradations.begin()
+    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    run = asyncio.create_task(sections.run_sections(plan, _Cut(5)))
+    try:
+        await _until(lambda: len(stub_model.calls) == 1 and turns.seat is not None)
+        assert turns.holder == "a" and cast(Any, turns.seat).org == "a"
+        other = asyncio.create_task(_other())
+        await _until(lambda: turns.seat is not None and turns.seat.org == "b")
+    finally:
+        stub_model.hold.set()
+    results = {r.name: r for r in await run}
+    held = "memory" if stub_model.calls[0][1] == ["a 1", "b 2"] else "knowledge"
+    displaced = "knowledge" if held == "memory" else "memory"
+    assert {n: r.leg.state for n, r in results.items()} == {
+        "memory": "searched",
+        "knowledge": "searched",
+    }
+    assert results[displaced].value is (knowledge if displaced == "knowledge" else memory)
+    assert [c.content_excerpt for c in results[held].value] == (
+        ["b 2", "a 1"] if held == "memory" else ["d 4", "c 3"]
+    )
+    assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    out, notes = await other
+    assert [c.content_excerpt for c in out] == ["o 2", "o 1"] and notes == []
+    assert len(stub_model.calls) == 2
 
 
 @pytest.mark.asyncio
