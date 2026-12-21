@@ -7,8 +7,9 @@ shell history and in the process list, where any user of the machine reads it.
 sent. `read_secret` reads the one given. A field token that would carry the secret
 (`credential=…`) and a leftover argument that might be it are refused before any token is
 typed (`may_hold_secret`, which `loom.cli` asks). No message names the value: the
-refusal and every `SecretError` name the option, and a decoding error is raised without
-its cause, which holds the bytes.
+refusal and every `SecretError` name the option and not its argument, which may be the
+value given in place of a name, and a decoding error is raised without its cause, which
+holds the bytes.
 """
 
 from __future__ import annotations
@@ -103,7 +104,10 @@ def _bytes(args: argparse.Namespace, what: str) -> bytes:
     if name is not None:
         value = os.environ.get(name)
         if not value:
-            raise SecretError(f"--{what}-env {name}: not set or empty")
+            raise SecretError(
+                f"--{what}-env: no variable of that name is set, or it is empty; name the "
+                "variable, not its value"
+            )
         # The bytes the environment holds: Python decoded them with surrogateescape.
         return value.encode("utf-8", "surrogateescape")
     path = getattr(args, f"{what}_file", None)
@@ -115,7 +119,7 @@ def _bytes(args: argparse.Namespace, what: str) -> bytes:
         with open(path, "rb") as f:
             return f.read(SECRET_MAX_BYTES + 1)
     except OSError as e:
-        raise SecretError(f"--{what}-file {path}: {e.strerror or type(e).__name__}") from None
+        raise SecretError(f"--{what}-file: {e.strerror or type(e).__name__}") from None
 
 
 def read_secret(args: argparse.Namespace, *, what: str) -> str:
@@ -135,12 +139,15 @@ def read_secret(args: argparse.Namespace, *, what: str) -> str:
     return text
 
 
-def may_hold_secret(tokens: Sequence[str], fields: Collection[str]) -> bool:
-    """Whether a leftover argument may be a secret: one that is no field token (`name=…`
-    or `name:=…`, a dotted name included), such as a stray value or a mistyped option
-    that took one, or a token that names a field of `fields`."""
+def may_hold_secret(
+    tokens: Sequence[str], secret: Collection[str], fields: Collection[str]
+) -> bool:
+    """Whether a leftover argument may be a secret: any but a field token (`name=…` or
+    `name:=…`, a dotted name included) whose first segment is one of `fields` and none of
+    `secret`. A stray value, a mistyped option that took one, or a value that holds `=`
+    such as padded base64 names no field, so none reaches a refusal that would print it."""
     for token in tokens:
         named = _FIELD_TOKEN.match(token)
-        if named is None or named.group(1) in fields:
+        if named is None or named.group(1) in secret or named.group(1) not in fields:
             return True
     return False

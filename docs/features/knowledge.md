@@ -2305,8 +2305,9 @@ item and no count.
 `loom sources catalog --namespace eng` prints one line a card: its namespace and name, its
 kind and type, the mode it is read at, its state and the documents you may read, then the
 first sentence of its description. The repository sets follow as cards, then one line a
-pushed set. It reads every page through `next`. `--source` and `--kind` keep the sources
-named, and `--json` prints the answers of the pages it read as one JSON array.
+pushed set. It reads every page through `next`, asking only for the card parts it prints
+and no items. `--source` and `--kind` keep the sources named, and `--json` prints the
+answers of the pages it read as one JSON array.
 
 `loom sources catalog --namespace eng --lint`, from a namespace admin, adds each card's
 findings, one line each with its action (`refuse` or `advise`), rule, field and the matched

@@ -35,6 +35,10 @@ _CAPPED: Final = (
     "loom sources catalog: more cards than one run reads; narrow with --source or --kind"
 )
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s")
+# The card parts the lines print, sent as `fields` with `include_items` false: the server
+# reads no other part and lists no item, each of which takes room on every page. `items`
+# keeps the documents counted.
+PRINTED_PARTS: Final = ("items", "mode")
 
 CATALOG_HELP: Final = """\
 Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind
@@ -43,7 +47,7 @@ first sentence of its description, then the repository document sets and each na
 largest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:
 `refuse` keeps a text from being saved or served, `advise` does not. --source and --kind
 keep the sources named. --json prints the operation's answers as one JSON array, one
-answer per page read.
+answer per page read, each card with only the parts this command prints and no items.
 
   loom sources catalog --namespace eng
   loom sources catalog --namespace eng --kind slack --lint
@@ -177,7 +181,8 @@ def _cursor(answer: Mapping[str, Any]) -> str:
 
 async def _pages(agent: Any, args: argparse.Namespace) -> tuple[list[Any], bool]:
     """Every page of the catalogue, at most `MAX_PAGES`, and whether more were left."""
-    body: dict[str, Any] = {}
+    parts = [*PRINTED_PARTS, "card_lint"] if args.lint else list(PRINTED_PARTS)
+    body: dict[str, Any] = {"fields": parts, "include_items": False}
     if args.sources:
         body["sources"] = args.sources
     if args.kinds:

@@ -392,12 +392,14 @@ def _take_tokens(
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
     standard input is read. A command that reads a secret (`secret_fields`) refuses a
-    leftover that may be the secret, or a token that names it, and prints none of them."""
+    leftover that is no token of another field of its op, and prints none of them."""
+    tokens_op = getattr(args, "tokens_op", None)
     # Before anything else that prints a leftover argument: one may be a secret.
     secret = getattr(args, "secret_fields", ())
-    if secret and extra and cli_secrets.may_hold_secret(extra, secret):
-        parser.exit(2, cli_secrets.refusal(args.command, secret[0]) + "\n")
-    tokens_op = getattr(args, "tokens_op", None)
+    if secret and extra:
+        named = [f.field for f in cli_fields.forms(tokens_op)] if tokens_op else []
+        if cli_secrets.may_hold_secret(extra, secret, [*named, *cli_fields.ANY_OP_KEYS]):
+            parser.exit(2, cli_secrets.refusal(args.command, secret[0]) + "\n")
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")

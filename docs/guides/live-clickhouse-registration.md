@@ -346,7 +346,9 @@ target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). A connec
 check cannot make fails the item of its cause instead, in that item's words: item 1 for a
 host Loom may no longer reach, item 3 for a stored credential that cannot be opened or a
 login that fails, which a rotate fixes. Nothing is stored, and the approved spec keeps
-serving. A digest other than the pending one answers `digest_mismatch`.
+serving. `loom live source approve` prints the failed item as `failed: <item>: <sentence>`,
+then what failed and `run: <statement>`, and exits 1. A digest other than the pending one
+answers `digest_mismatch`.
 
 A passing check activates the spec, raises the source's `generation` and answers the
 source with every operation of the spec. The source is ready once items 1 to 11 and item

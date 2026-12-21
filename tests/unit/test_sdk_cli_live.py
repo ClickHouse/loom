@@ -178,6 +178,39 @@ def test_check_prints_each_failed_check_and_exits_1_while_one_fails(
     assert _source(capsys, "check")[1] == ("events: stale; check expired at 2026-12-01 10:00 UTC\n")
 
 
+def test_an_approval_whose_check_failed_prints_the_failed_check_and_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sentence = (
+        "Operation errors_by_service did not return its declared columns with its golden "
+        "parameters (columns_mismatch)."
+    )
+    golden = {
+        "item": 12,
+        "code": "golden",
+        "ok": False,
+        "sentence": sentence,
+        "statement": "Run the operation's statement with its golden parameters.",
+        "operation": "errors_by_service",
+        "subject": "column n",
+    }
+    detail = {
+        "code": "VALIDATION_ERROR",
+        "message": sentence,
+        "reason": "check_failed",
+        "checks": [golden],
+    }
+    wired(ScriptedServer(live_source_approve=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "approve", "--digest", DIGEST)
+    assert code == 1
+    assert out.splitlines() == [
+        f"  failed: 12: {sentence}",
+        "    column n",
+        "    run: Run the operation's statement with its golden parameters.",
+    ]
+    assert err == f"loom live source approve: VALIDATION_ERROR: {sentence}\n"
+
+
 def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_command(
     wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -239,6 +272,7 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
                 {**would, "summary": "Removes events, its stored credential and its 2 operations."},
                 {**would, "dry_run": False, "summary": "Removed events and its 2 operations."},
                 {**would, "removed": False, "summary": "No live source named events in analytics."},
+                would,
             ]
         )
     )
@@ -261,14 +295,18 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
         1,
         "No live source named events in analytics.\n",
     )
+    code, out, _ = _source(capsys, "remove")
+    assert code == 0
+    assert out.splitlines()[0] == "events: would be removed, with its stored credential"
     assert _sent(server, "live.source.remove") == [
         {"name": "events"},
         {"name": "events", "apply": True},
         {"name": "events", "apply": True},
+        {"name": "events"},
     ]
     code, _, err = _source(capsys, "remove", "--confirm", "other")
     assert code == 2 and "--confirm events" in err
-    assert len(server.sent("live.source.remove")) == 3
+    assert len(server.sent("live.source.remove")) == 4
 
 
 def test_list_prints_each_source_its_connection_and_its_operations(

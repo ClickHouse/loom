@@ -1,11 +1,13 @@
 """A live source's credential reaches `loom live source add` and `rotate` only from a file,
 standard input or a named variable: written as an argument in any form it exits 2 with
-nothing sent and the value in no output or log line, and a credential that cannot be read
-is refused naming its option, never the value."""
+nothing sent and the value in no output or log line, a credential that cannot be read is
+refused naming its option, never its argument or the value, and the call ledger's
+projection of the body sent holds no credential."""
 
 from __future__ import annotations
 
 import io
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -13,9 +15,13 @@ from typing import Any
 import pytest
 from loom import cli, cli_secrets
 
+from server.live.api.models_sources import LiveSourceAddInput, LiveSourceRotateInput
+from server.observability.event_args import project_args
 from tests.unit.docs_cli import ScriptedServer, Wire, wiring
 
 CANARY = "s3cret-canary-7f3a"
+# A padded base64 value: its text before the padding reads as a field's name.
+PADDED = "Zm9vYmFyYmF6=="
 ADD, ROTATE = "live.source.add", "live.source.rotate"
 CHECKS = [
     {"item": 1, "code": "host", "ok": True, "sentence": "The host answers."},
@@ -73,7 +79,8 @@ def _stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
 
 
 def _shown_nowhere(out: str, err: str, caplog: pytest.LogCaptureFixture) -> bool:
-    return CANARY not in out and CANARY not in err and CANARY not in caplog.text
+    shown = (out, err, caplog.text)
+    return not any(value in text for value in (CANARY, PADDED.rstrip("=")) for text in shown)
 
 
 ON_THE_COMMAND_LINE = [
@@ -83,6 +90,8 @@ ON_THE_COMMAND_LINE = [
     [f'credential:="{CANARY}"'],
     [f"credential=@/tmp/{CANARY}"],
     [CANARY],
+    [PADDED],
+    ["login=loom_reader", PADDED],
     ["--credntial", CANARY],
     [f"--cred={CANARY}"],
     ["--credential"],
@@ -133,9 +142,11 @@ def test_the_credential_is_read_from_stdin_a_file_or_a_variable(
 UNREADABLE = {
     "an empty file": (["--credential-file", "{tmp}/empty"], "the credential is empty"),
     "a blank file": (["--credential-file", "{tmp}/blank"], "the credential is empty"),
-    "a missing file": (["--credential-file", "{tmp}/missing"], "--credential-file {tmp}/missing"),
-    "an unset variable": (["--credential-env", "LIVE_PW"], "--credential-env LIVE_PW"),
-    "an empty variable": (["--credential-env", "LIVE_EMPTY"], "--credential-env LIVE_EMPTY"),
+    "a missing file": (["--credential-file", "{tmp}/missing"], "--credential-file: No such file"),
+    "a value in place of a path": (["--credential-file", CANARY], "--credential-file: No such"),
+    "an unset variable": (["--credential-env", "LIVE_PW"], "--credential-env: no variable"),
+    "an empty variable": (["--credential-env", "LIVE_EMPTY"], "--credential-env: no variable"),
+    "a value in place of a name": (["--credential-env", CANARY], "--credential-env: no variable"),
     "a long file": (["--credential-file", "{tmp}/long"], "longer than 65536 bytes"),
     "bytes that are not text": (["--credential-file", "{tmp}/binary"], "not UTF-8 text"),
     "both options": (
@@ -165,7 +176,9 @@ def test_an_unreadable_credential_exits_2_naming_its_option(
     given, named = UNREADABLE[case]
     code, out, err = _live(capsys, verb, *(g.replace("{tmp}", str(tmp_path)) for g in given))
     assert code == 2
-    assert named.replace("{tmp}", str(tmp_path)) in err
+    assert named in err
+    # The option's argument may be the value given in place of a path or a name.
+    assert str(tmp_path) not in err and "LIVE_" not in err
     assert _shown_nowhere(out, err, caplog)
     assert server.bodies == {}
 
@@ -223,9 +236,24 @@ def test_a_failed_checklist_prints_each_failed_check_and_the_servers_words(
 
 
 def test_a_leftover_argument_may_hold_a_secret_unless_it_is_another_fields_token() -> None:
-    assert not cli_secrets.may_hold_secret(
-        ["host=ch.example.com", "limits.max_execution_s:=20", "required_filters.a.b=ts"],
-        ["credential"],
-    )
-    for token in ("credential=x", "credential.x=1", "x", "--x", "=x", "-c", "1a=b"):
-        assert cli_secrets.may_hold_secret([token], ["credential"]), token
+    fields = ["host", "limits", "required_filters", "credential"]
+    tokens = ["host=ch.example.com", "limits.max_execution_s:=20", "required_filters.a.b=ts"]
+    assert not cli_secrets.may_hold_secret(tokens, ["credential"], fields)
+    for token in ("credential=x", "credential.x=1", "x", "--x", "=x", "-c", "1a=b", PADDED):
+        assert cli_secrets.may_hold_secret([token], ["credential"], fields), token
+    assert cli_secrets.may_hold_secret(["hots=ch.example.com"], ["credential"], fields)
+
+
+def test_the_body_sent_is_the_ops_input_and_the_call_ledger_keeps_no_credential(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server's call ledger (`loom.agent_events.args`) keeps the allow-listed
+    projection of the body a call sent: of the body these commands send, no credential."""
+    server = wired(_server(_row(), _row()))
+    monkeypatch.setenv("LIVE_PW", CANARY)
+    assert _live(capsys, "add", "host=ch.example.com", "--credential-env", "LIVE_PW")[0] == 0
+    assert _live(capsys, "rotate", "login=loom_reader", "--credential-env", "LIVE_PW")[0] == 0
+    for op, model in ((ADD, LiveSourceAddInput), (ROTATE, LiveSourceRotateInput)):
+        [body] = server.sent(op)
+        assert model.model_validate(body).credential == CANARY
+        assert CANARY not in json.dumps(project_args(body))

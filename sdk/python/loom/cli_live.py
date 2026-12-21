@@ -24,7 +24,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Final, TextIO
+from typing import Any, Final
 
 from loom import cli_fields, cli_output
 from loom.cli_curator import _line, _session_options
@@ -32,6 +32,7 @@ from loom.cli_docs import CLI_TEXT, docs_session
 from loom.cli_output import THEN_RETRY, utc_minute
 from loom.cli_proposals import _age
 from loom.cli_secrets import add_secret_options, hint, read_secret, secret_given
+from loom.cli_source_rules import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, _say
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 # The op each `loom live source` subcommand calls.
@@ -58,9 +59,7 @@ STATE_FIELD, SERVING_FIELD, CHECKS_FIELD, SENTENCE_FIELD = (
     "sentence",
 )
 HOST_FIELD, LOGIN_FIELD, HOSTS_FIELD, MAX_AGE_FIELD = "host", "login", "hosts_added", "max_age_s"
-# The `reason` of the refusal that carries the failed checks, and of one that asks for
-# the credential.
-CHECKLIST_REASON: Final = "checklist"
+# The `reason` of a refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 # An operation's address, as a catalogue hit shows it.
 ADDRESS: Final = re.compile(r"[^/\s]+/(?:composite/[^/\s]+|[^/\s]+/[^/\s]+)")
@@ -71,7 +70,6 @@ _ADDRESS_FORM: Final = (
 PARAM_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 # The statuses of a call that answered rows, all or some of them.
 SERVED: Final = frozenset({"ok", "partial", "cut_off"})
-EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 _RAW = argparse.RawDescriptionHelpFormatter
 _EXITS: Final = """\
@@ -269,11 +267,6 @@ def _add_query(cmds: Any) -> None:
 # ---------------------------------------------------------------- the request
 
 
-def _say(out: TextIO, lines: Sequence[str]) -> None:
-    if lines:
-        print("\n".join(lines), file=out)
-
-
 def _usage(command: str, message: str) -> int:
     print(f"{command}: {_line(message)}", file=sys.stderr)
     return EXIT_USAGE
@@ -441,8 +434,9 @@ def list_lines(answer: Mapping[str, Any]) -> list[str]:
         state = row.get(SERVING_FIELD) or row.get(STATE_FIELD)
         checked = row.get("checked_at")
         when = f"checked {_age(checked)} ago" if checked else "never checked"
-        lines.append(f"{_line(row.get(NAME_FIELD))}  {_line(row.get('engine'))}  {_line(state)}")
-        lines[-1] += f"  {when}"
+        lines.append(
+            f"{_line(row.get(NAME_FIELD))}  {_line(row.get('engine'))}  {_line(state)}  {when}"
+        )
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
             where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
             lines.append(f"  {'  '.join(where)}")
@@ -465,7 +459,8 @@ def remove_lines(
     confirm = cli_output.printed_command(
         [*words, "--confirm", args.name], cli_output.session_words(args)
     )
-    return [summary, f"confirm with `{confirm}`"], EXIT_OK
+    would = summary or f"{_line(args.name)}: would be removed, with its stored credential"
+    return [would, f"confirm with `{confirm}`"], EXIT_OK
 
 
 def estimate_line(call: Mapping[str, Any]) -> str:
@@ -562,8 +557,9 @@ def _settled(code: int, answer: Mapping[str, Any], sent: Sequence[str], *, stand
 
 
 def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: LoomError) -> int:
-    """A refused request, exit 1: the server's words on standard error, and for a failed
-    checklist the checks that failed; with --json its code and detail on standard output."""
+    """A refused request, exit 1: the server's words on standard error, and the checks
+    that failed when the refusal carries them (a failed checklist, or an approval's failed
+    check); with --json its code and detail on standard output."""
     command = args.command
     if isinstance(e, NotFound) and not e.detail.get("code"):  # a server that lacks the op
         what = "read" if op in (QUERY_OP, OPS["list"]) else "changed"
@@ -572,12 +568,12 @@ def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: Loom
         return EXIT_REFUSED
     if args.json:
         print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
-    reason, checks = e.detail.get("reason"), e.detail.get(CHECKS_FIELD)
-    if reason == CHECKLIST_REASON and isinstance(checks, list) and not args.json:
+    checks = e.detail.get(CHECKS_FIELD)
+    if isinstance(checks, list) and not args.json:
         _say(sys.stdout, check_lines({NAME_FIELD: getattr(args, "name", ""), CHECKS_FIELD: checks}))
         sys.stdout.flush()
     print(f"{command}: {_line(e.code)}: {_line(e.detail.get('message') or e)}", file=sys.stderr)
-    if reason == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
+    if e.detail.get("reason") == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
         print(f"{command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
     return EXIT_REFUSED
 

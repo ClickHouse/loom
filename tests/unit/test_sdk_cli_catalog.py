@@ -17,6 +17,9 @@ from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, wiring
 
 OP = "knowledge.catalog"
+# The card parts every request asks for, with no items; with --lint, the findings too.
+PARTS = {"fields": ["items", "mode"], "include_items": False}
+LINTED = {"fields": ["items", "mode", "card_lint"], "include_items": False, "lint": True}
 REFUSE = {
     "rule": "agent_phrase",
     "action": "refuse",
@@ -60,7 +63,7 @@ def _catalog(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, 
 
 
 def _sent(server: ScriptedServer) -> list[dict[str, Any]]:
-    keys = {"sources", "kinds", "lint", "cursor"}
+    keys = {"sources", "kinds", "lint", "cursor", "fields", "include_items"}
     return [{k: v for k, v in body.items() if k in keys} for body in server.sent(OP)]
 
 
@@ -92,7 +95,10 @@ def test_each_card_prints_on_its_lines_and_the_filters_are_sent_as_lists(
         "eng  pushed set release  3 documents, newest 2026-12-01 09:30 UTC",
     ]
     assert _catalog(capsys)[:2] == (0, "No cards.\n")
-    assert _sent(server) == [{"sources": ["runbooks", "tickets"], "kinds": ["web"]}, {}]
+    assert _sent(server) == [
+        {**PARTS, "sources": ["runbooks", "tickets"], "kinds": ["web"]},
+        PARTS,
+    ]
 
 
 def test_lint_prints_each_finding_and_a_refusing_one_exits_1(
@@ -117,7 +123,7 @@ def test_lint_prints_each_finding_and_a_refusing_one_exits_1(
     ]
     code, out, _ = _catalog(capsys, "--lint")
     assert code == 0 and out.splitlines()[-1] == "1 cards; 0 refusing and 1 advising findings"
-    assert _sent(server) == [{"lint": True}, {"lint": True}]
+    assert _sent(server) == [LINTED, LINTED]
 
 
 def test_without_lint_findings_are_not_printed_and_do_not_set_the_exit_code(
@@ -159,7 +165,8 @@ def test_every_page_is_read_a_continued_card_prints_once_and_json_is_one_array(
     ]
     code, out, _ = _catalog(capsys, "--kind", "web", "--json")
     assert code == 0 and json.loads(out) == [first, second]
-    assert _sent(server) == [{"kinds": ["web"]}, {"kinds": ["web"], "cursor": "c2"}] * 2
+    kinds = {**PARTS, "kinds": ["web"]}
+    assert _sent(server) == [kinds, {**kinds, "cursor": "c2"}] * 2
 
 
 def test_a_catalogue_longer_than_one_run_reads_says_how_to_narrow_it(
@@ -203,7 +210,9 @@ def _keys(name: str) -> set[str]:
 
 def test_field_names_match_the_generated_ops() -> None:
     spec = ops.OPS[OP]
-    assert {"sources", "kinds", "lint", "cursor"} <= _keys(spec.body)
+    assert {"sources", "kinds", "lint", "cursor", "fields", "include_items"} <= _keys(spec.body)
+    (part,) = typing.get_args(typing.get_type_hints(getattr(ops, spec.body))["fields"])
+    assert {*cli_catalog.PRINTED_PARTS, "card_lint"} <= set(typing.get_args(part))
     assert {"sources", "repository_sets", "pushed_sets", "next", "ignored_args"} <= _keys(
         spec.output
     )
