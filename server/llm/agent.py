@@ -134,6 +134,11 @@ def cache_marker(model: str) -> dict[str, str] | None:
     return marker
 
 
+# The providers whose route puts `cache_marker` on its requests. Every other route sends
+# none: its provider caches a stable prefix by itself, for as long as it chooses.
+CACHE_MARKER_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
+
+
 # The providers whose route sends a tool message's `search_results` as search-result
 # blocks with citations enabled, and fills `Turn.citations`. Every other route sends each
 # tool result as text, and its tool messages carry no `search_results`.

@@ -6,6 +6,7 @@
  "assistant_model",
  "assistant_prompt_cache",
  "assistant_prompt_cache_ttl",
+ "assistant_prompt_cache_wait_s",
  "assistant_provider",
  "audit_verify_max_rows_per_pass",
  "auth_attempts_new_keys_per_window",

@@ -193,6 +193,13 @@
           "type": "string",
           "description": "How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none."
         },
+        "assistant_prompt_cache_wait_s": {
+          "default": 10.0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once."
+        },
         "assistant_provider": {
           "default": "",
           "enum": [

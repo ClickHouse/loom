@@ -26,6 +26,7 @@
  "assistant_price_model": "",
  "assistant_prompt_cache": true,
  "assistant_prompt_cache_ttl": "5m",
+ "assistant_prompt_cache_wait_s": 10.0,
  "assistant_provider": "",
  "audit_checkpoint_grace_seconds": 600,
  "audit_checkpoint_max_seal_per_pass": 48,

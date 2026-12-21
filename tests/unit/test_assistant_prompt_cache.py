@@ -20,7 +20,7 @@ import pytest
 
 from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, service, tools
 from server.assistant.domain import context
-from server.core import request_work
+from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
 from server.llm.customer import Customer
@@ -36,18 +36,15 @@ from tests.unit.test_assistant_authorization import world as world  # the fixtur
 
 ABSTAIN = "Nothing stored in Loom answers this."
 QUESTION = "What is our deployment policy?"
-# The markers the gate is given: the provider's default lifetime, and an hour.
-MARKER = {"type": "ephemeral"}
-ONE_HOUR = {"type": "ephemeral", "ttl": "1h"}
 # A reply body of the anthropic route: SSE frames.
 Reply = Callable[[dict[str, Any]], bytes]
 
 
 @pytest.fixture(autouse=True)
 def answering(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Answers on the anthropic or bedrock route, offline: every tool call answers no
-    results, and each test has a gate and learned traits of its own (an `asyncio.Event`
-    binds to the loop that first waits on it)."""
+    """Answers on the anthropic, bedrock or openai route, offline: every tool call answers
+    no results, and each test has learned traits of its own. The gate's prefixes are a
+    process cache, which every test starts empty."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "anthropic",
@@ -57,11 +54,11 @@ def answering(monkeypatch: pytest.MonkeyPatch) -> None:
         "assistant_max_tokens": 1_000_000,
         "assistant_answer_ceiling_usd": 5.0,
         "anthropic_base_url": "https://provider.invalid",
+        "openai_base_url": "https://provider.invalid/v1",
         "bedrock_region": "us-east-1",
     }.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
-    monkeypatch.setattr(prompt_cache, "FANOUT", prompt_cache.FanOut())
     monkeypatch.setattr(traits, "_TRAITS", {})
 
     async def affordable(*_: Any) -> None:
@@ -173,6 +170,17 @@ def _bedrock(*, call: str = "", key: str = "") -> bytes:
     usage = {"usage": {"inputTokens": 100, "outputTokens": 10}}
     events = [("messageStart", {"role": "assistant"}), *frames, ("metadata", usage)]
     return b"".join(_event(kind, data) for kind, data in events)
+
+
+def _openai() -> bytes:
+    """One openai turn: the abstention."""
+    usage = {"input_tokens": 100, "output_tokens": 10}
+    return _sse(
+        [
+            {"type": "response.output_text.delta", "output_index": 0, "delta": ABSTAIN},
+            {"type": "response.completed", "response": {"status": "completed", "usage": usage}},
+        ]
+    )
 
 
 def _three_turns(provider: str) -> list[bytes]:
@@ -463,72 +471,133 @@ def test_a_first_answer_that_fails_before_its_response_releases_the_others(
     assert reader - writer == pytest.approx(0.2)
 
 
-async def _writes(fan: prompt_cache.FanOut, digest: str, marker: dict[str, str]) -> bool:
-    """Whether the next answer on `digest` writes it: it is given the writer's callback.
-    The probe sends nothing, so a write it begins is forgotten again."""
-    async with fan.turn(digest, marker) as started:
-        return started is not prompt_cache._nothing
+async def _role(digest: str, kept_s: float = 300.0) -> str:
+    """`write` when an answer on `digest` writes the prefix now, so an answer beside it waits
+    for its response, which begins a second later; else `read`. Run on a manual loop clock."""
+    loop = asyncio.get_running_loop()
+
+    async def beside() -> float:
+        began = loop.time()
+        async with prompt_cache.turn(digest, kept_s):
+            return loop.time() - began
+
+    async with prompt_cache.turn(digest, kept_s) as started:
+        waited = asyncio.create_task(beside())
+        await asyncio.sleep(1.0)
+        started()
+    return "write" if await waited else "read"
 
 
-def test_a_follower_sends_after_the_bound_when_the_first_never_streams() -> None:
-    fan = prompt_cache.FanOut()
+def test_a_follower_sends_after_the_bound_when_the_first_never_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "assistant_prompt_cache_wait_s", 3.0)
     sent: dict[str, float] = {}
 
-    async def scenario() -> bool:
+    async def scenario() -> str:
         loop = asyncio.get_running_loop()
         inside = asyncio.Event()
 
         async def first() -> None:
-            async with fan.turn("d", MARKER):
+            async with prompt_cache.turn("d", 300.0):
                 sent["first"] = loop.time()
                 inside.set()
                 await asyncio.sleep(60.0)  # no response begins
 
         async def follower() -> None:
             await inside.wait()
-            async with fan.turn("d", MARKER):
+            async with prompt_cache.turn("d", 300.0):
                 sent["follower"] = loop.time()
 
         with idle_time(loop, ManualClock(t=1_000.0)):
             await asyncio.gather(first(), follower())
-            return await _writes(fan, "d", MARKER)
+            return await _role("d")
 
     # The first never wrote the prefix, so the next answer writes it.
-    assert asyncio.run(scenario())
-    assert sent["follower"] - sent["first"] == pytest.approx(prompt_cache.FANOUT_WAIT_S)
+    assert asyncio.run(scenario()) == "write"
+    assert sent["follower"] - sent["first"] == pytest.approx(3.0)
 
 
-def test_a_prefix_is_read_until_it_goes_unused_for_its_markers_lifetime(
+def test_a_prefix_is_read_until_it_goes_unused_for_its_lifetime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(prompt_cache, "FANOUT_DIGESTS", 2)
-    fan = prompt_cache.FanOut()
-    clock = ManualClock(t=1_000.0)
+    kept = ManualClock(t=1_000.0)
+    monkeypatch.setattr(ttl_cache, "time", kept)
     roles: list[str] = []
 
-    async def turn(digest: str, marker: dict[str, str] = MARKER) -> None:
-        async with fan.turn(digest, marker) as started:
-            roles.append("read" if started is prompt_cache._nothing else "write")
-            started()
-
     async def scenario() -> None:
-        with idle_time(asyncio.get_running_loop(), clock):
-            await turn("a")
-            clock.advance(299)
-            await turn("a")  # a read restarts the five minutes, as the provider's does
-            clock.advance(299)
-            await turn("a")
-            clock.advance(301)  # five minutes unused
-            await turn("a")
-            await turn("b", ONE_HOUR)
-            clock.advance(3_599)
-            await turn("b", ONE_HOUR)
-            await turn("c")  # past the bound: the least recently used, "a", is forgotten
-            await turn("b")
-            await turn("a")
+        with idle_time(asyncio.get_running_loop(), ManualClock(t=1_000.0)):
+            roles.append(await _role("a"))
+            kept.advance(299)
+            # A read restarts the five minutes, as the provider's does.
+            roles.append(await _role("a"))
+            kept.advance(299)
+            roles.append(await _role("a"))
+            kept.advance(301)  # five minutes unused
+            roles.append(await _role("a"))
+            roles.append(await _role("b", 3_600.0))
+            kept.advance(3_599)
+            roles.append(await _role("b", 3_600.0))
 
     asyncio.run(scenario())
-    assert roles == ["write", "read", "read", "write", "write", "read", "write", "read", "write"]
+    assert roles == ["write", "read", "read", "write", "write", "read"]
+
+
+def test_the_least_recently_used_prefix_is_forgotten_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(prompt_cache._PREFIXES, "_maxsize", 2)
+
+    async def scenario() -> str:
+        with idle_time(asyncio.get_running_loop(), ManualClock(t=1_000.0)):
+            # "x" is read after "y" was written, so "z" forgets "y", and "y" then forgets "z".
+            return " ".join([await _role(d) for d in ("x", "y", "x", "z", "x", "y", "x", "z")])
+
+    assert asyncio.run(scenario()) == "write write read write read write read write"
+
+
+@pytest.mark.parametrize(
+    ("route", "ttl", "kept_s"),
+    [
+        ("anthropic", "5m", 300),
+        ("anthropic", "1h", 3_600),
+        ("bedrock", "1h", 3_600),
+        # A route that sends no marker leaves the lifetime to its provider: the default.
+        ("openai", "1h", 300),
+    ],
+)
+def test_the_gate_keeps_a_prefix_as_long_as_its_route_asks_the_provider_to(
+    monkeypatch: pytest.MonkeyPatch, route: str, ttl: str, kept_s: int
+) -> None:
+    model, reply = {
+        "anthropic": ("claude-haiku-4-5", _anthropic),
+        "bedrock": ("bedrock:explicit.profile", _bedrock),
+        "openai": ("gpt-4.1-mini", _openai),
+    }[route]
+    for name, value in {
+        "assistant_provider": route,
+        "assistant_model": model,
+        "assistant_price_model": "gpt-4.1-mini" if route == "openai" else "claude-haiku-4-5",
+        "assistant_prompt_cache_ttl": ttl,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    kept = ManualClock(t=1_000.0)
+    monkeypatch.setattr(ttl_cache, "time", kept)
+    provider = Provider(lambda _body: reply(), delay=0.2)
+    clock = ManualClock(t=1_000.0)
+
+    def one_waits() -> bool:
+        """Whether, of two answers that start together, one waits for the other's response."""
+        before = len(provider.sent_at)
+        _answers(monkeypatch, provider, QUESTION, QUESTION, together=True, clock=clock)
+        first, second = sorted(provider.sent_at[before:])
+        return second - first == pytest.approx(0.2)
+
+    assert one_waits()  # the first writes
+    kept.advance(kept_s - 1)
+    assert not one_waits()  # both read, which restarts the lifetime
+    kept.advance(kept_s + 1)
+    assert one_waits()
 
 
 # ---- the ledger

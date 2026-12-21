@@ -73,11 +73,11 @@ child task with the answer's bearer and run id. It passes token verification,
 revocation, namespace and row-reach checks, role gates, idempotency and operation
 accounting. The existing assistant roster and forced arguments prevent writes,
 reinforcement, arbitrary run ids and recursive assistant calls. Every answer offers the
-model one fixed roster of 20 read operations (`ROSTER` in
-`server/assistant/domain/context.py`), whatever its question, with bounded schemas and
-without provider overrides, each with one sentence on what the tool does that names no
-other tool, since a deployment without a database user per statement is not offered the
-SQL tool.
+model one fixed roster of read operations, whatever its question (`ROSTER` in
+`server/assistant/domain/context.py`: 20 operations, the SQL tool only where each
+statement runs as its own database user). Each comes with a bounded schema, without
+provider overrides, and with one sentence on what the tool does that names no other
+tool, since a deployment may not offer that other tool.
 Tool results and history are untrusted data and confer no authority.
 
 ### Support
@@ -992,13 +992,17 @@ A provider can read a prefix only once the response that wrote it has begun. So 
 one process, the first answer on a prefix (`prefix_digest` over the route and model, the
 tools and the system text, in `server/assistant/app/prompt_cache.py`) sends at once, and
 later answers on it hold their first model call until that answer's response begins, at
-most 10 seconds, inside the answer's deadline. Each route marks the moment right after
-its response's status check. A first answer whose request fails or is cancelled before
-its response begins releases the others at once, and the next answer writes; on the
-offline `fake` route, which sends no request, the others go when its first turn ends.
-The host's reads before the first model call never wait. The gate remembers a prefix
-for the lifetime its marker asks for, counted from the last answer that used it as the
-provider counts it, and at most 1,024 prefixes, the least recently used forgotten first.
+most `assistant_prompt_cache_wait_s` (10 seconds by default), inside the answer's
+deadline. Each route marks the moment right after its response's status check. A first
+answer whose request fails or is cancelled before its response begins releases the
+others at once, and the next answer writes; on the offline `fake` route, which sends no
+request, the others go when its first turn ends. The host's reads before the first model
+call never wait. The gate remembers a prefix for as long as the provider keeps it,
+counted from the last answer that used it as the provider counts it: on the `anthropic`
+and `bedrock` routes the lifetime their marker asks for, and on a route that sends no
+marker five minutes, since `assistant_prompt_cache_ttl` does not reach that provider. It
+remembers at most 1,024 prefixes, the least recently used forgotten first;
+`process_cache_entries` changes that bound under the name `assistant.prompt_prefixes`.
 It holds no state outside the process, and caching off turns it off.
 
 Usage records cache reads and both write lifetimes, priced at their rates. The answer's
@@ -1033,9 +1037,9 @@ read them as empty and null; a ledger row such a build writes lacks the answer's
 Prompt caching changes no stored or wire shape. A replica of the build before it sends
 its own prefix, with the caller context line in the system block, a roster planned from
 the question and no marker, so each build's answers read only that build's prefix from
-the provider's cache. That build ignores an override of `assistant_prompt_cache` or
-`assistant_prompt_cache_ttl`, and its ledger rows carry no cache counts. The gate between
-answers is per process.
+the provider's cache. That build ignores an override of `assistant_prompt_cache`,
+`assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
+carry no cache counts. The gate between answers is per process.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

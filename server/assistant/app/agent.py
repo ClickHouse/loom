@@ -336,11 +336,11 @@ async def run(
     # The prefix every answer shares, which the provider caches: the tools, then the system
     # block of instructions alone. What differs per caller or question follows it, so the
     # asker line opens the question.
-    question = history[-1]
+    asked = history[-1]
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": definition.instructions},
         *history[:-1],
-        {**question, "content": f"Caller context: {asker}\n\n{question['content']}"},
+        {**asked, "content": f"Caller context: {asker}\n\n{asked['content']}"},
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     # Built once and sent unchanged on every turn: the same tools in the same order.
@@ -349,8 +349,7 @@ async def run(
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, definition.instructions
     )
-    # The marker a route that takes markers puts on the prefix, None with caching off: the
-    # gate keeps the prefix as long as the marker asks the provider to.
+    # The marker a route that takes markers puts on the prefix, None with caching off.
     marker = models.cache_marker(definition.model)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
@@ -376,7 +375,7 @@ async def run(
         # The first model call writes the prefix or waits for the answer writing it; the
         # host's reads above never wait.
         gate = (
-            prompt_cache.FANOUT.turn(digest, marker)
+            prompt_cache.turn(digest, prompt_cache.lifetime_s(definition.provider, marker))
             if step == 0 and marker is not None
             else contextlib.nullcontext(None)
         )

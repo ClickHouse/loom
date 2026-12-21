@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import email.message
+import io
+import urllib.error
+import urllib.request
+from typing import Any
+
 import pytest
 
 from bench import assistant_cache_replay as replay
@@ -99,3 +105,18 @@ def test_a_route_without_cache_markers_is_withheld_before_any_answer(
     assert replay.main(["--org", "acme"]) == 3
     assert posted == []
     assert "verdict: withheld" in capsys.readouterr().out
+
+
+def test_a_clickhouse_refusal_of_the_ledger_read_names_its_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(request: urllib.request.Request, timeout: float) -> Any:
+        body = io.BytesIO(b"Code: 497. Not enough privileges")
+        raise urllib.error.HTTPError(
+            request.full_url, 403, "Forbidden", email.message.Message(), body
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    ch = ("https://clickhouse.example.com:8443", "reader", "")
+    with pytest.raises(SystemExit, match="ClickHouse HTTP 403: Code: 497"):
+        replay.ledger_counts(ch, "acme", "bench-cache-pair-acme", 2)

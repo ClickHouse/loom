@@ -57,7 +57,6 @@ import os
 import secrets
 import sys
 import time
-import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -72,7 +71,7 @@ from bench.bench_namespaces import (
     register_bench_namespace_sync,
     remember_bench_namespace,
 )
-from bench.ch_cost_by_op import ch_request
+from bench.ch_cost_by_op import ch_rows
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_cache_replay"
 CACHE: Final = "assistant_prompt_cache"
@@ -282,9 +281,7 @@ def ledger_counts(ch: tuple[str, str, str], org: str, namespace: str, answers: i
     url, user, password = ch
     deadline = time.monotonic() + LEDGER_WAIT_S
     while True:
-        request = ch_request(url, user, password, sql, {"org": org, "namespace": namespace})
-        with urllib.request.urlopen(request, timeout=60) as r:
-            rows = [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
+        rows = ch_rows(url, user, password, sql, {"org": org, "namespace": namespace})
         if len(rows) >= answers:
             return [
                 Counts(int(row["cache_read"]), int(row["cache_write"]), int(row["llm_calls"]))
