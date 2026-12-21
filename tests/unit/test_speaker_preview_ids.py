@@ -207,11 +207,11 @@ async def test_every_workspace_is_asked_every_member_id_once_by_the_lookups_dead
     assert all(by <= started + sp.LOOKUP_S + 1 for by in world.names_by)
 
 
-async def test_a_workspace_only_unsearched_namespaces_read_is_asked_no_names(
+async def test_a_workspace_read_only_by_unsearched_namespaces_is_asked_no_names(
     world: World,
 ) -> None:
-    """Fails when the names pass asks a workspace that only a namespace left unsearched
-    reads (its ids would pass what an erasure request takes): the pass would spend that
+    """Fails when the names pass asks a workspace read only by a namespace left unsearched
+    (its ids would pass what an erasure request takes): the pass would spend that
     workspace's budget, and an id would carry the name it shows there."""
     _two_workspaces(world)
     world.stored = [

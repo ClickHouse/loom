@@ -1205,11 +1205,10 @@ answers, per namespace:
   (changes, review comments, issues and read-back rows), 1,000 listed and the rest
   counted; a repository whose history is read from another forge or from the git log
   names its authors otherwise, and is answered as not checked;
-- one line per mirror of per-item sources (a Google Drive source shared per file, or any
-  source assigned to a worker: one with `access: mirrored` keeps its copies in the mirror,
-  and one switched to `namespace` keeps the copies it left there until they are retired):
-  a person erasure leaves those copies, and removing the source or erasing the namespace
-  removes them;
+- one line per mirror of per-item sources (a Google Drive source shared per file, a
+  source assigned to a worker with `access: mirrored`, or one switched to `namespace`
+  while the copies it left in the mirror wait to be retired): a person erasure leaves
+  those copies, and removing the source or erasing the namespace removes them;
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;

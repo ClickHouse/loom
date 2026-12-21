@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from server.auth.context import current_auth_var
 from server.clients import slack
+from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.person_hash import key_prefix
@@ -86,6 +87,7 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
+_COUNTS_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _EMAIL_SCOPE = "users:read.email"
 
 
@@ -315,7 +317,7 @@ class SpeakerSources:
     kinds: Mapping[tuple[str, str], str]  # (ns, source name) -> kind
     # (ns, source name) of recording sources whose last pass could not read participants.
     participants_unavailable: frozenset[tuple[str, str]]
-    # ns -> its live mirror -> the active sources whose per-item copies it can hold
+    # ns -> its live mirror -> the active sources whose per-item copies it holds
     mirrors: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
 
@@ -324,16 +326,25 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     """The active sources of every namespace in one read, then, when one may keep copies in
     a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
     rule the sync reads), and when a recording source is, their sync states in one more.
-    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`),
-    and a source assigned to a worker keeps them there after a switch to namespace access
-    until they are retired (`mirrors.assigned_homes`): each is on that mirror's line. One
-    in a namespace with no live mirror holds no copy in one, so it is on no line."""
+    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`), so
+    it is on that mirror's line. A source assigned to a worker and switched to namespace
+    access is on the line while copies the switch left there wait to be retired, counted as
+    the retirement counts them (`source_retirements.copies_left_at`, `_COUNTS_AT_ONCE`
+    sources at once). One in a namespace with no live mirror holds no copy in one, so it is
+    on no line."""
+    from server.knowledge.app import source_retirements  # its sync reaches this module
+
     found = await sources_store.active_sources_in(org, list(namespaces))
     per_item = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
     homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in per_item}))
+    wide = [s for s in per_item if s.access != MIRRORED_ACCESS and s.namespace in homes]
+    left = await bounded_gather(
+        _COUNTS_AT_ONCE, [source_retirements.copies_left_at(s, homes[s.namespace]) for s in wide]
+    )
+    none_left = {s.source_id for s, n in zip(wide, left, strict=True) if not n}
     by_ns: dict[str, dict[str, list[str]]] = {}
     for s in per_item:
-        if code := homes.get(s.namespace):
+        if (code := homes.get(s.namespace)) and s.source_id not in none_left:
             by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}

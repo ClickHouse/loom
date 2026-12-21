@@ -153,19 +153,19 @@ each spelling they hold), and as given where none holds it, since a keep-out ent
 text name the login as stored. Each entry of `matched_ids` holds the id in clear beside
 `id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
 `display_names` (the labels of its turns this preview lists), its `current_name` and
-`no_display_name` when it has neither. The current names come from one names pass a chat workspace
-(`knowledge/app/person_directory.py`), on the workspaces the lookup by email already
-answered (no second `auth.test`), with the workspace's token on its drawer's budget
-(`users.info`): each workspace a searched namespace reads is asked every chat member id,
-since every block may answer each one. A workspace that only namespaces left unsearched
-read is not asked, so it spends no budget and names no id. A pass that fails or runs out of time, or a chat source whose token opens no
-workspace that answered (`auth.test` failed, its budget refused the call, or its
-credential no longer opens), never reads as "no name" in that source's namespace: an id
-with no name carries no `no_display_name` there, and each such chat source answers
-`directory_unreadable` in a block that matched an id with no name. Another namespace,
-whose own chat sources answered, still says when an id has no name there. The ids find the
-documents their maps key: each block matches with the chat member ids and
-`uid:<kind>:<id>` keys added to the person's.
+`no_display_name` when it has neither. The current names come from one names pass a chat
+workspace (`knowledge/app/person_directory.py`), on the workspaces the lookup by email
+already answered (no second `auth.test`), with the workspace's token on its drawer's
+budget (`users.info`): each workspace that a searched namespace reads is asked every chat
+member id, since every block may answer each one. A workspace read only by namespaces left
+unsearched is not asked, so it spends no budget and names no id. A pass that fails or runs
+out of time, or a chat source whose token opens no workspace that answered (`auth.test`
+failed, its budget refused the call, or its credential no longer opens), never reads as
+"no name" in that source's namespace: an id with no name carries no `no_display_name`
+there, and each such chat source answers `directory_unreadable` in a block that matched an
+id with no name. Another namespace, whose own chat sources answered, still says when an id
+has no name there. The ids find the documents their maps key: each block matches with the
+chat member ids and `uid:<kind>:<id>` keys added to the person's.
 
 `search_forms` holds every form a text may name the person by (`keep_out.forms_of`):
 the emails, the ids given and matched, each chat member id's `@` forms with its display
@@ -224,13 +224,14 @@ Each namespace with per-item sources answers one `mirrors` line for the namespac
 mirror, where their copies live (`mirrors.live_mirrors`, one read for every such
 namespace, the first live mirror by name as the sync reads it; a source's registry row
 names none): the mirror's name and the sources whose copies it holds, and the person's
-live documents there (S1c) for a platform admin only. A per-item source is a mirrored
-one, or one assigned to a worker whatever its access: one switched to `namespace` keeps
-its copies in the mirror until they are retired (`mirrors.assigned_homes`). A namespace
-with no live mirror yet holds no copy and answers no line. The line is the same whether
-the person has items there or not, so it tells nobody else anything. A person erasure
-changes neither the change-history rows nor a mirror's copies: removing the source or
-erasing the namespace removes the copies.
+live documents there (S1c) for a platform admin only. A per-item source is a mirrored one,
+or one assigned to a worker and switched to `namespace` access while the copies the switch
+left in the mirror wait to be retired: each such source's copies there are counted as its
+retirement counts them (`source_retirements.copies_left_at`), and one with none left there
+is on no line. A namespace with no live mirror yet holds no copy and answers no line. The
+line is the same whether the person has items there or not, so it tells nobody else
+anything. A person erasure changes neither the change-history rows nor a mirror's copies:
+removing the source or erasing the namespace removes the copies.
 
 ## Statements
 

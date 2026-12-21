@@ -382,10 +382,10 @@ async def _resolve(
 ) -> _Ids:
     """The person's ids: the chat member ids given, every one S8 read beside an email and
     every one a workspace's lookup found in the namespaces `searched`, none the request
-    leaves out; with every workspace that answered and a namespace `searched` reads asked
-    each one's name, side by side, by `deadline`. A chat source whose workspace did not
-    answer, or whose names pass was not read in full, reads no names: a member id may be
-    one of its members, so whether it has a name in that namespace is not known."""
+    leaves out. Each workspace that answered and that a namespace in `searched` reads is
+    asked every id's name, side by side, by `deadline`. A chat source whose workspace did
+    not answer, or whose names pass was not read in full, reads no names: a member id may
+    be one of its members, so whether it has a name in that namespace is not known."""
     left_out = frozenset(input.identifiers.left_out_slack_user_ids)
     kept = [r for r in stored_rows if r.namespace in searched and r.id not in left_out]
     stored: dict[str, set[str]] = {}
@@ -400,8 +400,8 @@ async def _resolve(
         looked_up.setdefault(f.email.lower(), set()).update(f.member_ids)
     found = sm.resolve(emails, looked_up, _given(input.identifiers.slack_user_ids), stored)
     ids = sorted(found)
-    # Only a workspace a searched namespace reads is asked: one that only namespaces left
-    # unsearched read would spend upstream budget and give an id a name from outside the
+    # Only a workspace that a searched namespace reads is asked: one read only by namespaces
+    # left unsearched would spend upstream budget and give an id a name from outside the
     # answer.
     spaces = (
         [sp for sp in slack.spaces if any(ns in searched for ns, _ in sp.sources)] if ids else []
