@@ -856,6 +856,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.inspect": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.list": (

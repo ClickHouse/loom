@@ -13297,8 +13297,8 @@ in ClickHouse as before.
      `tests/unit/test_entity_records_store.py` check the gates; the mixed-version gate does
      not check this rule.
 
-596. **A source's declared contract and its admin's choice**
-     (`321_knowledge_source_card_contract.sql`, which adds `mode_choices`, `lag_bounds`
+606. **A source's declared contract and its admin's choice**
+     (`326_knowledge_source_card_contract.sql`, which adds `mode_choices`, `lag_bounds`
      and `terms_override` to `loom.knowledge_source_cards`; `contract_declared` in the
      `server_features` of every `knowledge.source.worker.claim` answer; `contract` in a
      done `knowledge.source.worker.commit`; the sync-state key `declared_contract`; the

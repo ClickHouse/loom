@@ -147,11 +147,7 @@
                   "days": null,
                   "ttl_s": null
                 },
-                "admin_choice": {
-                  "name": "rolling",
-                  "days": 28,
-                  "ttl_s": null
-                },
+                "admin_choice": null,
                 "missing": ["list_changes"]
               }
             }
@@ -570,11 +566,7 @@
                   "days": null,
                   "ttl_s": null
                 },
-                "admin_choice": {
-                  "name": "rolling",
-                  "days": 28,
-                  "ttl_s": null
-                },
+                "admin_choice": null,
                 "missing": ["list_changes"]
               }
             }
