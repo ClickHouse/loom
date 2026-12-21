@@ -409,3 +409,18 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
     assert rewrite.module_suffixes(config("f.json", extends="./missing.json")) is None
     (tmp_path / "broken.json").write_text("{")
     assert rewrite.module_suffixes(tmp_path / "broken.json") is None
+
+
+def test_the_rewrite_follows_a_config_whose_extends_chain_it_reads(tmp_path: Path) -> None:
+    """`follows` answers whether `_patch` can read a config's options in effect: it parses
+    and its `extends` chain resolves, a config not written yet among them; a chain that
+    names a missing config, or a config that does not parse, it leaves as it is."""
+    rewrite = _load("scip_ts_paths")
+    (tmp_path / "base.json").write_text("{}")
+    (tmp_path / "a.json").write_text(json.dumps({"extends": "./base.json"}))
+    (tmp_path / "b.json").write_text(json.dumps({"extends": "./missing.json"}))
+    (tmp_path / "c.json").write_text("{")
+    assert rewrite.follows(tmp_path / "a.json")
+    assert rewrite.follows(tmp_path / "absent.json")
+    assert not rewrite.follows(tmp_path / "b.json")
+    assert not rewrite.follows(tmp_path / "c.json")

@@ -1012,12 +1012,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   `typesVersions` sends it too, the same forms with each extension the compiler tries,
   `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, or any module
   below the source root a pattern target's entries lie in. A subpath import of a package
-  with no `exports` names no entry. With the rewrite or without it, the compiler tries
-  each `moduleSuffixes` entry of the config that takes the package on each of those
-  names and on the file an alias names, `src/index.native.ts` before `src/index.ts` under
-  `.native`, so a file of such a name counts too. Without the rewrite, where that config
-  or its `extends` chain cannot be read, the suffixes are unknown and any module the
-  window adds or deletes in the package counts; the rewrite patches no such config. A window that adds or deletes only files no export reaches, or under the
+  with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
+  cannot follow as it is, so a package that config reaches through such a link counts as
+  it does without the rewrite. With the rewrite or without it, the compiler tries each
+  `moduleSuffixes` entry of the config that takes the package, or of a config its
+  `references` reach, on each of those names and on the file an alias names,
+  `src/index.native.ts` before `src/index.ts` under `.native`, so a file of such a name
+  counts too; where one of those configs or its `extends` chain cannot be read, the
+  suffixes are unknown, and where the compiler resolves the package itself, any module the
+  window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella
@@ -3050,7 +3053,8 @@ at its batch's commit. It replaces a `revision:` mark too, which a move ends onc
 file's row holds the bytes of the mark's commit, whatever the window: with the mark it
 gives the file where the row holds them already, else with one at its batch's commit. Each delta
 records each file it deletes, or compiles to a document with no symbol or edge once its
-edges held on a target's kind are settled, whether the file held compiler rows or not, as
+edges held on a target's kind are settled and its calls on declaration lines dropped,
+whether the file held compiler rows or not, as
 a file's last row can move to another file (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its

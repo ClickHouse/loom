@@ -409,6 +409,22 @@ def effective_options(
     return paths, paths_dir, base_url
 
 
+def follows(tsconfig: Path) -> bool:
+    """Whether the rewrite reads the options in effect for `tsconfig`, so `_patch` writes
+    its entries there: the config parses, and so does each config its `extends` chain
+    names (`effective_options`). A config not written yet, such as the one the harness
+    generates for a member with none, reads as one it follows."""
+    if not os.path.isfile(tsconfig):
+        return True
+    try:
+        if (cfg := _parse_tsconfig(_config_text(tsconfig))) is None:
+            return False
+        effective_options(cfg, tsconfig.parent, tsconfig.parent, frozenset({tsconfig.resolve()}))
+    except (OSError, ValueError, ExtendsNotFollowed):
+        return False
+    return True
+
+
 def module_suffixes(config: Path) -> tuple[str, ...] | None:
     """The `moduleSuffixes` in effect for the tsconfig `config`: those of the last config
     in its `extends` chain that sets them, whole, or `("",)` where none does or they are

@@ -438,6 +438,63 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     assert _targets(_runs(_run(tmp_path, repo, head, web, env))) == ["packages/lib"]
 
 
+@pytest.mark.parametrize(
+    ("layout", "named"),
+    [("referenced", True), ("referenced", False), ("unread", False)],
+    ids=["referenced-named", "referenced-workspace", "unread-workspace"],
+)
+def test_an_added_suffixed_source_rebuilds_a_member_whose_suffixes_its_config_does_not_set(
+    tmp_path: Path, layout: str, named: bool
+) -> None:
+    """`app`'s `moduleSuffixes: [".native", ""]` sit in `tsconfig.app.json`, which its
+    `tsconfig.json` references, and the compiler builds that project under its own
+    options; or in the config `app` extends through a package's export, which the paths
+    rewrite cannot follow, so it leaves `app`'s config as it is and the compiler resolves
+    `@x/lib` itself, through the workspace's link `node_modules/@x/lib`. Either way it
+    tries `src/index.native.ts` first, and adding it rebuilds every member SCIP_TS_PROJECTS
+    names, which runs no rewrite, or under the rewrite, with no member list, converts the
+    whole index."""
+    repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"}, umbrella=False)
+    (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.js"))
+    app_dir = repo / "packages/app"
+    native = {
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext",
+        "moduleSuffixes": [".native", ""],
+    }
+    if layout == "referenced":
+        app = {"files": [], "references": [{"path": "./tsconfig.app.json"}]}
+        (app_dir / "tsconfig.app.json").write_text(
+            json.dumps({"compilerOptions": native, "include": ["src"]})
+        )
+    else:
+        config = repo / "node_modules/@x/config"
+        config.mkdir(parents=True)
+        exports = {"./native": "./configs/native.json"}
+        (config / "package.json").write_text(json.dumps({"name": "@x/config", "exports": exports}))
+        (config / "configs").mkdir()
+        (config / "configs/native.json").write_text(json.dumps({"compilerOptions": native}))
+        app = {"extends": "@x/config/native", "include": ["src"]}
+    (app_dir / "tsconfig.json").write_text(json.dumps(app))
+    (repo / ".gitignore").write_text("node_modules/\n")  # installed, as a checkout's is
+    (repo / "node_modules/@x").mkdir(parents=True, exist_ok=True)
+    (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(repo, "resolve through the workspace link")
+    (repo / "packages/lib/src/index.native.ts").write_text("export const b = 2;\n")
+    head = _commit(repo, "a suffixed source")
+    if named:
+        # `app` runs as the project it references
+        env = {"SCIP_TS_PROJECTS": "packages/app packages/lib"}
+        assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == [
+            str(app_dir / "tsconfig.app.json"),
+            "packages/lib",
+        ]
+    else:
+        log = _run(tmp_path, repo, base, head)
+        assert [run[:2] for run in _runs(log)] == [["index", "--pnpm-workspaces"]]
+        assert "--changed-files" not in _convert_args(log)
+
+
 _CJS_EXPORT = {"exports": {".": {"import": "./src/import.js", "require": "./src/index.js"}}}
 # (manifest, the package's files, the window's change, files no resolution reaches)
 _RESOLUTIONS: dict[

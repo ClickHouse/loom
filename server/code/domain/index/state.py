@@ -77,10 +77,10 @@ REVISION_MARK = "revision:"
 # (`scip_delta.window_unbuilt`, `mark_window_unbuilt`, `end_window_marks`).
 WINDOW_MARK = "window:"
 # `<prefix><tier>:<path>` holds the commit of the last build that deleted the file, or
-# compiled it to a document with no symbol or edge once its held edges settled, whether
-# the file held rows or not, a late batch's only where no later build's stands: a late batch
-# of an earlier commit reads it as that build's (`scip_delta._written_past`). The
-# whole-namespace reads leave these rows out too.
+# compiled it to a document with no symbol or edge once its held edges settled and its
+# calls on declaration lines dropped, whether the file held rows or not, a late batch's
+# only where no later build's stands: a late batch of an earlier commit reads it as that
+# build's (`scip_delta._written_past`). The whole-namespace reads leave these rows out too.
 SCIP_DROPPED_PREFIX = "scip_dropped:"
 # not a setting: a read's buffer of the paths to mark; any page marks the same files
 MARKS_PAGE = 50_000

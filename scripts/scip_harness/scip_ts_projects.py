@@ -2167,12 +2167,15 @@ def sources_moved(
     none of its files. Each package of the checkout (`workspace_packages`) that a config
     the rewrite patches takes aliases of (`scip_ts_paths.received`) resolves over the
     checkout and over the base (`_FilesAtBase`), and the window moves an alias where the
-    two differ. With the rewrite or without it, the compiler tries each `moduleSuffixes`
-    entry of the config that takes a package (`scip_ts_paths.module_suffixes`) on each
-    name, `src/index.native.ts` before the `src/index.ts` an alias names under
-    `.native`, so a file it adds or deletes of such a name moves the import too
-    (`_suffixed`). The rewrite patches the config of each of `projects`, or without them each
-    package's `tsconfig.json`, so a package no other config takes the aliases of, such as
+    two differ. A config the rewrite cannot read (`scip_ts_paths.follows`) it leaves as it
+    is, so the compiler resolves a package that config reaches through a link as it does
+    without the rewrite. With the rewrite or without it, the compiler tries each
+    `moduleSuffixes` entry of the config that takes a package, or of a config its
+    `references` reach (`_suffixes_reached`), on each name, `src/index.native.ts` before
+    the `src/index.ts` an alias names under `.native`, so a file it adds or deletes of such
+    a name moves the import too (`_suffixed`). The rewrite patches the config of each of
+    `projects`, or without them each package's `tsconfig.json`, so a package no other
+    config takes the aliases of, such as
     the one package of a checkout, moves none. It reads the packages with the stub
     `package.json` the harness writes into a member that holds neither a `tsconfig.json`
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
@@ -2204,19 +2207,28 @@ def sources_moved(
     members = [root / posix_path(project).rstrip("/") for project in projects]
     seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
+    # of those, the packages the compiler resolves itself, through a link from a config the
+    # rewrite leaves as it is
+    linked: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
     # the module suffixes of the configs that take each package, and the packages a config
     # whose suffixes are unknown takes
     suffixes: dict[Path, set[str]] = {}
     unknown: set[Path] = set()
     for config, config_file in configs:
-        read = rewrite.module_suffixes(config_file)
+        config_suffixes = _suffixes_reached(rewrite, config_file)
+        left = not paths or not rewrite.follows(config_file)
         for pkg in rewrite.received(config, seen):
-            # a stub exports nothing
-            if pkg[1] in real and (paths or _linked(root, config, pkg[0], pkg[1])):
-                aliased[pkg[1]] = pkg
-                suffixes.setdefault(pkg[1], {""}).update(read or ())
-                if read is None:
-                    unknown.add(pkg[1])
+            if pkg[1] not in real:  # a stub exports nothing
+                continue
+            through = _linked(root, config, pkg[0], pkg[1])
+            if not (paths or through):
+                continue
+            aliased[pkg[1]] = pkg
+            if left and through:
+                linked[pkg[1]] = pkg
+            suffixes.setdefault(pkg[1], {""}).update(config_suffixes or ())
+            if config_suffixes is None:
+                unknown.add(pkg[1])
     if relinked and aliased:
         read = _ReadPaths()
         for name, pkg_dir, data in aliased.values():
@@ -2224,12 +2236,10 @@ def sources_moved(
         if _reads_through(root, relinked, read.asked):
             return True
     at_base = _FilesAtBase(root, added, deleted)
-    if not paths:
-        touched = added | deleted
-        if _resolution_moved(
-            root, rewrite, aliased.values(), at_base, touched, relinked, suffixes, unknown
-        ):
-            return True
+    if linked and _resolution_moved(
+        root, rewrite, linked.values(), at_base, added | deleted, relinked, suffixes, unknown
+    ):
+        return True
     for name, pkg_dir, data in aliased.values():
         sources = rewrite.package_sources(name, pkg_dir, data)
         if sources != rewrite.package_sources(name, pkg_dir, data, at_base):
@@ -2239,6 +2249,28 @@ def sources_moved(
         if any(path.is_file() != at_base.is_file(path) for path in taken):
             return True
     return False
+
+
+def _suffixes_reached(rewrite: Any, config: Path) -> set[str] | None:
+    """The `moduleSuffixes` of the config `config` and of each config its `references`
+    reach (`_referenced_configs`), as the indexer compiles each referenced project under
+    its own options (`_walk_references`), by `scip_ts_paths.module_suffixes` of the module
+    `rewrite`; None where those of one are unknown, as of one it cannot read."""
+    found: set[str] = set()
+    todo, seen = [config], set[Path]()
+    while todo:
+        if (path := todo.pop()) in seen:
+            continue
+        seen.add(path)
+        if (read := rewrite.module_suffixes(path)) is None:
+            return None
+        found.update(read)
+        if path.is_file():
+            try:
+                todo += _referenced_configs(path, load_tsconfig(path))
+            except (OSError, ValueError):
+                return None
+    return found
 
 
 # the extensions the compiler reads off a file's name to put a module suffix before

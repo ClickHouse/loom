@@ -3879,3 +3879,19 @@ def test_sources_moved_takes_any_module_of_a_package_a_config_of_unknown_suffixe
     added = ["packages/lib/src/helper.ts"]
     moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/app"], paths=False)
     assert moved is (extends == "./missing.json")
+
+
+def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_reads_off_it() -> None:
+    """The compiler puts a module suffix before the extension it reads off a name
+    (`tryGetExtensionFromPath`): a declaration's whole `.d.ts`, `.json`, and none for a
+    name with no extension it knows."""
+    got = _MOD._suffixed(
+        [Path("src/index.d.ts"), Path("data.json"), Path("lib/index.mjs"), Path("src/a.b")],
+        {".native"},
+    )
+    assert got == [
+        Path("src/index.native.d.ts"),
+        Path("data.native.json"),
+        Path("lib/index.native.mjs"),
+        Path("src/a.b.native"),
+    ]
