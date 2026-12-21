@@ -251,7 +251,8 @@ class AuthorizationClaims:
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
     # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
-    # (server/auth/bot_flags.py); NO_FLAGS for every other token.
+    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
+    # `roles` and `ns_roles` at viewer (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
@@ -572,13 +573,20 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
     exp = decoded.get("exp")
+    flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
+    ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
+    if flags.read_only:
+        # The claim alone makes the token read-only, whichever build minted it: every role
+        # it names is served at viewer, and an entry that names no role still confers none.
+        roles = [Role.VIEWER] if roles else []
+        ns_roles = [(ns, "viewer" if grant_role(r) is not None else r) for ns, r in ns_roles]
 
     return AuthInfo(
         subject=sub,
         org=org,
         namespaces=tuple(_str_list(decoded, "namespaces")),
         write_namespaces=tuple(_str_list(decoded, "ns_write")),
-        ns_roles=tuple((str(k), str(v)) for k, v in ns_roles_claim.items()),
+        ns_roles=tuple(ns_roles),
         roles=tuple(roles),
         is_service_account=_bool_claim(decoded, "sa"),
         read_scope=_read_scope_claim(decoded),
@@ -598,7 +606,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         saves_to=_optional_str_claim(decoded, "saves_to"),
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
-        bot_flags=bot_flags.from_claim(decoded.get(bot_flags.CLAIM)),
+        bot_flags=flags,
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(

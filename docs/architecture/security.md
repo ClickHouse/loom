@@ -1288,9 +1288,12 @@ know a claim key refuses the token, so a claim names only what every serving bui
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
 than its flags. This one enforces three:
 
-- `read_only`: every role of the bot's token is viewer, its agent's own namespace's too,
-  and every write is refused: the repository member rule, which lets a viewer member write
-  their own team rules, admits no read-only token (`member_writes`).
+- `read_only`: every role the bot's token names is read at viewer, its agent's own
+  namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
+  that needs writer or above is refused, and the repository member rule, which lets a
+  viewer member write their own team rules, admits no read-only token (`member_writes`).
+  A call open to a viewer that records something, such as a seen-marker or a removal
+  request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
   hint or next step that would tell the two apart; `grants.list`, `grants.create` and
@@ -1304,7 +1307,8 @@ than its flags. This one enforces three:
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
   the next grant read. The token is `ceiling_bound`: a repository, the org-readable ones
   included, is reached only inside the bot's roles and is refused with no join hint, so
-  one outside them answers as a missing one; mirrors read as nobody, since the call acts
+  one outside them answers as a missing one; an org-readable one inside them is read with
+  no grant, as anyone in the org reads it; mirrors read as nobody, since the call acts
   for another subject. A strict caller's own delegated token cannot act for anyone.
 
 It refuses `require_audience`, and a claim key or value it cannot read, when the token is

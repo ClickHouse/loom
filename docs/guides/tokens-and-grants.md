@@ -1016,7 +1016,7 @@ every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
 | Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                     |
 | -------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Read at viewer on each namespace it is registered on, whatever role the registration names; every write is refused.                                                                                                                                                                                                                             |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                       |
 | `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`. |
 | `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
 
@@ -1039,11 +1039,13 @@ records the caller in `impersonated_by`, but it reaches what the caller's own to
 reaches. A bot registered `--acting-for strict` acts for a person as a token that person
 delegated: each call needs both the bot's role and the person's live grant on the
 namespace, so the bot reads only what that person may read, within its own roles, and a
-revoked grant ends it at the next grant read. A namespace outside either answers as one
-that does not exist, with no hint about joining it, and mirrored sources read as for no
-one. `/v1/whoami` with the header reports `acting_for_mode` (`attribution` or `strict`) and
-`ceiling`, the roles that bound every call. A strict bot must also be listed in
-`LOOM_TRUSTED_CALLERS` to act for anyone; `loom bot create` warns when it is not.
+revoked grant ends it at the next grant read. The one exception is a code repository open
+to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
+org. A namespace outside either answers as one that does not exist, with no hint about
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+`acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
+call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
+`loom bot create` warns when it is not.
 
 ## Act for a service's end users
 

@@ -113,6 +113,22 @@ def _ledger(
         time.sleep(1)
 
 
+def _audited(ch_client: Any, org: str, actor: str, op: str) -> list[dict[str, Any]]:
+    """The subjects of `actor`'s audit rows of `op` in `org`, once one has landed or 30 s
+    have passed: an op's audit row lands after its answer."""
+    sql = (
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String}"
+        " AND actor = {actor:String} AND event_type = {op:String}"
+    )
+    deadline = time.monotonic() + 30
+    while True:
+        ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+        rows = ch_client.query(sql, parameters={"org": org, "actor": actor, "op": op})
+        if rows.result_rows or time.monotonic() > deadline:
+            return [json.loads(row[0]) for row in rows.result_rows]
+        time.sleep(1)
+
+
 @pytest.mark.parametrize(
     "flags", [{"require_audience": True}, {"read_only": True, "reads_as": ["support"]}]
 )
@@ -202,10 +218,11 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
 
 
 def test_a_grants_only_bot_grants_and_revokes_for_persons_up_to_its_maximum(
-    control_plane_url: str,
+    control_plane_url: str, ch_client: Any
 ) -> None:
     """Fails when a grants-only bot grants above its maximum, grants a principal that is no
-    person, or takes a grant wider than it may give, such as an admin's."""
+    person, takes a grant wider than it may give, such as an admin's, or leaves a grant it
+    gives out of the audit log."""
     org, ns = unique_org("bot-grants"), f"team-{uuid.uuid4().hex[:6]}"
     _written(control_plane_url, org, ns)
     person, owner = f"p-{uuid.uuid4().hex[:6]}@example.com", "owner@example.com"
@@ -221,6 +238,10 @@ def test_a_grants_only_bot_grants_and_revokes_for_persons_up_to_its_maximum(
         control_plane_url, granter, "grants.create", {**at, "subject": person, "role": "viewer"}
     )
     assert r.status_code == 200, r.text[:300]
+    audited = _audited(ch_client, org, "sa:bot-flags-granter", "grants.create")
+    assert (ns, person, "viewer") in {
+        (a.get("namespace"), a.get("subject"), a.get("role")) for a in audited
+    }, audited
     listed = _post(control_plane_url, granter, "grants.list", at)
     assert listed.status_code == 200, listed.text[:300]
     assert person in {str(g.get("subject")) for g in listed.json()["rows"]}
@@ -257,6 +278,7 @@ def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(
     granter = _token(org, ["*"], role="admin", flags={"grants_only": True}, subject=subject)
     admin = _token(org, [ns], role="admin", flags=None, subject="sa:bot-flags-admin")
     before = _post(control_plane_url, admin, "erasure.list", {"org": org})
+    bodies: dict[str, list[tuple[int, str]]] = {}
     for name in (ns, missing):
         calls = (
             (
@@ -288,6 +310,9 @@ def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(
             r = _post(control_plane_url, granter, op, body)
             _forbidden(r)
             assert r.json()["detail"]["message"] == f"{op} is not open to a grants-only bot"
+            bodies.setdefault(op, []).append(_body(r, name))
+    # Each answer is the same whichever namespace it names, the request id aside.
+    assert all(existing == absent for existing, absent in bodies.values()), bodies
     after = _post(control_plane_url, admin, "erasure.list", {"org": org})
     assert after.status_code == before.status_code
     if after.status_code == 200:

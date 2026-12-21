@@ -15,7 +15,7 @@ import pytest
 
 from server.auth import authz, bot_flags, machines
 from server.auth.bot_flags import NO_FLAGS, BotFlagRefusal, BotFlags
-from server.auth.jwt import AuthInfo, BotFlagsPending, TokenError
+from server.auth.jwt import AuthInfo, BotFlagsPending, TokenError, mint_token, verify_token
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -166,6 +166,55 @@ def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> N
     bot_flags.check_enforced(_bot(flags))
 
 
+@pytest.mark.parametrize(
+    ("roles", "ns_roles"),
+    [(["admin"], None), ([], {"team": "writer", "docs": "admin"})],
+    ids=["flat", "scoped"],
+)
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_a_read_only_token_is_served_at_viewer_whichever_build_minted_it(
+    monkeypatch: pytest.MonkeyPatch,
+    roles: list[str],
+    ns_roles: dict[str, str] | None,
+    read_only: bool,
+) -> None:
+    """Fails when a token whose claim reads `read_only` is served a write because the roles
+    it names reach writer: the claim alone holds it at viewer, whichever build minted it."""
+    from server.auth import tenancy
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    async def _no(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _none)
+    monkeypatch.setattr(authz, "may_be_restricted", _no)
+    monkeypatch.setattr(authz, "_standard_code_read", _no)
+    monkeypatch.setattr(authz, "claim_cap", _none)
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda _org, _ns: False)
+    secret = "s3" * 16
+    claim = {"read_only": True} if read_only else None
+    token = mint_token(
+        "sa:triage",
+        "acme",
+        ["team", "docs"],
+        roles,
+        ns_roles=ns_roles,
+        bot_flags=claim,
+        secret=secret,
+    )
+    auth = verify_token(token, secret=secret)
+    write = OPERATIONS_BY_NAME["memory.set"].required_role
+    for ns in ("team", "docs"):
+        await authz.check_authorized(auth, Role.VIEWER, "acme", ns, known_grant=None)
+        if not read_only:
+            await authz.check_authorized(auth, write, "acme", ns, known_grant=None)
+            continue
+        with pytest.raises(PermissionError):
+            await authz.check_authorized(auth, write, "acme", ns, known_grant=None)
+
+
 @pytest.mark.parametrize("op", ["code.search", "memory.search", "knowledge.search"])
 def test_a_grants_only_read_is_refused_as_a_namespace_that_does_not_exist(op: str) -> None:
     """Fails when a grants-only bot's content read is refused in other words than a missing
@@ -280,7 +329,8 @@ async def test_an_unread_fleet_is_pending_and_kept_for_no_later_call(
     `pending` past the read that failed."""
     from server.core import instances
 
-    answers: list[Any] = [ConnectionError("heartbeats unread"), [{"schema_version": 319}]]
+    current = [{"schema_version": bot_flags.BOT_FLAGS_MIGRATION}]
+    answers: list[Any] = [ConnectionError("heartbeats unread"), current]
 
     async def read_live(*_: Any, **__: Any) -> Any:
         answer = answers.pop(0)

@@ -2529,8 +2529,7 @@ async def _machine_tokens(
     trust ends every agent's. It also names what the agent was granted
     (`agents.with_grants`); a revoked grant caps the claim at once
     (`authz.claim_cap`). A platform-admin bot's token carries that role and
-    every namespace, and no namespace roles, which the admin gates refuse. A read-only
-    bot's token holds each namespace at viewer, its agent's own included."""
+    every namespace, and no namespace roles, which the admin gates refuse."""
     from server.auth.revocation import subjects_revoked
 
     trust = machines.subject(m["name"])
@@ -2548,16 +2547,11 @@ async def _machine_tokens(
                 503,
                 description="platform-admin tokens require every replica to finish the rollout",
             )
-    flags = bot_flags.from_row(m)
     ns_roles: list[tuple[str, str]] = []
     if not admin:
         ns_roles = ([(own, "writer")] if own else []) + await machines.live_roles(m)
         if agent:
             ns_roles = await agents.with_grants(m, agent, ns_roles)
-        if flags.read_only:
-            # In the token, so every check that reads the claim, a child's mint included,
-            # stays at viewer.
-            ns_roles = [(ns, "viewer") for ns, _ in ns_roles]
         if not ns_roles:
             raise OAuthError(
                 "invalid_client", 401, description="none of this bot's namespaces is active"
@@ -2578,7 +2572,7 @@ async def _machine_tokens(
         parent_subjects=[trust] if agent else None,
         parent_iats=[since] if agent else None,
         # The bot's narrowing flags, on an agent's token too; none on an unflagged bot's.
-        bot_flags=bot_flags.to_claim(flags),
+        bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
     )
     await audit.emit(
         "auth.machine_token",
