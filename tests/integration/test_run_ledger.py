@@ -95,7 +95,8 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert [r["run_id"] for r in listed["runs"]] == [run_id]
 
         # A second close credits no memory the first reported and keeps how it said the run
-        # ended: the record stays as the first close wrote it, but for the run's end.
+        # ended: the record stays as the first close wrote it, but for the run's end and
+        # the count of its closes.
         again = await a.run.complete(
             run_id, status="failed", memories_used=["ci:flaky-runner"], final_response=""
         )
@@ -107,8 +108,9 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         )
         ended = ("completed_at", "duration_ms")
         after = (await a.run.get(run_id))["run"]
+        kept = {**run, "metadata": {**run["metadata"], "closes": 2}}
         assert {k: v for k, v in after.items() if k not in ended} == {
-            k: v for k, v in run.items() if k not in ended
+            k: v for k, v in kept.items() if k not in ended
         }
         assert [after[k] >= run[k] for k in ended] == [True, True]
 

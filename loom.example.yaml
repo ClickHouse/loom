@@ -3068,6 +3068,12 @@ settings:
   # [live]
   # code_egress_idle_timeout_s: 300.0
 
+  # Comma-separated hostnames or IP literals, no port, that a repository job's egress
+  # tunnel may reach on a loopback or private address, such as a self-hosted git server
+  # or package registry (never a link-local or instance-metadata address); "" = none.
+  # The tunnel's ports still apply. [restart]
+  # code_egress_private_hosts: ""
+
   # Seconds a repository job's connection waits for a free egress tunnel slot. [live]
   # code_egress_slot_wait_s: 5.0
 
@@ -4064,6 +4070,10 @@ settings:
   # refused. A runtime override of it is set by a platform admin and journalled: raising
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
+
+  # Most aliases (extra email addresses an org admin enters for a person) one person
+  # holds, pending and verified together; an alias past it is refused. [live]
+  # knowledge_identity_alias_max_per_person: 10
 
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]

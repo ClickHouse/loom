@@ -508,6 +508,9 @@ OpName = Literal[
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1075,6 +1078,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -6712,6 +6718,43 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "person.alias_add": OpSpec(
+        "person.alias_add",
+        "PersonAliasAddInput",
+        "PersonAliasAddBody",
+        "PersonAliasAddOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "person.alias_confirm": OpSpec(
+        "person.alias_confirm",
+        "PersonAliasConfirmInput",
+        "PersonAliasConfirmBody",
+        "PersonAliasConfirmOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        False,
+        replays=False,
+    ),
+    "person.alias_remove": OpSpec(
+        "person.alias_remove",
+        "PersonAliasRemoveInput",
+        "PersonAliasRemoveBody",
+        "PersonAliasRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "policy.check": OpSpec(
         "policy.check",
         "PolicyCheckInput",
@@ -8337,6 +8380,7 @@ class UserSummary(TypedDict, total=False):
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
     is_service_account: NotRequired[Optional[bool]]
+    aliases: NotRequired[list["PersonAlias"]]
 
 
 class UserNamespaceGrant(TypedDict, total=False):
@@ -8345,6 +8389,14 @@ class UserNamespaceGrant(TypedDict, total=False):
     is_owner: Required[bool]
     granted_at: NotRequired[Optional[str]]
     pending_role: NotRequired[Optional[str]]
+
+
+class PersonAlias(TypedDict, total=False):
+    alias_id: Required[str]
+    address: Required[str]
+    state: Required[Literal["pending", "verified", "removed"]]
+    origin: Required[Literal["admin", "directory"]]
+    proved_at: NotRequired[Optional[str]]
 
 
 class AgentsConnectedInput(TypedDict, total=False):
@@ -16260,7 +16312,7 @@ class MemoriesWrittenLeft(TypedDict, total=False):
 
 
 class ErasureSpeakerPreviewInput(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -16277,10 +16329,12 @@ class SpeakerIdentifiersInput(TypedDict, total=False):
     emails: NotRequired[list[str]]
     slack_user_ids: NotRequired[list[str]]
     speaker_names: NotRequired[list[str]]
+    upstream_ids: NotRequired[list[str]]
+    left_out_slack_user_ids: NotRequired[list[str]]
 
 
 class ErasureSpeakerPreviewBody(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -16299,6 +16353,7 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     as_of: Required[str]  # date-time as ISO-8601 text
     truncated: NotRequired[bool]
     unchecked_namespaces: NotRequired[list[str]]
+    search_forms: NotRequired[list[str]]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -16315,6 +16370,10 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     decisions_outside_scope: NotRequired[int]
     mentions: Required[int]
     changes: Required[list[str]]
+    matched_ids: NotRequired[list["SpeakerMatchedId"]]
+    code_rows: NotRequired[list["SpeakerCodeRow"]]
+    code_rows_more: NotRequired[int]
+    mirrors: NotRequired[list["SpeakerMirrorLine"]]
 
 
 class SpeakerPreviewDocument(TypedDict, total=False):
@@ -16334,6 +16393,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     hold_ids: NotRequired[list[str]]
     deleted: NotRequired[bool]
     deleted_at: NotRequired[Optional[str]]
+    role: NotRequired[Literal["authored", "commented", "spoke", "participant"]]
 
 
 class SpeakerUnchecked(TypedDict, total=False):
@@ -16346,13 +16406,17 @@ class SpeakerUnchecked(TypedDict, total=False):
             "slack_email_scope_missing",
             "slack_unreachable",
             "names_only",
-            "mirrored_source",
+            "directory_unreadable",
+            "no_author_ids",
+            "edits_unattributed",
         ]
     ]
     hint: Required[str]
 
 
 class SpeakerResolved(TypedDict, total=False):
+    "The chat member ids found from one of the person's emails."
+
     email: Required[str]
     workspace: Required[str]
     member_ids: Required[list[str]]
@@ -16396,6 +16460,33 @@ class SpeakerNamingDecision(TypedDict, total=False):
     memory_id: Required[str]
     namespace: Required[str]
     outcome: Required[str]
+
+
+class SpeakerMatchedId(TypedDict, total=False):
+    "One of the person's upstream ids, answered to the requester only and never stored."
+
+    kind: Required[str]
+    id: Required[str]
+    id_sha256: Required[str]
+    step: Required[Literal["email", "slack_id", "supplied"]]
+    display_names: NotRequired[list[str]]
+    current_name: NotRequired[str]
+    no_display_name: NotRequired[bool]
+
+
+class SpeakerCodeRow(TypedDict, total=False):
+    repository: Required[str]
+    number: Required[int]
+    row_kind: Required[Literal["change", "review_comment", "issue", "read_back"]]
+    time: NotRequired[Optional[str]]
+
+
+class SpeakerMirrorLine(TypedDict, total=False):
+    "A mirror that keeps copies of a namespace's per-item sources."
+
+    code: Required[str]
+    sources: Required[list[str]]
+    count: NotRequired[Optional[int]]
 
 
 class ErasureStatusInput(TypedDict, total=False):
@@ -23440,6 +23531,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    created_at: NotRequired[str]
+    source_author: NotRequired[str]
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
@@ -23462,6 +23555,8 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    created_at: NotRequired[str]
+    source_author: NotRequired[str]
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
@@ -34043,6 +34138,67 @@ class OrgUpdateBody(TypedDict, total=False):
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
+
+
+class PersonAliasAddInput(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddBody(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddOutput(TypedDict, total=False):
+    person: Required[str]
+    alias: Required["PersonAlias"]
+    changed: Required[bool]
+
+
+class PersonAliasConfirmInput(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: Required[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmBody(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: NotRequired[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmOutput(TypedDict, total=False):
+    ticket: Required[str]
+    expires_in_s: Required[int]
+
+
+class PersonAliasRemoveInput(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveBody(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

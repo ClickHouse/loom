@@ -81,7 +81,7 @@ def _set(path: str, value: Any) -> Callable[[dict[str, Any]], None]:
 _REFUSED: dict[str, Callable[[dict[str, Any]], None]] = {
     "a key the format does not name": _set("retries", 3),
     "a key the fetch does not name": _set("fetch.cache", True),
-    "another version": _set("version", 2),
+    "another version": _set("version", 3),
     "an origin that is not https": _set("link_origins", ["http://docs.example.test"]),
     "an origin with a path": _set("link_origins", ["https://docs.example.test/pages"]),
     "a text bound over the ceiling": _set("limits.max_text_bytes", 4_000_001),

@@ -132,6 +132,56 @@ type AggregateRow struct {
 	Metric float64            `json:"metric"`
 }
 
+// AliasAddInput is a model used by Loom operations.
+type AliasAddInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasAddOutput is a model used by Loom operations.
+type AliasAddOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Person      string             `json:"person"`
+	Alias       PersonAlias        `json:"alias"`
+	Changed     bool               `json:"changed"`
+}
+
+// AliasConfirmInput is a model used by Loom operations.
+type AliasConfirmInput struct {
+	Org     string `json:"org"`
+	AliasID string `json:"alias_id"`
+}
+
+// AliasConfirmOutput is a model used by Loom operations.
+type AliasConfirmOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Ticket      string             `json:"ticket"`
+	ExpiresInS  int64              `json:"expires_in_s"`
+}
+
+// AliasRemoveInput is a model used by Loom operations.
+type AliasRemoveInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasRemoveOutput is a model used by Loom operations.
+type AliasRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+}
+
 // AllowlistRow is a model used by Loom operations.
 type AllowlistRow struct {
 	MemoryKeyA string `json:"memory_key_a"`
@@ -7422,6 +7472,7 @@ type ErasureSpeakerPreviewOutput struct {
 	AsOf                string                    `json:"as_of"`
 	Truncated           *bool                     `json:"truncated,omitempty"`
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
+	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -11874,6 +11925,8 @@ type KnowledgeSourceWorkerPutInput struct {
 	SourceLink       *string                                 `json:"source_link,omitempty"`
 	MimeType         string                                  `json:"mime_type"`
 	ModifiedAt       *string                                 `json:"modified_at,omitempty"`
+	CreatedAt        *string                                 `json:"created_at,omitempty"`
+	SourceAuthor     *string                                 `json:"source_author,omitempty"`
 	Tags             *[]string                               `json:"tags,omitempty"`
 	Payload          string                                  `json:"payload"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
@@ -18705,6 +18758,33 @@ type PendingForMeEntry struct {
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
 }
 
+// PersonAlias is a model used by Loom operations.
+type PersonAlias struct {
+	AliasID  string           `json:"alias_id"`
+	Address  string           `json:"address"`
+	State    string           `json:"state"`
+	Origin   string           `json:"origin"`
+	ProvedAt Optional[string] `json:"proved_at,omitempty"`
+}
+
+// PersonAliasAddInput is the request to person.alias_add.
+type PersonAliasAddInput = AliasAddInput
+
+// PersonAliasAddOutput is the response from person.alias_add.
+type PersonAliasAddOutput = AliasAddOutput
+
+// PersonAliasConfirmInput is the request to person.alias_confirm.
+type PersonAliasConfirmInput = AliasConfirmInput
+
+// PersonAliasConfirmOutput is the response from person.alias_confirm.
+type PersonAliasConfirmOutput = AliasConfirmOutput
+
+// PersonAliasRemoveInput is the request to person.alias_remove.
+type PersonAliasRemoveInput = AliasRemoveInput
+
+// PersonAliasRemoveOutput is the response from person.alias_remove.
+type PersonAliasRemoveOutput = AliasRemoveOutput
+
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef struct {
 	DecisionID string `json:"decision_id"`
@@ -22414,6 +22494,14 @@ type SourceWithoutReader struct {
 	Kind      string `json:"kind"`
 }
 
+// SpeakerCodeRow is a model used by Loom operations.
+type SpeakerCodeRow struct {
+	Repository string           `json:"repository"`
+	Number     int64            `json:"number"`
+	RowKind    string           `json:"row_kind"`
+	Time       Optional[string] `json:"time,omitempty"`
+}
+
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld struct {
 	SourceURI string   `json:"source_uri"`
@@ -22422,9 +22510,29 @@ type SpeakerHeld struct {
 
 // SpeakerIdentifiersInput is a model used by Loom operations.
 type SpeakerIdentifiersInput struct {
-	Emails       *[]string `json:"emails,omitempty"`
-	SlackUserIds *[]string `json:"slack_user_ids,omitempty"`
-	SpeakerNames *[]string `json:"speaker_names,omitempty"`
+	Emails              *[]string `json:"emails,omitempty"`
+	SlackUserIds        *[]string `json:"slack_user_ids,omitempty"`
+	SpeakerNames        *[]string `json:"speaker_names,omitempty"`
+	UpstreamIds         *[]string `json:"upstream_ids,omitempty"`
+	LeftOutSlackUserIds *[]string `json:"left_out_slack_user_ids,omitempty"`
+}
+
+// SpeakerMatchedID is a model used by Loom operations.
+type SpeakerMatchedID struct {
+	Kind          string    `json:"kind"`
+	ID            string    `json:"id"`
+	IDSHA256      string    `json:"id_sha256"`
+	Step          string    `json:"step"`
+	DisplayNames  *[]string `json:"display_names,omitempty"`
+	CurrentName   *string   `json:"current_name,omitempty"`
+	NoDisplayName *bool     `json:"no_display_name,omitempty"`
+}
+
+// SpeakerMirrorLine is a model used by Loom operations.
+type SpeakerMirrorLine struct {
+	Code    string          `json:"code"`
+	Sources []string        `json:"sources"`
+	Count   Optional[int64] `json:"count,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -22459,6 +22567,7 @@ type SpeakerPreviewDocument struct {
 	HoldIds         *[]string        `json:"hold_ids,omitempty"`
 	Deleted         *bool            `json:"deleted,omitempty"`
 	DeletedAt       Optional[string] `json:"deleted_at,omitempty"`
+	Role            *string          `json:"role,omitempty"`
 }
 
 // SpeakerPreviewNamespace is a model used by Loom operations.
@@ -22476,6 +22585,10 @@ type SpeakerPreviewNamespace struct {
 	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
 	Mentions              int64                    `json:"mentions"`
 	Changes               []string                 `json:"changes"`
+	MatchedIds            *[]SpeakerMatchedID      `json:"matched_ids,omitempty"`
+	CodeRows              *[]SpeakerCodeRow        `json:"code_rows,omitempty"`
+	CodeRowsMore          *int64                   `json:"code_rows_more,omitempty"`
+	Mirrors               *[]SpeakerMirrorLine     `json:"mirrors,omitempty"`
 }
 
 // SpeakerQuotingDecision is a model used by Loom operations.
@@ -24488,6 +24601,7 @@ type UserSummary struct {
 	LastActive       Optional[string]     `json:"last_active,omitempty"`
 	HasPasswordAuth  *bool                `json:"has_password_auth,omitempty"`
 	IsServiceAccount Optional[bool]       `json:"is_service_account,omitempty"`
+	Aliases          *[]PersonAlias       `json:"aliases,omitempty"`
 }
 
 // ValidBasis is a model used by Loom operations.

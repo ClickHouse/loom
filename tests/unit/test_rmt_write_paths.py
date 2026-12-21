@@ -35,6 +35,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
+    "person_aliases": ("builder", "test_alias_rows.py"),
     "scim_users": ("builder", "test_scim.py"),
     "delete_version_checks": ("builder", "test_delete_version_sql.py"),
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),

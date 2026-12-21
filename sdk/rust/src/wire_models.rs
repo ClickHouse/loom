@@ -1742,6 +1742,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
+    ("person.alias_add", true, false, &["org"], &[]),
+    ("person.alias_remove", true, false, &["org"], &[]),
+    ("person.alias_confirm", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -3212,6 +3215,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "org.scim.issue",
     "org.sso.set",
     "org.update",
+    "person.alias_confirm",
     "question.ask",
     "usage.month",
 ];
@@ -11417,6 +11421,37 @@ pub struct UserNamespaceGrant {
     pub pending_role: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasOrigin {
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "directory")]
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonAlias {
+    pub alias_id: String,
+    pub address: String,
+    pub state: PersonAliasState,
+    pub origin: PersonAliasOrigin,
+    #[serde(default = "default_person_alias_proved_at")]
+    pub proved_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserSummary {
@@ -11432,6 +11467,8 @@ pub struct UserSummary {
     pub has_password_auth: bool,
     #[serde(default = "default_user_summary_is_service_account")]
     pub is_service_account: Option<bool>,
+    #[serde(default = "default_user_summary_aliases")]
+    pub aliases: Vec<PersonAlias>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36185,6 +36222,19 @@ pub enum SpeakerPreviewDocumentMatchBasis {
     NameOnly,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerPreviewDocumentRole {
+    #[serde(rename = "authored")]
+    Authored,
+    #[serde(rename = "commented")]
+    Commented,
+    #[serde(rename = "spoke")]
+    Spoke,
+    #[serde(rename = "participant")]
+    Participant,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewDocument {
@@ -36211,6 +36261,8 @@ pub struct SpeakerPreviewDocument {
     pub deleted: bool,
     #[serde(default = "default_speaker_preview_document_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_speaker_preview_document_role")]
+    pub role: SpeakerPreviewDocumentRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36226,8 +36278,12 @@ pub enum SpeakerUncheckedReason {
     SlackUnreachable,
     #[serde(rename = "names_only")]
     NamesOnly,
-    #[serde(rename = "mirrored_source")]
-    MirroredSource,
+    #[serde(rename = "directory_unreadable")]
+    DirectoryUnreadable,
+    #[serde(rename = "no_author_ids")]
+    NoAuthorIds,
+    #[serde(rename = "edits_unattributed")]
+    EditsUnattributed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36303,6 +36359,64 @@ pub struct SpeakerNamingDecision {
     pub outcome: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerMatchedIdStep {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "slack_id")]
+    SlackId,
+    #[serde(rename = "supplied")]
+    Supplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerMatchedId {
+    pub kind: String,
+    pub id: String,
+    pub id_sha256: String,
+    pub step: SpeakerMatchedIdStep,
+    #[serde(default = "default_speaker_matched_id_display_names")]
+    pub display_names: Vec<String>,
+    #[serde(default = "default_speaker_matched_id_current_name")]
+    pub current_name: String,
+    #[serde(default = "default_speaker_matched_id_no_display_name")]
+    pub no_display_name: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerCodeRowRowKind {
+    #[serde(rename = "change")]
+    Change,
+    #[serde(rename = "review_comment")]
+    ReviewComment,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "read_back")]
+    ReadBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerCodeRow {
+    pub repository: String,
+    pub number: Integer,
+    pub row_kind: SpeakerCodeRowRowKind,
+    #[serde(default = "default_speaker_code_row_time")]
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerMirrorLine {
+    pub code: String,
+    pub sources: Vec<String>,
+    #[serde(default = "default_speaker_mirror_line_count")]
+    pub count: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewNamespace {
@@ -36321,6 +36435,14 @@ pub struct SpeakerPreviewNamespace {
     pub decisions_outside_scope: Integer,
     pub mentions: Integer,
     pub changes: Vec<String>,
+    #[serde(default = "default_speaker_preview_namespace_matched_ids")]
+    pub matched_ids: Vec<SpeakerMatchedId>,
+    #[serde(default = "default_speaker_preview_namespace_code_rows")]
+    pub code_rows: Vec<SpeakerCodeRow>,
+    #[serde(default = "default_speaker_preview_namespace_code_rows_more")]
+    pub code_rows_more: Integer,
+    #[serde(default = "default_speaker_preview_namespace_mirrors")]
+    pub mirrors: Vec<SpeakerMirrorLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36335,6 +36457,8 @@ pub struct ErasureSpeakerPreviewOutput {
     pub truncated: bool,
     #[serde(default = "default_erasure_speaker_preview_output_unchecked_namespaces")]
     pub unchecked_namespaces: Vec<String>,
+    #[serde(default = "default_erasure_speaker_preview_output_search_forms")]
+    pub search_forms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36358,6 +36482,18 @@ pub struct SpeakerIdentifiersInput {
         deserialize_with = "present_value"
     )]
     pub speaker_names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub left_out_slack_user_ids: Option<Vec<String>>,
 }
 impl Default for SpeakerIdentifiersInput {
     fn default() -> Self {
@@ -36370,6 +36506,8 @@ impl SpeakerIdentifiersInput {
             emails: None,
             slack_user_ids: None,
             speaker_names: None,
+            upstream_ids: None,
+            left_out_slack_user_ids: None,
         }
     }
     pub fn emails(mut self, emails: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -36388,6 +36526,25 @@ impl SpeakerIdentifiersInput {
         speaker_names: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.speaker_names = Some(speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn upstream_ids(
+        mut self,
+        upstream_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.upstream_ids = Some(upstream_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn left_out_slack_user_ids(
+        mut self,
+        left_out_slack_user_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.left_out_slack_user_ids = Some(
+            left_out_slack_user_ids
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        );
         self
     }
 }
@@ -56494,6 +56651,18 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub created_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_author: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub tags: Option<Vec<String>>,
     pub payload: String,
     #[serde(
@@ -56535,6 +56704,8 @@ impl KnowledgeSourceWorkerPutInput {
             source_link: None,
             mime_type: required.mime_type,
             modified_at: None,
+            created_at: None,
+            source_author: None,
             tags: None,
             payload: required.payload,
             payload_encoding: None,
@@ -56557,6 +56728,14 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn modified_at(mut self, modified_at: impl Into<String>) -> Self {
         self.modified_at = Some(modified_at.into());
+        self
+    }
+    pub fn created_at(mut self, created_at: impl Into<String>) -> Self {
+        self.created_at = Some(created_at.into());
+        self
+    }
+    pub fn source_author(mut self, source_author: impl Into<String>) -> Self {
+        self.source_author = Some(source_author.into());
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -93705,6 +93884,124 @@ impl OrgUpdateInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddOutput {
+    pub person: String,
+    pub alias: PersonAlias,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasAddInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasAddOutput>, crate::CallFailure> {
+        client.call("person.alias_add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmOutput {
+    pub ticket: String,
+    pub expires_in_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub alias_id: String,
+}
+impl AliasConfirmInput {
+    pub fn new(alias_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            alias_id: alias_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasConfirmOutput>, crate::CallFailure> {
+        client.call("person.alias_confirm", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveOutput {
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasRemoveInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasRemoveOutput>, crate::CallFailure> {
+        client.call("person.alias_remove", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PolicyCheckOutputDecision {
@@ -113520,6 +113817,12 @@ fn default_user_summary_has_password_auth() -> bool {
 fn default_user_summary_is_service_account() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_person_alias_proved_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_user_summary_aliases() -> Vec<PersonAlias> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_admin_users_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -118283,6 +118586,9 @@ fn default_speaker_preview_document_deleted() -> bool {
 fn default_speaker_preview_document_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_speaker_preview_document_role() -> SpeakerPreviewDocumentRole {
+    serde_json::from_str("\"spoke\"").expect("schema default")
+}
 fn default_speaker_preview_namespace_documents_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -118301,10 +118607,40 @@ fn default_speaker_quoting_decision_source_uri() -> String {
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_speaker_matched_id_display_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_matched_id_current_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_matched_id_no_display_name() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_preview_namespace_matched_ids() -> Vec<SpeakerMatchedId> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_code_row_time() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_namespace_code_rows() -> Vec<SpeakerCodeRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_namespace_code_rows_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_mirror_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_erasure_speaker_preview_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_speaker_preview_output_unchecked_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_search_forms() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {

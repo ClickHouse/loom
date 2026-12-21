@@ -565,19 +565,25 @@ def test_a_document_read_names_the_reader_the_request_named(
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", "carol", "s1")
 
 
-@pytest.mark.parametrize("held", [False, True])
 @pytest.mark.parametrize("private", [False, True])
 def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
     written: list[list[dict[str, Any]]],
     private_written: list[list[dict[str, Any]]],
     private: bool,
-    held: bool,
 ) -> None:
-    """A receipt held under a reply budget is committed once the private work has ended,
-    and names no one from the transport's identity either."""
+    """A receipt held under a reply budget is written at the flush, once the private work
+    has ended, as the row a direct answer writes: it names no one from the transport's
+    identity either, and goes to the same store."""
+    from server.core.logging_config import request_id_var
     from server.observability import genai
 
-    async def _go() -> None:
+    stored = private_written if private else written
+    op = _op(lambda: rr.note_document("n", "doc://a", revision=1))
+
+    async def _go(held: bool) -> int:
+        """Answer once, held or not: the inserts made before the flush."""
+        before = len(stored)
+        request_id_var.set("req-1")
         genai.set_identity(
             org="o",
             namespace="n",
@@ -586,20 +592,30 @@ def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_ide
             session_id="s1",
             operation="knowledge.get",
         )
-        op = _op(lambda: rr.note_document("n", "doc://a", revision=1))
         with contextlib.ExitStack() as budgeted:
             if held:
                 budgeted.enter_context(bind_budget(ReplyBudget(1_000, "call")))
                 budgeted.enter_context(rr.deferring())
             with private_work() if private else contextlib.nullcontext():
                 await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
-            await rr.flush_deferred({})
+            await after_write.drain()
+            at_once = len(stored) - before
+            rr.flush_deferred({})
         await after_write.drain()
+        return at_once
 
-    asyncio.run(_go())  # the identity is set in the run's own context: nothing leaks
-    [[row]] = private_written if private else written
-    named = (row["agent"], row["user_id"], row["session_id"])
-    assert named == (("-", "-", "-") if private else ("planner", "carol", "s1"))
+    # The identity is set in each run's own context: nothing leaks between them.
+    assert asyncio.run(_go(held=False)) == 1
+    assert asyncio.run(_go(held=True)) == 0, "a held answer is written at the flush"
+    assert (written if private else private_written) == []
+    [direct], [held] = stored
+    reader = ("operation", "request_id", "agent", "user_id", "session_id")
+    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
+    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", *named)
+    own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
+    assert {c: v for c, v in held.items() if c not in own} == {
+        c: v for c, v in direct.items() if c not in own
+    }
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
@@ -2734,7 +2750,7 @@ def test_under_a_budget_an_item_the_cut_left_out_has_no_receipt(
         await op(_INPUT)
         await after_write.drain()
         assert written == [], "the receipts wait for the fitted reply"
-        await rr.flush_deferred(
+        rr.flush_deferred(
             {"results": [{"memory_key": "a"}], "truncated": True},
             dropped=[{"memory_key": "b"}, {"memory_key": "c"}],
         )
@@ -2750,7 +2766,7 @@ def test_a_reply_that_is_not_cut_keeps_every_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        await rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+        rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
 
     _budgeted(go)
     assert sorted(_receipts(written)) == [
@@ -2791,7 +2807,7 @@ def test_a_passage_the_mcp_lean_shape_left_out_loses_its_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        await rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
+        rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(DOCUMENT, "n", "doc://a", 2, "", 11, 3)]
@@ -2819,46 +2835,6 @@ def test_without_a_budget_an_answer_records_at_once(written: list[list[dict[str,
     assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
 
 
-def test_a_flush_commits_only_its_own_scope(written: list[list[dict[str, Any]]]) -> None:
-    first, second = _memory_op("a"), _memory_op("b")
-
-    async def go() -> None:
-        with bind_budget(ReplyBudget(1_000, "call")):
-            with rr.deferring() as outer:
-                await first(_INPUT)
-                with rr.deferring():
-                    await second(_INPUT)
-                    await rr.flush_deferred({"results": []}, scope=outer)
-        await after_write.drain()
-
-    asyncio.run(go())
-    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
-
-
-def test_a_held_and_a_direct_answer_commit_through_one_step(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    committed: list[str] = []
-    real = rr._commit_answer
-
-    async def spy(name: str, *args: Any, **kwargs: Any) -> None:
-        committed.append(name)
-        await real(name, *args, **kwargs)
-
-    monkeypatch.setattr(rr, "_commit_answer", spy)
-    op = _memory_op("a")
-    _run(op)
-
-    async def go() -> None:
-        await op(_INPUT)
-        assert len(committed) == 1, "a held answer commits at the flush"
-        await rr.flush_deferred({"results": [{"memory_key": "a"}]})
-
-    _budgeted(go)
-    assert committed == ["handler", "handler"]
-    assert len(_receipts(written)) == 2
-
-
 def test_a_note_made_after_a_held_answer_is_not_the_answers(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -2877,7 +2853,7 @@ def test_a_note_made_after_a_held_answer_is_not_the_answers(
     async def go() -> None:
         await op(_INPUT)
         await asyncio.gather(*late)
-        await rr.flush_deferred({})
+        rr.flush_deferred({})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
@@ -2925,7 +2901,7 @@ def test_a_cut_list_page_receipts_the_rows_it_kept_by_position(
 
     async def go() -> None:
         await op(_INPUT)
-        await rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (1, 3)})
+        rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (1, 3)})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(LIST_ENTRY, "n", "doc://a", 3)]
@@ -2949,7 +2925,7 @@ def test_an_answer_that_cannot_be_cut_to_the_reply_records_nothing_and_does_not_
 
     async def go() -> None:
         await op(_INPUT)
-        await rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (1, 2)})
+        rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (1, 2)})
 
     _budgeted(go)
     assert written == []
@@ -2987,7 +2963,7 @@ def test_a_cut_search_receipts_the_memory_hits_its_reply_kept(
 
     async def go() -> None:
         await op(SearchInput(org="o", namespace="n", query="q"))
-        await rr.flush_deferred(
+        rr.flush_deferred(
             {"memory": {"results": [{"content_excerpt": "x"}]}},
             dropped=[{"content_excerpt": "x"}] * 2,
             kept={"memory.results": (1, 3)},

@@ -884,6 +884,11 @@
           "maxLength": 256,
           "type": "string"
         },
+        "created_at": {
+          "default": "",
+          "maxLength": 40,
+          "type": "string"
+        },
         "document_id": {
           "maxLength": 2048,
           "minLength": 1,
@@ -929,6 +934,11 @@
         },
         "revision": {
           "maxLength": 2048,
+          "type": "string"
+        },
+        "source_author": {
+          "default": "",
+          "maxLength": 512,
           "type": "string"
         },
         "source_link": {

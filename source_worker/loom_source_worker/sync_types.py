@@ -43,6 +43,8 @@ class Listed:
     modified_at: str
     title: str
     link: str
+    created_at: str = ""
+    author: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,9 @@ class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
     `text/markdown`. `access` is the upstream's list of who may read it, from a reader
-    that reads one; None when the document carries none."""
+    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    offset) and `author` (a display name) are empty when the upstream gives none: a date
+    is never filled from the other one."""
 
     id: str
     title: str
@@ -89,6 +93,8 @@ class SyncDocument:
     tags: tuple[str, ...] = ()
     mime_type: str = "text/plain"
     access: SyncAccess | None = None
+    created_at: str = ""
+    author: str = ""
 
 
 @dataclass(frozen=True)

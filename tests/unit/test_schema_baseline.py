@@ -374,7 +374,8 @@ def test_the_journal_files() -> None:
         "311_access_switch_gate.sql",
         "312_held_decisions_gate.sql",
         "313_knowledge_ingestion_media.sql",
-        "314_run_check_commits.sql",
+        "314_person_aliases.sql",
+        "315_run_check_commits.sql",
     ]
 
 

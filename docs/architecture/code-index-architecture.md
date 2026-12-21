@@ -2095,6 +2095,63 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## Definition prints
+
+A link or anchor that follows a definition compares prints of it taken at two commits.
+`code.domain.definitions` gives each definition of a file these prints, from its
+tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
+TypeScript, JavaScript, Go, Java, Rust, C and C++):
+
+| Print            | What it covers                                             | What leaves it                                       |
+| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
+| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
+| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
+| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
+| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
+| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+
+`member_lines` keeps the line each of those members is named on, for a reviewer. The
+members print also lists members the other prints leave out, as stored links and anchors
+hold those: a Go struct's fields and an interface's methods (its type has no body and no
+own print), a Rust tuple struct's fields (named by their index), a TypeScript interface's
+properties and its index, call and construct signatures, the members of a TypeScript,
+Java, Rust or C++ enum, and the declarations after a Java enum's constants. A member's
+head there ends before the body of the function a TypeScript field is bound to
+(`close = (r) => {`), and holds a Rust variant's fields. A member with no name token to
+single out (a tuple struct's field, a call signature, a bare TypeScript enum member) has
+every token as its head.
+
+Memory links and document anchors store and compare `body_hash`, `sig_hash`,
+`doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
+names. They do not read `members_sig` or `member_lines`, so those change no stored link or
+anchor. `members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
+
+A language without a grammar has no parse to print from. Memory links and document
+anchors print a definition there by its whole text, so any edit to it, a comment
+included, changes its body, head and docstring-blind prints for them.
+`code.domain.symbol_prints` prints such a definition from its lines, under
+`PRINTS_VERSION`, for a follower that checks `has_grammar`; memory links and document
+anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
+and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
+for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
+text, the text with its whitespace folded, the head with the name written `_`, the text
+with each direct child definition written as its name and head, and those children
+alone. A head runs from the definition's first line through the attribute and annotation
+lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
+parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
+parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
+strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the
+line naming it. A SQL function's or procedure's head runs through its parameters and
+what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters
+follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head
+and a Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or
+Prisma field, a C# auto-property and a GraphQL field other than a root operation type's
+are not definitions in the index, so they stay in the container's own text. A language
+with no comment syntax there (Markdown, plain text) only has its whitespace folded.
+
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs` (under OpenCode,
@@ -2501,6 +2558,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
 | `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 | `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
+| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                          | Definition prints.                                                                            |
 
 ## Related
 

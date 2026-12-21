@@ -1204,7 +1204,10 @@ runs the conformance harness on the fixtures, `--live` then against the upstream
 reading the profile as the source `--namespace` and `--item` name, and
 `--fixtures-digest DIR` prints the digest the block pins its fixtures by; it exits
 0 when every claimed word is proven, 1 when one failed and 2 for a profile it
-cannot qualify. A turn runs the same harness when the server asks it to
+cannot qualify. `--offline --mapping FILE` qualifies a read mapping's block the
+same way, prints the complexity budget's refusal for a mapping over it, and exits
+0 with the digest of a mapping that loads and holds no block. A turn runs the
+same harness when the server asks it to
 ([qualify a profile](../docs/guides/document-worker-as-a-service.md#qualify-a-profile)).
 
 **The loop.** After a turn that ended, the next claim follows at once. When

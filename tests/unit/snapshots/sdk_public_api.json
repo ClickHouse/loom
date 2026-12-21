@@ -2269,6 +2269,23 @@
             ]
           }
         },
+        "person": {
+          "class": "PersonOps",
+          "methods": {
+            "alias_add": [
+              "body",
+              "options"
+            ],
+            "alias_confirm": [
+              "body",
+              "options"
+            ],
+            "alias_remove": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "policy": {
           "class": "PolicyOps",
           "methods": {
@@ -3563,6 +3580,8 @@
           "emails",
           "slack_user_ids",
           "speaker_names",
+          "upstream_ids",
+          "left_out_slack_user_ids",
           "selection",
           "earlier",
           "earlier_revisions"

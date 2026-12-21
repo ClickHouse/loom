@@ -322,6 +322,18 @@ operation.
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
   through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
   and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
+- `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
+  in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
+  `loom call person.alias_add`; over MCP, through `loom_op`
+  ([a person's email aliases](#a-persons-email-aliases)).
+- `person.alias_remove` ([reference](../reference/operations/person.md#personalias_remove)):
+  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`; over
+  MCP, through `loom_op`.
+- `person.alias_confirm` ([reference](../reference/operations/person.md#personalias_confirm)):
+  in the dashboard, Settings → Connected accounts → Your email aliases, where the person
+  presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
+  answers only the ticket that starts the proof, from the person's own sign-in session,
+  and finishes nothing. Not served over MCP: only the person proves an alias.
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -2506,6 +2518,46 @@ source assigned to a worker changes only for the subject that assigned it
 `knowledge.source.list` and `knowledge.source.inspect` answer each source's
 `discover_org_wide`. The dashboard has no control for it yet.
 
+### A person's email aliases
+
+A provider's access list names people by email address, and a person may be known
+upstream by an address their Loom account does not hold. An org admin enters that address
+as an alias of the person, with `person.alias_add` or under Users → the person →
+Aliases. The alias is `pending` and admits nothing until the person proves it: under
+Settings → Connected accounts → Your email aliases they press **Confirm** and sign in with
+the alias at the identity provider, as its own account. That sign-in signs nobody in. When
+the provider vouches for the alias's address, the alias is `verified`, and an access list
+that names the address admits the person, as their own verified email does. A grant made
+to the address from then on is written under the person's login name. The namespace grant
+check ties a person's accounts alone, so a grant stored under the address before the proof
+does not admit the person there: grant the address again once the alias is verified.
+
+- An address is one person's alias at a time. An address another person holds as an
+  alias that is not removed, or that is another account's login name (active or not) or
+  verified email, is refused with 409 `alias_taken`, whether an admin enters it or the
+  person proves it. A person holds at most `LOOM_KNOWLEDGE_IDENTITY_ALIAS_MAX_PER_PERSON`
+  aliases (default 10); one more is refused with 422 `limit_reached`.
+- A verified alias admits its person only while the person's account is active with a
+  verified email and no other account holds the address. A single sign-on with the
+  address makes no new account while a person holds it as a verified alias, so a mailbox
+  the identity provider later gives someone else does not sign them in to a second
+  account at it. An account that comes to hold the address another way (a link, an
+  operator's account) ends the alias's admission.
+- `person.alias_remove` marks the alias `removed`, whatever the state of the person's
+  account, so the address of a person who left can go to someone else. A list that names
+  the address stops admitting the person from the next read: no server caches an alias.
+  A grant made to the address while the alias was verified was written under the person's
+  login name, as one made to their verified email is, and stays theirs.
+- Aliases are entered, removed and proved only once every server of the deployment runs
+  a build that reads them (503 `rollout_incomplete` until then). The changes of one
+  org's aliases run one at a time: a change that waits past a few seconds is refused with
+  503 `GRANT_BUSY` and `retry_after_s`.
+- A user erasure deletes the person's aliases and any alias at their login name or at an
+  email of theirs that a provider verified, and takes their name off the aliases they
+  entered for other people. Another person's alias at an email the user only typed stays.
+- `admin.users` lists each person's aliases with their state, and `GET /v1/me/aliases`
+  the caller's own.
+
 ### Whether a source's permissions are current
 
 A `source_permission_checked` or `owner_only` source admits a reader only while the read
@@ -3124,7 +3176,7 @@ key only when the store names it:
 
 They are `source_*` keys, so on a synced document they stay the sync's. On a meeting or a
 chat, the author stays only while their turns or their participant entry do: when a
-[person's erasure](memory/retention-and-erasure.md#a-persons-words-in-meetings-and-chats)
+[person's erasure](memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)
 or a chat source's retention takes them out of the text, `source_author` goes with them;
 a hold keeps them.
 
