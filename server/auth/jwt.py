@@ -163,14 +163,17 @@ class AuthorizationClaims:
     subject: str  # effective subject (post-impersonation if any)
     org: str
     namespaces: tuple[str, ...]  # readable namespaces (the `namespaces` claim)
-    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `wielded_roles`
+    # The `roles` claim as minted, at viewer on a `read_only` token (`bot_flags`); checks
+    # count `wielded_roles`.
+    roles: tuple[Role, ...]
     is_service_account: bool
     # `ns_write` claim. Empty => writable wherever readable. Set => the only
     # scope new rows may be written to, so read-down inheritance is safe (a
     # child token reads its parent's namespace but cannot write into it).
     write_namespaces: tuple[str, ...] = ()
     # `ns_roles` claim: per-namespace effective role (namespace -> role name),
-    # capped at the minter's live grant at mint time. When set, it is the
+    # capped at the minter's live grant at mint time (and read at viewer on a
+    # `read_only` token, `bot_flags`). When set, it is the
     # AUTHORITATIVE per-namespace role — a flat `roles` does not apply to
     # every namespace in the claim (that would let a reader token write).
     # Empty => flat token: fall back to flat `roles` + grant lookup. A flat
