@@ -305,5 +305,121 @@ async def test_a_file_that_still_wants_a_chunk_without_its_store_row_keeps_it_to
     repos._content_stores[(ORG, ns)] = "crs-" + "f" * 24
     row = _row(ns, 1, "a.py", 6, "one")
     await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
-    assert await content_store.retired_unbacked(repo, ORG, ns, "a.py", MODEL, {IDS[1]}) == []
-    assert len(await content_store.retired_unbacked(repo, ORG, ns, "a.py", MODEL)) == 1
+    assert await content_store.retired_member_rows(repo, ORG, ns, "a.py", MODEL, {IDS[1]}) == []
+    assert len(await content_store.retired_member_rows(repo, ORG, ns, "a.py", MODEL)) == 1
+
+
+async def test_a_chunk_another_branch_supplied_after_the_first_read_is_retired_with_its_file(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write cut short after A's member row; the deletion reads A's chunks (the join misses
+    it: no store row), then B writes the same chunk, store row included. The member rows are
+    read as they stand, so the chunk is retired whichever read B's write fell between."""
+    from server.code.app.index.ingest import tombstone_file
+
+    store = "crs-" + "d" * 24
+    for ns in ("late-a", "late-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    row = _row("late-a", 0, "a.py", 1, "zero")
+    await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
+    await write_chunk_rows(repo, ORG, "late-b", new=[{**row, "namespace": "late-b"}])
+
+    async def first_read_missed(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(repo, "live_chunks_for_path", first_read_missed)
+    await tombstone_file(repo, ORG, "late-a", path="a.py", embedding_model=MODEL)
+
+    assert await _live(repo, "late-a") == [], "a.py reads back on A after its deletion"
+    assert await _live(repo, "late-b") == [("a.py", 1, 3, "zero")]
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished repair", "interrupted repair"])
+async def test_a_repair_that_retires_a_shared_chunk_leaves_its_receipt_once_it_finished(
+    repo: Any, monkeypatch: pytest.MonkeyPatch, finished: bool
+) -> None:
+    """A branch's repair retires the chunk another branch shares: the tombstone is its member
+    row, which the branch diff compares with a receipt of `code_chunks` by the member's model
+    and chunk id. The head's receipt settles it when the repair finished, and not before."""
+    from server.code.store.index.repair_evidence import capture_repair
+
+    store, head = "crs-" + "c" * 24, "a" * 40
+    for ns in ("repair-a", "repair-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    row = _row("repair-a", 0, "a.py", 1, "zero")
+    await write_chunk_rows(repo, ORG, "repair-a", new=[row])
+    await write_chunk_rows(repo, ORG, "repair-b", new=[{**row, "namespace": "repair-b"}])
+    await repo.set_state(ORG, "repair-a", "git_head", head)
+    assert not await repo.rows_after_head(ORG, "repair-a", head, "", MODEL)
+
+    with capture_repair(ORG, "repair-a") as retired:
+        live = await repo.live_chunks_for_path(ORG, "repair-a", "a.py", MODEL, with_embedding=True)
+        await write_chunk_rows(
+            repo, ORG, "repair-a", gone=[CodeRepo.tombstone_of("code_chunks", r) for r in live]
+        )
+    assert {(r.source, r.model, r.row_id) for r in retired} == {("code_chunks", MODEL, IDS[0])}
+    assert await repo.rows_after_head(ORG, "repair-a", head, "", MODEL)
+
+    if finished:
+        await repo.set_repair_done(ORG, "repair-a", head, retired)
+    assert await repo.rows_after_head(ORG, "repair-a", head, "", MODEL) is not finished
+    assert await _live(repo, "repair-b") == [("a.py", 1, 3, "zero")]
+
+
+def _long_function(second: str) -> bytes:
+    """A function with a multiline signature, long enough to be cut into several chunks."""
+    body = "".join(f"    total += compute_{i}(value) * {i}\n" for i in range(40))
+    return (
+        f"def long_function(first,\n                  {second},\n                  third):\n"
+        f"    total = 0\n{body}    return total\n"
+    ).encode()
+
+
+async def _ids_of(repo: Any, ns: str) -> dict[str, list[str]]:
+    """The symbol ids each chunk of `a.py` carries as `ns` reads it, by chunk id."""
+    rows = await repo.chunk_query_all(
+        ORG,
+        ns,
+        "SELECT chunk_id, symbol_ids FROM loom.code_chunks FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND path = 'a.py' AND tombstoned_at IS NULL",
+        {"org": ORG, "ns": ns},
+    )
+    return {str(r["chunk_id"]): list(r["symbol_ids"]) for r in rows}
+
+
+async def test_two_branches_that_share_a_chunk_read_their_own_symbol_ids(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The continuation of a long function has one chunk id on both branches and, when the
+    signature differs on a line above it, different symbol ids: each branch reads its own,
+    and a change of the ids alone writes the member row."""
+    from server.code.app.index.ingest import ingest_file
+
+    store = "crs-" + "b" * 24
+    for ns in ("ids-a", "ids-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+
+    async def ingest(ns: str, second: str, sha: str) -> None:
+        await ingest_file(
+            repo,
+            ORG,
+            ns,
+            path="a.py",
+            source=_long_function(second),
+            commit_sha=sha * 40,
+            embedding_model=MODEL,
+            max_chunk_chars=600,
+        )
+
+    await ingest("ids-a", "x", "1")
+    await ingest("ids-b", "y", "2")
+    a, b = await _ids_of(repo, "ids-a"), await _ids_of(repo, "ids-b")
+    assert len(a) > 2, "the function is cut into several chunks"
+    shared = sorted(set(a) & set(b))
+    assert shared, "the continuations of the function are one chunk each in the store"
+    assert all(a[i] and b[i] and a[i] != b[i] for i in shared), "the ids differ by signature"
+
+    await ingest("ids-a", "z", "3")  # nothing but the signature of A changes
+    changed = await _ids_of(repo, "ids-a")
+    assert all(changed[i] != a[i] for i in shared), "the member rows follow the signature"
+    assert await _ids_of(repo, "ids-b") == b

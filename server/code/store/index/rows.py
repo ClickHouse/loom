@@ -86,6 +86,7 @@ CODE_CHUNK_MEMBER_COLS: dict[str, Any] = {
     "start_line": 0,
     "end_line": 0,
     "doc_lines": [],
+    "symbol_ids": [],
     "indexed_commit": "",
     "tombstoned_at": None,
     "created_at": None,

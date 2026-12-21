@@ -74,14 +74,14 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:named_rows": (
         "reads the member rows of the org that name the store rows it is given"
     ),
-    "server/code/store/index/files.py:unbacked_member_rows": (
-        "reads the branch's own member rows whose store row is missing, so that the file's "
-        "reconcile retires them (a member row alone does not show in a view)"
+    "server/code/store/index/files.py:live_member_rows_for_path": (
+        "reads the branch's own member rows as they stand, so that the file's reconcile retires "
+        "them (a member row alone does not show in a view)"
     ),
     "server/code/store/index/base.py:_fenced_insert": "the insert itself: routes rows to their table",
     "server/code/app/index/scip_delta.py:_publish": "writes symbols and edges, never chunks",
     "server/code/app/index/store_sweep.py:_free": "frees the store's own rows",
-    "server/code/app/index/store_sweep.py:free_org": "lists the stores themselves",
+    "server/code/app/index/store_sweep.py:held_stores": "lists the stores themselves",
     "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
     "server/code/app/index/store_fill.py:_next_batch": (
         "lists the files of the index's own rows newer than the marker"
@@ -91,9 +91,6 @@ _CLASSIFIED: dict[str, str] = {
     ),
     "server/code/app/index/store_fill.py:_copy_rows": (
         "copies the index's own rows to the store inside ClickHouse"
-    ),
-    "server/code/app/index/store_sweep.py:_named_by_members": (
-        "asks whether a member row names a chunk of the store"
     ),
     "server/code/workers/embed_recovery.py:_insert_replacements": (
         "writes the vector back to the row it was read from: the store's row for a store, "

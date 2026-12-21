@@ -13,7 +13,6 @@ import pytest
 from server.code.app.index import store_fill, store_sweep
 from server.code.app.index.ingest_chunks import chunk_row
 from server.code.app.index.pass_budget import PassBudget, pass_budget
-from server.code.domain.extract.chunker import chunk_key_id
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.content_store import write_chunk_rows
@@ -65,7 +64,7 @@ def _own(
         ns,
         model,
         path,
-        chunk_id=chunk_key_id(ns, path, scope, digest, ordinal),
+        chunk_id=content_stores.chunk_id_in(ns, path, scope, digest, ordinal),
         scope=scope,
         kind="function",
         start_line=start,
@@ -228,8 +227,8 @@ async def test_a_chunk_that_repeats_in_its_file_keeps_its_ordinal(env: Any) -> N
     )
     digest = hashlib.sha256(b"same").hexdigest()
     assert {str(r["chunk_id"]) for r in rows} == {
-        chunk_key_id(store, "a.py", "f", digest, 0),
-        chunk_key_id(store, "a.py", "f", digest, 1),
+        content_stores.chunk_id_in(store, "a.py", "f", digest, 0),
+        content_stores.chunk_id_in(store, "a.py", "f", digest, 1),
     }
     assert len(await _members(repo, org, "own")) == 2
 
@@ -261,7 +260,7 @@ async def test_the_comparison_and_the_shared_branch_give_the_same_chunks_in_eith
     shared = {
         **row,
         "namespace": "shared",
-        "chunk_id": chunk_key_id(store, "a.py", "f", digest, 0),
+        "chunk_id": content_stores.chunk_id_in(store, "a.py", "f", digest, 0),
     }
     await repo.insert_rows("code_chunks", [row])
     await write_chunk_rows(repo, org, "shared", new=[shared])  # add_branch first
@@ -271,7 +270,9 @@ async def test_the_comparison_and_the_shared_branch_give_the_same_chunks_in_eith
         "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
         {"o": org, "s": store},
     )
-    assert [str(r["chunk_id"]) for r in rows] == [chunk_key_id(store, "a.py", "f", digest, 0)]
+    assert [str(r["chunk_id"]) for r in rows] == [
+        content_stores.chunk_id_in(store, "a.py", "f", digest, 0)
+    ]
     assert await _members(repo, org, "own") == await _members(repo, org, "shared")
 
 
@@ -735,3 +736,45 @@ async def test_the_twins_are_filled_in_the_batch_before_the_marker_moves(
     assert [ns for ns, _m in seen] == [store, store], "one fill in each batch"
     assert seen[0][1] == "" and seen[1][1] != "", "the marker is behind the fill of its batch"
     assert rows[0]["n"] == 2
+
+
+async def test_an_index_restricted_and_widened_again_is_held_in_the_store_again(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restriction frees the member rows; the copy marker goes with them, so the next
+    pass after the widening copies the index again instead of finding nothing newer."""
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await _members(repo, org, "own") != set()
+    _registry_of(monkeypatch, org, {"classification": "restricted"})
+    await store_sweep.free_store(org, store)
+    assert await _members(repo, org, "own") == set()
+
+    _registry_of(monkeypatch, org, {})
+    await store_fill.fill_when_owed(own, repo, pass_budget())  # no file was edited
+
+    assert await _members(repo, org, "own") == await _own_live(repo, org) != set()
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+
+async def test_the_member_row_of_a_copied_chunk_holds_its_symbol_ids_and_follows_them(
+    env: Any,
+) -> None:
+    repo, org, _store, own, _entries = env
+    row = {**_own(org, "a.py", "f", "alpha"), "symbol_ids": ["s1"]}
+    await repo.insert_rows("code_chunks", [row])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    async def member_ids() -> list[list[str]]:
+        rows = await repo._ch.query_all(
+            "SELECT symbol_ids FROM loom.code_chunk_members FINAL WHERE org = {o:String}"
+            " AND namespace = 'own' AND tombstoned_at IS NULL",
+            {"o": org},
+        )
+        return [list(r["symbol_ids"]) for r in rows]
+
+    assert await member_ids() == [["s1"]]
+    await repo.insert_rows("code_chunks", [{**row, "symbol_ids": ["s2"], "version": version_now()}])
+    await store_fill.fill_when_owed(own, repo, pass_budget())  # the ids alone changed
+    assert await member_ids() == [["s2"]]

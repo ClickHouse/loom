@@ -29,7 +29,14 @@ STORE_PARAM = "content_store"
 MEMBER_PARAM = "content_member"
 
 # The columns of a chunk row that belong to the branch and not to the content.
-MEMBER_COLUMNS: tuple[str, ...] = ("start_line", "end_line", "kind", "doc_lines", "indexed_commit")
+MEMBER_COLUMNS: tuple[str, ...] = (
+    "start_line",
+    "end_line",
+    "kind",
+    "doc_lines",
+    "symbol_ids",
+    "indexed_commit",
+)
 
 
 @functools.lru_cache(maxsize=8)
@@ -230,6 +237,7 @@ def _member_row(row: dict[str, Any]) -> dict[str, Any]:
         start_line=row["start_line"],
         end_line=row["end_line"],
         doc_lines=list(row["doc_lines"]),
+        symbol_ids=list(row["symbol_ids"]),
         indexed_commit=row["indexed_commit"],
         tombstoned_at=row["tombstoned_at"],
         created_at=row["created_at"],
@@ -333,16 +341,18 @@ async def named_rows(repo: Any, org: str, rows: Sequence[dict[str, Any]]) -> lis
     ]
 
 
-async def retired_unbacked(
+async def retired_member_rows(
     repo: Any, org: str, ns: str, path: str, model: str, wanted: Collection[str] = ()
 ) -> list[dict[str, Any]]:
-    """The tombstones of the member rows of `path` that hold no store row (an interrupted
-    write) and that the file no longer wants (`wanted`: chunk ids). One it still wants is
+    """The tombstones of the live member rows of `path` that the file no longer wants
+    (`wanted`: chunk ids, which include the ones a reconcile retires already), whether or not
+    the store holds their chunk: a write may have put the member row in and not the store
+    row, and another branch may have written the store row since. One the file still wants is
     written again as a new chunk, the store row with it. A deleted file's retired chunk
     therefore cannot come back when another branch writes the same content."""
     if not chunk_source(org, ns).shared:
         return []
-    rows = await repo.unbacked_member_rows(org, ns, path, model)
+    rows = await repo.live_member_rows_for_path(org, ns, path, model)
     return [
         repo.tombstone_of("code_chunk_members", r) for r in rows if str(r["chunk_id"]) not in wanted
     ]

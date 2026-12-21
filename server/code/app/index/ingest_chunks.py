@@ -6,7 +6,7 @@ its live rows with the rows that diff writes."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -87,6 +87,7 @@ def diff_chunks(
     existing: list[dict[str, Any]],
     spans: Sequence[tuple[str, int, int, str, Sequence[int]]],
     commit_sha: str,
+    symbol_ids: Mapping[str, Sequence[str]] | None = None,
 ) -> ChunkDiff:
     """The chunks a file should hold against its live chunk index (`existing`, the rows of
     `live_chunk_index_for_path`). `spans` is one (chunk id, start line, end line, kind,
@@ -106,7 +107,11 @@ def diff_chunks(
     them, so a parser or chunker that starts reporting them leaves the id alone. A row written
     before the column existed reads as no doc rows, so the first re-ingest of its file
     re-versions it with them, vector carried over (`moved_of` re-embeds nothing): the column
-    fills from the extractor, not from a rebuild of the corpus."""
+    fills from the extractor, not from a rebuild of the corpus.
+
+    A shared branch's member row holds the chunk's symbol ids (`symbol_ids`: chunk id -> ids,
+    given for such a branch alone): they come from the signature, which the chunk id does not
+    see, so a kept chunk whose ids differ is moved to the new ones too."""
     existing_by_id = {str(r["chunk_id"]): r for r in existing}
     moved: dict[str, dict[str, Any]] = {}
     for chunk_id, start_line, end_line, kind, doc_lines in spans:
@@ -117,12 +122,20 @@ def diff_chunks(
         old_kind = str(row.get("kind") or kind)
         old_doc = [int(n) for n in (row.get("doc_lines") or ())]
         doc = [int(n) for n in doc_lines]
-        if old_span != (start_line, end_line) or old_kind != kind or old_doc != doc:
+        ids = None if symbol_ids is None else [str(s) for s in symbol_ids[chunk_id]]
+        old_ids = [str(s) for s in row.get("symbol_ids") or ()]
+        if (
+            old_span != (start_line, end_line)
+            or old_kind != kind
+            or old_doc != doc
+            or (ids is not None and old_ids != ids)
+        ):
             moved[chunk_id] = {
                 "start_line": start_line,
                 "end_line": end_line,
                 "kind": kind,
                 "doc_lines": doc,
+                **({} if ids is None else {"symbol_ids": ids}),
                 "indexed_commit": commit_sha,
             }
     held = {chunk_id for chunk_id, *_ in spans}

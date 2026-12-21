@@ -59,3 +59,19 @@ async def test_a_grant_for_a_services_end_user_is_refused_on_a_shared_branch(
     assert shared.await_count == 1, "only a grant that could reach beyond the org rule reads it"
     monkeypatch.setattr(CodeRepo, "content_store_of", AsyncMock(return_value=""))
     await grants._refuse_outside_org_rule("o", "other", "user:abc123")  # rows of its own
+
+
+def test_the_id_the_copy_makes_is_the_id_the_extractor_makes_repeated_chunks_included() -> None:
+    """The copy has the hash of a chunk's text and no text: its id function lives outside the
+    extractor (whose code stamps every index) and gives `Chunk.chunk_id`'s ids."""
+    from server.code.domain.extract.chunker import Chunk
+    from server.code.domain.index import content_stores
+
+    for ordinal in (0, 1, 2):
+        chunk = Chunk(
+            "src/a.py", "mod.f", "function", 1, 3, "def f():\n    pass\n", ordinal=ordinal
+        )
+        for namespace in ("code-main", content_stores.store_namespace("o", "acme/r")):
+            assert content_stores.chunk_id_in(
+                namespace, chunk.path, chunk.scope, chunk.content_hash, ordinal
+            ) == chunk.chunk_id(namespace)

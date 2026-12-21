@@ -9,7 +9,6 @@ from itertools import batched
 from typing import Any
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
-from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.repair_evidence import RetiredRow
 from server.code.store.index.sql import _batched, _gather_batched, _hex
@@ -77,31 +76,27 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
         )
 
-    async def unbacked_member_rows(
+    async def live_member_rows_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """The live member rows of a shared branch for `path` whose chunk the store holds no
-        row of: an interrupted write put the member row in and not the store row. Its reads
-        join the two, so they do not see these. A shared branch's (`retired_unbacked`)."""
-        src = content_store.chunk_source(org, ns)
+        """The live member rows of a shared branch for `path`, as they stand, whether or not
+        the store holds a row of the chunk: an interrupted write put the member row in and not
+        the store row, and a view of the two does not show it. A shared branch's
+        (`retired_member_rows`)."""
         return await self._ch.query_all(
-            f"""
+            """
             SELECT * FROM loom.code_chunk_members FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND path = {{path:String}}
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND embedding_model = {model:String} AND path = {path:String}
               AND tombstoned_at IS NULL
-              AND chunk_id NOT IN (
-                  SELECT chunk_id FROM {_chunk_table(embedding_model)}
-                  WHERE org = {{org:String}} AND namespace = {{store:String}}
-                    AND embedding_model = {{model:String}})
             """,
-            {"org": org, "ns": ns, "model": embedding_model, "path": path, "store": src.store},
+            {"org": org, "ns": ns, "model": embedding_model, "path": path},
         )
 
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, doc_lines, version) of one path's live
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version) of one path's live
         chunks — what the content-addressed reconcile in ingest compares
         on. The full rows for the chunks it then rewrites (moved spans,
         tombstones) come from `chunks_full_by_ids`."""
@@ -109,7 +104,7 @@ class FilesMixin(CodeRepoBase):
             org,
             ns,
             """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}

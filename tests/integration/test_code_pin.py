@@ -226,3 +226,27 @@ async def test_an_index_with_rows_of_its_own_is_pinned_without_copying(pin_env: 
     with pytest.raises(ValidationError) as refused:
         await store_pin.pin(cfg)
     assert "pinned already" in str(refused.value) and len(written) == 1
+
+
+async def test_a_pinned_branch_keeps_the_symbol_ids_its_member_row_holds(pin_env: Any) -> None:
+    """Two branches share the chunk; the pinned one's own row carries the ids of its member
+    row, not the store row's."""
+    repo, cfg, _written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    row = {**_row(ns, 0, "a.py", 1, "zero"), "symbol_ids": ["mine"]}
+    await write_chunk_rows(repo, ORG, ns, new=[row])
+    other = f"{ns}-other"
+    monkeypatch.setitem(repos._content_stores, (ORG, other), STORE)
+    await write_chunk_rows(
+        repo, ORG, other, new=[{**row, "namespace": other, "symbol_ids": ["theirs"]}]
+    )
+
+    await store_pin.pin(cfg)
+
+    own = await repo._ch.query_all(
+        "SELECT symbol_ids FROM loom.code_chunks FINAL WHERE org = {o:String}"
+        " AND namespace = {n:String} AND tombstoned_at IS NULL",
+        {"o": ORG, "n": ns},
+    )
+    assert [list(r["symbol_ids"]) for r in own] == [["mine"]]

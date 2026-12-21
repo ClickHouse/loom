@@ -118,15 +118,6 @@ def _is_header_line(lang: str, s: str) -> bool:
     return False
 
 
-def chunk_key_id(namespace: str, path: str, scope: str, content_hash: str, ordinal: int = 0) -> str:
-    """A chunk's id: the namespace, path, scope and the head of the content hash, and the
-    ordinal of a chunk that repeats in its file."""
-    key = f"loom://code/{namespace}/{path}#{scope}@{content_hash[:16]}"
-    if ordinal:
-        key += f"#{ordinal}"
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
-
-
 @dataclass
 class Chunk:
     path: str
@@ -156,7 +147,10 @@ class Chunk:
         return hashlib.sha256(self.content.encode("utf-8", "replace")).hexdigest()
 
     def chunk_id(self, namespace: str) -> str:
-        return chunk_key_id(namespace, self.path, self.scope, self.content_hash, self.ordinal)
+        key = f"loom://code/{namespace}/{self.path}#{self.scope}@{self.content_hash[:16]}"
+        if self.ordinal:
+            key += f"#{self.ordinal}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
 
     @property
     def lexemes(self) -> str:

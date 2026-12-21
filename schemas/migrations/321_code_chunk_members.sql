@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS loom.code_chunk_members
     `start_line` UInt32 DEFAULT 0,
     `end_line` UInt32 DEFAULT 0,
     `doc_lines` Array(UInt32) DEFAULT [],
+    `symbol_ids` Array(String) DEFAULT [],
     `indexed_commit` FixedString(40) DEFAULT '',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `created_at` DateTime DEFAULT now(),

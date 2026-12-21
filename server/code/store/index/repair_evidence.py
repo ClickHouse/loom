@@ -33,9 +33,19 @@ def capture_repair(org: str, ns: str) -> Iterator[set[RetiredRow]]:
 
 
 def capture_written_rows(table: str, rows: list[dict[str, Any]]) -> None:
+    """Record the tombstones of `rows`. A shared branch holds no chunk rows: the tombstone of
+    its member row is the retirement of the chunk, in the form the branch diff compares
+    (`code_chunks`, the member's model and chunk id, the member row's version)."""
     capture = _capture.get()
-    if capture is None or table not in {"code_files", "code_symbols", "code_chunks"}:
+    if capture is None or table not in {
+        "code_files",
+        "code_symbols",
+        "code_chunks",
+        "code_chunk_members",
+    }:
         return
+    if table == "code_chunk_members":
+        table = "code_chunks"
     org, ns, evidence = capture
     for row in rows:
         if row.get("tombstoned_at") is None or (row["org"], row["namespace"]) != (org, ns):

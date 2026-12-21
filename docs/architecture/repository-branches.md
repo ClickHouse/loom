@@ -22,9 +22,9 @@ Sharing reuses eligible chunks across branches and leaves the branch graph in it
 | `content_store` on `loom.code_repos` | The branch's chunk read route. An empty value selects its own namespace. A store name selects the repository's store. |
 | `pinned` on `loom.code_repos`        | Whether the branch has rows of its own by choice: added with `pinned`, or given them by `code.repo.pin`.              |
 | The store (`crs-<24 hex>`)           | Shared chunk payloads. The reserved-name contract limits access to Loom's internal store paths.                       |
-| `loom.code_chunk_members`            | Per branch and chunk: its own `start_line`, `end_line`, `kind`, `doc_lines` and `indexed_commit`.                     |
+| `loom.code_chunk_members`            | Per branch and chunk: its own `start_line`, `end_line`, `kind`, `doc_lines`, `symbol_ids` and `indexed_commit`.       |
 
-A shared row represents a payload both branches can use. The member row carries branch-specific positions and the indexed commit. Content, lexemes, symbol IDs, description and vector may be shared when they are equivalent for both branches. An identical file can still acquire branch-specific retrieval metadata, as in the caller-context limit below. Branches keep their existing registry entries on both storage authorities.
+A shared row represents a payload both branches can use. The member row carries branch-specific positions, symbol IDs and the indexed commit. Content, lexemes, description and vector may be shared when they are equivalent for both branches. An identical file can still acquire branch-specific retrieval metadata, as in the caller-context limit below. Branches keep their existing registry entries on both storage authorities.
 
 ### Adding a branch
 
