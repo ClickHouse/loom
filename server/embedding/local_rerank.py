@@ -120,6 +120,12 @@ def _clock() -> float:
     return time.monotonic()
 
 
+class ScoreCount(ValueError):
+    """A run that is not stopped answered another count of scores than the passages it
+    was handed (`score`): not the pinned model's answer, where any other ValueError is the
+    libraries' own."""
+
+
 @functools.cache
 def _warn_read_ahead() -> None:
     """Logged once per process: the model read passages past the batch it scored."""
@@ -138,8 +144,9 @@ def score(
     `until`: now plus the larger of the slowest batch's seconds per pair times the batch's
     pairs, and the run's seconds per padded character times the batch's padded characters
     (`_head_sizes`). The first batch always runs. A model that reads passages past the
-    batch it scores is not stopped (`_warn_read_ahead`). Raises ValueError when a run that
-    is not stopped answers another count of scores than the passages it was handed."""
+    batch it scores is not stopped (`_warn_read_ahead`). Raises ScoreCount, a ValueError,
+    when a run that is not stopped answers another count of scores than the passages it
+    was handed."""
     heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
     read = 0
@@ -153,7 +160,7 @@ def score(
     started = mark = _clock()
     per_pair = 0.0
     # fastembed reads a batch's passages and runs it as its first score is read, so the
-    # inference stops between two
+    # inference can stop between two batches
     for s in model.rerank(query, reading(), batch_size=batch):
         scores.append(float(s))
         done = len(scores)
@@ -173,7 +180,7 @@ def score(
             if now + max(per_pair * pairs, per_char * chars) > until:
                 return scores
     if len(scores) != len(passages):
-        raise ValueError(f"{len(scores)} scores for {len(passages)} passages")
+        raise ScoreCount(f"{len(scores)} scores for {len(passages)} passages")
     return scores
 
 

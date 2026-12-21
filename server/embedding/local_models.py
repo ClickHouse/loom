@@ -380,7 +380,7 @@ def _reranks(alias: str, where: Path) -> None:
     batch = local_rerank.batch_for(threads)
     try:
         scores = local_rerank.score(model, query, [other, answer], batch)
-    except ValueError as e:  # another count of scores than passages
+    except local_rerank.ScoreCount as e:
         raise ModelFileMismatch(f"builtin:local:{alias} answers {e}") from e
     if not scores[1] > scores[0]:
         raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")

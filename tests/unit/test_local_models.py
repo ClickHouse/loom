@@ -468,13 +468,35 @@ def test_fetch_reranker_refuses_a_model_that_answers_another_count_of_scores(
 ) -> None:
     """A model that answers one score for the check's two passages fails the image check
     as a model file that is not the pinned one, as one that ranks them wrongly does, not
-    with the ValueError `local_rerank.score` raises for the count."""
+    with the `ScoreCount` `local_rerank.score` raises for the count."""
     from server.embedding import local_rerank
 
     monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _OneScore())
     monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
     with pytest.raises(ModelFileMismatch, match="answers 1 scores for 2 passages"):
         local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
+
+
+class _RefusesInput:
+    """A cross-encoder whose libraries refuse the input with their own ValueError."""
+
+    def rerank(self, query: str, documents: Any, batch_size: int = 64) -> Iterator[float]:
+        raise ValueError("the input ids are out of range")
+        yield 0.0  # a generator, as the library's call is
+
+
+def test_fetch_reranker_leaves_another_error_of_the_model_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the count of scores reads as a model file that is not the pinned one: another
+    ValueError the model's libraries raise reaches the image build unchanged."""
+    from server.embedding import local_rerank
+
+    monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _RefusesInput())
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
+    with pytest.raises(ValueError, match="the input ids are out of range") as raised:
+        local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
+    assert raised.type is ValueError
 
 
 @pytest.mark.parametrize(("threads", "batch"), [(4, 1), (8, 4)])

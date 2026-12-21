@@ -1904,6 +1904,46 @@ def test_a_model_that_reads_past_its_batch_runs_to_the_end(
     local_rerank._warn_read_ahead.cache_clear()
 
 
+def test_a_model_that_starts_reading_one_batch_ahead_later_runs_on_from_there(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The read check runs at every batch, not only the first: a model that reads the next
+    batch's passages before scoring the fourth, in batches of two at 1 s a pair, is still
+    stopped before the third batch by a deadline at 5.5 s, and with one at 9.5 s, past
+    which it would have stopped before the fifth, it reads every score and warns."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    local_rerank._warn_read_ahead.cache_clear()
+
+    class _ReadsAheadFromTheFourth:
+        def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
+            passages = iter(documents)
+            batch, n = list(itertools.islice(passages, batch_size)), 1
+            while batch:
+                ahead = list(itertools.islice(passages, batch_size)) if n >= 4 else None
+                clock.advance(len(batch))  # 1 s a pair, run as its first score is read
+                yield from (float(t.rsplit(" ", 1)[-1]) for t in batch)
+                batch = ahead if ahead is not None else list(itertools.islice(passages, batch_size))
+                n += 1
+
+    passages = [f"{chr(97 + i)} {i}" for i in range(10)]
+    with caplog.at_level(logging.WARNING, logger=local_rerank.log.name):
+        start = clock.t
+        assert local_rerank.score(_ReadsAheadFromTheFourth(), "q", passages, 2, start + 5.5) == [
+            0.0,
+            1.0,
+            2.0,
+            3.0,
+        ]
+        assert _warned(caplog) == []
+        start = clock.t
+        assert local_rerank.score(_ReadsAheadFromTheFourth(), "q", passages, 2, start + 9.5) == [
+            float(i) for i in range(10)
+        ]
+    assert len(_warned(caplog)) == 1
+    local_rerank._warn_read_ahead.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_an_inference_is_fitted_and_stopped_a_hand_off_before_its_deadline(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
@@ -2209,7 +2249,7 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
     with caplog.at_level(logging.WARNING):
         assert await _local(cands) is cands
     assert _warned(caplog) == [
-        "builtin:local rerank failed (ValueError('1 scores for 2 passages')); "
+        "builtin:local rerank failed (ScoreCount('1 scores for 2 passages')); "
         "falling back to input order"
     ]
 
