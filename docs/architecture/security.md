@@ -1189,6 +1189,17 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+A repository's [linked tracker](../features/tracker/overview.md#linking-a-tracker-to-a-repository)
+is gated again for each caller (`binding.authorized_tracker_namespace`), so a restricted
+tracker linked to a public repository adds nothing to a `code.search` history, a
+`code.ask` answer or a `memory.ask` record answer for a caller the gate refuses. A
+history of numbered items is read this way, the tracker's records or none by who asked,
+so neither cache that every reader of the repository shares keeps one: `code.search`
+does not store in its memo a search whose history looked up numbered items, and
+`code.ask` does not keep in its answer cache an answer built on such a history. The
+memo's version (3) and the answer cache's policy (`policy-4`) are in their keys, so a
+row or an entry an earlier build stored is not served.
+
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
 `loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
@@ -3375,9 +3386,8 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   quotes, the namespaces of a code read's lessons, and what the call's own model calls
   carried. A result holding records of a kind the call noted no namespace for (a code
   search's tracker records; a record answer's code items or tracker records, by its
-  keys) counts as no single namespace, whatever else the call noted. A code search whose
-  history holds tracker records is never kept in the search memo: they are read under
-  the caller's tracker grant. An answer whose token reads mirrored sources
+  keys) counts as no single namespace, whatever else the call noted. An answer whose
+  token reads mirrored sources
   (a namespace with them, asked under session protection) counts as carrying a mirror's
   text from its first turn: its tools serve those documents under the namespace. The
   stored text a search embeds beside its query is named too: the profile section of

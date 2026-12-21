@@ -83,6 +83,11 @@ _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 )
 
 
+# The kinds of another namespace's records a request's answer may hold (`quotes`): a
+# tracker's records, a code namespace's items and pull requests, a code read's lessons.
+RecordKind = Literal["tracker", "code", "lessons"]
+
+
 @dataclass
 class Quotes:
     """What the answers of the requests made inside `watch_quotes` may hold beyond the
@@ -91,7 +96,7 @@ class Quotes:
     (`records`, from `quotes`)."""
 
     scopes: set[tuple[str, str]] = field(default_factory=set)
-    records: set[str] = field(default_factory=set)
+    records: set[RecordKind] = field(default_factory=set)
 
 
 _quoted: ContextVar[Quotes | None] = ContextVar("loom_posture_quoted", default=None)
@@ -162,20 +167,20 @@ def watch_quotes() -> Iterator[Quotes]:
         _quoted.reset(token)
 
 
-def quotes(org: str, namespace: str, *, records: str) -> None:
+def quotes(org: str, namespace: str, *, records: RecordKind) -> None:
     """Note that this request's answer holds `records`, text `namespace` of `org` stores
     (a tracker's records beside a code search's history items), for the caller watching
     it (`watch_quotes`); nothing outside a watch. A blank namespace is `UNNAMED`."""
     _note_quoted([(org, namespace or UNNAMED)], records)
 
 
-def _note_quoted(scopes: Iterable[tuple[str, str]], records: str = "") -> None:
+def _note_quoted(scopes: Iterable[tuple[str, str]], records: RecordKind | None = None) -> None:
     seen = _quoted.get()
     if seen is None:
         return
     own = customer.attribution().org  # a blank org is the call's own, as `_held` reads it
     seen.scopes.update((org or own, ns) for org, ns in scopes)
-    if records:
+    if records is not None:
         seen.records.add(records)
 
 

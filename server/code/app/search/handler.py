@@ -419,18 +419,17 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # The history items hold the bound tracker's records, read under this caller's grant:
-    # a watching caller learns the tracker they were read from, and no caller replays them
-    # (the memo is keyed by the namespace and the request, not by who may read the tracker).
-    tracker_records = code_history.holds_tracker_records(res.history)
-    if tracker_records:
+    # The history items hold the bound tracker's records: a watching caller learns the
+    # tracker they were read from.
+    if code_history.holds_tracker_records(res.history):
         endpoint_posture.quotes(org, res.history_tracker, records="tracker")
     # a failed history read, a failed leg, a failed pick, a literal read its bound cut, a
     # deadline-cut answer and one served from a fallback (`degraded`) are transient: never
-    # replay
+    # replay. Nor is a history read under this caller's tracker grant, records or none:
+    # the memo is keyed by the namespace and the request, not by who may read the tracker.
     if (
         memo_key is not None
-        and not tracker_records
+        and not res.history_as_caller
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
         and not out.partial

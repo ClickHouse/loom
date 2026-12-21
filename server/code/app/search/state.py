@@ -25,6 +25,10 @@ class CodeSearchResult:
     # The tracker namespace the section's item records were read from ("" for none), which
     # judges a model call that quotes them; never on the wire.
     history_tracker: str = ""
+    # Whether the history route looked up numbered items, in the bound tracker too, under
+    # the caller's grant on it: what the section holds (the tracker's records or none) and
+    # whether it fits the budget depend on who asked. Never on the wire.
+    history_as_caller: bool = False
     abstain: bool = False
     abstain_code: str = ""
     abstain_reason: str = ""

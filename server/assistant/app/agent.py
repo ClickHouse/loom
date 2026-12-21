@@ -18,6 +18,7 @@ from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
+from server.memory.domain.record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
@@ -258,24 +259,18 @@ async def _call(
 
 def _records_held(receipt: Receipt) -> set[str]:
     """The kinds of record another namespace stores that a result holds beside the
-    answer's own rows (`endpoint_posture.quotes`): `tracker` for a code search's history
-    items with the tracker's; for a memory.ask answered from a record, each kind its keys
-    name, `code` for the code namespace's items and PRs, `tracker` for a tracker's records
-    and `record` for a key of neither form."""
+    answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
+    history items with the tracker's; for a memory.ask answered from a record, the kind
+    each of its keys names (`record_keys.record_kind`), and `unknown`, which no call
+    notes, for a key of no known form or an answer with no key."""
     if receipt.op == "code.search":
         items = (receipt.result.get("history") or {}).get("items") or []
         held = any(isinstance(it, dict) and it.get("tracker") for it in items)
         return {"tracker"} if held else set()
     if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
         return set()
-    return {_record_kind(str(key)) for key in receipt.result.get("memory_keys") or []} or {"record"}
-
-
-def _record_kind(key: str) -> str:
-    prefix = key.split(":", 1)[0]
-    if prefix in ("gh_item", "code_pr"):
-        return "code"
-    return "tracker" if prefix.startswith(("tracker_", "qa_")) else "record"
+    keys = receipt.result.get("memory_keys") or []
+    return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:

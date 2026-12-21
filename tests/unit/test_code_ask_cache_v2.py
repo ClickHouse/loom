@@ -414,34 +414,40 @@ def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
     assert len(repo.inserts) == 1  # nothing written for the narrowed caller either
 
 
-def test_an_answer_quoting_the_trackers_records_is_never_cached(
+def test_an_answer_on_a_history_read_under_the_trackers_grant_is_never_cached(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The history's tracker records are read under the asking caller's grant on the
-    tracker; the cache is served to every reader of the code namespace."""
+    """A history of numbered items is read under the asking caller's grant on the bound
+    tracker, its records or none; the cache is served to every reader of the code
+    namespace, so each caller is answered from the history their own grant reads."""
     import server.code.app.search as cs
 
     canary = "CANARY-restricted-verdict"
-    readers: dict[str, dict[str, Any]] = {}
+    granted: dict[str, Any] = {}
 
     async def _search(*a: Any, **k: Any) -> Any:
+        item = {"number": 7, "kind": "issue", "title": "a crash", **granted}
         return SimpleNamespace(
             abstain=False,
             units=_units(),
-            history={"items": [{"number": 7, "kind": "issue", "title": "a crash", **readers}]},
-            history_tracker="qa-restricted" if readers else "",
+            history={"intent": "number", "numbers": [7], "items": [item], "prs": []},
+            history_tracker="qa-restricted" if granted else "",
+            history_as_caller=True,
             retrieval_confidence=0.5,
         )
 
     monkeypatch.setattr(cs, "search", _search)
     repo, q = env["repo"], "what fixed issue 7?"
-    readers["tracker"] = {"kind": "issue", "bisect_outcome": canary}  # a caller with the grant
-    first = _ask(repo, q, llm=_LLM(f"{canary} in [src/a.cpp:1-10].\nCOVERAGE: full"))
-    assert canary in first.answer
-    readers.clear()  # a caller who reads the code namespace and not the tracker
-    out = _ask(repo, q)
-    assert out.source == "synthesized" and canary not in out.answer
-    assert [canary in row["answer"] for row in repo.inserts] == [False]
+    verdict = _LLM(f"{canary} in [src/a.cpp:1-10].\nCOVERAGE: full")
+    first = _ask(repo, q)  # a caller who reads the code namespace and not the tracker
+    assert first.source == "synthesized" and canary not in first.answer
+    granted["tracker"] = {"kind": "issue", "bisect_outcome": canary}
+    second = _ask(repo, q, llm=verdict)  # a caller with the grant
+    assert second.source == "synthesized" and canary in second.answer
+    granted.clear()
+    third = _ask(repo, q)
+    assert third.source == "synthesized" and canary not in third.answer
+    assert repo.inserts == []
 
 
 def _memory(*items: tuple[str, str], org: str = ORG) -> ca.MemoryContext:

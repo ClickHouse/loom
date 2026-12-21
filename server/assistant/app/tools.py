@@ -72,7 +72,7 @@ class Receipt:
     # namespace, and the kinds of record whose namespace the call named, noted inside the
     # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
-    quoted_records: frozenset[str] = frozenset()
+    quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
 
 
 class Tools:

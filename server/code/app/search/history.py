@@ -114,6 +114,7 @@ async def _history_route_units(
     with code_span("search.history_route", route=f"history_{intent.kind}") as sp:
         try:
             if intent.kind == "number":
+                st.result.history_as_caller = True
                 numbered = await code_history.history_for_numbers(
                     repo,
                     org,

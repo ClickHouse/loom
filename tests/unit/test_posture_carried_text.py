@@ -976,14 +976,47 @@ async def test_a_code_search_memo_never_serves_one_callers_tracker_records_to_an
     code_search,
 ) -> None:
     """The memo is keyed by the namespace and the request, not by who may read the bound
-    tracker: a caller without the tracker grant gets no tracker records, whoever searched
-    the same before."""
-    first = await code_search.call("alice")
-    assert _tracker_items(first.result) and first.quoted_records == {"tracker", "lessons"}
-    assert (ORG, "secret") in first.quoted
-    second = await code_search.call("bob")
-    assert second.result["history"]["items"] and not _tracker_items(second.result)
-    assert (ORG, "secret") not in second.quoted and "tracker" not in second.quoted_records
+    tracker: each caller gets the history their own grant reads, the tracker's records or
+    none, whoever searched the same before."""
+
+    async def search(token: str) -> Any:
+        receipt = await code_search.call(token)
+        assert receipt.result["history"]["items"]
+        return receipt
+
+    first = await search("bob")  # reads the code namespace, not the tracker
+    assert not _tracker_items(first.result) and first.quoted_records == {"lessons"}
+    second = await search("alice")
+    assert _tracker_items(second.result) and second.quoted_records == {"tracker", "lessons"}
+    assert (ORG, "secret") in second.quoted
+    third = await search("bob")
+    assert not _tracker_items(third.result) and (ORG, "secret") not in third.quoted
+    assert _CodeIndex.memo == {} and code_search.rows == ["secret"]
+
+
+async def test_a_search_memo_row_of_the_previous_version_is_not_served(
+    code_search, monkeypatch
+) -> None:
+    """A build of memo version 2 stored a search whose history holds the tracker's records,
+    read under its caller's grant; the memo key carries the build only when it is stamped,
+    so this version must not read that row for a caller without the grant."""
+    from server.code.app import search_memo
+    from server.code.app.search import handler
+
+    finish = handler._finish_search
+
+    async def stored_whole(*args: Any, **kwargs: Any) -> Any:
+        args[4].history_as_caller = False  # that build stored a history read for its caller
+        return await finish(*args, **kwargs)
+
+    with monkeypatch.context() as previous:
+        previous.setattr(search_memo, "MEMO_VERSION", 2)
+        previous.setattr(handler, "_finish_search", stored_whole)
+        stored = await code_search.call("alice")
+    assert _tracker_items(stored.result) and len(_CodeIndex.memo) == 1
+    replayed = await code_search.call("bob")
+    assert not _tracker_items(replayed.result)
+    assert "memo_hit" not in replayed.result.get("retrieval_work", {})
 
 
 async def test_a_memory_asks_code_grounding_is_not_judged_by_the_tracker_its_search_read(
@@ -1050,6 +1083,26 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     unknown = {**record, "memory_keys": ["elsewhere:1"]}
     assert await carried("loom_memory_ask", unknown, code, ("qa-x", "tracker")) == {
         *noted,
+        unnamed,
+    }
+    # the tracker route's answers (`ask_route`): a test, a release, a component, an intent
+    for key in (
+        "tracker_flaky:qa-x:02345_keeper_session",
+        "tracker_release:qa-x:26.3",
+        "tracker_component:qa-x:Keeper",
+        "qa_release_readiness:qa-x",
+    ):
+        answered = {**record, "memory_keys": [key]}
+        assert await carried("loom_memory_ask", answered, ("qa-x", "tracker")) == {(ORG, "qa-x")}
+        assert await carried("loom_memory_ask", answered, code) == {(ORG, "code-x"), unnamed}
+    for key in ("qa_:qa-x", "tracker_other:qa-x:1"):  # of no form a route writes
+        answered = {**record, "memory_keys": [key]}
+        assert await carried("loom_memory_ask", answered, ("qa-x", "tracker")) == {
+            (ORG, "qa-x"),
+            unnamed,
+        }
+    assert await carried("loom_memory_ask", {**record, "memory_keys": []}, code) == {
+        (ORG, "code-x"),
         unnamed,
     }
     synthesized = {"answer": "An answer.", "source": "synthesized"}

@@ -29,6 +29,7 @@ import re
 from typing import Any
 
 from server.llm import endpoint_posture
+from server.memory.domain import record_keys
 from server.observability import degradations
 from server.tracker.domain.current import counted_text
 
@@ -185,7 +186,7 @@ async def _flaky(source: Any, org: str, ns: str, test: str) -> tuple[list[str], 
             f"- #{int(r.get('number') or 0)} ({state}, opened {when}{tail}): "
             f"{_s(r.get('title'))[:120]}"
         )
-    return lines, f"tracker_flaky:{ns}:{test}"
+    return lines, record_keys.record_key(record_keys.TRACKER_FLAKY, ns, test)
 
 
 async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[str], str]:
@@ -216,7 +217,7 @@ async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[s
         )
     elif health.get("counted"):
         lines.append(f"No health snapshot (counted: {counted_text(health['counted'])}).")
-    return lines, f"tracker_release:{ns}:{version}"
+    return lines, record_keys.record_key(record_keys.TRACKER_RELEASE, ns, version)
 
 
 async def _component(source: Any, org: str, ns: str, component: str) -> tuple[list[str], str]:
@@ -245,7 +246,7 @@ async def _component(source: Any, org: str, ns: str, component: str) -> tuple[li
             sev = _s(r.get("severity_level")) or "unrated"
             bis = f", bisect {_s(r.get('bisect_outcome'))}" if r.get("bisect_outcome") else ""
             lines.append(f"- #{int(r.get('number') or 0)} [{sev}{bis}] {_s(r.get('title'))[:120]}")
-    return lines, f"tracker_component:{ns}:{component}"
+    return lines, record_keys.record_key(record_keys.TRACKER_COMPONENT, ns, component)
 
 
 __all__ = ["classify", "qa_route_answer"]
@@ -262,4 +263,4 @@ async def _catalogue(question: str, org: str, ns: str, intent: str) -> tuple[lis
     lines = render_lines(ans, max_rows=5)
     if lines:
         lines.append("Searched: " + "; ".join(ans.as_dict()["searched"]))
-    return lines, f"qa_{intent}:{ns}"
+    return lines, record_keys.record_key(f"{record_keys.TRACKER_INTENT}{intent}", ns)

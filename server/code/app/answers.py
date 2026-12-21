@@ -310,9 +310,9 @@ async def _grounded_answer(
     result.memoize = (
         not result.partial
         and result.coverage != "none"
-        # the tracker's records are read under this caller's grant on the tracker, which
-        # the cache, served to every reader of the code namespace, does not key
-        and not holds_tracker_records(getattr(retrieval, "history", None))
+        # a history of numbered items is read under this caller's grant on the tracker,
+        # records or none, and the cache is served to every reader of the code namespace
+        and not getattr(retrieval, "history_as_caller", False)
         and await _memory_context_cacheable(org, memory)
     )
     return result
