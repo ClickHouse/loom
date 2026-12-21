@@ -337,8 +337,8 @@ async def test_execute_insert_gets_a_token_and_a_mutation_does_not(
 async def test_an_insert_sent_without_dedup_gets_no_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an `INSERT … SELECT` that selects only what it has not written carries
-    a token: ClickHouse names each block of it by its index, so a retry after a cut
+    """Fails when an `INSERT … SELECT` whose retry selects again what is left carries a
+    token: ClickHouse names each block of it by its index, so a retry after a cut
     attempt would drop its first blocks as the attempt's, whatever they hold."""
     fake = _FakeAsync()
     c = _client(monkeypatch, fake)

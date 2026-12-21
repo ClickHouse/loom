@@ -34,11 +34,17 @@ import dataclasses
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Container,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
-
-from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -50,6 +56,7 @@ from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
+from server.core.ch_errors import is_passing_state
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -3174,7 +3181,7 @@ async def handle_knowledge_source_remove(
     with sequential_reads():
         first = await _source_to_remove(input, name)
     async with (
-        _links_retracted(first) as retracted,
+        _links_retracted(first) as retract,
         sources_lease(input.org, input.namespace),
     ):
         with sequential_reads():
@@ -3190,8 +3197,7 @@ async def handle_knowledge_source_remove(
                 else 0
             )
         if src.source_id != first.source_id:
-            retracted.append(src)  # removed and added again since the first read
-            await _retract_links(src)
+            await retract(src)  # removed and added again since the first read
         async with governance_journal.removal(
             "knowledge.source.remove",
             org=src.org,
@@ -3274,34 +3280,47 @@ async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> Kno
 
 
 @contextlib.asynccontextmanager
-async def _links_retracted(src: KnowledgeSource) -> AsyncIterator[list[KnowledgeSource]]:
-    """A removal's block once `src`'s links are retracted (`_retract_links`), with the
-    list of the sources retracted, which the block extends. When the retraction or the
-    block raises, the `current` records of each are marked `pending` again
+async def _links_retracted(
+    src: KnowledgeSource,
+) -> AsyncIterator[Callable[[KnowledgeSource], Awaitable[None]]]:
+    """A removal's block once `src`'s links are retracted (`_retract_links`), given the
+    call that retracts another source's the same way. When a retraction or the block
+    raises, the `current` records of each source retracted are marked `pending` again
     (`_links_left`) before the error goes on."""
-    retracted = [src]
+    reached: list[KnowledgeSource] = []
+
+    async def retract(other: KnowledgeSource) -> None:
+        reached.append(other)
+        await _retract_links(other)
+
     try:
-        await _retract_links(src)
-        yield retracted
-    except Exception:
-        await _links_left(retracted)
+        await retract(src)
+        yield retract
+    except Exception:  # re-raised: a refused or failed removal leaves its items to derive again
+        await _links_left(reached)
         raise
 
 
-# What a retraction meets when the store cannot answer now: a retry may pass.
-_STORE_FAILURES = (*BACKEND_NOT_NOW, ClickHouseError, OSError)
+def _retry_may_pass(e: Exception) -> bool:
+    """What a retraction meets when the store cannot answer now: ClickHouse down, busy or
+    past the statement's deadline, a socket error, or a state of ClickHouse's own that
+    clears by itself (`is_passing_state`)."""
+    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e)
 
 
 async def _retract_links(src: KnowledgeSource) -> None:
     """Before anything of a removal is written: the links and aliases the source's items
-    own, tombstoned. A store failure answers 503 and leaves the source active; the items
-    whose links it reached read `pending`, so the retry finishes them. Until then a sync
-    that marks copies behind (`item_links_write.behind`) derives them again at its next
-    turn, and any other sync an item that changes upstream. Any other error raises as
-    it is: no retry would pass it."""
+    own, tombstoned. A failure a retry may pass (`_retry_may_pass`) answers 503 and
+    leaves the source active; the pages of items the retraction finished read
+    `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
+    a sync that marks copies behind (`item_links_write.behind`) derives the items left
+    again at its next turn, and any other sync an item that changes upstream. Any other
+    error, such as a refused statement, raises as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
-    except _STORE_FAILURES as e:  # the source stays active
+    except Exception as e:  # re-raised unless a retry may pass it; the source stays active
+        if not _retry_may_pass(e):
+            raise
         log.warning("links of a removed source in %s not retracted: %s", src.org, type(e).__name__)
         raise BackendUnavailableError(
             "the source's links could not be retracted, so the source was not removed. "

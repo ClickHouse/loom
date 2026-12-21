@@ -1,14 +1,15 @@
 """The link writer's statements on clickhouse-local, over the production tables and views
 (`server.knowledge.store.item_links`): the keyed reads answer the newest version of each
 key, tombstones included, for the owners asked in the org and namespace asked; the
-derivation records read their newest version. A source's retraction marks the pending or
-current records it wrote `pending`, tombstones the live rows of its asserter classes and
-every alias of those items, the end rows and the owner-keyed aliases with them, then
-marks the records still pending retracted, last: a declarer's rows, another source's
-items and another org's or namespace's rows stay, a failed statement leaves the records
-pending for the retry, whose link statement sends again the tombstones a cut attempt
-wrote past the item's pending record, a record a wave wrote `current` meanwhile stays for
-the next run, and a second run writes nothing.
+derivation records read their newest version. A source's retraction marks the current
+records it wrote `pending`, then, a page of items at a time, tombstones the live rows of
+its asserter classes and every alias of those items, the end rows and the owner-keyed
+aliases with them, and marks the page's records still pending retracted, last: a
+declarer's rows, another source's items and another org's or namespace's rows stay, a
+failed statement leaves the records of its page and the pages after it pending for the
+retry, which starts at that page and whose link statement sends again the tombstones a
+cut attempt wrote past the item's pending record, a record a wave wrote `current`
+meanwhile stays for the next run, and a second run writes nothing.
 
 A defect these fail on: a read that keeps an older version of a key or another owner's
 rows; a tombstone that skips its end rows or loses its owner's identity; a filter that
@@ -16,7 +17,8 @@ reads a replacement's column (`SELECT * REPLACE`); a class term that owns `board
 for `board:o/7`; a record statement that runs before the rows it selects owners for; a
 failure that leaves a record `current` over tombstoned links; a record statement that
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
-rows of a cut attempt's tombstone live.
+rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
+finished.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import pytest
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import owns
+from server.knowledge.store import item_links as item_links_store
 from server.knowledge.store.item_links import (
     derivation_records,
     live_aliases,
@@ -169,7 +172,14 @@ async def _source_world(ch: KeptCH) -> None:
 
 async def _retract(ch: Any) -> int:
     return await retract_source_rows(
-        ORG, "pub", "docs", SOURCE_ASSERTERS, actor=REMOVER, now_ns=NOW_NS, ch=ch
+        ORG,
+        "pub",
+        "docs",
+        SOURCE_ASSERTERS,
+        actor=REMOVER,
+        now_ns=NOW_NS,
+        links_per_item=2_000,
+        ch=ch,
     )
 
 
@@ -259,7 +269,9 @@ async def test_the_class_term_owns_what_owns_owns(tmp_path: Path) -> None:
     ch = item_link_rows.kept(tmp_path)
     await _seed(ch, "item_links", [link(D, f"kb://docs/{a}.md", asserter=a) for a in asserters])
     await _seed(ch, "item_derivations", [derivation(D, source_name="docs")])
-    await retract_source_rows(ORG, "pub", "docs", prefixes, actor=REMOVER, now_ns=NOW_NS, ch=ch)
+    await retract_source_rows(
+        ORG, "pub", "docs", prefixes, actor=REMOVER, now_ns=NOW_NS, links_per_item=2_000, ch=ch
+    )
     links = await _newest(
         ch,
         "item_links",
@@ -277,6 +289,9 @@ class _FailsOnce:
     def __init__(self, ch: KeptCH, table: str) -> None:
         self.ch, self.table, self.ran = ch, table, []
         self.failed = False
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.ch.query_one(sql, params)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
         target = sql.split()[2]
@@ -355,7 +370,14 @@ async def test_a_retry_sends_again_the_link_tombstones_a_cut_attempt_wrote(
     )
     assert [r["removed"] for r in await ch.query_all(ends, params)] == [0, 0]
     await retract_source_rows(
-        ORG, "pub", "docs", SOURCE_ASSERTERS, actor=REMOVER, now_ns=NOW_NS + 100, ch=ch
+        ORG,
+        "pub",
+        "docs",
+        SOURCE_ASSERTERS,
+        actor=REMOVER,
+        now_ns=NOW_NS + 100,
+        links_per_item=2_000,
+        ch=ch,
     )
     assert [r["removed"] for r in await ch.query_all(ends, params)] == [1, 1]
     links = {r.to_address: r for r in (await live_owned(ORG, "pub", [D], ch=ch))[D].values()}
@@ -366,12 +388,100 @@ async def test_a_retry_sends_again_the_link_tombstones_a_cut_attempt_wrote(
     assert links["kb://docs/z.md"].version == 2  # tombstoned before the record: not again
 
 
+class _CutAt:
+    """`ch`, whose `n`th statement into `table` lands and then raises, as a statement cut
+    at its deadline once its rows were written; each statement it ran, as its table and
+    the last address of its page."""
+
+    def __init__(self, ch: KeptCH, table: str = "", n: int = 0) -> None:
+        self.ch, self.table, self.left = ch, table, n
+        self.ran: list[tuple[str, str | None]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.ch.query_one(sql, params)
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+        target = sql.split()[2]
+        await self.ch.execute(sql, params)
+        self.ran.append((target, (params or {}).get("last")))
+        if target == self.table:
+            self.left -= 1
+            if self.left == 0:
+                raise TimeoutError("the statement's deadline passed")
+        return 0
+
+
+async def test_each_retry_starts_at_the_page_a_cut_attempt_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four items of the source, a page each. The first call is cut in its second page's
+    link statement and the second call in its own second, the third item's: each keeps
+    the pages it finished, so the third call writes the third page, sending again the
+    tombstone the cut attempt wrote, and the fourth, and nothing of the first two."""
+    monkeypatch.setattr(item_links_store, "RETRACT_PAGE_MAX", 1)
+    uris = [f"kb://docs/{n}.md" for n in "abcd"]
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(ch, "item_links", [link(u, "kb://docs/x.md", asserter="field:refs") for u in uris])
+    await _seed(ch, "address_aliases", [alias(u, f"ext:{i}", u) for i, u in enumerate(uris)])
+    await _seed(ch, "item_derivations", [derivation(u, source_name="docs") for u in uris])
+
+    async def call(client: Any, now_ns: int) -> None:
+        await retract_source_rows(
+            ORG,
+            "pub",
+            "docs",
+            SOURCE_ASSERTERS,
+            actor=REMOVER,
+            now_ns=now_ns,
+            links_per_item=item_links_store.RETRACT_PAGE_ROWS,  # a page of one item
+            ch=client,
+        )
+
+    for now_ns in (NOW_NS, NOW_NS + 10):
+        with pytest.raises(TimeoutError):
+            await call(_CutAt(ch, "loom.item_links", 2), now_ns)
+    records = await derivation_records(ORG, "pub", uris, ch=ch)
+    assert [records[u].state for u in uris] == ["retracted", "retracted", "pending", "pending"]
+    last = _CutAt(ch)
+    await call(last, NOW_NS + 20)
+    pages = [(table, page) for table, page in last.ran if page is not None]
+    assert pages == [
+        (table, page)
+        for page in uris[2:]
+        for table in ("loom.item_links", "loom.address_aliases", "loom.item_derivations")
+    ]
+    versions = await ch.query_all(
+        "SELECT owner_uri, groupArray(version) AS versions FROM (SELECT owner_uri, version "
+        "FROM loom.item_links ORDER BY version) GROUP BY owner_uri ORDER BY owner_uri"
+    )
+    assert {r["owner_uri"]: [int(v) for v in r["versions"]] for r in versions} == {
+        uris[0]: [1, NOW_NS],
+        uris[1]: [1, NOW_NS, NOW_NS + 10],
+        uris[2]: [1, NOW_NS + 10, NOW_NS + 20],
+        uris[3]: [1, NOW_NS + 20],
+    }
+    ends = await _newest(
+        ch,
+        "item_link_ends",
+        "org, end_key, relation, direction, other_key, namespace, owner_uri, asserter",
+        "removed",
+    )
+    assert [r["removed"] for r in ends] == [1] * 8
+    aliases = await live_aliases(ORG, "pub", uris, ch=ch)
+    assert {a.removed for owned in aliases.values() for a in owned.values()} == {1}
+    records = await derivation_records(ORG, "pub", uris, ch=ch)
+    assert {r.state for r in records.values()} == {"retracted"}
+
+
 class _WaveAfter:
     """`ch`, where a sync wave writes once the statement into `table` ran, before the
     statements after it."""
 
     def __init__(self, ch: KeptCH, table: str, wave: Callable[[], Awaitable[None]]) -> None:
         self.ch, self.table, self.wave = ch, table, wave
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.ch.query_one(sql, params)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
         written = await self.ch.execute(sql, params)

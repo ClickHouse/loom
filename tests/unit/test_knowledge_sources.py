@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.auth.authz as authz
 from server.auth.authz import Role, check_authorized
@@ -997,15 +998,24 @@ def test_a_removed_worker_source_keeps_its_name_from_an_add(fake: _Store) -> Non
     assert _code(app.handle_knowledge_source_add(_add())) == "SOURCE_EXISTS"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("store unavailable"),
+        DatabaseError("Code: 252. DB::Exception: Too many parts (3000) in table"),
+    ],
+    ids=["socket", "passing-state"],
+)
 def test_remove_fails_closed_when_its_links_are_not_retracted(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """A store failure while the source's links are retracted answers a retryable 503
-    and leaves the source: the registry row stays active."""
+    """A failure a retry may pass while the source's links are retracted, the store down
+    or ClickHouse in a state that clears by itself, answers a retryable 503 and leaves
+    the source: the registry row stays active."""
     from server.core.errors import BackendUnavailableError
 
     async def down(src: Any) -> int:
-        raise ConnectionError("store unavailable")
+        raise failure
 
     asyncio.run(app.handle_knowledge_source_add(_add()))
     monkeypatch.setattr(app.item_links_write, "retract_source", down)
@@ -1100,22 +1110,32 @@ def test_a_removal_refused_after_its_retraction_leaves_the_items_to_derive_again
     assert fake.rows[key].active is True
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ValueError("unknown access"),
+        DatabaseError("Code: 47. DB::Exception: Unknown expression identifier `marked`"),
+    ],
+    ids=["unknown-access", "refused-statement"],
+)
 def test_a_retraction_error_no_retry_passes_is_not_answered_as_retryable(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """Only a store failure turns into the retryable 503: an error no retry passes, such
-    as an access this build does not know, raises as it is and removes nothing."""
+    """Only a failure a retry may pass turns into the retryable 503: an error no retry
+    passes, such as an access this build does not know or a statement ClickHouse
+    refuses, raises as it is and removes nothing."""
 
-    async def unknown(src: Any) -> int:
-        raise ValueError("unknown access")
+    async def refused(src: Any) -> int:
+        raise failure
 
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    monkeypatch.setattr(app.item_links_write, "retract_source", unknown)
+    monkeypatch.setattr(app.item_links_write, "retract_source", refused)
     body = KnowledgeSourceRemoveInput(
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
     )
-    with pytest.raises(ValueError, match="unknown access"):
+    with pytest.raises(type(failure)) as raised:
         asyncio.run(app.handle_knowledge_source_remove(body))
+    assert raised.value is failure
     assert fake.rows[(ORG, NS, "design-decks")].active is True
 
 

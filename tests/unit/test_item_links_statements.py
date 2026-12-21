@@ -1,7 +1,8 @@
 """`item_links.statements`: whole owners packed in order into the inserts of one link or
 alias write, each owner's new versions before its tombstones, so one owner's swap lands
 in one part and one view block. A source's retraction forms its parts at its own
-bounds, not the server's million rows."""
+bounds, not the server's million rows, and sizes each page of items so its link
+statement writes about as many rows as a page allows."""
 
 from __future__ import annotations
 
@@ -12,6 +13,9 @@ from server.knowledge.domain.item_links import STATEMENT_BYTES_MAX, statements
 from server.knowledge.store.item_links import (
     RETRACT_BLOCK_BYTES,
     RETRACT_BLOCK_ROWS,
+    RETRACT_PAGE_MAX,
+    RETRACT_PAGE_ROWS,
+    next_page,
     retract_source_rows,
 )
 
@@ -74,22 +78,48 @@ def test_items_with_nothing_to_write_send_nothing() -> None:
 
 
 async def test_a_source_retraction_forms_parts_at_its_block_bounds_with_no_token() -> None:
-    """Each statement selects only what is still live, so it is sent with no
-    deduplication token: a retry after a cut attempt writes the rest."""
+    """Each statement selects again what is left, so it is sent with no deduplication
+    token: a retry after a cut attempt writes the rest. The records' pending mark goes
+    first, then a page's three statements, each bound to the page's range."""
     sent: list[Any] = []
+    pages = iter([{"items": 2, "last": "kb://docs/e.md"}, {"items": 0, "last": ""}])
 
     class Client:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            return next(pages)
+
         async def execute(
             self, sql: str, params: Any = None, *, settings: Any = None, dedup: bool = True
         ) -> int:
-            sent.append((settings, dedup))
+            sent.append((settings, dedup, params.get("after"), params.get("last")))
             return 0
 
     await retract_source_rows(
-        "acme", "pub", "docs", SOURCE_ASSERTERS, actor="ops@example.com", now_ns=1, ch=Client()
+        "acme",
+        "pub",
+        "docs",
+        SOURCE_ASSERTERS,
+        actor="ops@example.com",
+        now_ns=1,
+        links_per_item=2_000,
+        ch=Client(),
     )
     bounds = {
         "min_insert_block_size_rows": RETRACT_BLOCK_ROWS,
         "min_insert_block_size_bytes": RETRACT_BLOCK_BYTES,
     }
-    assert sent == [(bounds, False)] * 4
+    assert sent == [
+        (bounds, False, None, None),
+        *[(bounds, False, "", "kb://docs/e.md")] * 3,
+    ]
+
+
+def test_a_retraction_page_holds_what_its_rows_allow_at_the_last_pages_density() -> None:
+    """Fails when a page of dense items could outlast the write deadline, or a page of
+    sparse ones stays at the size items at the cap need."""
+    floor = RETRACT_PAGE_ROWS // (3 * 2_000)  # items at the default cap
+    assert next_page(floor, RETRACT_PAGE_ROWS, floor=floor) == floor
+    assert next_page(1_000, 300_000, floor=floor) == RETRACT_PAGE_ROWS * 1_000 // 300_000
+    assert next_page(10, 10 * 3 * 20_000, floor=floor) == floor  # denser than the cap
+    assert next_page(floor, 0, floor=floor) == RETRACT_PAGE_MAX  # no link at all
+    assert next_page(RETRACT_PAGE_MAX, 4 * 3 * RETRACT_PAGE_MAX, floor=floor) == RETRACT_PAGE_MAX

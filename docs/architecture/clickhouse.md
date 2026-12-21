@@ -123,11 +123,13 @@ overview](system-overview.md#deployment-topology).
   columns, is sent synchronously and deduplicated as a synchronous one. A caller that
   passes its own token names the row's identity instead, so two writers of one row land it
   once: `conversation.save_message` writes a new transcript row this way. An
-  `INSERT … SELECT` that selects only the rows it has not written, such as a source's link
-  retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each block
-  of a tokened insert by its index, so a retry after an attempt that committed some blocks
-  would drop as many of its own, whatever they hold, while the untokened retry writes just
-  what the attempt left.
+  `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
+  link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
+  block of a tokened insert by its index, so a retry after an attempt that committed some
+  blocks would drop as many of its own, whatever they hold. The retraction's retry starts
+  at the page a cut attempt was in, and its link statement writes again the tombstones
+  that attempt committed on the page, so their end rows land even when the view's block
+  was lost ([writing links](links.md#writing-links)).
 
 ### Batched inserts
 

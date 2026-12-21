@@ -407,20 +407,37 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
-_SOURCE_RECORDS: Final = f"{_OF_SOURCE} AND state IN ('pending', 'current')"
-_SOURCE_OWNERS: Final = f"SELECT source_uri {_SOURCE_RECORDS}"
 # A record already pending stays as it is; the filter is the inner query's, since beside
 # the REPLACE `state` would be the replacement's.
 _PENDING_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
 SELECT * REPLACE ('pending' AS state, {{actor:String}} AS actor,
                   greatest(version + 1, {{now_ns:UInt64}}) AS version)
 FROM (SELECT * {_OF_SOURCE} AND state = 'current')"""
-# Each tombstone copies the newest version of a row and passes both its version and its
-# owner's record's (`marked`). It is written for a live row, and written again for one
-# already tombstoned at or past that record, which only a cut attempt of this statement
-# or a wave racing it wrote: the tombstone reaches `item_link_ends` again, should the
-# view's block of its first write have been lost. The filter reads the row's own version
-# in its own query, since beside the REPLACE `removed` would be the replacement's.
+# The next page of those items past `after`: how many, and the last address. Read in key
+# order, the read stops near its LIMIT instead of reading every record of the namespace.
+_SOURCE_PAGE: Final = f"""SELECT count() AS items, max(source_uri) AS last
+FROM (SELECT source_uri {_OF_SOURCE} AND state IN ('pending', 'current')
+      AND source_uri > {{after:String}} ORDER BY source_uri LIMIT {{page:UInt32}})"""
+# A page of those items: their records, a range of the table's key past `after` up to
+# `last`.
+_PAGE_RECORDS: Final = (
+    f"{_OF_SOURCE} AND source_uri > {{after:String}} AND source_uri <= {{last:String}}"
+)
+_PAGE_ITEMS: Final = f"{_PAGE_RECORDS} AND state IN ('pending', 'current')"
+# The rows a page's items own in a table keyed by owner, read by the key's range and the
+# owners themselves, so the read costs the owners' granules only.
+_OWNED_IN_PAGE: Final = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND owner_uri > {after:String} AND owner_uri <= {last:String} "
+    f"AND owner_uri IN (SELECT source_uri {_PAGE_ITEMS})"
+)
+# Each tombstone copies the newest version of a row a page's items own and passes both
+# its version and its item's record's (`marked`). It is written for a live row, and
+# written again for one already tombstoned at or past that record, which only a cut
+# attempt on the same page or a wave since the record was marked wrote: the tombstone
+# reaches `item_link_ends` again, should the view's block of its first write have been
+# lost. The filter reads the row's own columns in its own query, since beside the
+# REPLACE `removed` and `version` would be the replacement's.
 _RETRACT_LINKS: Final = f"""INSERT INTO {LINK_TABLE}
 SELECT * EXCEPT (marked) REPLACE (
     1 AS removed, now64(3, 'UTC') AS removed_at, {{actor:String}} AS actor,
@@ -428,16 +445,15 @@ SELECT * EXCEPT (marked) REPLACE (
 FROM (
     SELECT l.*, r.version AS marked
     FROM (
-        SELECT * FROM {LINK_TABLE}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND owner_uri IN ({_SOURCE_OWNERS})
+        SELECT * FROM {LINK_TABLE} WHERE {_OWNED_IN_PAGE}
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
         LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
-    INNER JOIN (SELECT source_uri, version {_SOURCE_RECORDS}) AS r ON l.owner_uri = r.source_uri
+    INNER JOIN (SELECT source_uri, version {_PAGE_ITEMS}) AS r ON l.owner_uri = r.source_uri
     WHERE (l.removed = 0 OR l.version >= r.version)
       AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
                       {{prefixes:Array(String)}}))"""
-# Every alias the items own, read by owner and written to the alias-keyed table, whose
-# view copies the tombstones back; named column by column, as the two tables differ.
+# Every alias a page's items own, read by owner and written to the alias-keyed table,
+# whose view copies the tombstones back; named column by column, as the two tables differ.
 _ALIAS_COLUMNS: Final = (
     "org, namespace, owner_uri, alias_key, canonical_address, alias_address, reason, "
     "source_name, asserted_revision, asserted_at, removed, removed_at, agent, user_id, "
@@ -448,25 +464,37 @@ SELECT org, namespace, owner_uri, alias_key, canonical_address, alias_address, r
        source_name, asserted_revision, asserted_at, 1, now64(3, 'UTC'), agent, user_id,
        session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
 FROM (
-    SELECT * FROM {ALIAS_OWNERS_TABLE}
-    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND owner_uri IN ({_SOURCE_OWNERS})
+    SELECT * FROM {ALIAS_OWNERS_TABLE} WHERE {_OWNED_IN_PAGE}
     ORDER BY owner_uri, alias_key, canonical_address, version DESC
     LIMIT 1 BY owner_uri, alias_key, canonical_address)
 WHERE removed = 0"""
+# A page's records still `pending`: one a wave wrote `current` since the page's link
+# statement read may hold rows its tombstones did not read, so the next pass selects it.
+_RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
+SELECT * REPLACE ('retracted' AS state, {{actor:String}} AS actor,
+                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+FROM (SELECT * {_PAGE_RECORDS} AND state = 'pending')"""
 # The rows and bytes at which a retraction forms each part and view block, not the
-# server's million rows: a large source's statement writes many parts, each small in memory.
+# server's million rows: a page of a large source writes many parts, each small in memory.
 RETRACT_BLOCK_ROWS: Final = 100_000  # not a setting: bounds a retraction's memory
 RETRACT_BLOCK_BYTES: Final = 64 * 1024 * 1024  # not a setting: as RETRACT_BLOCK_ROWS
 _RETRACT_BLOCKS: Final = {
     "min_insert_block_size_rows": RETRACT_BLOCK_ROWS,
     "min_insert_block_size_bytes": RETRACT_BLOCK_BYTES,
 }
-# Only the records still `pending`: one a wave wrote `current` since the first statement
-# may hold rows the tombstones above did not read, so the next pass selects it again.
-_RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
-SELECT * REPLACE ('retracted' AS state, {{actor:String}} AS actor,
-                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
-FROM (SELECT * {_OF_SOURCE} AND state = 'pending')"""
+# The rows one page's link statement writes at most, its tombstones and their end rows:
+# a few seconds of a loaded server, far inside the write deadline, so a retry after a cut
+# finds every page before the cut one retracted.
+RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
+RETRACT_PAGE_MAX: Final = 50_000  # not a setting: the items of one page at most
+_ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
+
+
+def next_page(items: int, link_rows: int, *, floor: int) -> int:
+    """The items of the next page: as many as `RETRACT_PAGE_ROWS` holds at the link rows
+    per item of the last page (`items`, `link_rows`), at least `floor` and at most
+    `RETRACT_PAGE_MAX`."""
+    return min(RETRACT_PAGE_MAX, max(floor, RETRACT_PAGE_ROWS * items // max(link_rows, 1)))
 
 
 async def retract_source_rows(
@@ -477,25 +505,30 @@ async def retract_source_rows(
     *,
     actor: str,
     now_ns: int,
+    links_per_item: int,
     ch: _CHClient | None = None,
 ) -> int:
     """Tombstone the live links of `prefixes` and every alias owned by the items whose
-    pending or current record `source_name` wrote, in four statements: their records
-    marked `pending`, the link tombstones, the alias tombstones, then the records still
-    `pending` marked `retracted`. A failure leaves the records `pending`, so a retry
-    selects the same items; while the source stays active, a sync that marks copies
-    behind derives them again at its next turn, and any other sync an item that changes
-    upstream. A record a wave wrote `current` meanwhile stays `current`, so the next call
-    tombstones what the wave wrote after these statements read. A call after a whole one
-    with no wave between writes no row. Each tombstone keeps its owner's identity
-    columns, so it goes with the owner's user, and takes `actor`. Decision statements:
-    they choose what a removal retracts. Sent with no deduplication token
-    (`dedup=False`): each selects what is still live, and the link statement also each
-    tombstone a cut attempt wrote at or past its item's pending record, whose end rows
-    it writes again, so a retry writes what the cut attempt left. The rows written, the
-    views' copies included."""
+    pending or current record `source_name` wrote. Their `current` records are marked
+    `pending` first; then, a page of items at a time in address order, the page's link
+    tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
+    The first page holds as many items at `links_per_item` (the per-item cap) as one
+    page's link rows allow, and each next one is sized from the last one's link rows per
+    item (`next_page`), so no page's statement outlasts the write deadline. Each
+    statement reads the page's range of addresses. A failure leaves the records of the
+    page it cut and of every page after it `pending`, so a retry starts at the cut page:
+    each attempt keeps what its whole pages wrote, and retries converge. While the source
+    stays active, a sync that marks copies behind derives the items left again at its
+    next turn, and any other sync an item that changes upstream. A record a wave wrote
+    `current` meanwhile stays `current`, so the next call tombstones what the wave wrote
+    after these statements read. A call after a whole one with no wave between writes no
+    row. Each tombstone keeps its owner's identity columns, so it goes with the owner's
+    user, and takes `actor`. Decision statements: they choose what a removal retracts.
+    Sent with no deduplication token (`dedup=False`): each selects again what is left,
+    which for the link statement includes the tombstones of a cut attempt on the same
+    page, whose end rows it writes again. The rows written, the views' copies included."""
     client = ch or _default_client()
-    params = {
+    params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "src": source_name,
@@ -503,11 +536,24 @@ async def retract_source_rows(
         "actor": actor,
         "now_ns": now_ns,
     }
-    written = 0
+    floor = max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
+    page, after = floor, ""
     with decision_reads():
-        for sql in (_PENDING_RECORDS, _RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_RECORDS):
-            written += await client.execute(sql, params, settings=_RETRACT_BLOCKS, dedup=False)
-    return written
+        written = await client.execute(
+            _PENDING_RECORDS, params, settings=_RETRACT_BLOCKS, dedup=False
+        )
+        while True:
+            bounds = await client.query_one(_SOURCE_PAGE, {**params, "after": after, "page": page})
+            if bounds is None or not (items := int(bounds["items"])):
+                return written
+            ranged = {**params, "after": after, "last": str(bounds["last"])}
+            link_rows = await client.execute(
+                _RETRACT_LINKS, ranged, settings=_RETRACT_BLOCKS, dedup=False
+            )
+            written += link_rows
+            for sql in (_RETRACT_ALIASES, _RETRACT_RECORDS):
+                written += await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
+            page, after = next_page(items, link_rows, floor=floor), ranged["last"]
 
 
 async def mark_source_pending(

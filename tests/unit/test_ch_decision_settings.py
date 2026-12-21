@@ -616,6 +616,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ("field:",),
         actor="ops@example.com",
         now_ns=1,
+        links_per_item=2_000,
         ch=c,  # type: ignore[arg-type]
     ),
     "refused removal's records marked pending": lambda c: item_links.mark_source_pending(

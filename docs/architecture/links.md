@@ -524,24 +524,33 @@ so the next write states the item's whole set again; a reader in between sees mo
 than the item states, never fewer.
 
 A source's removal retracts what the source's items own before the removal is recorded
-(`retract_source`), in four `INSERT … SELECT` statements over the items whose
-derivation record the source wrote and that is `pending` or `current`: the records
-marked `pending`, a tombstone for each live link of the source classes, then for each
-alias, then the records still `pending`, marked `retracted` last. A failed statement
-leaves the records `pending`, so the retry selects the same items, and a removal that
-already ran writes no row; while the source stays, its syncs derive those items again as
-they do a failed wave's. A record a wave wrote `current` while the statements ran stays
-`current`, since the wave's rows may have landed after the tombstones read, so the next
-pass selects it. The statements go with no deduplication token, and the retry writes what
-a cut attempt left: each selects the rows still live, and the link statement also every
-tombstone at or past its item's `pending` record, which only a cut attempt or a racing
-wave wrote, so the end rows of one whose view block was lost are written. The alias
-statement reads the view's target, where such a tombstone still reads live. These
-statements and a deletion's reads of the rows it tombstones are decision statements: they
-run with the query condition cache off, and each forms its parts at about 100,000 rows
-rather than the server's million, which bounds its memory. When a statement fails on the
-store, the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and the source
-stays; any other error raises as it is.
+(`retract_source`), over the items whose derivation record the source wrote and that is
+`pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
+Then, a page of items at a time in address order, three more tombstone each live link of
+the source classes, then each alias, then mark the page's records still `pending`
+`retracted`. Each statement of a page reads only the page's range of addresses and its
+items' rows. A page holds as many items as three million link rows allow (the tombstones
+and their end rows, `RETRACT_PAGE_ROWS`): the first one at the per-item cap, each next
+one at the link rows per item of the page before, up to 50,000 items (`next_page`). No
+statement of a page then outlasts the write deadline. A failed statement leaves the
+records of its page and of the pages after it `pending`. The retry starts at that page
+and keeps what the failed attempt finished, so retries converge, and a removal that
+already ran writes no row. While the source stays, its syncs derive the items left again
+as they do a failed wave's. A record a wave wrote `current` while a page's statements
+ran stays `current`, since the wave's rows may have landed after the tombstones read, so
+the next pass selects it. The statements go with no deduplication token, and each
+selects again what is left. The link statement also writes again every tombstone at or
+past its item's `pending` record. A cut attempt on the same page wrote such a tombstone,
+or a wave since the record was marked, such as a derive that failed after its link
+statement. Writing it again writes the end rows of one whose view block was lost, and
+only the cut page's tombstones go again. The alias statement reads the view's target,
+where such a tombstone still reads live. These statements and a deletion's reads of the
+rows it tombstones are decision statements: they run with the query condition cache off,
+and each forms its parts at about 100,000 rows rather than the server's million, which
+bounds its memory. When a statement fails in a way a retry may pass (the store down,
+busy or past the deadline, or in a state of ClickHouse's own that clears by itself), the
+removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. Any
+other error, such as a statement ClickHouse refuses, raises as it is.
 
 The retraction runs before the removal takes the namespace's sources lease, whose bound
 on one write a large source's retraction outlasts. A removal refused or failed after it,
@@ -683,7 +692,8 @@ the set its writer owns, and a privacy purge of the address removes every row it
   `Contributor`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
-  `retract_source_rows` and the inserts.
+  `retract_source_rows` and its page size (`next_page`), `mark_source_pending` and the
+  inserts.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
   `retract_late`, `behind`, `catch_up`, `carry_on_move`.

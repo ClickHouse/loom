@@ -202,9 +202,10 @@ class Store:
         now_ns: int,
         **_: Any,
     ) -> int:
-        """The four statements as the store runs them, each reading what the ones before
-        it left (their SQL is checked on clickhouse-local in
-        test_item_links_store_sql.py); one writing no row is not recorded."""
+        """The statements as the store runs them, every item on one page, each reading
+        what the ones before it left (their SQL and its pages are checked on
+        clickhouse-local in test_item_links_store_sql.py); one writing no row is not
+        recorded."""
 
         def gone(r: dict[str, Any], marked: int = 0) -> dict[str, Any]:
             passed = max(r["version"] + 1, marked, now_ns)
@@ -1129,8 +1130,8 @@ async def test_retract_source_tombstones_the_source_items_once(
     # the records read pending, so the retry selects the same items
     assert {links.record(r.source_uri)["state"] for r in rows} == {"pending"}
     mark = links.mark()
-    # the link tombstones the failed call wrote go again, should their end rows be lost;
-    # then two aliases and two records
+    # the link tombstones of the page the failed call cut go again, should their end rows
+    # be lost; then its two aliases and two records
     assert await retract_source(_source()) == 6
     assert links.since(mark) == ["links", "aliases", "records"]
     assert all(
