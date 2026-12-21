@@ -228,11 +228,13 @@ async def test_a_register_resolution_is_used_and_a_kept_one_resolved_again(
 def plane(
     monkeypatch: pytest.MonkeyPatch, table: RefsTable, entries: Entries, leases: Leases
 ) -> dict[str, Any]:
-    """The reconcile pass's reads: every org takes work, CNS is configured and nothing is
-    retired, unless a test says otherwise; `cursors` holds the pass's cursor."""
+    """The reconcile pass's reads: every org takes work, CNS is configured, nothing is
+    retired and the registry read succeeds, unless a test says otherwise; `cursors` holds
+    the pass's cursor."""
     state: dict[str, Any] = {
         "configured": {CNS},
         "retired": set(),
+        "registry_read": True,
         "listed": [],
         "forgot": [],
         "cursors": {},
@@ -257,8 +259,8 @@ def plane(
         state["forgot"].append((org, list(cnss)))
         return 0
 
-    async def no_refresh(**_: Any) -> list[Any]:
-        return []
+    async def read_registry() -> bool:
+        return bool(state["registry_read"])
 
     async def being_erased(_org: str, _cns: str) -> bool:
         return False
@@ -285,7 +287,7 @@ def plane(
     monkeypatch.setattr(refs, "forget_owed", forget_owed)
     monkeypatch.setattr(refs, "repo_for_namespace", lambda _o, c: c in state["configured"])
     monkeypatch.setattr(refs, "retired_code_namespace", lambda _o, c: c in state["retired"])
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
+    monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(refs.erasing, "being_erased", being_erased)
     return state
 
@@ -415,6 +417,20 @@ async def test_only_a_retired_repositorys_rows_are_deleted(
     assert result.retired_repositories == 1
 
 
+async def test_a_registry_read_that_failed_retires_nothing(
+    plane: dict[str, Any], table: RefsTable, leases: Leases
+) -> None:
+    """A failed read keeps the last snapshot, which may hold the retirement of a
+    repository added again since: the pass deletes nothing on it."""
+    table.put(row(A, code_namespace="code-gone"))
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    plane["registry_read"] = False
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [r["code_namespace"] for r in table.final()] == ["code-gone"]
+    assert (plane["forgot"], leases.taken, result.retired_repositories) == ([], [], 0)
+
+
 async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorded_it(
     plane: dict[str, Any], leases: Leases, strict_guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -482,10 +498,10 @@ async def test_a_failed_retirement_sweep_still_reconciles_every_namespace(
 ) -> None:
     from server.code.app.index import repo_registry
 
-    async def unread(**_: Any) -> list[Any]:
+    async def unread() -> bool:
         raise RuntimeError("the registry did not answer")
 
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", unread)
+    monkeypatch.setattr(repo_registry, "read_registry", unread)
     plane["listed"] = [(ORG, "code-gone")]
     entries.put([A])
     result = refs.RefsReconcileResult()

@@ -209,6 +209,20 @@ async def test_owed_items_settle_each_entry_once_and_only_their_own(
     assert len(cursors.items()) == 2
 
 
+async def test_an_item_of_an_org_whose_name_extends_this_ones_is_that_orgs(
+    table: RefsTable, entries: Entries, cursors: Cursors, repos: list[str]
+) -> None:
+    """A key is `owed/{org}/{cns}/{id}`, so the items of an org named `{ORG}/{CNS}` share
+    the prefix ORG's items of CNS have: settling and forgetting read the item's own org."""
+    entries.put([A])
+    other = f"{ORG}/{CNS}"
+    await refs.defer_entry(other, NS, "entity_type", "customer", [CNS], actor="a@x")
+    assert await refs.settle_owed_entries(ORG, CNS) == 0
+    assert repos == []
+    assert await refs.forget_owed(ORG, [CNS]) == 0
+    assert await refs.owed_code_namespaces() == {(other, CNS)}
+
+
 async def test_racing_registers_leave_the_rows_of_the_stored_refs(
     leases: Leases, table: RefsTable, entries: Entries, cursors: Cursors, repos: list[str]
 ) -> None:
