@@ -347,17 +347,26 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     assert later.namespace == "code-api-b-dev"
 
 
-async def test_a_row_limit_on_the_registry_reads_does_not_pass_a_duplicate_add(
-    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "cut",
+    [
+        {"limit": 1},
+        {"max_execution_time": 0.000001, "timeout_overflow_mode": "break"},
+    ],
+    ids=["row_limit", "timeout_break"],
+)
+async def test_a_cut_registry_read_does_not_pass_a_duplicate_add(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch, cut: dict[str, Any]
 ) -> None:
-    """A ClickHouse `limit` setting cuts a read short with no error: the duplicate check
-    under the claim must read every row or fail. Under the Postgres authority the registry
-    is read from Postgres, which that setting does not reach."""
+    """A ClickHouse `limit`, or a timeout whose overflow mode is `break`, cuts a read short
+    with no error: the duplicate check under the claim must read every row or fail. Under
+    the Postgres authority the registry is read from Postgres, which those settings do not
+    reach."""
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
     from server.core import ch
-    from server.core.errors import ValidationError
+    from server.core.errors import GrantBusyError, ValidationError
 
     org = as_platform_admin
     await repo_admin.handle_code_repo_add(
@@ -371,16 +380,17 @@ async def test_a_row_limit_on_the_registry_reads_does_not_pass_a_duplicate_add(
 
     def limited(sql: str, extra: Any = None, cls: Any = None) -> Any:
         out = real(sql, extra, cls)
-        if "loom.code_repos" in sql:
-            out["limit"] = 1
+        if "FROM loom.code_repos FINAL" in sql and "ORDER BY org, namespace" in sql:
+            out.update(cut)
         return out
 
     monkeypatch.setattr(ch, "statement_settings", limited)
-    with pytest.raises(ValidationError) as refused:
+    with pytest.raises((GrantBusyError, ValidationError)) as refused:
         await repo_admin.handle_code_repo_add(
             CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
         )
-    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    if isinstance(refused.value, ValidationError):  # a read that fails keeps the snapshot
+        assert refused.value.to_detail()["code"] == "REPO_EXISTS"
     monkeypatch.setattr(ch, "statement_settings", real)
     assert await reg.active_count(org) == 2
 

@@ -2843,6 +2843,8 @@ def test_the_registry_read_names_the_stem_column() -> None:
     repo._ch = _Recorder()  # type: ignore[attr-defined]
     asyncio.run(repo.registry_rows())
     assert "name_stem" in seen[0]
-    assert "SETTINGS limit = 0, offset = 0, result_overflow_mode = 'throw'" in seen[0]
+    from server.core.cell_ch import WHOLE_SQL
+
+    assert WHOLE_SQL in seen[0]
     assert reg.row_to_config(_row(name_stem="api-b")).name_stem == "api-b"
     assert reg.row_to_config(_row()).name_stem == ""

@@ -14,6 +14,7 @@ from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
+from server.core.cell_ch import WHOLE_SQL
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -52,11 +53,11 @@ class CodeReposMixin(CodeRepoBase):
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace
-            -- Every row or an error: a `limit` or a `break` overflow mode would cut the
-            -- list with no error, and the duplicate check of an add reads it as whole.
-            SETTINGS limit = 0, offset = 0, result_overflow_mode = 'throw',
-                     read_overflow_mode = 'throw'
+            -- Every row or an error, as `cell_ch.WHOLE` lists: a row limit or a `break`
+            -- overflow or timeout mode would cut the list with no error, and the duplicate
+            -- check of an add reads it as whole.
             """
+            + WHOLE_SQL
         )
         return rows
 
