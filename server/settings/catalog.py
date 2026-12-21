@@ -235,10 +235,10 @@ class AuthSettings(BaseModel):
         return {s.strip().lower() for s in (self.platform_admins or "").split(",") if s.strip()}
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
-    # only): missing tokens are not rejected. Under the single-user identity
-    # provider, which auth off infers, a call without one acts as the single
-    # user, and so does the dashboard; under another, such a call names its org.
-    # identity_provider=single-user forces auth off regardless.
+    # only): missing tokens are not rejected, and the dashboard acts as the
+    # single user. An op call without one acts as the single user under the
+    # single-user identity provider, which auth off infers; under another, it
+    # names its org. identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where an auth-off call that names no namespace lands, and the namespace the
     # dashboard opens by default (provisioned at boot). Ignored when auth is

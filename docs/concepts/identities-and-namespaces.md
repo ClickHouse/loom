@@ -819,13 +819,13 @@ name is refused before it is authorized
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
 otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`
-set explicitly. Under any mode but `single-user`, the server fills no org into a call
+set explicitly. Under any mode but `single-user`, the server fills no org into an op call
 without a token (auth off with another mode set, or
-[`LOOM_MCP_AUTH_MODE=open`](../reference/mcp.md#authentication)), except a `code.*` call,
-which takes the code plane's. Such a call that names a namespace but no org is refused, so
+[`LOOM_MCP_AUTH_MODE=open`](../reference/mcp.md#authentication)); a `code.*` call takes
+`LOOM_CODE_ORG` when it is set. Such a call that names a namespace but no org is refused, so
 no row is written under an empty org: with `VALIDATION_FAILED` naming `org` where the op
-requires one, and with `IDENTITY_INCOMPLETE` where it is optional. Over MCP either comes as
-an error result. [Deployment](../operations/deployment.md#identity-modes) lists
+requires one and the call leaves it out, and with `IDENTITY_INCOMPLETE` otherwise (an
+optional org, or one sent blank or `-`). Over MCP either comes as an error result. [Deployment](../operations/deployment.md#identity-modes) lists
 each mode's settings.
 
 ## Related
