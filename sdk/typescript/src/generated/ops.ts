@@ -18757,6 +18757,7 @@ export interface NamespaceListOutput {
 }
 
 export interface NamespaceListAccessibleInput {
+  reply_chars?: number | null;
   org: string;
 }
 
@@ -19287,6 +19288,7 @@ export interface TryEntry {
 }
 
 export interface NamespaceTryOntologyInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   prompt?: string;
