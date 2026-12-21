@@ -391,7 +391,7 @@ def test_the_roster_is_the_same_whatever_the_question(
     }
 
 
-def test_the_worklist_is_offered_whatever_the_plan() -> None:
+def test_the_roster_offers_the_worklist() -> None:
     offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"] for t in offered}
     # A question the rule missed still has the tool; its limit is the connection's, and

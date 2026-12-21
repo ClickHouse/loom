@@ -7,7 +7,7 @@ import json
 import math
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -56,13 +56,13 @@ def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
 _RESULT_KEYS = frozenset({"search_results", "details"})
 
 
-def _size(messages: list[dict[str, Any]], tools: Sequence[dict[str, Any]]) -> int:
+def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
     """The request's size in UTF-8 bytes, a tool message measured by its `content`."""
     sized = [
         {k: v for k, v in m.items() if k not in _RESULT_KEYS} if _RESULT_KEYS & m.keys() else m
         for m in messages
     ]
-    return len(json.dumps([sized, list(tools)], ensure_ascii=False).encode())
+    return len(json.dumps([sized, tools], ensure_ascii=False).encode())
 
 
 def _reserve(state: State, size: int, definition: service.Definition) -> float:
@@ -147,7 +147,7 @@ def _account(
 async def _model(
     state: State,
     messages: list[dict[str, Any]],
-    descriptors: Sequence[dict[str, Any]],
+    descriptors: list[dict[str, Any]],
     turn: models.Turn,
     definition: service.Definition,
 ) -> AsyncGenerator[dict[str, Any]]:
@@ -167,7 +167,7 @@ async def _model(
                 )
             )
         stream = models.model_for(definition.provider, definition.model).stream(
-            messages, list(descriptors), settings.assistant_max_output_tokens, turn
+            messages, descriptors, settings.assistant_max_output_tokens, turn
         )
         try:
             async with contextlib.aclosing(stream):
@@ -344,11 +344,14 @@ async def run(
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     # Built once and sent unchanged on every turn: the same tools in the same order.
-    descriptors = tuple(tools.descriptors(context.ROSTER))
+    descriptors = tools.descriptors(context.ROSTER)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, definition.instructions
     )
+    # The marker a route that takes markers puts on the prefix, None with caching off: the
+    # gate keeps the prefix as long as the marker asks the provider to.
+    marker = models.cache_marker(definition.model)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
@@ -373,8 +376,8 @@ async def run(
         # The first model call writes the prefix or waits for the answer writing it; the
         # host's reads above never wait.
         gate = (
-            prompt_cache.FANOUT.turn(digest)
-            if step == 0 and settings.assistant_prompt_cache
+            prompt_cache.FANOUT.turn(digest, marker)
+            if step == 0 and marker is not None
             else contextlib.nullcontext(None)
         )
         async with gate as started:

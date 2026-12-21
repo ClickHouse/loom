@@ -12,39 +12,37 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import json
 import logging
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.settings import settings
+from server.core.hashing import sha256_value
 
 log = logging.getLogger(__name__)
 
 # The longest a later answer waits for the first one's response to begin.
 FANOUT_WAIT_S: Final = 10.0
-# Prefixes one process remembers; the oldest is forgotten first.
+# Prefixes one process remembers; the least recently used is forgotten first.
 FANOUT_DIGESTS: Final = 1_024
-# How long the provider keeps a prefix after its write, by the setting's lifetime.
+# How long the provider keeps a prefix after its last use, by the lifetime its marker asks
+# for: a marker without one asks for the provider's default.
 _TTL_S: Final = {"5m": 300.0, "1h": 3_600.0}
 
 
 def prefix_digest(model: str, tools: Sequence[Mapping[str, Any]], system: str) -> str:
     """What the provider caches for every answer, as a key: the route and model, the tool
     descriptors in their order and the system text. Independent of dict key order."""
-    raw = json.dumps(
-        [model, list(tools), system], sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    )
-    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+    return sha256_value([model, tools, system])[:32]
 
 
 @dataclass
 class _Entry:
     started: asyncio.Event  # set once the writer's response began, or it gave up
-    expires: float  # on the loop's clock; past it, the next answer on the digest writes again
+    # On the loop's clock; past it, the next answer on the digest writes again. Each read
+    # restarts it, as a read restarts the provider's lifetime.
+    expires: float
 
 
 class FanOut:
@@ -55,13 +53,19 @@ class FanOut:
         self._entries: OrderedDict[str, _Entry] = OrderedDict()
 
     @contextlib.asynccontextmanager
-    async def turn(self, digest: str) -> AsyncIterator[Callable[[], None]]:
-        """Hold the answer's first model call on `digest`. The caller passes the yielded
-        function to its turn (`Turn.on_stream`), which calls it once the response began."""
+    async def turn(
+        self, digest: str, marker: Mapping[str, str]
+    ) -> AsyncIterator[Callable[[], None]]:
+        """Hold the answer's first model call on `digest`, whose requests carry `marker`
+        (`agent.cache_marker`). The caller passes the yielded function to its turn
+        (`Turn.on_stream`), which calls it once the response began."""
         clock = asyncio.get_running_loop().time
         began = clock()
+        expires = began + _TTL_S[marker.get("ttl", "5m")]
         entry = self._entries.get(digest)
         if entry is not None and entry.expires > began:
+            entry.expires = expires
+            self._entries.move_to_end(digest)
             role = "read"
             if not entry.started.is_set():
                 role = "waited"
@@ -76,7 +80,7 @@ class FanOut:
             )
             yield _nothing
             return
-        entry = _Entry(asyncio.Event(), began + _TTL_S[settings.assistant_prompt_cache_ttl])
+        entry = _Entry(asyncio.Event(), expires)
         self._entries[digest] = entry
         self._entries.move_to_end(digest)
         while len(self._entries) > FANOUT_DIGESTS:

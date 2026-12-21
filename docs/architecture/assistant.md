@@ -984,9 +984,9 @@ with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within
-the hour the cached rate. A model Loom has learned refuses the lifetime is sent none. The
-answer loop never re-sends a refused request, so a `1h` that a model refuses fails its
-answers with `provider_refused` until the setting goes back to `5m`.
+the hour the cached rate. A model that Loom has learned refuses the lifetime is sent
+none. The answer loop never re-sends a refused request, so a `1h` that a model refuses
+fails its answers with `provider_refused` until the setting goes back to `5m`.
 
 A provider can read a prefix only once the response that wrote it has begun. So within
 one process, the first answer on a prefix (`prefix_digest` over the route and model, the
@@ -996,11 +996,15 @@ most 10 seconds, inside the answer's deadline. Each route marks the moment right
 its response's status check. A first answer whose request fails or is cancelled before
 its response begins releases the others at once, and the next answer writes; on the
 offline `fake` route, which sends no request, the others go when its first turn ends.
-The host's reads before the first model call never wait. The gate holds no state outside
-the process, and caching off turns it off.
+The host's reads before the first model call never wait. The gate remembers a prefix
+for the lifetime its marker asks for, counted from the last answer that used it as the
+provider counts it, and at most 1,024 prefixes, the least recently used forgotten first.
+It holds no state outside the process, and caching off turns it off.
 
-Usage records cache reads and both write lifetimes, priced at their rates, and the
-answer's ledger row sums them as `out_cache_read_tokens` and `out_cache_write_tokens`.
+Usage records cache reads and both write lifetimes, priced at their rates. The answer's
+ledger row books them per model in `cost_by_model`, as every row that calls a model
+does, and carries the answer loop's own totals beside its other facts as
+`out_cache_read_tokens` and `out_cache_write_tokens`.
 `bench/assistant_cache_replay.py` measures the saving on a deployment, on its owner's
 request.
 

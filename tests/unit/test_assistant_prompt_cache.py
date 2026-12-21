@@ -24,6 +24,7 @@ from server.core import request_work
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
 from server.llm.customer import Customer
+from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -35,6 +36,9 @@ from tests.unit.test_assistant_authorization import world as world  # the fixtur
 
 ABSTAIN = "Nothing stored in Loom answers this."
 QUESTION = "What is our deployment policy?"
+# The markers the gate is given: the provider's default lifetime, and an hour.
+MARKER = {"type": "ephemeral"}
+ONE_HOUR = {"type": "ephemeral", "ttl": "1h"}
 # A reply body of the anthropic route: SSE frames.
 Reply = Callable[[dict[str, Any]], bytes]
 
@@ -312,9 +316,8 @@ def test_the_bedrock_route_ends_the_system_block_and_the_last_message_with_a_cac
 
 
 @pytest.mark.parametrize("route", ["anthropic", "bedrock"])
-def test_caching_off_sends_no_marker_and_no_answer_waits(
-    monkeypatch: pytest.MonkeyPatch, route: str
-) -> None:
+def test_caching_off_sends_no_marker(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    # No answer waits either: test_answers_on_one_prefix_wait_for_the_first_ones_response.
     monkeypatch.setattr(settings, "assistant_prompt_cache", False)
     if route == "bedrock":
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
@@ -324,7 +327,6 @@ def test_caching_off_sends_no_marker_and_no_answer_waits(
     assert len(provider.bodies) == 3
     for body in provider.bodies:
         assert "cache_control" not in json.dumps(body) and "cachePoint" not in json.dumps(body)
-    assert prompt_cache.FANOUT._entries == {}
 
 
 # ---- a stable prefix
@@ -449,51 +451,63 @@ def test_a_first_answer_that_fails_before_its_response_releases_the_others(
 ) -> None:
     failed = httpx.ConnectError("refused")
     provider = Provider([failed, *[_anthropic()] * 4], delay=0.2)
-    done = _answers(
-        monkeypatch, provider, *[QUESTION] * 5, together=True, clock=ManualClock(t=1_000.0)
-    )
+    clock = ManualClock(t=1_000.0)
+    done = _answers(monkeypatch, provider, *[QUESTION] * 5, together=True, clock=clock)
     assert [type(d) for d in done].count(httpx.ConnectError) == 1
     first, *rest = sorted(provider.sent_at)
     assert len(rest) == 4 and min(rest) - first == pytest.approx(0.2)
-    # Forgotten: the next answer on the prefix writes it.
-    assert prompt_cache.FANOUT._entries == {}
+    # Forgotten: the next answer on the prefix writes it, and one beside it waits for it.
+    after = Provider([_anthropic()] * 2, delay=0.2)
+    _answers(monkeypatch, after, QUESTION, QUESTION, together=True, clock=clock)
+    writer, reader = sorted(after.sent_at)
+    assert reader - writer == pytest.approx(0.2)
+
+
+async def _writes(fan: prompt_cache.FanOut, digest: str, marker: dict[str, str]) -> bool:
+    """Whether the next answer on `digest` writes it: it is given the writer's callback.
+    The probe sends nothing, so a write it begins is forgotten again."""
+    async with fan.turn(digest, marker) as started:
+        return started is not prompt_cache._nothing
 
 
 def test_a_follower_sends_after_the_bound_when_the_first_never_streams() -> None:
     fan = prompt_cache.FanOut()
     sent: dict[str, float] = {}
 
-    async def scenario() -> None:
+    async def scenario() -> bool:
         loop = asyncio.get_running_loop()
         inside = asyncio.Event()
 
         async def first() -> None:
-            async with fan.turn("d"):
+            async with fan.turn("d", MARKER):
                 sent["first"] = loop.time()
                 inside.set()
                 await asyncio.sleep(60.0)  # no response begins
 
         async def follower() -> None:
             await inside.wait()
-            async with fan.turn("d"):
+            async with fan.turn("d", MARKER):
                 sent["follower"] = loop.time()
 
         with idle_time(loop, ManualClock(t=1_000.0)):
             await asyncio.gather(first(), follower())
+            return await _writes(fan, "d", MARKER)
 
-    asyncio.run(scenario())
+    # The first never wrote the prefix, so the next answer writes it.
+    assert asyncio.run(scenario())
     assert sent["follower"] - sent["first"] == pytest.approx(prompt_cache.FANOUT_WAIT_S)
-    assert fan._entries == {}
 
 
-def test_a_written_prefix_is_read_until_its_lifetime_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_prefix_is_read_until_it_goes_unused_for_its_markers_lifetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(prompt_cache, "FANOUT_DIGESTS", 2)
     fan = prompt_cache.FanOut()
     clock = ManualClock(t=1_000.0)
     roles: list[str] = []
 
-    async def turn(digest: str) -> None:
-        async with fan.turn(digest) as started:
+    async def turn(digest: str, marker: dict[str, str] = MARKER) -> None:
+        async with fan.turn(digest, marker) as started:
             roles.append("read" if started is prompt_cache._nothing else "write")
             started()
 
@@ -501,16 +515,20 @@ def test_a_written_prefix_is_read_until_its_lifetime_ends(monkeypatch: pytest.Mo
         with idle_time(asyncio.get_running_loop(), clock):
             await turn("a")
             clock.advance(299)
+            await turn("a")  # a read restarts the five minutes, as the provider's does
+            clock.advance(299)
             await turn("a")
-            clock.advance(2)  # past the 5 minute lifetime of its write
+            clock.advance(301)  # five minutes unused
             await turn("a")
+            await turn("b", ONE_HOUR)
+            clock.advance(3_599)
+            await turn("b", ONE_HOUR)
+            await turn("c")  # past the bound: the least recently used, "a", is forgotten
             await turn("b")
-            await turn("c")
-            await turn("a")  # the oldest prefix was forgotten past the bound
+            await turn("a")
 
     asyncio.run(scenario())
-    assert roles == ["write", "read", "write", "write", "write", "write"]
-    assert list(fan._entries) == ["c", "a"]
+    assert roles == ["write", "read", "read", "write", "write", "read", "write", "read", "write"]
 
 
 # ---- the ledger
@@ -541,18 +559,22 @@ def test_the_chat_routes_row_carries_the_cache_counts(
     monkeypatch.setattr(settings, "assistant_price_model", "")
     scripted = ScriptedModel([Turn(text=ABSTAIN, usage=model.Usage(100, 10, 64, 16, 8))])
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
-    rows: list[dict[str, str]] = []
-    monkeypatch.setattr(
-        routes,
-        "emit_agent_event",
-        lambda **_: rows.append(request_work_columns(request_work.current())),
-    )
+    rows: list[tuple[dict[str, str], list[cost_accumulator.ModelCost]]] = []
+
+    def emit(**_: Any) -> None:
+        spend = cost_accumulator.current()
+        assert spend is not None
+        rows.append((request_work_columns(request_work.current()), spend.breakdown()))
+
+    monkeypatch.setattr(routes, "emit_agent_event", emit)
     http, _ = client
     question = [{"role": "user", "content": QUESTION}]
     r = http.post(ROUTE, headers=HEADERS, json={"messages": question, "stream": stream})
     assert r.status_code == 200
-    (columns,) = rows
+    ((columns, by_model),) = rows
     assert (columns["out_cache_read_tokens"], columns["out_cache_write_tokens"]) == ("64", "24")
+    # The row's per-model costs book the same counts, model by model.
+    assert [(m.cache_read, m.cache_write) for m in by_model] == [(64, 24)]
 
 
 # ---- the digest

@@ -169,30 +169,7 @@ DESCRIPTIONS = {
     ),
     "grants.list": "List the live grants on this namespace: who has access, at which role.",
 }
-# The tools every answer is offered, whatever its question: they lead the prompt prefix the
-# provider caches, so they must not depend on what is asked. Only the host's first reads
-# (`initial`) follow the question.
-ROSTER: Final[frozenset[str]] = frozenset(
-    {
-        "memory.search",
-        "memory.get",
-        "memory.history",
-        "namespace.inventory",
-        "namespace.worklist",
-        "knowledge.search",
-        "knowledge.get",
-        "help.search",
-        "help.get",
-        "code.search",
-        "code.symbol",
-        "insights.catalog",
-        "insights.query",
-        "namespace.get",
-        "namespace.audit",
-        "namespace.guide_get",
-        "mentor.brief",
-        "mentor.guide",
-        "namespace.tune",
-        "grants.list",
-    }
-)
+# The tools every answer is offered, whatever its question: each described op. They lead
+# the prompt prefix the provider caches, so they must not depend on what is asked. Only the
+# host's first reads (`initial`) follow the question.
+ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS)

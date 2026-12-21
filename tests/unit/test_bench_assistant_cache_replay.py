@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from bench import assistant_cache_replay as replay
-from bench.assistant_cache_replay import Arm, Question
+from bench.assistant_cache_replay import Arm, Counts, Question
 
 
 def _arm(name: str, *, cost: float, matches: int = 18, errors: int = 0) -> Arm:
@@ -42,11 +42,21 @@ def test_the_saving_compares_the_mean_cost_an_answer() -> None:
 
 
 @pytest.mark.parametrize(
-    ("written", "read", "expected"),
-    [(1000, 800, "pass"), (1000, 799, "fail"), (0, 0, "withheld")],
+    ("greeting", "question", "expected"),
+    [
+        # The question read 80% of the prefix the greeting had cached, though the greeting
+        # read most of it from an earlier answer and wrote only its own tail.
+        (Counts(900, 100, 1), Counts(800, 50, 1), "pass"),
+        (Counts(0, 1000, 1), Counts(800, 50, 1), "pass"),
+        (Counts(900, 100, 1), Counts(799, 50, 1), "fail"),
+        (Counts(0, 0, 1), Counts(0, 0, 1), "withheld"),
+        # A second turn reads what its own answer's first turn wrote.
+        (Counts(0, 1000, 1), Counts(2000, 50, 2), "withheld"),
+        (Counts(500, 1000, 2), Counts(800, 50, 1), "withheld"),
+    ],
 )
-def test_the_pair_verdict(written: int, read: int, expected: str) -> None:
-    assert replay.pair_verdict(written, read) == expected
+def test_the_pair_verdict(greeting: Counts, question: Counts, expected: str) -> None:
+    assert replay.pair_verdict(greeting, question) == expected
 
 
 def test_a_match_needs_the_golden_support_and_every_ref_verified() -> None:
@@ -76,3 +86,16 @@ def test_the_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
         replay.main(["--help"])
     assert e.value.code == 0
     assert "--pair" in capsys.readouterr().out
+
+
+def test_a_route_without_cache_markers_is_withheld_before_any_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    posted: list[str] = []
+    monkeypatch.setattr(
+        replay.Server, "setting", lambda self, name: {"name": name, "value": "openai"}
+    )
+    monkeypatch.setattr(replay.Server, "post", lambda self, path, body, **_: posted.append(path))
+    assert replay.main(["--org", "acme"]) == 3
+    assert posted == []
+    assert "verdict: withheld" in capsys.readouterr().out

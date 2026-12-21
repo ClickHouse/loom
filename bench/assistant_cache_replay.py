@@ -4,31 +4,37 @@ prefix marked cacheable and without, on one server, priced from the cost ledger.
 Run it only on the owner's request: it spends model money (40 answers, two more with
 `--pair`) and changes two deployment-wide settings while it runs, so never on a shared
 deployment without its owner's say. It measures the routes that take explicit cache
-markers (`anthropic`, `bedrock`); on a route that caches a stable prefix by itself
-(`openai`, `vertex`, `local`) both arms read the provider's cache and the comparison
-measures nothing.
+markers (`anthropic`, `bedrock`). On a route that caches a stable prefix by itself
+(`openai`, `vertex`, `local`) both arms would read the provider's cache and measure
+nothing, so on any other `assistant_provider` it stops before the first answer with
+`withheld`.
 
 Protocol. Each arm seeds a throwaway namespace (`bench_namespaces.erase_on_exit`) with
 the 30 synthetic documents of `bench/fixtures/assistant_cache_replay/corpus.jsonl`. The
-`uncached` arm runs first with `assistant_prompt_cache` set to false, then the `cached`
-arm with it true, each set through `POST /v1/admin/settings.set` and confirmed in force
-by `/v1/admin/settings.list` after one override refresh interval
-(`runtime_overrides_refresh_seconds`). An arm asks the 20 questions of `questions.jsonl`
-in order, one at a time, through `POST /v1/assistant.ask`. Its cost per answer is the
-`total_cost_usd` of `cost.summary` over its namespace for `operation: assistant.ask`,
-divided by its answers. A question matches its golden answer when the answer's `support`
-equals the golden one and every golden ref is among the answer's verified citation refs.
+run sets `assistant_prompt_cache_ttl` to `5m`, the lifetime the cost verdict assumes (a
+`1h` write costs more). The `uncached` arm runs first with `assistant_prompt_cache` set to
+false, then the `cached` arm with it true. Each setting is set through
+`POST /v1/admin/settings.set` and confirmed in force by `/v1/admin/settings.list` after
+one override refresh interval (`runtime_overrides_refresh_seconds`). An arm asks the 20
+questions of `questions.jsonl` in order, one at a time, through `POST /v1/assistant.ask`.
+Its cost per answer is the `total_cost_usd` of `cost.summary` over its namespace for
+`operation: assistant.ask`, divided by its answers. A question matches its golden answer
+when the answer's `support` equals the golden one and every golden ref is among the
+answer's verified citation refs.
 
 Verdict: `pass` when the cached arm's mean cost is at least `--min-saving` (0.3) below
 the uncached arm's and it matches at least as many questions as the uncached arm less
-one; `fail` otherwise; `withheld` when a question errored in either arm. Exit code 0 on
-`pass`, 1 on `fail`, 3 on `withheld`.
+one; `fail` otherwise; `withheld` when a question errored in either arm, or when the
+route takes no cache markers. Exit code 0 on `pass`, 1 on `fail`, 3 on `withheld`.
 
-`--pair` adds a check of the mechanism with caching on, in a third namespace: a greeting
-(one model turn, which writes the prefix), then a question within five minutes. It passes
-when the question's `cache_read_tokens` is at least `--pair-share` (0.8) of the
-greeting's `cache_write_tokens`. Both counts are read from the answers' ledger rows
-(`args['out_cache_read_tokens']` and `args['out_cache_write_tokens']` of
+`--pair` adds a check of the mechanism with caching on, in a third namespace: a greeting,
+then a question within five minutes, both opening with the same tools and system block.
+The greeting leaves its whole prefix cached, what it read from the cache plus what it
+wrote, and the check passes when the question's cache read is at least `--pair-share`
+(0.8) of it. It is withheld when the greeting cached nothing, or when either answer took
+more than one model turn, since a later turn reads what its own answer's first turn
+wrote. The counts are read from the answers' ledger rows
+(`args['out_cache_read_tokens']`, `args['out_cache_write_tokens']` and `llm_calls` of
 `loom.agent_events`) through ClickHouse's HTTP interface, read-only (`--ch-url`,
 `--ch-user`, and the password in `LOOM_CH_PASSWORD`).
 
@@ -56,7 +62,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
@@ -71,6 +77,9 @@ from bench.ch_cost_by_op import ch_request
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_cache_replay"
 CACHE: Final = "assistant_prompt_cache"
 TTL: Final = "assistant_prompt_cache_ttl"
+PROVIDER: Final = "assistant_provider"
+# The routes that take explicit cache markers, the only ones whose saving the arms measure.
+MARKED: Final = frozenset({"anthropic", "bedrock"})
 REFRESH: Final = "runtime_overrides_refresh_seconds"
 # How long the run waits for the ledger rows of an arm's answers to be written.
 LEDGER_WAIT_S: Final = 120.0
@@ -79,6 +88,7 @@ GREETING: Final = "hello"
 Verdict = Literal["pass", "fail", "withheld"]
 # The run's verdict is the worst of its checks'.
 _SEVERITY: Final[tuple[Verdict, ...]] = ("pass", "withheld", "fail")
+_EXIT: Final[dict[Verdict, int]] = {"pass": 0, "fail": 1, "withheld": 3}
 Post = Callable[[str, dict[str, Any]], Any]
 
 
@@ -134,12 +144,23 @@ def verdict(cached: Arm, uncached: Arm, *, min_saving: float = 0.3) -> Verdict:
     return "pass" if cheaper and cached.matches >= uncached.matches - 1 else "fail"
 
 
-def pair_verdict(written: int, read: int, *, share: float = 0.8) -> Verdict:
-    """`pass` when the question read at least `share` of what the greeting wrote;
-    `withheld` when the greeting wrote nothing, so there was nothing to read."""
-    if written <= 0:
+class Counts(NamedTuple):
+    """An answer's ledger row: its prompt-cache reads and writes, and its model calls."""
+
+    cache_read: int
+    cache_write: int
+    model_calls: int
+
+
+def pair_verdict(greeting: Counts, question: Counts, *, share: float = 0.8) -> Verdict:
+    """`pass` when the question read at least `share` of the prefix the greeting had cached,
+    what it read plus what it wrote; `withheld` when the greeting cached nothing, or when
+    either answer took more than one model turn, as a later turn reads what its own
+    answer's first turn wrote."""
+    cached = greeting.cache_read + greeting.cache_write
+    if cached <= 0 or greeting.model_calls != 1 or question.model_calls != 1:
         return "withheld"
-    return "pass" if read >= share * written else "fail"
+    return "pass" if question.cache_read >= share * cached else "fail"
 
 
 class Server:
@@ -249,14 +270,12 @@ def run_arm(
     return arm
 
 
-def ledger_counts(
-    ch: tuple[str, str, str], org: str, namespace: str, answers: int
-) -> list[tuple[int, int]]:
-    """(cache read, cache write) of each `assistant.ask` row of `namespace`, oldest first,
-    once the ledger holds `answers` of them."""
+def ledger_counts(ch: tuple[str, str, str], org: str, namespace: str, answers: int) -> list[Counts]:
+    """The counts of each `assistant.ask` row of `namespace`, oldest first, once the ledger
+    holds `answers` of them."""
     sql = (
         "SELECT toUInt64OrZero(args['out_cache_read_tokens']) AS cache_read, "
-        "toUInt64OrZero(args['out_cache_write_tokens']) AS cache_write "
+        "toUInt64OrZero(args['out_cache_write_tokens']) AS cache_write, llm_calls "
         "FROM loom.agent_events WHERE org = {org:String} AND namespace = {namespace:String} "
         "AND operation = 'assistant.ask' ORDER BY ts"
     )
@@ -267,7 +286,10 @@ def ledger_counts(
         with urllib.request.urlopen(request, timeout=60) as r:
             rows = [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
         if len(rows) >= answers:
-            return [(int(row["cache_read"]), int(row["cache_write"])) for row in rows]
+            return [
+                Counts(int(row["cache_read"]), int(row["cache_write"]), int(row["llm_calls"]))
+                for row in rows
+            ]
         if time.monotonic() >= deadline:
             raise SystemExit(f"the ledger holds {len(rows)} of {answers} answers: no pair check")
         time.sleep(5.0)
@@ -275,14 +297,14 @@ def ledger_counts(
 
 def run_pair(
     server: Server, docs: Sequence[Mapping[str, Any]], question: Question, ch: tuple[str, str, str]
-) -> tuple[int, int]:
-    """(what the greeting wrote, what the question then read), with caching on."""
+) -> tuple[Counts, Counts]:
+    """The ledger counts of a greeting and of the question asked after it, with caching on."""
     namespace = f"bench-cache-pair-{secrets.token_hex(4)}"
     seed(server, namespace, docs)
     ask(server, namespace, GREETING)
     ask(server, namespace, question.question)
-    (_, written), (read, _) = ledger_counts(ch, server.org, namespace, 2)
-    return written, read
+    greeting, asked, *_ = ledger_counts(ch, server.org, namespace, 2)
+    return greeting, asked
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -304,7 +326,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     docs, questions = load_fixture()
     with httpx.Client() as client:
         server = Server(client, args.url, token, args.org)
+        if (provider := server.setting(PROVIDER)["value"]) not in MARKED:
+            print(f"verdict: withheld: {PROVIDER} {provider!r} takes no cache markers")
+            return _EXIT["withheld"]
         with erase_on_exit_sync(server.post, org=args.org), restored(server, (CACHE, TTL)):
+            server.set_in_force(TTL, "5m")
             server.set_in_force(CACHE, False)
             uncached = run_arm(server, "uncached", docs, questions)
             server.set_in_force(CACHE, True)
@@ -313,13 +339,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"verdict: {result}")
             if args.pair:
                 ch = (args.ch_url, args.ch_user, os.environ.get("LOOM_CH_PASSWORD", ""))
-                written, read = run_pair(server, docs, questions[0], ch)
-                paired = pair_verdict(written, read, share=args.pair_share)
+                greeting, asked = run_pair(server, docs, questions[0], ch)
+                paired = pair_verdict(greeting, asked, share=args.pair_share)
                 print(
-                    f"pair: the greeting wrote {written} tokens, the question read {read}: {paired}"
+                    f"pair: the greeting cached {greeting.cache_read + greeting.cache_write} "
+                    f"tokens in {greeting.model_calls} model turns, the question read "
+                    f"{asked.cache_read} in {asked.model_calls}: {paired}"
                 )
                 result = max(result, paired, key=_SEVERITY.index)
-    return {"pass": 0, "fail": 1, "withheld": 3}[result]
+    return _EXIT[result]
 
 
 if __name__ == "__main__":
