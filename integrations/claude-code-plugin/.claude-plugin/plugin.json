@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.605",
+  "version": "1.2.608",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -65,7 +65,13 @@
     "prompt_context": {
       "type": "boolean",
       "title": "Add Loom's context to a prompt",
-      "description": "On by default. Off: the plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers, no test cost, command conventions or command cost line and no memory recall. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
+      "description": "On by default. Off: the plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers, no test cost, command conventions or command cost line, no memory recall and no team vocabulary. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
+      "default": true
+    },
+    "vocabulary": {
+      "type": "boolean",
+      "title": "Team vocabulary",
+      "description": "On by default. Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read (LOOM_VOCABULARY=off does the same for one session). Prompts are matched to terms on this machine. Sent to Loom to match terms (the first 2,000 characters, secrets removed): with prompt_recall off, each subagent's task; and, when this session's term list is too large to hold locally or its start could not read it, each prompt whose memory recall did not match its terms, which under the default `first` is every prompt after the first.",
       "default": true
     },
     "stop_test_gate": {

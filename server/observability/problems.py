@@ -179,7 +179,7 @@ class HealthState:
     # outbound_hosts_mode is enforce while a live process runs a release without the
     # outbound host check (`server.observability.egress.egress_state`).
     egress_pending: bool = False
-    # Why this process's erasures cannot rewrite a content key partition under the
+    # Why this process's erasures and purges cannot rewrite a table of keys under the
     # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
     pg_repack_unusable: str = ""
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
@@ -1579,17 +1579,20 @@ def _egress_problems(st: HealthState) -> list[Problem]:
 
 
 def _pg_repack_problems(st: HealthState) -> list[Problem]:
-    """An `error` while this process's erasures under the Postgres authority cannot rewrite
-    the content key partition they deleted keys in: each such erasure fails at that step,
-    and its keys stay readable in the partition's dead rows."""
+    """An `error` while this process cannot rewrite a table of keys under the Postgres
+    authority: an org's content key partition, which its erasures and its decision and
+    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
+    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
+    readable in its dead rows."""
     if not st.pg_repack_unusable:
         return []
     return [
         Problem(
             "pg_repack_unusable",
             "error",
-            "An erasure that deletes content keys fails at its rewrite of their partition "
-            f"until pg_repack can run: {st.pg_repack_unusable}.",
+            "Erasures and decision and document purges fail at the rewrite of a table of "
+            "content keys or answer keys that holds deleted keys until pg_repack can run: "
+            f"{st.pg_repack_unusable}.",
             "Put the pg_repack client of the version of the database's extension on this "
             "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
             "the extension (docs/operations/postgres.md), and restart the process.",

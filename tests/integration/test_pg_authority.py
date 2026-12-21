@@ -5027,8 +5027,8 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     """A rollback copies an old revision's text: a redaction of that revision committed
     after the copy read it refuses the copy, so its text never comes back as a head."""
     from server.core import pg
-    from server.memory.domain.content_keys import key_sql
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import lifecycle, pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -8566,8 +8566,8 @@ async def _live_head(pg_conn: Any, org: str, ns: str) -> tuple[str, int] | None:
 async def _head_row(pg_conn: Any, org: str, ns: str, key: str | None = None) -> dict[str, Any]:
     """The namespace's one head, or the head of `key`, with its typed columns laid over
     its stored row as every reader lays them, opened with its content key."""
-    from server.memory.domain.content_keys import key_sql
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import pg_memory
 
     head = await pg_conn.fetchrow(

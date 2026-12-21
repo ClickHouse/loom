@@ -73,6 +73,13 @@ export const DEFAULT_MAX_CHARS = 1600;
 // The most of a recall's search text the hooks send.
 const QUERY_CHARS = 2000;
 
+/** The text the server receives of `text` as a recall's `query`: redacted, then cut to
+ *  QUERY_CHARS. The vocabulary is matched over the same text on both sides, so a term
+ *  past the cut, or in a span the redaction masks, is matched by neither. */
+export function sentQuery(text) {
+  return redactHead(text || "", QUERY_CHARS).slice(0, QUERY_CHARS);
+}
+
 /** The recall's bounds, for a prompt and for a subagent's task alike. */
 export function recallSettings(env = process.env) {
   return {
@@ -819,7 +826,9 @@ export function renderRecall(
  * section of their own of at most 300 tokens beside `token_budget`. `query` is the
  * search text, the prompt unless the caller gives another (the hook drops a history
  * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
- * instead of two. */
+ * instead of two. `includeVocabulary` asks for the server's team vocabulary decision
+ * (lib/vocabulary.mjs), less the terms `vocabularySeen` holds, matched over
+ * `vocabularyQuery` when the search text is not the prompt. */
 export function recallBody(
   scope,
   payload,
@@ -832,6 +841,9 @@ export function recallBody(
     sections = MEMORY_SECTIONS,
     historyCue = false,
     query = prompt,
+    includeVocabulary = false,
+    vocabularySeen = [],
+    vocabularyQuery,
   } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
@@ -840,7 +852,7 @@ export function recallBody(
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(query || "", QUERY_CHARS).slice(0, QUERY_CHARS),
+    query: sentQuery(query),
     mode: "task",
     token_budget: budget,
     top_k: topK,
@@ -860,6 +872,11 @@ export function recallBody(
   // How long the hook waits: the server answers with the sections that finished
   // by three quarters of it, where a slower pack would be dropped whole.
   if (deadlineMs > 0) body.deadline_ms = deadlineMs;
+  if (includeVocabulary) {
+    body.include_vocabulary = true;
+    if (vocabularySeen.length) body.vocabulary_seen = vocabularySeen;
+    if (vocabularyQuery !== undefined) body.vocabulary_query = sentQuery(vocabularyQuery);
+  }
   return body;
 }
 

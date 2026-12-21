@@ -55,6 +55,7 @@ from server.knowledge.store.ingestions import Lane
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
+from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
@@ -362,6 +363,11 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
+_REDUCTION = live_reduce.resolve(
+    live_reduce.Plan(("status",), (live_reduce.Aggregate("count", None),), (), 1000),
+    [("id", "UInt64"), ("status", "String")],
+)
+assert isinstance(_REDUCTION, live_reduce.Resolved)
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -523,6 +529,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live handle rows": lambda c: live_handles.page_rows("acme", _HANDLE, "p" * 64, [0], ch=c),  # type: ignore[arg-type]
     "live handle head": lambda c: live_handles.head("acme", _HANDLE, 900, ch=c),  # type: ignore[arg-type]
     "live handle org bytes": lambda c: live_handles.org_bytes("acme", ch=c),  # type: ignore[arg-type]
+    # What a reduction of a handle reads: which namespaces hold its pages, and its groups.
+    "live handle meta": lambda c: live_handles.meta_rows("acme", _HANDLE, "p" * 64, ch=c),  # type: ignore[arg-type]
+    "live handle reduction": lambda c: live_handles.reduce_rows(
+        _REDUCTION,
+        org="acme",
+        namespaces=["team"],
+        handle_id=_HANDLE,
+        principal="p" * 64,
+        max_execution_s=30,
+        max_bytes=1 << 20,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A document write lets a value back into its text by a person's decision, and keeps
     # the held rows whose placeholders its text still holds.
     "held value decisions": lambda c: held_items.decisions_for(

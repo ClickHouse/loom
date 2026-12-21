@@ -7293,8 +7293,8 @@ settings:
 
   # Postgres sessions a process opens outside the pool for request-bounded work (a
   # document source write's lock, on a session kept idle up to 5 minutes; a regression
-  # suite write; the capacity read) and a CLI command's work at once; more wait.
-  # [restart]
+  # suite write; a knowledge take-back's wait for its namespace's lock; the capacity
+  # read) and a CLI command's work at once; more wait. [restart]
   # pg_dedicated_max_sessions: 4
 
   # Postgres sessions a process opens outside the pool for work the pool's statement
@@ -7346,7 +7346,9 @@ settings:
   # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
   # long a read that judges a head once it settles (a write whose commit answer was
   # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock. [restart]
+  # projection repair) waits on each head's lock, and how long a read that drops a
+  # knowledge head ClickHouse no longer backs waits for its namespace's lock before it
+  # leaves the head to a later read. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

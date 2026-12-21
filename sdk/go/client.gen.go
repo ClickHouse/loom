@@ -4931,6 +4931,15 @@ type RecordFieldInput = wire.RecordFieldInput
 // RecordPredicate is a model used by Loom operations.
 type RecordPredicate = wire.RecordPredicate
 
+// ReduceAggregate is a model used by Loom operations.
+type ReduceAggregate = wire.ReduceAggregate
+
+// ReduceOrder is a model used by Loom operations.
+type ReduceOrder = wire.ReduceOrder
+
+// ReducePlan is a model used by Loom operations.
+type ReducePlan = wire.ReducePlan
+
 // RefusedFact is a model used by Loom operations.
 type RefusedFact = wire.RefusedFact
 
