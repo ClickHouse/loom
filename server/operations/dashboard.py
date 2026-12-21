@@ -302,6 +302,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
+        "namespace.list_accessible": (
+            f"{CLIENT_CALL}: an agent checks its token's effective namespace roles. "
+            "The dashboard reads memberships and token roles through namespace.list_mine"
+        ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"

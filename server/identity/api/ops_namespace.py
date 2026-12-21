@@ -267,6 +267,7 @@ namespace_list_mine = Operation(
 
 namespace_list_accessible = Operation(
     name="namespace.list_accessible",
+    maturity="experimental",
     input_model=NamespaceListAccessibleInput,
     output_model=NamespaceListAccessibleOutput,
     handler=handle_namespace_list_accessible,
