@@ -174,8 +174,7 @@ async def policy_for(
     now = time.monotonic()
     if hit is not None and not fresh and now - hit[0] < settings.memory_proposals_policy_ttl_s:
         return hit[1]
-    heard = _POLICY_CACHE.heard(org)
-    generation = _POLICY_CACHE.generation  # `invalidate_policy` while the read runs voids its put
+    before = _POLICY_CACHE.before_read(org)
     try:
         if pg.enabled():
             row = await pg_registry.row(org, namespace, ("proposal_policy",))
@@ -198,7 +197,7 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE.put(key, (now, policy), heard, started=now, generation=generation)
+    _POLICY_CACHE.put(key, (now, policy), before)
     return policy
 
 

@@ -17,7 +17,6 @@ registry's head, and a registry notice drops the entry it names.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from server.core import pg, pg_registry
@@ -69,11 +68,9 @@ async def resolve(org: str, namespace: str) -> bool | None:
     hit = _cache.get(key, MISS)
     if hit is not MISS:
         return hit
-    started = time.monotonic()
-    heard = _cache.heard(org)
-    generation = _cache.generation  # an `invalidate` while the read runs voids its put
+    before = _cache.before_read(org)
     override = await _load(org, namespace)
-    _cache.put(key, override, heard, started=started, generation=generation)
+    _cache.put(key, override, before)
     return override
 
 

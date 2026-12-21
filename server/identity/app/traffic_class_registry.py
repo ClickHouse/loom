@@ -80,8 +80,7 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
     hit = cached_class(org, namespace)
     if hit is not None:
         return hit
-    heard = _cache.heard(org)
-    generation = _cache.generation  # a register while the read runs voids its put
+    before = _cache.before_read(org)
     try:
         if pg.enabled():
             consent_before = capture_consent.before_read(org)
@@ -94,7 +93,7 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
                 ch = get_client()
             row = await ch.query_one(REGISTRY_CLASS_SQL, params={"org": org, "ns": namespace})
         cls = class_from_registry_row(row)
-        _cache.put((org, namespace), cls, heard, generation=generation)
+        _cache.put((org, namespace), cls, before)
         return cls
     except Exception as e:  # noqa: BLE001 — a class lookup never fails a request
         log.debug("traffic class registry read failed for %s/%s: %s", org, namespace, e)
@@ -111,7 +110,7 @@ def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
         return
     _cache.pop((org, namespace))
     if not pg.enabled():
-        _cache.put((org, namespace), class_from_registry_row(row), _cache.heard(org))
+        _cache.put((org, namespace), class_from_registry_row(row), _cache.before_read(org))
 
 
 def namespace_prefix_hint(namespace: str | None) -> str:

@@ -16,7 +16,7 @@ import random
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, overload
+from typing import Any, NamedTuple, overload
 
 from server.core import grant_cache, pg_listen
 from server.core.ttl_cache import TtlCache
@@ -145,6 +145,15 @@ class OrgSnapshots[V]:
         return out
 
 
+class ReadStamp(NamedTuple):
+    """Taken just before a read of an org's registry rows (`NamedEntries.before_read`) and
+    handed to `NamedEntries.put` with what the read found."""
+
+    heard: int  # the org's notice count: a notice during the read voids what it read
+    generation: int  # the cache's drop count: a drop here during the read voids it too
+    started: float  # when the read began: the TTL of what it read counts from here
+
+
 class NamedEntries[V]:
     """A cache of registry values keyed (org, namespace) that notices keep current: a
     notice drops the entry it names, and a move that names nothing every entry of the
@@ -152,10 +161,10 @@ class NamedEntries[V]:
     treats it as expired once that count moved (`TtlCache.is_voided`), so a whole drop
     visits no entry and the entries it voided leave like expired ones, not counted as
     evictions.
-    `put` keeps nothing read while a notice of its org arrived: the read may have begun
-    before that change committed. Handed the cache's `generation` taken before the read, it
-    keeps nothing read across this process's own drop either (`TtlCache.put`). Under
-    ClickHouse-only no notice arrives: an entry lives its TTL unless this process drops it."""
+    `put` keeps nothing read while a notice of its org arrived, or while this process
+    dropped an entry of the cache (`TtlCache.put`'s `generation`): the read may have begun
+    before that change committed. Under ClickHouse-only no notice arrives: an entry lives
+    its TTL unless this process drops it."""
 
     def __init__(self, cache: TtlCache[tuple[str, str], tuple[int, V]]) -> None:
         self._cache = cache
@@ -164,14 +173,9 @@ class NamedEntries[V]:
         cache.is_voided = self._is_voided
         grant_cache.on_namespace(self._drop)
 
-    def heard(self, org: str) -> int:
-        """How many notices of `org` arrived: taken before a read and handed to `put`."""
-        return self._heard.get(org, 0)
-
-    @property
-    def generation(self) -> int:
-        """The cache's `TtlCache.generation`: taken before a read and handed to `put`."""
-        return self._cache.generation
+    def before_read(self, org: str) -> ReadStamp:
+        """The stamp to take just before reading `org`'s rows and to hand to `put`."""
+        return ReadStamp(self._heard.get(org, 0), self._cache.generation, time.monotonic())
 
     @overload
     def get(self, key: tuple[str, str]) -> V | None: ...
@@ -181,21 +185,13 @@ class NamedEntries[V]:
         hit = self._cache.get(key)
         return default if hit is None else hit[1]
 
-    def put(
-        self,
-        key: tuple[str, str],
-        value: V,
-        heard: int,
-        *,
-        started: float | None = None,
-        generation: int | None = None,
-    ) -> None:
-        """Keep `value` unless a notice of its org arrived since `heard` was taken, or a drop
-        since `generation` was."""
+    def put(self, key: tuple[str, str], value: V, before: ReadStamp) -> None:
+        """Keep `value` for the TTL from `before.started`, unless a notice of its org arrived
+        or an entry was dropped here since `before` was taken."""
         org = key[0]
-        if self.heard(org) == heard:
+        if self._heard.get(org, 0) == before.heard:
             entry = (self._dropped.get(org, 0), value)
-            self._cache.put(key, entry, started=started, generation=generation)
+            self._cache.put(key, entry, started=before.started, generation=before.generation)
 
     def pop(self, key: tuple[str, str]) -> None:
         self._cache.pop(key)
@@ -210,7 +206,7 @@ class NamedEntries[V]:
         return hit[0] != self._dropped.get(key[0], 0)
 
     def _drop(self, org: str, namespace: str | None) -> None:
-        self._heard[org] = self.heard(org) + 1
+        self._heard[org] = self._heard.get(org, 0) + 1
         if namespace is None:
             self._dropped[org] = self._dropped.get(org, 0) + 1
         else:

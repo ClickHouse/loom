@@ -114,7 +114,7 @@ def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
     and this row would hide it."""
     if not pg.enabled():
         _cache.pop((org, namespace))
-        _cache.put((org, namespace), parse(row.get("retrieval_defaults")), _cache.heard(org))
+        _cache.put((org, namespace), parse(row.get("retrieval_defaults")), _cache.before_read(org))
 
 
 def invalidate(org: str, namespace: str) -> None:
@@ -132,8 +132,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     hit = _cache.get((org, namespace))
     if hit is not None:
         return hit
-    heard = _cache.heard(org)
-    generation = _cache.generation  # a register while the read runs voids its put
+    before = _cache.before_read(org)
     defaults: dict[str, Any] = {}
     try:
         if pg.enabled():
@@ -156,7 +155,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)
         defaults = {}
-    _cache.put((org, namespace), defaults, heard, generation=generation)
+    _cache.put((org, namespace), defaults, before)
     return defaults
 
 
