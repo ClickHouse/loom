@@ -1,8 +1,9 @@
 /**
  * Remove a live source: a dry run first, whose summary is the server's sentence of what
  * goes (the source, its stored credential, its operations, its cards), then the removal,
- * once the source's name is typed again. The removal retires the source's cards inside the
- * call, so it waits the long-call bound.
+ * once the source's name is typed again. A dry run that finds no source (another admin
+ * removed it since the list was read) shows the server's sentence with Close alone. The
+ * removal retires the source's cards inside the call, so it waits the long-call bound.
  */
 import { useEffect, useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -41,6 +42,8 @@ export function LiveRemoveDialog({
 
   const { org, namespace } = id;
   const name = row.name;
+  // The dry run found the source gone: there is nothing to confirm.
+  const gone = preview !== null && !preview.removed;
   useEffect(() => {
     const ctl = new AbortController();
     setError(null);
@@ -95,7 +98,7 @@ export function LiveRemoveDialog({
           <div role="status" className="text-sm">
             {done ?? (preview ? preview.summary : error ? "" : "Reading what would be removed…")}
           </div>
-          {!done && preview && (
+          {!done && preview?.removed && (
             <TextField
               id={`${ids}-confirm`}
               label={`Type ${row.name} to confirm`}
@@ -117,9 +120,9 @@ export function LiveRemoveDialog({
         </div>
         <ModalFooter>
           <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
-            {done ? "Close" : "Cancel"}
+            {done || gone ? "Close" : "Cancel"}
           </Button>
-          {!done && (
+          {!done && !gone && (
             <BusyButton type="danger" htmlType="submit" busy={busy} disabled={!preview || typed !== row.name}>
               Remove
             </BusyButton>

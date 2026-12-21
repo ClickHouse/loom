@@ -1,7 +1,7 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
@@ -506,11 +506,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

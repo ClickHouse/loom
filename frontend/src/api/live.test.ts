@@ -85,6 +85,34 @@ describe("the live source client", () => {
     expect(sent(init)).toEqual({ ...SCOPE, limit: LIVE_SOURCES_MAX, fields: ["name", "breaker"] });
   });
 
+  // Fails when a replica on an older build, which refuses a column it does not serve by
+  // name, fails the whole read during a rolling upgrade instead of answering it without
+  // that column.
+  it("reads the list again with every column when a replica refuses a column's name", async () => {
+    const fetchMock = stubFetch();
+    const refused = {
+      code: "VALIDATION_FAILED",
+      message: "fields: unknown output field(s) ['breaker']",
+      unknown_fields: ["breaker"],
+      known_fields: ["engine", "name"],
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ detail: refused }, { status: 422 }));
+    expect(await listLiveSources(SCOPE, { fields: ["name", "breaker"] })).toEqual({ sources: [] });
+    expect(fetchMock.mock.calls.map(([, init]) => sent(init))).toEqual([
+      { ...SCOPE, limit: LIVE_SOURCES_MAX, fields: ["name", "breaker"] },
+      { ...SCOPE, limit: LIVE_SOURCES_MAX },
+    ]);
+  });
+
+  // Fails when another refusal is sent again, hiding a real fault behind a second read.
+  it("answers any other refusal of a projected list as it is", async () => {
+    const fetchMock = stubFetch();
+    const refused = { code: "VALIDATION_FAILED", message: "limit: at most 1000" };
+    fetchMock.mockResolvedValueOnce(Response.json({ detail: refused }, { status: 422 }));
+    await expect(listLiveSources(SCOPE, { fields: ["name"] })).rejects.toMatchObject({ status: 422 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when approve sends anything but the whole digest it was given, or remove its
   // apply flag.
   it("sends the digest and the apply flag as given", async () => {

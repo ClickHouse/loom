@@ -432,7 +432,8 @@ and does there what the commands above do:
   refused, and the dialog reads the source again and shows the spec pending now in place of
   the refused one, or the spec form when no whole spec is pending.
 - **Remove** shows the server's summary of what it would remove, then removes the source
-  once its name is typed.
+  once its name is typed. A source removed since the list was read shows the server's
+  sentence that nothing was removed, with **Close** alone.
 
 ## Schema cards
 

@@ -990,7 +990,10 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build.
+runs this build. A `live.source.list` whose `fields` names a column an earlier build does
+not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
+with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
+list again with every column, which that build answers without the column.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

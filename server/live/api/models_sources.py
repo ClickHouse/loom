@@ -395,7 +395,8 @@ class LiveSourceRow(ProjectedRow):
 
 class LiveSourceListInput(ReplyResume, PerItemInput):
     """List the namespace's live sources. Connection details and checks are shown to
-    namespace admins only."""
+    namespace admins only, as are each source's breaker, outcomes, rate and the spec
+    waiting for approval."""
 
     fields: list[str] | None = Field(default=None, fail_fast=True)
     org: str

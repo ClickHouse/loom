@@ -28,6 +28,7 @@ import {
   type KnowledgeSourceRate,
   type KnowledgeSourceSync,
 } from "../../lib/knowledgeSources";
+import { breakerLine } from "../../lib/liveSources";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
@@ -452,9 +453,7 @@ function fromNamespace(
         namespace,
         name: r.name,
         engine: r.engine,
-        breaker: r.breaker
-          ? breakerCell({ breaker: r.breaker, opened_at: r.opened_at ?? null, outcomes_24h: r.outcomes_24h ?? {} })
-          : null,
+        breaker: breakerLine(r),
         outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
       })) ?? null,
     liveCut: (live?.length ?? 0) >= LIVE_SOURCES_MAX,

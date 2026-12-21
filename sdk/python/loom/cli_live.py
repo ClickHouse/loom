@@ -475,6 +475,9 @@ def audience_text(audience: object) -> str:
 
 
 def _value(field: str, value: object) -> str:
+    # A key the operation holds on one side only: the tab shows a dash there too.
+    if value is None:
+        return "-"
     if field == "audience":
         return audience_text(value)
     text = _cell(value)

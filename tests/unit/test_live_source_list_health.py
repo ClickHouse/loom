@@ -17,6 +17,7 @@ import pytest
 
 from server.auth import authz
 from server.core import gcra, ttl_cache
+from server.core.errors import ValidationError
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import sync_health
 from server.live.api.models_sources import LiveSourceListInput, LiveSourceRow
@@ -123,6 +124,23 @@ async def test_a_projection_without_health_reads_no_leg(store: Store, legs: Legs
     store.seed()
     await _list(fields=["check_state"])
     assert legs.reads == []
+
+
+async def test_an_unknown_field_is_refused_before_any_read(
+    store: Store, legs: Legs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.seed()
+    listed: list[str] = []
+
+    async def list_namespace(org: str, ns: str, limit: int) -> list[Any]:
+        listed.append(ns)
+        return []
+
+    monkeypatch.setattr(handlers.sources, "list_namespace", list_namespace)
+    with pytest.raises(ValidationError) as refused:
+        await _list(fields=["name", "breaker", "in_flight"])
+    assert refused.value.extra["unknown_fields"] == ["in_flight"]
+    assert listed == [] and legs.reads == []
 
 
 async def test_the_health_tab_s_projection_reads_no_budget_and_no_spec(

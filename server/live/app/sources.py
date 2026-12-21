@@ -88,8 +88,8 @@ from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
+from server.operations import read_projection
 from server.operations.base import Role
-from server.operations.read_projection import project_rows
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -988,15 +988,18 @@ def _pending(
 
 
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
+    org, ns = input.org, input.namespace
+    # An unknown field is refused before any read. A projection that leaves out the
+    # operations, the breaker and outcomes, the rate or the pending spec reads none of them.
+    keep = read_projection.resolve(
+        LiveSourceRow, input.fields, always=frozenset({"name", "source_id"})
+    )
+    asked = keep if keep is not None else frozenset(LiveSourceRow.model_fields)
     # An unverifiable verdict hides what only an admin is shown, and marks the request
     # the server's.
-    org, ns = input.org, input.namespace
     admin = await authz.row_in_scope(org, ns, Role.ADMIN)
     found = await sources.list_namespace(org, ns, input.limit)
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
-    # A projection that leaves out the operations, the breaker and outcomes, the rate or
-    # the pending spec reads none of them.
-    asked = set(input.fields or LiveSourceRow.model_fields)
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
     shows_ops = "operations" in asked
     active = await spec_store.active_operations(org, keys) if shows_ops else {}
@@ -1014,14 +1017,10 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     if admin and rows:
         columns = await _admin_columns(org, ns, rows, asked)
         shown = [v.model_copy(update=c) for v, c in zip(shown, columns, strict=True)]
-    return LiveSourceListOutput(
-        sources=project_rows(
-            shown,
-            LiveSourceRow,
-            input.fields,
-            always=frozenset({"name", "source_id"}),
-        )
-    )
+    if keep is not None:
+        for v in shown:
+            v._projection = keep
+    return LiveSourceListOutput(sources=shown)
 
 
 # ---- the spec: set it for approval, approve it by digest

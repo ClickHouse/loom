@@ -2115,7 +2115,8 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   fields changed), rotates its credential, runs its checklist with **Check**, sets a spec,
   approves a pending one by the digest the dialog shows after reading what approving it
   changes and the hosts it lets the source reach, and removes a source after reading the
-  server's summary and typing its name. A server that does not serve live sources reads
+  server's summary and typing its name; a source removed since the list was read shows
+  the summary that nothing was removed, with nothing to confirm. A server that does not serve live sources reads
   so, and the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their

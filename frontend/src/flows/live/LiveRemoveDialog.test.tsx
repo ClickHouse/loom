@@ -15,8 +15,9 @@ const remove = vi.mocked(removeLiveSource);
 const ID = { org: "acme", namespace: "team" };
 const SUMMARY = "Removes events, its stored credential and its 3 operations. Its cards are retired from search.";
 
+// A dry run of a source that stands: `removed` says what an applied remove would do.
 const answer = (over: Partial<LiveRemoveAnswer> = {}): LiveRemoveAnswer => ({
-  removed: false,
+  removed: true,
   dry_run: true,
   name: "events",
   operations: 3,
@@ -53,6 +54,21 @@ describe("removing a live source", () => {
     await userEvent.click(button);
     expect(await screen.findByText("Removed events.")).toBeInTheDocument();
     expect(remove.mock.calls[1].slice(0, 3)).toEqual([ID, "events", true]);
+  });
+
+  // Fails when a source another admin removed since the list was read is still offered
+  // for removal, which the server would answer with the same sentence.
+  it("shows a dry run that finds no source with Close alone", async () => {
+    const gone = "No live source named events in team; nothing was removed.";
+    remove.mockResolvedValueOnce(answer({ removed: false, operations: 0, summary: gone }));
+    dialog();
+    expect(await screen.findByText(gone)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Type events to confirm")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    // The footer's Close, beside the frame's own close button; no Cancel.
+    expect(screen.getAllByRole("button", { name: "Close" }).map((b) => b.textContent)).toContain("Close");
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a removal the server finished reads as a failure because its answer was lost.

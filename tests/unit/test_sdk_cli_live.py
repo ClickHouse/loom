@@ -313,6 +313,24 @@ def test_cli_audience_words_match_the_tab() -> None:
     assert cli_live.HOSTS_LINE.removesuffix(": {hosts}") + "." in tab
 
 
+def test_a_key_on_one_side_of_a_change_prints_a_dash() -> None:
+    """A changed operation's key that one side lacks prints `-`, where the tab shows a
+    dash, never `null`."""
+    change = {
+        "id": "latency",
+        "change": "changed",
+        "fields": ["params", "endpoint"],
+        "before": {"params": [{"name": "service", "type": "string"}]},
+        "after": {"endpoint": "/api/v1/query"},
+        "widens_audience": False,
+    }
+    assert cli_live.diff_lines({"changes": [change]}) == [
+        "  latency: changed",
+        "    endpoint: - -> /api/v1/query",
+        '    params: [{"name":"service","type":"string"}] -> -',
+    ]
+
+
 def test_remove_is_a_dry_run_until_confirmed_by_the_name(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

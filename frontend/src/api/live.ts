@@ -4,8 +4,9 @@
 // applied remove retires its cards inline, so each takes the long-call bound: the 60 s
 // default would give up while the server goes on. The body goes straight to `post`, which
 // logs nothing; nothing here keeps a credential.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { ApiError } from "../lib/errors";
 import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
 
 type Ns = Pick<Identity, "org" | "namespace">;
@@ -193,35 +194,37 @@ export interface LiveSourceRotateBody extends Ns {
   login?: string;
 }
 
-// The long bound, which the caller's own signal can still cancel sooner.
-function long(opts: RequestOpts): AbortSignal {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
-  return opts.signal ? AbortSignal.any([opts.signal, bound]) : bound;
-}
-
 /** The most live sources one `live.source.list` call answers. */
 export const LIVE_SOURCES_MAX = 1000;
 
 /** A namespace's live sources, the first `LIVE_SOURCES_MAX`; with `fields`, only those
- *  columns, and the server skips the reads of the columns left out. */
-export function listLiveSources(
+ *  columns, and the server skips the reads of the columns left out. During a rolling
+ *  upgrade, a replica on a build that does not serve a named column refuses the name with
+ *  a 422: the list is read again with every column, which that build answers without it. */
+export async function listLiveSources(
   id: Ns,
   opts: RequestOpts & { fields?: readonly (keyof LiveSourceRow)[] } = {},
 ): Promise<{ sources: LiveSourceRow[] }> {
   const body = { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX };
-  return post("/v1/live.source.list", opts.fields ? { ...body, fields: opts.fields } : body, opts.signal);
+  if (!opts.fields) return post("/v1/live.source.list", body, opts.signal);
+  try {
+    return await post("/v1/live.source.list", { ...body, fields: opts.fields }, opts.signal);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 422 && Array.isArray(e.detail.unknown_fields))) throw e;
+    return post("/v1/live.source.list", body, opts.signal);
+  }
 }
 
 export function addLiveSource(body: LiveSourceAddBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {
-  return post("/v1/live.source.add", body, long(opts));
+  return post("/v1/live.source.add", body, longSignal(opts.signal));
 }
 
 export function rotateLiveSource(body: LiveSourceRotateBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {
-  return post("/v1/live.source.rotate", body, long(opts));
+  return post("/v1/live.source.rotate", body, longSignal(opts.signal));
 }
 
 export function checkLiveSource(id: Ns, name: string, opts: RequestOpts = {}): Promise<LiveSourceRow> {
-  return post("/v1/live.source.check", { org: id.org, namespace: id.namespace, name }, long(opts));
+  return post("/v1/live.source.check", { org: id.org, namespace: id.namespace, name }, longSignal(opts.signal));
 }
 
 export function setLiveSpec(
@@ -235,7 +238,11 @@ export function setLiveSpec(
 
 /** Approve the pending spec by the whole digest the person was shown. */
 export function approveLiveSpec(id: Ns, name: string, digest: string, opts: RequestOpts = {}): Promise<LiveSourceRow> {
-  return post("/v1/live.source.approve", { org: id.org, namespace: id.namespace, name, digest }, long(opts));
+  return post(
+    "/v1/live.source.approve",
+    { org: id.org, namespace: id.namespace, name, digest },
+    longSignal(opts.signal),
+  );
 }
 
 /** Without `apply`, what would be removed; with it, the removal. */
@@ -246,5 +253,5 @@ export function removeLiveSource(
   opts: RequestOpts = {},
 ): Promise<LiveRemoveAnswer> {
   const body = { org: id.org, namespace: id.namespace, name, apply };
-  return post("/v1/live.source.remove", body, apply ? long(opts) : opts.signal);
+  return post("/v1/live.source.remove", body, apply ? longSignal(opts.signal) : opts.signal);
 }
