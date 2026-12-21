@@ -176,22 +176,26 @@ server accepted, never from the answer's text:
 
 - `searched`: one entry per distinct set of filters among the answer's document
   searches (`knowledge.search`, `search.query` and `knowledge.grep`), in the order they
-  first ran. An entry is the sources the search named, joined by ", ", else
-  `all sources`, then its other filters in one pair of parentheses: each kind, each
-  tag, each path prefix after `under`, and the date window by the date it compares, as
-  UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`. An answer that
-  searched source `a` and then every source reports `["a", "all sources"]`. A search's
-  source filter matches the caller's readable sources by name and refuses any other as
-  `unknown_source`, which ends the answer, so a source the caller cannot read is never
-  named.
+  first ran, each search named by the filters its op takes. An entry is the sources the
+  search named, joined by ", ", else `all sources`, then its other filters in one pair
+  of parentheses: each kind, each tag, each path prefix after `under`, and the date
+  window by the date it compares, as UTC days, such as
+  `team-wiki (kind wiki; created since 2026-01-01)`. A list's values are named once
+  each, in sorted order. An answer that searched source `a` and then every source
+  reports `["a", "all sources"]`. A search's source filter matches the caller's readable
+  sources by name and refuses any other as `unknown_source`, which ends the answer, so a
+  source the caller cannot read is never named. A page of a search's hits (`page`) runs
+  no search and resolves no source, so it adds no entry, whatever filters it carries.
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
   `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
   view, or null when none returned one. A leg takes the entry that falls furthest short
   of a whole read, with its reason, the hits summed and the longest time; a skip the
   request narrowed falls short of nothing. A source takes its worst state, its earliest
   sync and its largest lag bound. Withheld and trimmed counts take each reason's largest
-  count, never the sum, as two searches can withhold the same item. A source to connect
-  is noted once, and the union is incomplete when any block was.
+  count, never the sum, as two searches can withhold the same item. The counts a block's
+  summary view keeps in place of names, `sources_current`, `sources_more` and
+  `source_notes_more`, take the largest count among the blocks, as the names are gone. A
+  source to connect is noted once, and the union is incomplete when any block was.
 
 The answer's ledger row, the op's and the chat route's alike, carries
 `out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
@@ -315,8 +319,10 @@ The document search offers the model `query`, `top_k` and its filters: `sources`
 offered and may send, hidden ones included; an op without a row offers the common
 inputs its schema shows. An input outside them is refused as outside the tool's schema.
 A search repeats an earlier one, and is refused as a repeat, only with the same
-normalized query and the same filters: another `top_k` or a filter sent empty searches
-the same again.
+normalized query and the same filters, a list's values in any order: another `top_k` or
+a filter sent empty searches the same again. A page call carries none of its search's
+filters, so the page a reply's `cut.next` names is kept under the search that reply
+answered: when the page has expired, that search, filters and all, may run again.
 
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the

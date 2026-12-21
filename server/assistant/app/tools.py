@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from server.assistant.domain import context
-from server.assistant.domain.searched import SEARCH_FILTERS
+from server.assistant.domain.searched import search_filters
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
@@ -99,6 +99,9 @@ class Tools:
         # Each completed request's signature, mapped to the signature of the search it
         # reads a page of (its own for any other request).
         self.seen: dict[str, str] = {}
+        # Each page handle a reply's `cut.next` named, mapped to the signature of the
+        # search it continues: a page call carries no filters to sign that search by.
+        self.pages: dict[str, str] = {}
 
     def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
@@ -214,13 +217,16 @@ class Tools:
         # arguments, and a page of its hits is another request.
         dedup, page = args, {}
         if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            filters = SEARCH_FILTERS.get(op.name, ())
             dedup = {
                 "query": " ".join(args["query"].casefold().split()),
-                **{k: args[k] for k in filters if args.get(k) not in (None, [], "")},
+                **search_filters(op.name, args),
             }
             page = {k: args[k] for k in _PAGES if args.get(k)}
-        search = _signature(op.name, dedup)
+        # A page is signed under the search whose reply named it, so its expiry frees that
+        # search with its filters.
+        sent = args.get("page")
+        continued = self.pages.get(sent) if isinstance(sent, str) else None
+        search = continued or _signature(op.name, dedup)
         signature = _signature(op.name, {**dedup, **page})
         if signature in self.seen:
             raise AssistantUpstreamError(
@@ -267,6 +273,8 @@ class Tools:
             quoted_records=frozenset(quoted.records),
         )
         self.receipts.append(receipt)
+        if parked := _next_page(result):
+            self.pages[parked] = search
         # An expired page names the search to run again, whose pages may carry the same
         # handles while its hits have not changed (`search_pages.store_page`): neither the
         # search nor any of its pages is a completed request any more.
@@ -330,6 +338,15 @@ class Tools:
 def _signature(op: str, arguments: dict[str, Any]) -> str:
     """The key a request is compared by to the answer's completed ones."""
     return json.dumps([op, arguments], sort_keys=True, separators=(",", ":"))
+
+
+def _next_page(result: dict[str, Any]) -> str:
+    """The page handle `result`'s `cut.next` names, '' for none."""
+    cut = result.get("cut")
+    then = cut.get("next") if isinstance(cut, dict) else None
+    arguments = then.get("arguments") if isinstance(then, dict) else None
+    handle = arguments.get("page") if isinstance(arguments, dict) else None
+    return handle if isinstance(handle, str) else ""
 
 
 def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:

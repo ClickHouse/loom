@@ -19,9 +19,10 @@ log = logging.getLogger(__name__)
 
 
 def facts(*, searched: Sequence[str], coverage: Coverage | None) -> dict[str, str]:
-    """`searched_count`, how many distinct searches the answer ran, and, with a coverage
-    block, `coverage_complete` and `coverage_legs` as a search's own row has them
-    (`event_args.coverage_columns`): leg states and reasons, never a source's name."""
+    """`searched_count`, how many distinct sets of search filters the answer used, and,
+    with a coverage block, `coverage_complete` and `coverage_legs` as a search's own row
+    has them (`event_args.coverage_columns`): leg states and reasons, never a source's
+    name."""
     out = {"searched_count": str(len(searched))}
     if coverage is not None:
         columns = coverage_columns({"coverage": coverage.model_dump(mode="json")})

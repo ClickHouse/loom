@@ -4,8 +4,9 @@ union of the coverage blocks its reads returned.
 Both come from the receipts of calls the answer made and the server accepted, never
 from the answer's text. A source a search names is one its source filter matched by
 name among the sources the caller reads, which refuses any other (`unknown_source`), so
-a name in `searched` is the source's own name as the catalogue lists it. Pure: the
-receipts are the app layer's (`server.assistant.app.tools.Receipt`).
+a name in `searched` is the source's own name as the catalogue lists it. A page of a
+search's hits (`page`) runs no search and resolves no source, so it names nothing. Pure:
+the receipts are the app layer's (`server.assistant.app.tools.Receipt`).
 """
 
 from __future__ import annotations
@@ -42,9 +43,9 @@ SEARCH_FILTERS: Final[Mapping[str, tuple[str, ...]]] = {
     "knowledge.grep": ("uri_prefix",),
     "search.query": ("sources", "kinds", "tags", "uri_prefix", "since", "until", "date"),
 }
-# The ops whose answer carries the shared coverage block. `knowledge.get`'s `coverage`
-# is a report of the document's extraction, not one.
-COVERAGE_OPS: Final = frozenset(
+# The ops whose coverage blocks an answer's union joins: their answer carries the shared
+# block. `knowledge.get`'s `coverage` is a report of the document's extraction, not one.
+UNION_OPS: Final = frozenset(
     {"knowledge.search", "memory.search", "insights.query", "search.query"}
 )
 
@@ -83,35 +84,56 @@ class ReceiptView(Protocol):
     def result(self) -> Mapping[str, Any]: ...
 
 
+def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The filters of `op`'s `SEARCH_FILTERS` that `arguments` set, by name, each list as
+    its distinct strings in sorted order, so two calls that select the same documents
+    hold the same filters; none for an op not in the table."""
+    out: dict[str, Any] = {}
+    for name in SEARCH_FILTERS.get(op, ()):
+        value = arguments.get(name)
+        if isinstance(value, list):
+            value = sorted({v for v in value if isinstance(v, str) and v})
+        if value not in (None, [], ""):
+            out[name] = value
+    return out
+
+
 def searched(receipts: Iterable[ReceiptView]) -> list[str]:
     """One entry per search receipt, each distinct entry once, in first-seen order: its
     `sources` joined by ", ", else `ALL_SOURCES`, then its other filters inside one pair
     of parentheses, joined by "; ": "kind <k>" per kind, "tag <t>" per tag, "under <p>"
     per prefix, then its window, "<date> <since> to <until>", "<date> since <since>" or
     "<date> until <until>", with each instant as its UTC date and <date> `modified` or
-    `created`."""
-    return list(dict.fromkeys(_entry(r.arguments) for r in receipts if r.op in SEARCH_FILTERS))
+    `created`. A page of a search's hits is no entry: the search it continues is one."""
+    return list(
+        dict.fromkeys(
+            _entry(search_filters(r.op, r.arguments))
+            for r in receipts
+            if r.op in SEARCH_FILTERS and not r.arguments.get("page")
+        )
+    )
 
 
-def _entry(arguments: Mapping[str, Any]) -> str:
-    base = ", ".join(_texts(arguments.get("sources"))) or ALL_SOURCES
+def _entry(filters: Mapping[str, Any]) -> str:
+    base = ", ".join(_listed(filters, "sources")) or ALL_SOURCES
     qualifiers = [
-        *(f"kind {kind}" for kind in _texts(arguments.get("kinds"))),
-        *(f"tag {tag}" for tag in _texts(arguments.get("tags"))),
-        *(f"under {prefix}" for prefix in _texts(arguments.get("uri_prefix"))),
+        *(f"kind {kind}" for kind in _listed(filters, "kinds")),
+        *(f"tag {tag}" for tag in _listed(filters, "tags")),
+        *(f"under {prefix}" for prefix in _listed(filters, "uri_prefix")),
     ]
-    if window := _window(arguments):
+    if window := _window(filters):
         qualifiers.append(window)
     return f"{base} ({'; '.join(qualifiers)})" if qualifiers else base
 
 
-def _texts(value: Any) -> list[str]:
-    return [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+def _listed(filters: Mapping[str, Any], name: str) -> list[str]:
+    value = filters.get(name)
+    return value if isinstance(value, list) else []
 
 
-def _window(arguments: Mapping[str, Any]) -> str:
-    since, until = arguments.get("since"), arguments.get("until")
-    basis = "created" if arguments.get("date") == "created" else "modified"
+def _window(filters: Mapping[str, Any]) -> str:
+    since, until = filters.get("since"), filters.get("until")
+    basis = "created" if filters.get("date") == "created" else "modified"
     if since and until:
         return f"{basis} {_day(since)} to {_day(until)}"
     if since:
@@ -131,16 +153,19 @@ def _day(value: Any) -> str:
 
 
 def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
-    """The union of the present-time coverage blocks of the `COVERAGE_OPS` receipts, in
-    the summary view; None when none carries a block that reads as `Coverage`.
+    """The union of the present-time coverage blocks of the `UNION_OPS` receipts, in the
+    summary view; None when none carries a block that reads as `Coverage`.
 
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
     its reason and details, the hits summed, the longest time and the union of the
     namespaces. A source takes its worst state, the earliest sync and the largest lag
     bound. The withheld and trimmed counts take each reason's largest count, never a
     sum, since two searches can count one copy. Gaps and source notes are each kept once.
-    A block that was not complete keeps the union incomplete."""
-    blocks = [c for r in receipts if r.op in COVERAGE_OPS and (c := _block(r.result)) is not None]
+    The counts a summary view keeps in place of names (`sources_current`, `sources_more`,
+    `source_notes_more`) take the largest count among the blocks, since the names they
+    stand for are gone; `delegation` and `facet_counts_scope` are kept when every block
+    holds the same one. A block that was not complete keeps the union incomplete."""
+    blocks = [c for r in receipts if r.op in UNION_OPS and (c := _block(r.result)) is not None]
     if not blocks:
         return None
     legs: dict[str, LegCoverage] = {}
@@ -167,9 +192,14 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
         complete=True,
         legs=list(legs.values()),
         sources=list(sources.values()),
+        sources_current=_most(b.sources_current for b in blocks),
+        sources_more=_most(b.sources_more for b in blocks),
         withheld=withheld,
         trimmed=trimmed,
         gaps=list(gaps.values()),
+        facet_counts_scope=_agreed(b.facet_counts_scope for b in blocks),
+        delegation=_agreed(b.delegation for b in blocks),
+        source_notes_more=_most(b.source_notes_more for b in blocks),
         summary="",
     )
     coverage_notes(union, notes)
@@ -177,6 +207,8 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
         union,
         empty=sum(leg.hits or 0 for leg in union.legs) == 0,
         view="summary",
+        # Not a past-time read: a false `past_complete` keeps the union incomplete when a
+        # block was, even for a part that block's summary view cut.
         past_complete=False if any(not b.complete for b in blocks) else None,
     )
 
@@ -233,6 +265,15 @@ def _notes(block: Coverage) -> CoverageNotes:
     )
 
 
+def _most(counts: Iterable[int | None]) -> int | None:
+    return max((n for n in counts if n is not None), default=None)
+
+
+def _agreed(values: Iterable[str | None]) -> str | None:
+    held = set(values)
+    return held.pop() if len(held) == 1 else None
+
+
 def _sum(a: int | None, b: int | None) -> int | None:
     return None if a is None and b is None else (a or 0) + (b or 0)
 
@@ -247,9 +288,10 @@ def _union(a: Sequence[str] | None, b: Sequence[str] | None) -> list[str] | None
 
 __all__ = [
     "ALL_SOURCES",
-    "COVERAGE_OPS",
     "SEARCH_FILTERS",
+    "UNION_OPS",
     "ReceiptView",
     "coverage_union",
+    "search_filters",
     "searched",
 ]

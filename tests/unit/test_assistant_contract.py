@@ -13,12 +13,12 @@ event without breaking an older client."""
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from loom.assistant import _read, _Reading
@@ -29,10 +29,14 @@ from server.assistant.domain import outcomes
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError
 from server.core.read_envelope import LegCoverage, SourceCoverage, present_coverage
+from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import Turn, run_answer, whole_response
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_assistant_authorization import ROUTE, _caller
+from tests.unit.test_assistant_authorization import client as client  # the fixture
+from tests.unit.test_assistant_authorization import world as world  # the fixture
 
 SNAPSHOT = Path(__file__).resolve().parent / "snapshots" / "assistant_contract.json"
 UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
@@ -207,13 +211,7 @@ def _whole() -> tuple[list[str], list[str]]:
 def _outcome_rows() -> list[dict[str, Any]]:
     """Each row of the outcome table with the (code, reason) pairs it answers; None for
     any code or any reason."""
-    when: dict[str, list[list[str | None]]] = {key: [] for key in outcomes.ROWS}
-    for (code, reason), key in outcomes._BY_REASON.items():
-        when[key].append([code, reason])
-    for reason, key in outcomes._ANY_CODE.items():
-        when[key].append([None, reason])
-    for code, key in outcomes._BY_CODE.items():
-        when[key].append([code, None])
+    when = outcomes.row_cases()
     return [
         {
             "row": key,
@@ -221,7 +219,7 @@ def _outcome_rows() -> list[dict[str, Any]]:
             "next_step": row.next_step,
             "retryable": row.retry_helps,
             "category": row.category,
-            "when": sorted(when[key], key=lambda pair: [p or "" for p in pair]),
+            "when": sorted(map(list, when[key]), key=lambda pair: [p or "" for p in pair]),
         }
         for key, row in outcomes.ROWS.items()
     ]
@@ -269,10 +267,47 @@ def test_the_wire_matches_the_snapshot() -> None:
     )
 
 
-def test_the_chat_request_names_what_the_route_reads() -> None:
-    source = inspect.getsource(routes)
-    for name in [*REQUEST["headers"][1:], *REQUEST["body"]]:
-        assert f'"{name}"' in source, name
+def test_the_route_reads_each_request_name(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each header and body field the snapshot lists changes what the chat route does:
+    the credential it verifies, the namespace it answers in, the subject it acts for, the
+    request id it echoes, the question the model reads and whether the answer streams."""
+    http, rows = client
+    verified = AsyncMock(side_effect=lambda *_a, **_k: _caller())
+    monkeypatch.setattr(routes, "verify_bearer_header", verified)
+    monkeypatch.setattr(settings, "trusted_callers", "alice")
+
+    async def unread(*_: Any) -> str:
+        raise AssertionError("the default namespace was read")
+
+    monkeypatch.setattr(routes, "default_namespace", unread)
+    headers = {
+        "Authorization": "Bearer acme-token",
+        "X-Loom-Namespace": "acme-runbooks",
+        "X-Loom-On-Behalf-Of": "bob",
+        "X-Request-Id": "req-contract-1",
+    }
+    asked: list[ScriptedModel] = []
+
+    def answered(stream: bool) -> Any:
+        asked.append(ScriptedModel(["Deploys freeze on Fridays."]))
+        monkeypatch.setattr(model, "model_for", lambda *_: asked[-1])
+        body = {"messages": [{"role": "user", "content": QUESTION}], "stream": stream}
+        return http.post(ROUTE, headers=headers, json=body)
+
+    streamed, whole = answered(True), answered(False)
+    assert streamed.status_code == whole.status_code == 200
+    row = rows[0]
+    read = {
+        "Authorization": [c.args[0] for c in verified.await_args_list] == ["Bearer acme-token"] * 2,
+        "X-Loom-Namespace": row["identity"]["namespace"] == "acme-runbooks",
+        "X-Loom-On-Behalf-Of": (row["subject"], row["impersonated_by"]) == ("bob", "alice"),
+        "X-Request-Id": streamed.headers["X-Request-Id"] == row["request_id"] == "req-contract-1",
+        "messages": QUESTION in json.dumps(asked[0].requests[0]),
+        "stream": streamed.headers["content-type"].startswith("text/event-stream")
+        and whole.json()["object"] == "chat.completion",
+    }
+    assert set(read) == {*REQUEST["headers"], *REQUEST["body"]}
+    assert [name for name, held in read.items() if not held] == []
 
 
 def _kind(event: Any) -> str:

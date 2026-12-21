@@ -165,6 +165,20 @@ def outcome_row(code: str, reason: str = "") -> OutcomeRow:
     return ROWS[key or "other"]
 
 
+def row_cases() -> dict[str, list[tuple[str | None, str | None]]]:
+    """Each row's key with the (code, reason) pairs `outcome_row` answers with it, None
+    standing for any code or any reason; a row it reaches only as the last resort
+    (`other`) has none."""
+    cases: dict[str, list[tuple[str | None, str | None]]] = {key: [] for key in ROWS}
+    for (code, reason), key in _BY_REASON.items():
+        cases[key].append((code, reason))
+    for reason, key in _ANY_CODE.items():
+        cases[key].append((None, reason))
+    for code, key in _BY_CODE.items():
+        cases[key].append((code, None))
+    return cases
+
+
 def next_step(row: OutcomeRow, retry_after_s: Any = None) -> str:
     """`row`'s sentence with "{n}" filled from `retry_after_s` (at least 1 second)."""
     try:

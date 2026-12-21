@@ -156,7 +156,7 @@ def test_a_window_is_named_by_its_dates_and_the_date_it_compares(
     window: dict[str, str], words: str
 ) -> None:
     receipt = _Receipt("knowledge.search", sources=["team-wiki", "handbook"], **window)
-    assert searched([receipt]) == [f"team-wiki, handbook ({words})"]
+    assert searched([receipt]) == [f"handbook, team-wiki ({words})"]
 
 
 def test_a_repeated_entry_is_named_once_and_only_searches_are_named() -> None:
@@ -170,6 +170,59 @@ def test_a_repeated_entry_is_named_once_and_only_searches_are_named() -> None:
     ]
     assert searched(receipts) == ["a", "all sources (under docs/)", ALL_SOURCES]
     assert searched([]) == []
+
+
+def test_a_list_filter_is_named_by_its_distinct_values_in_order() -> None:
+    receipts = [
+        _Receipt("knowledge.search", sources=["b", "a", "a"], tags=["y", "x"]),
+        _Receipt("knowledge.search", sources=["a", "b"], tags=["x", "y", ""]),
+    ]
+    assert searched(receipts) == ["a, b (tag x; tag y)"]
+
+
+def test_a_search_is_named_by_the_filters_its_op_takes() -> None:
+    receipt = _Receipt(
+        "knowledge.grep", uri_prefix=["docs/"], kinds=["wiki"], since="2026-01-01T00:00:00Z"
+    )
+    assert searched([receipt]) == ["all sources (under docs/)"]
+
+
+PAGE = "page/0123456789abcdef0123@5"
+
+
+def test_a_page_of_a_search_names_nothing() -> None:
+    """A page call runs no search and resolves no source: neither its own entry nor a
+    filter it carries, which nothing checked, is named."""
+    receipts = [
+        _Receipt("knowledge.search", sources=["team-wiki"]),
+        _Receipt("knowledge.search", page=PAGE),
+        _Receipt("knowledge.search", page=PAGE, sources=["other-team-notes"], kinds=["chat"]),
+    ]
+    assert searched(receipts) == ["team-wiki"]
+
+
+def test_an_answer_that_reads_a_page_of_its_search_names_the_search_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page call the cut reply names, sent with a source of its own, adds no entry."""
+    follow = {"page": PAGE, "query": "freeze"}
+    leg = LegCoverage(leg="knowledge", state="searched", hits=1)
+    cut = {
+        "cut": {"reason": "reply_budget", "next": {"op": "knowledge.search", "arguments": follow}}
+    }
+
+    def cut_once(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"results": [], "coverage": _block(leg), **({} if "page" in arguments else cut)}
+
+    turns = [
+        Turn(calls=[(SEARCH, {"query": "freeze", "sources": ["team-wiki"]})]),
+        Turn(calls=[(SEARCH, {**follow, "sources": ["other-team-notes"]})]),
+        ABSTAIN,
+    ]
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=cut_once)
+    event = _citations(events)
+    assert event["searched"] == answer.searched == ["team-wiki"]
+    assert "other-team-notes" not in json.dumps(event)
 
 
 def test_a_source_the_search_refuses_is_never_named(
@@ -256,6 +309,25 @@ def test_a_source_to_connect_is_noted_once() -> None:
     blocks = [_block(leg, notes=notes), _block(leg, notes=notes)]
     union = coverage_union([_search(b) for b in blocks])
     assert union is not None and union.connect_to_read == [note] and not union.complete
+
+
+def test_the_counts_a_summary_view_keeps_for_names_carry_into_the_union() -> None:
+    """Two searches that read one current source each count it in `sources_current`,
+    which the union keeps; a count of names a block cut stays, and `delegation` stays
+    only while every block holds the same one."""
+    leg = LegCoverage(leg="knowledge", state="searched", hits=1)
+    wiki = SourceCoverage(name="team-wiki", kind="wiki", state="current")
+    current = Coverage.model_validate(_block(leg, sources=[wiki]))
+    assert (current.sources, current.sources_current) == ([], 1)
+    cut = current.model_copy(update={"sources_more": 4, "source_notes_more": 2})
+    blocks = [current, cut.model_copy(update={"delegation": "acme-gateway"})]
+    union = coverage_union([_search(b.model_dump(mode="json")) for b in blocks])
+    assert union is not None
+    assert (union.sources_current, union.sources_more, union.source_notes_more) == (1, 4, 2)
+    assert union.delegation is None
+    agreed = [b.model_copy(update={"delegation": "acme-gateway"}) for b in blocks]
+    union = coverage_union([_search(b.model_dump(mode="json")) for b in agreed])
+    assert union is not None and union.delegation == "acme-gateway"
 
 
 def test_only_shared_coverage_blocks_of_the_present_are_joined() -> None:
@@ -465,3 +537,49 @@ def test_a_search_repeats_another_only_with_the_same_query_and_filters(
 
     asyncio.run(scenario())
     assert [args.get("sources") for args in sent] == [None, ["team-wiki"]]
+
+
+def test_a_search_naming_the_same_sources_in_another_order_is_a_repeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool, sent = _calls(monkeypatch)
+
+    async def scenario() -> None:
+        await tool.call(SEARCH, {"query": "freeze", "sources": ["a", "b"]}, origin="model_tool")
+        for again in (["b", "a"], ["a", "b", "a"]):
+            with pytest.raises(AssistantUpstreamError, match="repeated"):
+                await tool.call(SEARCH, {"query": "freeze", "sources": again}, origin="model_tool")
+
+    asyncio.run(scenario())
+    assert len(sent) == 1
+
+
+def test_after_an_expired_page_its_filtered_search_runs_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page a filtered search's cut reply names carries none of its filters: its
+    expiry still frees that search, so running it again, as the expiry asks, is no
+    repeat, and its other searches stay completed."""
+    follow = {"page": PAGE, "org": "acme", "namespace": "acme-handbook", "query": "freeze"}
+    cut = {"results": [], "cut": {"reason": "reply_budget", "next": {"arguments": follow}}}
+    expired = {"tool_error": "run the search again", "reason": "page_expired"}
+    answers = iter([cut, {"results": []}, expired, cut, {"results": []}])
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return next(answers)
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    tool = tools.Tools("acme", "acme-handbook", "t", "r")
+    filtered = {"query": "freeze", "sources": ["team-wiki"], "kinds": ["wiki"]}
+
+    async def scenario() -> None:
+        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
+        await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
+        page = await tool.call(SEARCH, follow, origin="model_tool")
+        assert page.result["reason"] == "page_expired"
+        with pytest.raises(AssistantUpstreamError, match="repeated"):
+            await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
+        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
+        await tool.call(SEARCH, follow, origin="model_tool")
+
+    asyncio.run(scenario())

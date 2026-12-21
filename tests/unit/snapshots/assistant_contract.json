@@ -1679,6 +1679,7 @@
             }
           ],
           "sources": [],
+          "sources_current": 1,
           "summary": "Searched memory. Partly searched: documents (too many namespaces). An empty result is not evidence of absence.",
           "trimmed": {},
           "withheld": {}
@@ -1887,6 +1888,7 @@
             }
           ],
           "sources": [],
+          "sources_current": 1,
           "summary": "Searched memory, documents.",
           "trimmed": {},
           "withheld": {}
