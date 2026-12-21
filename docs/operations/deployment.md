@@ -1021,63 +1021,21 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Local reranker turns.** A process runs one inference at a time over the first 30
   candidates, on its share of the CPUs (the CPUs divided by `LOOM_WEB_WORKERS`), and
-  lets one more search wait for it. A search that gets no turn keeps its fused order and
-  names `busy` in `degraded`, which counts no provider failure.
-  - **Who waits.** One search waits at a time. A search of another org than the running
-    inference's takes the wait from a search of the inference's org (a `search.query`
-    section waiting for its other section's inference included), and the search it
-    displaced keeps its order at once. Any other search that finds the wait taken keeps
-    its order. So one org's steady stream of reranked searches keeps another org's
-    searches waiting for one inference at most, and with three orgs reranking at once
-    one can still answer `busy`.
-  - **Before the wait, by when the running inference should end.** That end is the
-    running inference's start plus its text at its alias's last rate. While that alias
-    has no rate there is none, and the rate check below counts from now. A search whose
-    deadline, or fixed cut less 500 ms (below), comes before then keeps its order at
-    once. It does so even when its own alias has no rate yet, so with both aliases
-    served, the first search of one can answer `busy` while the other's inference runs.
-    A search of another org than the running inference's also keeps its order at once
-    when its caller's cut (below), less 500 ms, comes before then. Only a `search.query`
-    section's own waits on providers or live sources move that cut. Waiting on that
-    chance, it would keep the wait from the next search of the inference's org, which
-    cannot take it back.
-  - **The rate.** A search that finds the slot taken keeps its order, before its wait or
-    after it, when it has less time left than the alias's last finished inference took
-    for as much text. What it has left runs to its deadline, or to its fixed cut less
-    500 ms when that comes first (below). Before the wait, what is left counts from when
-    the running inference should end, or from now once that has passed, so a search that
-    would fit were the running inference faster can still keep its order. Waiting on
-    that chance, it would keep other searches from the wait. A search the rate refuses
-    starts no inference, which would end past its deadline or its fixed cut less 500 ms
-    and hold the slot from the next search. A search that finds the slot free starts its
-    inference, so the rate stays current, unless its caller's cut is already due (`busy`
-    in `degraded`) or the checks before the inference left less time than the rate needs
-    (`rerank:local: input_order_kept (timeout spent before inference)`). The second
-    applies only when the time from the rerank's call to its deadline (below) would have
-    been enough. Neither counts a provider failure. A search whose inference outlasts
-    its rerank timeout stops waiting at it, which memory search and `code.search` count
-    as a provider failure and `knowledge.search` names in `degraded` without one. When
-    its caller cuts the search before the inference ends (a `code.search` stage or
-    fan-out, a `context.pack` section, memory search's re-read and retry, an assistant
-    tool call), the caller stops waiting with no provider failure. Either way the
-    inference runs on and holds the slot until it ends.
-  - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
-    the checks it makes before the inference count against it. In `code.search` it is
-    what `deadline_ms` leaves the stage when that ends first. That deadline cuts the
-    rerank as it cuts any stage, named in `partial_reason` with no provider failure. A
-    waiting search keeps its order when its deadline passes or its caller's cut comes
-    within 500 ms. A `search.query` section cuts at its deadline, and a `code.search`
-    over several namespaces or a repository group at its fan-out timeout
-    (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`). A `context.pack` cuts its sections at three
-    quarters of its `deadline_ms`, and memory search its read-your-writes re-read and
-    iterative retry at their wall budget. An assistant answer cuts the search a tool
-    call runs at the answer's end. Each of these cuts but a `search.query` section's is
-    fixed. A section's cut moves out while the request waits on a provider, so it bounds
-    only the wait. A fixed cut, less 500 ms, also bounds the inference a waiting search
-    would run (the rate, above). A search whose deadline passes during the checks it
-    makes before the inference, before it asks for the slot, starts none and names
-    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`. One
-    whose deadline passes while it waits for the slot keeps its order as `busy`.
+  lets one more search wait for it; a search from another org than the running
+  inference's takes the wait from a waiter of the running org. A search that finds the
+  slot taken keeps its fused order and names `busy` in `degraded` at once when another
+  search holds the wait and it may not take it, or when the last inference's rate says
+  its own inference, after the running one, would not end before its rerank timeout or
+  its caller's cut; a waiting search does the same when that time runs out. A search
+  that finds the slot free starts its inference, unless the time spent before it, such
+  as a store read, left too little of its rerank timeout for the rate; it then names
+  `rerank:local: input_order_kept (timeout spent before inference)`. Neither counts a
+  provider failure. To have fewer searches keep their order, give each web process more
+  CPUs (memory and CPU, above), or raise `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S`
+  (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for `knowledge.search`) or, for a
+  `code.search` over several namespaces, `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. The rules
+  for each check are in
+  [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
