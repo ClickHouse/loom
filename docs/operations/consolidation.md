@@ -212,6 +212,10 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   A person's subject of 32 lowercase hex characters is copied as a token id, and revokes
   the person in every org here, when it was revoked until a given time (until then) or
   is no UUID.
+- **Grants under `public`.** A grant the team holds under the reserved subject `public`
+  ([upgrades](upgrades.md#the-reserved-subject-public)) lands as stored and keeps serving
+  its email here, as it does there: the absorb copies the team's rows, as a move does,
+  where an import writes each grant anew and leaves such a grant out.
 - **What stays behind.** Tokens and sign-in sessions, which the source's keys signed:
   people sign in here again, and agents and bots take new tokens here. A bot whose name
   another org's bot holds here, or one that wields `platform_admin`, stays behind. Under
