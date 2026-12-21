@@ -16,7 +16,7 @@ first page read and serves of it only the sets the newest generation still holds
 replica starts one refresh of a namespace every SETS_FRESH_S at most, whatever the reads
 between, and the lease spaces them across replicas. A replica counts SETS_AT_ONCE
 namespaces at a time, so a read that reaches many stale namespaces does not scan them all
-at once: a refresh that finds every slot taken counts nothing and leaves its namespace to
+at once: a refresh that finds every slot taken reads nothing and leaves its namespace to
 the next read, so no refresh waits behind another's count.
 """
 
@@ -218,24 +218,25 @@ def _rows(
 
 
 async def refresh(org: str, namespace: str) -> None:
-    """Count the namespace's sets and keep them, once every replica runs the stats table's
-    migration and no replica took the namespace's lease within SETS_FRESH_S, in one of
-    this replica's SETS_AT_ONCE count slots. A refresh never waits for a slot: one that
-    finds them all taken counts nothing and ends its namespace's hold, so the next read
-    starts it again, and refreshes started faster than counts end do not pile up. The
-    slot is taken before the lease, so a refresh that does not count holds no lease. A
-    failed count writes a `sets` row that says it failed, naming the generation that
-    stands (none when even that read failed), so a namespace never counted reads as
-    unread, not pending; the next count waits for the lease to expire."""
+    """Count the namespace's sets and keep them, in one of this replica's SETS_AT_ONCE
+    count slots, once every replica runs the stats table's migration and no replica took
+    the namespace's lease within SETS_FRESH_S. A refresh never waits for a slot: one that
+    finds them all taken reads nothing, not even the replicas' heartbeats, and ends its
+    namespace's hold, so the next read starts it again, and refreshes started faster
+    than counts end do not pile up. The slot is taken before the fleet check and the
+    lease, so a refresh that does not count holds no lease. A failed count writes a
+    `sets` row that says it failed, naming the generation that stands (none when even
+    that read failed), so a namespace never counted reads as unread, not pending; the
+    next count waits for the lease to expire."""
     set_query_tag("catalog.sets.refresh")
     try:
-        if not await catalog_stats.require_stats_fleet():
-            return
         slots = loop_semaphore(_SLOTS, SETS_AT_ONCE)
         if slots.locked():
             _STARTED.release([(org, namespace)])
             return
         async with slots:  # free: taken with no wait
+            if not await catalog_stats.require_stats_fleet():
+                return
             # Never released: its TTL spaces one namespace's refreshes SETS_FRESH_S apart.
             if await leases.take(f"catalog-sets:{org}:{namespace}", ttl_s=SETS_FRESH_S) is None:
                 return

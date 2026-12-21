@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.slots import loop_semaphore
 from server.knowledge.app import catalog_sets
 from server.knowledge.domain.catalog_card import RESERVED_PREFIXES
 from server.knowledge.store import catalog as catalog_store
@@ -288,8 +289,10 @@ class _Refresh:
         self.fails = False
         self.marker_fails = False
         self.noted: list[str] = []
+        self.fleet_reads = 0
 
         async def require_stats_fleet() -> bool:
+            self.fleet_reads += 1
             return self.fleet
 
         async def take(name: str, *, ttl_s: float) -> object | None:
@@ -477,3 +480,24 @@ def test_a_refresh_with_no_free_slot_counts_nothing_and_leaves_its_namespace_to_
     assert len(tasks) == 5 - catalog_sets.SETS_AT_ONCE  # the next read starts the rest
     for coro in tasks:
         coro.close()
+
+
+def test_a_refresh_that_finds_no_free_slot_reads_no_heartbeats(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    """A refresh that finds every slot taken by a long count reads nothing before it ends
+    its namespace's hold, not even the replicas' heartbeats, so the reads that start it
+    again while the counts run cost no heartbeat read each."""
+    world = _Refresh(monkeypatch)
+    key = (ORG, NS)
+
+    async def with_every_slot_taken() -> None:
+        slots = loop_semaphore(catalog_sets._SLOTS, catalog_sets.SETS_AT_ONCE)
+        for _ in range(catalog_sets.SETS_AT_ONCE):
+            await slots.acquire()
+        catalog_sets._STARTED.hold([key], catalog_sets.SETS_FRESH_S)
+        await catalog_sets.refresh(ORG, NS)
+
+    asyncio.run(with_every_slot_taken())
+    assert (world.fleet_reads, world.leases, world.written, world.noted) == (0, [], [], [])
+    assert catalog_sets._STARTED.left(key) == 0
