@@ -456,9 +456,10 @@ export function MemoryInspector({
   editOpen.current = editing;
   // The hash of the text the editor opened on, which its save holds the row to.
   const editedSha = useRef<string | undefined>(undefined);
-  // The text this drawer's last save wrote over the text it held, by hash: a write in turn
-  // after it restates the saved text (`keptRecheck`).
-  const savedOver = useRef<{ memoryId?: string; from?: string; to: string } | null>(null);
+  // The text this drawer's last save wrote over the text it held, by hash, with the memory
+  // it showed (`shownAs`) and the form it came from: a write in turn after it restates the
+  // saved text (`keptRecheck`).
+  const savedOver = useRef<{ of: string; session: number; from?: string; to: string } | null>(null);
   const [draft, setDraft] = useState("");
   // "Keep it undecided" on the edit of an undecided row: the save rewords the idea and
   // leaves it undecided. Unticked whenever the form opens.
@@ -1520,7 +1521,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setEditFrom(null);
-    editedSha.current = detail.content_sha256 ?? undefined;
+    editedSha.current = detail.content_sha256;
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
     setDraftRefused(false);
@@ -1544,18 +1545,25 @@ export function MemoryInspector({
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The row is read
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
-  // that fails, finds another row of the key or other text than `sha` (the text `d` holds)
-  // refuses the change. The text this drawer's own save wrote over it is not other text: the
-  // write restates the row the read found. The write carries the text's hash, so text
-  // changed after that read refuses it too. A cadence always has a time. Answers the fields
-  // the write keeps, and the row and tags the read found.
-  const keptRecheck = async (d: MemoryDetail, sha = d.content_sha256) => {
-    const now = await readMemory().catch(() => null);
+  // that fails, finds another row of the key or other text than `d` holds refuses the change.
+  // The text this drawer's own save wrote over it is not other text: the write restates the
+  // row the read found. The write carries the text's hash, so text changed after that read
+  // refuses it too. A cadence always has a time. A save (`save`) holds the row to the text
+  // its editor opened on, counts the drawer's own saved text only from its own form, and
+  // fails with its read. Answers the fields the write keeps, and the row and tags the read
+  // found.
+  const keptRecheck = async (d: MemoryDetail, save?: { sha?: string; session: number }) => {
+    const sha = save ? (save.sha ?? d.content_sha256) : d.content_sha256;
+    const now = save ? await readMemory() : await readMemory().catch(() => null);
     const saved = savedOver.current;
-    const text =
-      now?.content_sha256 === sha ||
-      (!!saved && saved.memoryId === d.memory_id && saved.from === sha && saved.to === now?.content_sha256);
-    if (!now?.found || now.memory_id !== d.memory_id || !text) throw new Error(CHANGED_SINCE);
+    const own =
+      !!saved &&
+      saved.of === shownAs(identity, memoryKey) &&
+      saved.from === sha &&
+      saved.to === now?.content_sha256 &&
+      (!save || saved.session === save.session);
+    if (!now?.found || now.memory_id !== d.memory_id || (now.content_sha256 !== sha && !own))
+      throw new Error(CHANGED_SINCE);
     return {
       kept: {
         recheckAt: now.recheck_at,
@@ -1569,15 +1577,19 @@ export function MemoryInspector({
 
   // A tag or expiry change refused before or by its write because the row holds other text:
   // said once, `undo` takes back what the drawer showed of the change, and the row is read
-  // again to show what it holds (while `wanted` holds, as `reread` takes it).
-  const refusedAsChanged = async (e: unknown, undo = () => {}, wanted?: () => boolean) => {
+  // again to show what it holds (while `wanted` holds, as `reread` takes it). Answers the
+  // row that read found, or false for any other failure.
+  const refusedAsChanged = async (
+    e: unknown,
+    undo = () => {},
+    wanted?: () => boolean,
+  ): Promise<false | { row: MemoryDetail | null }> => {
     if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
     else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
       toastWithId(CHANGED_SINCE, "info", e);
     else return false;
     undo();
-    await reread(wanted);
-    return true;
+    return { row: await reread(wanted) };
   };
 
   // Persist a tag change outside Edit mode — each click is its own commit, sent after the
@@ -1727,7 +1739,7 @@ export function MemoryInspector({
         // tag edit may have changed, go with the new text. A read that fails, or finds the row
         // gone, another row of the key or other text than the editor opened on, refuses the
         // save, and the write holds the row to that text: a delete after the read refuses it.
-        const now = (await keptRecheck(detail, from)).row;
+        const now = (await keptRecheck(detail, { sha: from, session })).row;
         // The person read the text and saved it: that decides a row that reads undecided by
         // its tags, unless they kept it undecided to reword the idea only. A row decided since
         // (a person attested it) reads no kept tags: what the save keeps is theirs to say
@@ -1740,7 +1752,12 @@ export function MemoryInspector({
           ifMatchSha256: now.content_sha256 || undefined,
         });
         if (r.content_sha256)
-          savedOver.current = { memoryId: detail.memory_id, from: now.content_sha256, to: r.content_sha256 };
+          savedOver.current = {
+            of: shownAs(identity, memoryKey),
+            session,
+            from: now.content_sha256,
+            to: r.content_sha256,
+          };
         return r;
       });
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
@@ -1761,8 +1778,14 @@ export function MemoryInspector({
         toast(editNotSaved(moved, errorLine(e)), "error");
         return;
       }
-      // The row went, or another row of the key stands, since the drawer read it.
-      if (await refusedAsChanged(e)) return;
+      // The row went, another row of the key stands, or its text changed since the editor
+      // opened. The editor keeps the draft, held now to the text read again: the person was
+      // told to check it, and a save after that replaces it.
+      const refused = await refusedAsChanged(e);
+      if (refused) {
+        if (refused.row?.found && formSession.current === session) editedSha.current = refused.row.content_sha256;
+        return;
+      }
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
