@@ -285,6 +285,7 @@ def _runs(pid: int) -> bool:
     # The state follows the command's name, which is in brackets and can hold a bracket.
     if stat.rpartition(b")")[2].split()[:1] == [b"Z"]:
         return False
+    # Signalled last: a process waited for since the read no longer exists, and the signal says so.
     try:
         os.kill(pid, 0)
     # Every stand-in runs as the run's user, so a process the run may not signal is
@@ -585,7 +586,7 @@ def test_a_process_that_ended_and_nobody_waited_for_does_not_run() -> None:
             # Returns once the process ended, and leaves it to be waited for.
             os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)
         os.kill(ended.pid, 0)  # it answers
-        assert _runs(ended.pid) is not tells
+        assert _runs(ended.pid) != tells
     finally:
         ended.wait()
 
