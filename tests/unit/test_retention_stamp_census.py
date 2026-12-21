@@ -71,12 +71,12 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
-    ("server/knowledge/store/held_items.py", "carry_decisions"): (
-        "held-item decisions copied within their (org, namespace) at a newer revision: "
-        "every row keeps its scope and stamps"
-    ),
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
+    ),
+    ("server/knowledge/store/held_items.py", "carry_decisions"): (
+        "held-item decisions, outside namespace retention: each copied within its "
+        "(org, namespace) at its document's floor revision"
     ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
