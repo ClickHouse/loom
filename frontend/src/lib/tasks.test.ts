@@ -39,7 +39,6 @@ import {
   GROUPS,
   REMINDER_KIND,
   STATUS_META,
-  WAITING_LABEL,
   type Filters,
 } from "./tasks";
 import { listTime } from "./format";
@@ -412,9 +411,17 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
         stale_sections: 7,
         document_drafts_oldest_days: 3,
         document_drafts_pending: 4,
+        drafts_pending: 6,
+        reports_open: 8,
+        proposals_oldest_days: 15,
+        proposals_pending: 9,
       },
     });
     expect(counts).toEqual([
+      { label: "Proposals waiting", n: 9 },
+      { label: "Oldest proposal, days", n: 15 },
+      { label: "Open reports", n: 8 },
+      { label: "Drafts waiting", n: 6 },
       { label: "Document drafts waiting", n: 4 },
       { label: "Oldest document draft, days", n: 3 },
       { label: "Document sections to recheck", n: 7 },
@@ -423,7 +430,6 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
       { label: "Validation errors", n: 5 },
       { label: "Schema checks failed or out of date", n: 2 },
     ]);
-    for (const key of Object.keys(BRIEF.waiting)) expect(WAITING_LABEL).toHaveProperty(key);
   });
 
   // Fails when a flag is printed as the number 1, or a flag that is not set is said.

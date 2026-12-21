@@ -635,9 +635,9 @@ export function briefSections(brief: Record<string, unknown> | null | undefined)
 }
 
 /** The words for the counted keys of a reminder brief's `waiting` map, in the order the
- *  panel lists them: the keys the server's sentence has words for, each followed by the
- *  days its oldest has waited (`server/memory/domain/reminders.py`). A key with no entry
- *  here or in `WAITING_FLAG` is shown by its name, after these. */
+ *  panel lists them: the keys the server's sentence has words for, a key that has one
+ *  followed by the days its oldest has waited (`server/memory/domain/reminders.py`). A
+ *  key the panel has no words for (`hasWords`) is shown by its name, after these. */
 export const WAITING_LABEL: Record<string, string> = {
   proposals_pending: "Proposals waiting",
   proposals_oldest_days: "Oldest proposal, days",

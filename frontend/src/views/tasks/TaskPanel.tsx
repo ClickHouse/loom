@@ -193,8 +193,6 @@ interface ActionButton {
 function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
   const navigate = useStore((s) => s.navigate);
   const said = reminderBrief(task.brief);
-  // A sentence under a count row or another sentence keeps its distance from it.
-  const below = (rows: number) => (rows > 0 ? "mt-1.5" : "");
   return (
     <>
       <Section title="Objective">
@@ -208,55 +206,57 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
           </>
         }
       >
-        {said.counts.length > 0 ? (
-          <dl className="tq-kv">
-            {said.counts.map((c) => (
-              <div key={c.label} className="contents">
-                <dt>{c.label}</dt>
-                <dd className="tabular-nums">{fmtInt(c.n)}</dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          !said.sources &&
-          said.flags.length === 0 && <p className="m-0 text-text-muted">The reminder names no count.</p>
-        )}
-        {said.flags.map((flag, i) => (
-          <p key={flag} className={`m-0 text-text-muted ${below(said.counts.length + i)}`}>
-            {flag}
-          </p>
-        ))}
-        {said.sources && (
-          <p className={`m-0 text-text-muted ${below(said.counts.length + said.flags.length)}`}>
-            {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
-            {said.sources.withheld === 1
-              ? "1 source has withheld copies"
-              : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
-            {said.sources.deleteAt && (
-              <>
-                ; the first deletion is due <ListTime time={said.sources.deleteAt} />
-              </>
-            )}
-            .{" "}
-            {said.namespace === namespace ? (
-              <Link
-                component="button"
-                type="button"
-                size="sm"
-                onClick={() => navigate("knowledge", { query: { sources: "open" } })}
-              >
-                Open Sources
-              </Link>
-            ) : (
-              said.namespace && (
-                // A page load of Documents on that namespace.
-                <Link href={loadHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
-                  Open Sources of {said.namespace}
+        <div className="flex flex-col gap-1.5">
+          {said.counts.length > 0 ? (
+            <dl className="tq-kv">
+              {said.counts.map((c) => (
+                <div key={c.label} className="contents">
+                  <dt>{c.label}</dt>
+                  <dd className="tabular-nums">{fmtInt(c.n)}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            !said.sources &&
+            said.flags.length === 0 && <p className="m-0 text-text-muted">The reminder names no count.</p>
+          )}
+          {said.flags.map((flag) => (
+            <p key={flag} className="m-0 text-text-muted">
+              {flag}
+            </p>
+          ))}
+          {said.sources && (
+            <p className="m-0 text-text-muted">
+              {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
+              {said.sources.withheld === 1
+                ? "1 source has withheld copies"
+                : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
+              {said.sources.deleteAt && (
+                <>
+                  ; the first deletion is due <ListTime time={said.sources.deleteAt} />
+                </>
+              )}
+              .{" "}
+              {said.namespace === namespace ? (
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  onClick={() => navigate("knowledge", { query: { sources: "open" } })}
+                >
+                  Open Sources
                 </Link>
-              )
-            )}
-          </p>
-        )}
+              ) : (
+                said.namespace && (
+                  // A page load of Documents on that namespace.
+                  <Link href={loadHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
+                    Open Sources of {said.namespace}
+                  </Link>
+                )
+              )}
+            </p>
+          )}
+        </div>
       </Section>
       {said.accounts.length > 0 && (
         <Section title="Should act">
