@@ -1013,7 +1013,10 @@ async def _sent_once(
         # A failed or handed-off erasure answers 200 too, and its statements stop short of
         # the op's.
         if name == "erasure.request":
-            assert r.json()["status"] == "completed", f"{name}: {r.text[:400]}"
+            answer = r.json()
+            assert answer["status"] == "completed", (
+                f"{name}: {answer['status']}: {(answer.get('failure_reason') or '')[:400]}"
+            )
         return r
 
     async def call(

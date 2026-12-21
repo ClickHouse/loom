@@ -502,8 +502,8 @@ def _delete(client: Any, database: str, tables: list[str], orgs: frozenset[str])
         time.sleep(0.1)
 
 
-# Tables an org's deletion keeps whose rows of a test org go too: counters and deletion
-# evidence, no content.
+# Tables an org's deletion keeps (counters and deletion evidence, no content); a test org's
+# rows in them are purged too.
 _PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erased_documents")
 
 
