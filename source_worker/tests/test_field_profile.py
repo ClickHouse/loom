@@ -22,6 +22,7 @@ from loom_source_worker.field_profile import (
     FieldCounts,
     FieldProfile,
     FieldsSpec,
+    NonFinite,
     TooLarge,
     Unappliable,
     parse_path,
@@ -349,6 +350,15 @@ def test_a_record_renders_as_one_line_per_leaf() -> None:
     assert render(record, len(text.encode())) == text
     with pytest.raises(TooLarge):
         render(record, len(text.encode()) - 1)
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_number_is_refused_where_it_would_be_written(number: float) -> None:
+    """Fails when NaN or an infinity, which a JSON parser reads and JSON holds no number
+    for, raises ValueError from the canonical JSON of its line, which no reader turns
+    into a refusal of the one document."""
+    with pytest.raises(NonFinite):
+        render({"id": "r-1", "items": [{"score": number}]}, 4_000_000)
 
 
 def _nested(depth: int) -> dict[str, Any]:

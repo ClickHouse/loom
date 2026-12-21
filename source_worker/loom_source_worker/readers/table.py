@@ -50,7 +50,7 @@ from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
 from .._syntax import visible_ascii
-from ..field_profile import FieldCounts, FieldsSpec, TooLarge, Unappliable, render
+from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 
@@ -681,6 +681,8 @@ class TableReader:
                 content["body"] = render(profiled, MAX_TEXT_BYTES)
             except TooLarge:
                 raise ReaderError("too_large") from None
+            except NonFinite:
+                raise ReaderError("protocol") from None
             markdown = "text/plain"
         return content, markdown
 

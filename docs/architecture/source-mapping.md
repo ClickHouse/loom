@@ -169,9 +169,7 @@ upstream or from the registration.
 
 **A result may be plain text.** `result` is `structured` (the result's structured
 content), `json_text` (exactly one text block that parses as JSON) or `text` (exactly
-one text block, which is the document). A listing is never `text`. A JSON result that
-holds `NaN`, `Infinity` or `-Infinity`, which JSON has no number for, refuses with
-`protocol`.
+one text block, which is the document). A listing is never `text`.
 
 ## Version 2
 
@@ -227,9 +225,12 @@ around which the fetch reads: a `text` result, a path of the fetch outside `keep
 redacted `id_path`, and a redacted `revision_path`, whose revision would read the same
 after every edit, so no edit would be sent. Under a profile `text_path` is optional:
 without one the document's text is the profiled record's rendering, one `path: value`
-line per kept value, and its media type `text/plain`. The listing gives the document
-only its id, revision and modified time, since a listed title, link, author or creation
-time did not pass the profile. A mapping without `fields` keeps its digest.
+line per kept value, and its media type `text/plain`. A rendering that would write NaN
+or an infinity, which a `json_text` result may hold as the token `NaN` or as an
+exponent past the float range such as `1e999`, refuses with `protocol`, which costs
+that document. The listing gives the document only its id, revision and modified time,
+since a listed title, link, author or creation time did not pass the profile. A mapping
+without `fields` keeps its digest.
 `loom-source-sync spec-check` and `qualify` check the profile as `load` does, and a
 refused entry is named `keep[<n>]` or `redact[<n>]`, never by its path. The credential
 rules do not read `fields`, in a mapping or a table profile: no request of a mapping

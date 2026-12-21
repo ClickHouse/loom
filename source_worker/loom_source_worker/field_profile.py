@@ -19,6 +19,7 @@ mistake.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import Counter
 from collections.abc import Iterator
@@ -134,6 +135,11 @@ class Unappliable(Exception):
 class TooLarge(Exception):
     """The record's rendering would pass its byte bound, or the record nests deeper
     than MAX_RENDER_DEPTH; nothing of it may leave."""
+
+
+class NonFinite(Exception):
+    """The record's rendering would write NaN or an infinity, which JSON holds no number
+    for; nothing of it may leave."""
 
 
 class _Dropped:
@@ -334,7 +340,9 @@ def render(record: dict[str, Any], max_bytes: int) -> str:
     `.`, an array's elements as `path[]: value`, a string as itself and any other value
     as JSON. The text of a record read with no text path. TooLarge for a text over
     `max_bytes` UTF-8 bytes, as soon as the lines so far or a path pass it, and for a
-    record nested deeper than MAX_RENDER_DEPTH objects and arrays."""
+    record nested deeper than MAX_RENDER_DEPTH objects and arrays. NonFinite for a value
+    of NaN or an infinity, which `json.loads` reads from the token `NaN` and from an
+    exponent past the float range such as `1e999`."""
     lines: list[str] = []
     used = -1  # the text's bytes so far: each line after the first adds a line feed
     # Each open object or array as its items left and its path's bytes, under a first
@@ -359,6 +367,8 @@ def render(record: dict[str, Any], max_bytes: int) -> str:
             frames.append((_items(value, joined=path > 0), path))
             parts.append(part)
             continue
+        if isinstance(value, float) and not math.isfinite(value):
+            raise NonFinite
         shown = value if isinstance(value, str) else canonical(value).decode()
         used += 1 + path + 2 + _bytes(shown)  # a line feed, the path, ": " and the value
         if used > max_bytes:

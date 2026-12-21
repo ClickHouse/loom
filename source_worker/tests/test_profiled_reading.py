@@ -252,30 +252,49 @@ async def test_a_record_nested_past_the_render_bound_is_not_put_and_the_turn_goe
 
 
 class _Texts(_Upstream):
-    """An upstream whose fetch answers its record as one JSON text block."""
+    """An upstream whose fetch answers its record as one JSON text block: `texts[id]`
+    as written, else the record's JSON."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.texts: dict[str, str] = {}
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult:
         if name == "get":
-            return ToolResult(None, [json.dumps(self.pages[arguments["id"]])], False)
+            key = arguments["id"]
+            return ToolResult(None, [self.texts.get(key, json.dumps(self.pages[key]))], False)
         return await super().call_tool(name, arguments, deadline=deadline)
 
 
-@pytest.mark.parametrize("constant", [float("nan"), float("inf"), float("-inf")])
-async def test_a_json_text_record_with_a_non_finite_number_is_not_put_and_the_turn_goes_on(
-    constant: float,
-) -> None:
-    """Fails when NaN or an infinity in a JSON text result, which JSON does not hold and
-    a structured result is refused for, ends the turn when the record is rendered, so
-    every turn would stop at the same record, instead of failing that one document
-    `protocol`."""
+def _texts(**written: str) -> _Texts:
+    """Two records, `d1`'s JSON text with each key of `written` set to the number token
+    written for it."""
     upstream = _Texts()
     upstream.pages = {key: _record(key) for key in ("d1", "d2")}
-    upstream.pages["d1"]["status"] = constant
-    raw = _profiled()
+    record = json.dumps({**upstream.pages["d1"], **dict.fromkeys(written, "@")})
+    for key, token in written.items():
+        record = record.replace(f'"{key}": "@"', f'"{key}": {token}', 1)
+    upstream.texts["d1"] = record
+    return upstream
+
+
+def _json_text(fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw = _profiled(fields)
     raw["fetch"]["result"] = "json_text"
-    reader = _reader(upstream, raw)
+    return raw
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e999", "-1e400"])
+async def test_a_json_text_record_with_a_non_finite_number_is_not_put_and_the_turn_goes_on(
+    token: str,
+) -> None:
+    """Fails when NaN or an infinity in a JSON text result, written as its token or as
+    an exponent past the float range, ends the turn when the record is rendered, so
+    every turn would stop at the same record, instead of failing that one document
+    `protocol`."""
+    reader = _reader(_texts(status=token), _json_text())
     with pytest.raises(ReaderError) as refused:
         await reader.fetch("d1", deadline=_deadline())
     assert refused.value.code == "protocol"
@@ -284,6 +303,20 @@ async def test_a_json_text_record_with_a_non_finite_number_is_not_put_and_the_tu
     assert [put["document_id"] for put in server.sent("put")] == ["d2"]
     assert report.outcome == "done"
     assert report.counts["failed"] == 1 and report.counts["uploaded"] == 1
+
+
+async def test_a_non_finite_number_the_rendering_does_not_write_is_read() -> None:
+    """Fails when NaN or an infinity in a JSON text record refuses it though the text
+    never writes the value: in a field the profile leaves out, or in a kept one when the
+    text is read at a text path."""
+    reader = _reader(_texts(notes="NaN"), _json_text())
+    document = await reader.fetch("d1", deadline=_deadline())
+    assert document.text == _RENDERED.format(id="d1")
+
+    raw = _json_text({"keep": ["id", "status", "notes"], "redact": {}})
+    raw["fetch"]["text_path"] = "$.notes"
+    document = await _reader(_texts(status="1e999"), raw).fetch("d1", deadline=_deadline())
+    assert document.text == "call back"
 
 
 async def test_a_changed_profile_sends_every_document_again() -> None:

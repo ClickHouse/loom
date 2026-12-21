@@ -848,6 +848,22 @@ async def test_a_row_whose_text_is_not_utf8_fails_alone(
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
 
 
+@pytest.mark.parametrize("number", [float("nan"), float("inf")])
+async def test_a_row_whose_rendering_would_write_a_non_finite_number_fails_alone(
+    password: Path, number: float
+) -> None:
+    """Fails when NaN or an infinity in a kept column the text is rendered from, which
+    an answer's JSON may carry as a token, ends the turn instead of failing that one
+    row."""
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].extra = {"notes": number}
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, fields={"keep": ["item_id", "notes"]}))
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
 @pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])
 def test_a_row_profile_keeps_columns_by_their_names(password: Path, keep: list[str]) -> None:
     held = profile(password, fields={"keep": keep})

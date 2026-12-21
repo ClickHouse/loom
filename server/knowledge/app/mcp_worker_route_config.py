@@ -152,10 +152,16 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
 
 
 def _location(loc: tuple[int | str, ...]) -> str:
+    """The key path a startup error names: a profile's org key as `[org]`, and under a
+    profile's `fields` only the object that holds the key, `fields`, `fields.keep` or
+    `fields.redact`, since a key there may be a record path pasted with a token in it."""
     parts = [str(part) for part in loc]
     for i in range(len(parts) - 1):
         if parts[i] == "profiles" and isinstance(loc[i + 1], str):
             parts[i + 1] = "[org]"
+        elif parts[i] == "fields":
+            parts = parts[: i + 2 if parts[i + 1] in ("keep", "redact") else i + 1]
+            break
     return ".".join(part for part in parts if part != "[key]") or "(file)"
 
 

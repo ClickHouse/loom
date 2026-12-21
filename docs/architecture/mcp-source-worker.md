@@ -372,7 +372,9 @@ A profile applies wherever a record leaves the worker:
 
 A rendering that passes the reader's text bound is refused as soon as its lines so far
 pass it, `too_large` for a mapping or a table row and `limit` for a live read, and so is
-a record nested deeper than 64 objects and arrays.
+a record nested deeper than 64 objects and arrays. A rendering that would write NaN or
+an infinity, which JSON has no number for, is refused `protocol` for a mapping or a
+table row and `schema` for a live read.
 
 A document read through a profile is put at a revision that folds in the profile's
 digest (`<revision>~f<16 hex of the digest>`), so a changed profile sends each document

@@ -275,13 +275,18 @@ def test_a_profiled_mapping_shows_its_first_record_as_it_leaves_the_worker(
     ]
 
 
+@pytest.mark.parametrize("token", ["NaN", "1e999"])
 def test_a_recorded_record_with_a_non_finite_number_is_shown_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
 ) -> None:
-    """Fails when NaN in a JSON text result, which JSON does not hold, fails the offline
-    report when the record is rendered, instead of showing it refused `protocol`."""
-    record = {"id": "doc-0001", "title": float("nan"), "contact": {"email": "x"}}
-    path = _mapping_file(tmp_path, _profiled(tmp_path, record))
+    """Fails when NaN or an infinity in a JSON text result, which JSON does not hold,
+    fails the offline report when the record is rendered, instead of showing it refused
+    `protocol`."""
+    text = f'{{"id": "doc-0001", "title": {token}, "contact": {{"email": "x"}}}}'
+    path = _mapping_file(tmp_path, _profiled(tmp_path, {}, text=text))
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
     out, _ = capsys.readouterr()
     assert out.splitlines()[-2:] == [
@@ -328,14 +333,15 @@ def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
     assert "    title: Deploy\\x1b[2J runbook\\x9b" in leaving
 
 
-def _profiled(tmp_path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    """A mapping whose recording fetches `record` for the first listed id, read through
-    a field profile that keeps its id, title and contact's email, the domain alone."""
+def _profiled(tmp_path: Path, record: dict[str, Any], *, text: str = "") -> dict[str, Any]:
+    """A mapping whose recording fetches `record` for the first listed id, or the JSON
+    `text` as written, read through a field profile that keeps its id, title and
+    contact's email, the domain alone."""
     ids = [f"doc-000{n}" for n in range(1, 5)]
     fixtures = _recording(tmp_path, {"ids": ids})
     fetched = fixtures / "e0" / "fetch.json"
     recorded = json.loads(fetched.read_text())
-    recorded["result"]["content"][0]["text"] = json.dumps(record)
+    recorded["result"]["content"][0]["text"] = text or json.dumps(record)
     fetched.write_text(json.dumps(recorded))
     raw = _claiming(fixtures, ["listing"])
     for key in ("text_frame", "title_regex"):

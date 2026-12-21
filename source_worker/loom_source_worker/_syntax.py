@@ -8,7 +8,7 @@ import ipaddress
 import json
 import re
 from collections.abc import Iterator
-from typing import Any, NoReturn
+from typing import Any
 
 import httpx
 
@@ -103,12 +103,6 @@ def canonical(value: Any) -> bytes:
     return json.dumps(
         value, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode()
-
-
-def nonfinite(constant: str) -> NoReturn:
-    """`json.loads`'s `parse_constant`: NaN, Infinity and -Infinity are no JSON number,
-    and `canonical` cannot write one. Raises ValueError."""
-    raise ValueError(f"{constant} is no JSON number")
 
 
 class WrittenTwice(ValueError):
