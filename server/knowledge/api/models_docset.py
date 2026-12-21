@@ -93,10 +93,10 @@ class DocSetSpec(ClosedModel):
     # Keep documents dated at or before this time, by `date`; one earlier than `since` is
     # refused.
     until: AwareDatetime | None = None
-    # The date `since` and `until` compare. Unset: each document's own kind of date, a
-    # meeting's start for a recording copy and the last change for every other document.
-    # modified: the source's last change, else the write time. created: when the document
-    # was created at its source (a document with no creation time is left out).
+    # The date `since` and `until` compare: unset, each document's own (a recording copy's
+    # meeting start, every other document's last change); modified, the source's last
+    # change, else the write time; created, when the document was created at its source (a
+    # document with no creation time is left out).
     date: DateBasis | None = None
 
     @field_validator("uri_prefix")

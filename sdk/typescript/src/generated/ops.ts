@@ -10708,7 +10708,7 @@ export interface KnowledgeSourceAddOutput {
   author_tag_types?: string[] | null;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
-  /** The participant notice of a slack or recording source. Slack: the notice to post in each channel before members_notified is sent: what Loom reads, who can see i */
+  /** The notice to give before members_notified (slack) or participants_notified (recording read by scope) is sent: for slack, posted in each channel, it says what L */
   notice?: string;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;

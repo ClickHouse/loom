@@ -1907,11 +1907,12 @@ class KnowledgeSourceAddOutput(BaseModel):
     backfill_days: int | None = None
     notice: str = Field(
         default="",
-        description="The participant notice of a slack or recording source. Slack: the notice "
-        "to post in each channel before members_notified is sent: what Loom reads, who can see "
-        "it, how long it is kept and how to exclude a thread. Recording read by scope: the "
-        "notice to give the people whose meetings it reads before participants_notified is "
-        "sent. '' for other kinds and an ids recording scope, and when it could not be built.",
+        description="The notice to give before members_notified (slack) or "
+        "participants_notified (recording read by scope) is sent: for slack, posted in each "
+        "channel, it says what Loom reads, who can see it, how long it is kept and how to "
+        "exclude a thread; for a recording source, it goes to the people whose meetings it "
+        "reads; '' for other kinds and an id-list recording source, and when it could not be "
+        "built.",
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
@@ -2189,10 +2190,9 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # shorter, which counts back from today, not from a channel's read_from; each
     # channel's read_floor is the day it reads back to. None for other kinds.
     read_floor_days: int | None = None
-    # The participant notice of a slack or recording source. Slack: the notice to post in
-    # each channel as it reads after the update, so a client can tell when it changed.
-    # Recording: the notice a widened scope needs, as add answers it. '' otherwise, and
-    # when it could not be built.
+    # The notice as it reads after the update, so a client can tell when it changed: the
+    # one a slack source posts in each channel, or the one a recording source's widened
+    # scope needs, as add answers it; '' otherwise, and when it could not be built.
     notice: str = ""
     optout_reaction: str | None = Field(
         default=None,
