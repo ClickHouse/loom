@@ -1022,24 +1022,28 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 - **Local reranker turns.** A process runs one inference at a time over the first 30
   candidates, on its share of the CPUs (the CPUs divided by `LOOM_WEB_WORKERS`), and
   lets one more search wait for it; a search from another org than the running
-  inference's takes the wait from a waiter of the running org. A search that finds the
-  slot taken keeps its fused order and names `busy` in `degraded` at once when another
-  search holds the wait and it may not take it, or when the last inference's rate says
-  its own inference, after the running one, would not end before its rerank timeout or a
-  fixed cut of its caller's less 500 ms, or, for a search of another org than the
-  running inference's, when its wait would end before the running inference should; a
-  waiting search does the same when its time runs out. A search that finds the slot free
-  starts its inference, unless the time spent before it, such as a store read, left too
-  little before its deadline for the rate, where the time from the rerank's call to that
-  deadline would have been enough; it then names
-  `rerank:local: input_order_kept (timeout spent before inference)`, or
-  `deadline spent before inference` when a `code.search`'s `deadline_ms` set that
-  deadline, leaving the rerank stage less than its rerank timeout. Neither counts a
-  provider failure. To have fewer searches keep their order, give each web process more
-  CPUs (memory and CPU, above), or raise `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S`
-  (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for `knowledge.search`) or, for a
-  `code.search` over several namespaces, `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. The rules
-  for each check are in
+  inference's takes the wait from a waiter of the running org. A search's deadline is
+  its rerank timeout counted from the rerank's call, or, in `code.search`, what the
+  request's `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when it sends none) leaves the
+  rerank stage when that is sooner. A search that finds the slot taken keeps its fused
+  order and names `busy` in `degraded` at once when another search holds the wait and it
+  may not take it, or when the last inference's rate says its own inference, after the
+  running one, would not end before its deadline or a fixed cut of its caller's less 500
+  ms, or, for a search of another org than the running inference's, when its wait would
+  end before the running inference should; a waiting search does the same when its time
+  runs out. A search that finds the slot free starts its inference, unless the time
+  spent before it, such as a store read, left too little before its deadline for the
+  rate, where the time from the rerank's call to its deadline would have been enough; it
+  then names `rerank:local: input_order_kept (timeout spent before inference)`, or
+  `deadline spent before inference` when that deadline is `code.search`'s. Neither
+  counts a provider failure. To have fewer searches keep their order, give each web
+  process more CPUs (memory and CPU, above), or raise
+  `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
+  `knowledge.search`) or, for a `code.search` over several namespaces,
+  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. A `code.search` that names
+  `deadline spent before inference` needs a longer `deadline_ms`, or
+  `LOOM_CODE_SEARCH_DEADLINE_MS`, and not a longer rerank timeout. The rules for each
+  check are in
   [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,

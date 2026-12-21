@@ -193,13 +193,14 @@ counts a provider failure, and none starts an inference. Operator sizing is in
 
 - **The end.** A search's deadline is its rerank timeout counted from the rerank's call,
   so the checks it makes before the inference count against it. In `code.search` it is
-  what `deadline_ms` leaves the rerank stage when that ends first, and that stage's cut
-  names a cut rerank in `partial_reason`. A caller that cancels the search on a timer of
-  its own declares that cut (`cut_deadline`). A search stops waiting the reserve, 500 ms
-  (`CUT_RESERVE_S`), before its caller's cut, fixed or moving, so the steps after the
-  rerank still finish before the cut. A fixed cut also bounds the end a waiting search
-  is judged by: its end is its deadline, or the fixed cut less the reserve when that
-  comes first. A moving cut bounds only the wait.
+  what `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when the request sends none) leaves
+  the rerank stage when that ends first, and that stage's cut names a cut rerank in
+  `partial_reason`. A caller that cancels the search on a timer of its own declares that
+  cut (`cut_deadline`). A search stops waiting the reserve, 500 ms (`CUT_RESERVE_S`),
+  before its caller's cut, fixed or moving, so the steps after the rerank still finish
+  before the cut. A fixed cut also bounds the end a waiting search is judged by: its end
+  is its deadline, or the fixed cut less the reserve when that comes first. A moving cut
+  bounds only the wait.
 - **Declared cuts.** Fixed: a `code.search` over several namespaces or a repository
   group at its fan-out timeout (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`), a
   `context.pack`'s sections at three quarters of its `deadline_ms`, memory search's
@@ -238,7 +239,7 @@ counts a provider failure, and none starts an inference. Operator sizing is in
   and a search whose deadline passes during those checks, before it asks for the slot,
   name what set the deadline:
   `rerank:local: input_order_kept (timeout spent before inference)`, or
-  `deadline spent before inference` when a `code.search`'s `deadline_ms` did.
+  `deadline spent before inference` when `code.search`'s did.
 - **A cut inference.** No cut stops a started inference. A search whose inference
   outlasts its rerank timeout stops waiting at it, which memory search and `code.search`
   count as a provider failure and `knowledge.search` names in `degraded` without one.

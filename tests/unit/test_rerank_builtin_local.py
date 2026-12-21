@@ -2661,8 +2661,7 @@ async def test_code_search_names_the_deadline_its_checks_spent_when_its_stage_se
     """A code.search whose `deadline_ms` leaves the rerank stage 1 s, sooner than the 8 s of
     LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, reranks to that 1 s. With the units priced at
     0.9 s, checks that leave too little of it, or none, start no inference, and the kept
-    order names the deadline they spent, not the rerank timeout, which a longer one would
-    not have helped."""
+    order names the deadline they spent: a longer rerank timeout would not have helped."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
