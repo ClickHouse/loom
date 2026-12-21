@@ -717,8 +717,9 @@ def revised_validity(input: Any, existing: MemoryRow) -> dict[str, datetime | No
     sent = [t for t in (input.valid_at, input.valid_to) if t is not None]
     if not sent and not input.clear_valid_to:
         return {"valid_at": existing.valid_at, "valid_to": existing.valid_to}
-    if not all(fits_datetime_column(t) for t in sent):
-        raise ValidationError("valid_at and valid_to must fall between 1970 and 2106")
+    for name, at in (("valid_at", input.valid_at), ("valid_to", input.valid_to)):
+        if at is not None and not fits_datetime_column(at):
+            raise ValidationError(f"{name} must fall between 1970 and 2106", field=name)
 
     def bound(sent_at: datetime | None, held: datetime | None) -> datetime | None:
         at = held if sent_at is None else sent_at

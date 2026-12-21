@@ -149,8 +149,9 @@ def test_the_last_second_the_column_holds_is_kept_and_the_next_refused(model: ty
         None,
         last.replace(tzinfo=None),
     )
-    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+    with pytest.raises(ValidationError, match="between 1970 and 2106") as e:
         revised_validity(_input(model, valid_to=last + timedelta(seconds=1)), _row())
+    assert e.value.extra["field"] == "valid_to"
     first = datetime(1970, 1, 1, tzinfo=UTC)
     assert revised_validity(_input(model, valid_at=first), _row()) == (
         first.replace(tzinfo=None),
@@ -178,15 +179,16 @@ def test_the_refusal_compares_the_instants_not_the_offsets(model: type) -> None:
 def test_a_future_end_is_allowed(model: type) -> None:
     future = datetime(2099, 1, 1, tzinfo=UTC)
     out = revised_validity(_input(model, valid_to=future), _row(valid_at=START))
-    assert out[1] == future.replace(tzinfo=None, microsecond=0)
+    assert out[1] == future.replace(tzinfo=None)
 
 
 @BOTH
 @pytest.mark.parametrize("field", ["valid_at", "valid_to"])
 @pytest.mark.parametrize("sent", [datetime(2200, 1, 1), datetime(1969, 12, 31)])
 def test_a_bound_the_column_cannot_hold_is_refused(model: type, field: str, sent: datetime) -> None:
-    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+    with pytest.raises(ValidationError, match="between 1970 and 2106") as e:
         revised_validity(_input(model, **{field: sent}), _row())
+    assert e.value.extra["field"] == field
 
 
 @BOTH
