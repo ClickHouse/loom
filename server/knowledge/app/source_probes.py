@@ -360,13 +360,14 @@ def _slack_refusal(e: Exception) -> Exception:
 async def _slack_status(token: str, channel: str, *, private: bool) -> tuple[str, str]:
     """One channel's name and status; a channel Slack does not show the app, or shows
     only as a private one, is a status, never a refusal. `private`: the source reads
-    private channels, whose token holds their scopes."""
+    private channels, whose token holds their scopes; Slack answers a private channel the
+    app is not in as one that does not exist, so there that answer asks for the app."""
     from server.clients import slack
 
     try:
         info = await slack.channel_info(token, channel)
     except slack.ChannelNotFound:
-        return "", "channel_not_found"
+        return "", "not_in_channel" if private else "channel_not_found"
     except slack.MissingScope as e:
         if private or not e.needed.startswith("groups:"):
             raise

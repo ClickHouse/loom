@@ -984,10 +984,18 @@ def slack_mirrored(src: KnowledgeSource) -> bool:
     return src.kind == "slack" and mirror_synced(src)
 
 
+def private_access(kind: str, options: Mapping[str, Any]) -> str:
+    """Who reads the copies of a Slack source's private channels, from its
+    `private_channels` option (`members` or `namespace`); '' for a source that reads
+    none."""
+    private = options.get("private_channels") if kind == "slack" else None
+    return str(private.get("access") or "") if isinstance(private, Mapping) else ""
+
+
 def private_slack(src: KnowledgeSource) -> bool:
-    """Whether `src` is a Slack source that reads private channels (its
-    `private_channels` option), whoever reads their copies."""
-    return src.kind == "slack" and isinstance(src.kind_options.get("private_channels"), Mapping)
+    """Whether `src` is a Slack source that reads private channels, whoever reads their
+    copies."""
+    return bool(private_access(src.kind, src.kind_options))
 
 
 def turn_mapped(src: KnowledgeSource) -> bool:
@@ -1474,6 +1482,7 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "private_access",
     "private_slack",
     "prompt_not_before",
     "revoked_clock_cleared",

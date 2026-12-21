@@ -195,8 +195,7 @@ async def require_attested(
 def audience_of(options: Mapping[str, Any]) -> str:
     """Who can find a slack source's copies, as its notice names them
     (`slack_domain.NOTICE_AUDIENCES`): its private access, else `public`."""
-    private = options.get("private_channels")
-    return str(private.get("access")) if isinstance(private, Mapping) else "public"
+    return domain.private_access("slack", options) or "public"
 
 
 # The namespace kinds whose classification another op writes, which can make the
@@ -218,8 +217,8 @@ async def require_private_allowed(
     its classification, which never widens it again, member access runs with sign-in,
     and namespace access carries a person's attestation. Nothing for an add without
     either option."""
-    private = options.get("private_channels")
-    if private is None and "audience_attested" not in options:
+    access = domain.private_access("slack", options)
+    if not access and "audience_attested" not in options:
         return
     if not settings.knowledge_slack_private_channels_enabled:
         raise BadConfigError(PRIVATE_OFF, reason="private_channels_disabled")
@@ -245,7 +244,6 @@ async def require_private_allowed(
             f"{quoted_name(input.namespace)} is {what} can make standard again",
             reason=reason,
         )
-    access = private.get("access") if isinstance(private, Mapping) else None
     if access != "namespace" and "audience_attested" in options:
         raise BadConfigError(
             "audience_attested goes with private_channels access namespace",

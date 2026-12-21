@@ -3678,9 +3678,10 @@ namespace only on a person's statement that its readers are the channels' audien
   the workspace's directory (`users.list`, 1,000 members a page) while a read of it is
   under way, when its size is not known yet, or when reading it whole costs less, by its
   size at its last read; the directory read goes on across turns from where it stopped.
-  A read stops once past `IDENTITY_CACHE_MAX`, the identities one process keeps, since
-  reading on would evict what the read kept, and that size keeps the directory from
-  being read again for `DIRECTORY_TTL_S`. The list holds the confirmed emails of human
+  A read stops once past the identities one process keeps (`_IDENTITIES.maxsize`:
+  `IDENTITY_CACHE_MAX` unless `LOOM_PROCESS_CACHE_ENTRIES` sizes
+  `knowledge.slack_member_identities`), since reading on would evict what the read kept,
+  and that size keeps the directory from being read again for `DIRECTORY_TTL_S`. The list holds the confirmed emails of human
   members (`slack.member_access`); a member whose identity is not read yet is left out,
   which narrows the list, and the turn notes it: a channel whose identities do not all
   fit one turn is listed with those read, and wider at the next turn. A failed members
@@ -3714,6 +3715,14 @@ namespace only on a person's statement that its readers are the channels' audien
   `channel_public` for a channel that turned public and `not_a_channel` for a group
   message, and `channel_external` as for a public source; each stops the channel and
   removes its copies with cause `channel_change`.
+- **A channel Slack no longer shows.** Slack answers a bot token's `conversations.info`
+  and `conversations.history` of a private channel the app is not in with
+  `channel_not_found`, as for a deleted channel, so a private source cannot tell the two
+  apart and takes both as the app removed (`not_in_channel`), never `channel_not_found`:
+  the channel stops and no copy is removed. A member-access copy then admits nobody; a
+  followed channel stops after `ABSENT_LIMIT` syncs, its copies retired and read again
+  if the app rejoins. Removing a deleted channel from the source retires its copies. A
+  private-channel add refuses such a channel as `not_in_channel`.
 - **Who sees a private source's channels.** `knowledge.source.list` and `inspect` give a
   platform admin each channel and item in full, a namespace admin each channel's
   name-only fields (`slack_sources.shown_channels`) without a document count, and each

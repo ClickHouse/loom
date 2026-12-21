@@ -1879,7 +1879,7 @@ async def _add_shared(
         if card_sent
         else None
     )
-    private = _private_access(kind, options)
+    private = domain.private_access(kind, options)
     probe, items, config, initial = await _probe_new(
         input, kind, items, config, backfill, private=bool(private)
     )
@@ -1971,12 +1971,6 @@ async def _add_shared(
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
     return out
-
-
-def _private_access(kind: str, options: dict[str, Any]) -> str:
-    """A slack source's private access (`members` or `namespace`); '' for every other."""
-    private = options.get("private_channels") if kind == "slack" else None
-    return str(private.get("access") or "") if isinstance(private, dict) else ""
 
 
 async def _mirror_for_add(src: KnowledgeSource) -> str:

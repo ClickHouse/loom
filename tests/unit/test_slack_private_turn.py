@@ -668,21 +668,61 @@ def test_a_followed_channel_that_stays_unlisted_stops_holding_the_listing_back(
     assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "unread"
 
 
+@pytest.mark.parametrize("gone", ["app_removed", "deleted"])
 def test_a_followed_channel_the_app_left_admits_nobody_at_once(
-    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, gone: str
 ) -> None:
     """Fails when a followed channel whose lookup found the app left keeps its copies'
-    lists and holds the listing back until the follow item stops it: as for a channel
-    item the app left, its copies admit nobody at once, and the listing lands."""
+    lists and holds the listing back until the follow item stops it, or when its copies
+    are removed: Slack answers a private channel the app is not in as a deleted one, so
+    either is the app gone. Its copies admit nobody at once and the listing lands; the
+    second sync without it stops it and retires them, removing nothing."""
     src, written = _read_followed(world, docs, monkeypatch)
     listings = len(mirror.listings)
-    world.slack.channels[SECRET]["is_member"] = False
+    if gone == "deleted":
+        del world.slack.channels[SECRET]
+    else:
+        world.slack.channels[SECRET]["is_member"] = False
     world.advance(900)
     _turn(world, src, monkeypatch)
     entry = _own(world, src)["slack_channels"][SECRET]
     assert (entry["follow"], entry["absent_resolutions"]) == ("reading", "1")
     assert access_list.from_json(mirror.held[written]) == access_list.UNREAD
     assert len(mirror.listings) == listings + 1
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert _own(world, src)["slack_channels"][SECRET]["follow"] == "stopped"
+    assert (docs.retired, docs.removals) == ([written], [])
+
+
+@pytest.mark.parametrize("gone", ["app_removed", "deleted"])
+def test_a_channel_item_the_app_left_is_stopped_and_its_copies_kept_admitting_nobody(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    """Fails when a channel item Slack no longer shows the app is removed as deleted:
+    Slack answers a private channel the app is not in as a deleted one, so the source
+    stops it as the app removed, keeps its copies admitting nobody, and lands the
+    listing, with no members or history read of it."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
+    _turn(world, src, monkeypatch)
+    listings = len(mirror.listings)
+    if gone == "deleted":
+        del world.slack.channels[SECRET]
+    else:
+        world.slack.channels[SECRET]["is_member"] = False
+    world.slack.requests.clear()
+    world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert _own(world, src)["slack_channels"][SECRET]["status"] == "not_in_channel"
+    assert (result.status, result.error) == ("failed", "not_in_channel: #secret-project")
+    assert docs.removals == []
+    assert access_list.from_json(mirror.held[stored]) == access_list.UNREAD
+    assert len(mirror.listings) == listings + 1
+    assert _requests(world, "conversations.members") == [OTHER]
 
 
 @pytest.mark.parametrize("failing", ["failed", "missed", "conversations.members"])
@@ -810,10 +850,12 @@ def test_a_directory_past_what_the_process_keeps_is_not_read_on_nor_again(
 ) -> None:
     """Fails when a directory read goes on past the identities the process keeps, which
     evicts those it just read, or when a later turn reads that directory again, the
-    people cache's lifetime later included: the read stops once past IDENTITY_CACHE_MAX,
-    and the members it did not reach are read one by one, then and in every later turn
-    for DIRECTORY_TTL_S."""
-    monkeypatch.setattr(source_sync_slack, "IDENTITY_CACHE_MAX", 1500)
+    people cache's lifetime later included: the read stops once past the cache's bound,
+    LOOM_PROCESS_CACHE_ENTRIES's when it sets one, and the members it did not reach or
+    its last page evicted are read one by one, then and in every later turn for
+    DIRECTORY_TTL_S."""
+    # As LOOM_PROCESS_CACHE_ENTRIES=knowledge.slack_member_identities=1500 sizes it.
+    monkeypatch.setattr(source_sync_slack._IDENTITIES, "_maxsize", 1500)
     clock = _Clock()
     monkeypatch.setattr(ttl_cache, "time", clock)
     emails = _workspace(world, 3000, 10)
@@ -822,8 +864,9 @@ def test_a_directory_past_what_the_process_keeps_is_not_read_on_nor_again(
     stored = _put(docs, mirror, src, DAY, "ann@example.com")
     _turn(world, src, monkeypatch)
     methods = world.slack.methods()
-    # Two pages of 1,000 reach past 1,500; the members after them are looked up.
-    assert (methods.count("users.list"), methods.count("users.info")) == (2, 100)
+    # Two pages of 1,000 reach past 1,500; the members after them, and the 50 among the
+    # 500 people the second page evicted, are looked up.
+    assert (methods.count("users.list"), methods.count("users.info")) == (2, 150)
     assert mirror.lists[-1] == {stored: access_list.AccessList(emails=tuple(emails))}
     # The size outlives the people cache, so the directory is not read again after it.
     clock.ahead += source_sync_slack.USER_CACHE_TTL_S

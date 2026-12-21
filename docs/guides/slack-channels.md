@@ -480,7 +480,8 @@ oauth_config:
 
 A public source's token that holds `groups:read` or `groups:history` is still refused.
 A private channel's id starts with `C` or `G`; give it as an item (`--item channel:G…`)
-or an id on the dashboard.
+or an id on the dashboard. Invite the app first: a private channel the app is not in is
+refused with `not_in_channel`.
 
 Who can find the copies is set when the source is added, and an update never changes it:
 
@@ -518,27 +519,38 @@ confirmed, as for a public channel.
   `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` before it is used, one member at a time or,
   for many members, from the workspace's member list. A member not read yet is left out
   of the list until a later pass reads them, so a large channel's first passes may admit
-  only part of its members. A members read that fails marks the channel's list unread
-  and its copies admit nobody until a pass reads it. A channel with more members than
-  `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not read (`members_over_limit`): its copies
-  admit nobody, and the source's other channels stay readable. The copies of a channel
-  the source does not read, stopped, past the follow limit, left by the app or failed
-  in a pass's members read, admit nobody; a channel whose check Slack failed in a pass,
-  a followed channel that Slack's channel listing missed in a pass with no lookup
-  settling it, or every followed channel when that listing failed, keeps its copies'
-  lists until a pass checks it again. A channel whose check, listing or members read
-  fails once half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its members
-  were last read, before any pass read them, or when that read found it past the member
-  limit, no longer holds the source's listing back: its copies admit nobody until a
-  pass reads its members, and the other channels stay readable. The source's listing is
-  recorded once every channel's members were read and every copy's list written, with
-  none of its writes still waiting to be published. Once the source's last listing is
-  older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its copies admit nobody. Mining
-  is off for these copies.
+  only part of its members. Mining is off for these copies. In a pass, a channel's
+  copies are:
+  - **Kept** with their lists when the pass's member reads did not reach the channel,
+    when Slack failed its check, or when Slack's channel listing failed or missed a
+    followed channel with no lookup settling it, for as long as the channel holds the
+    listing back (below). None of its history is read until a pass reads its members.
+  - **Admitting nobody** when the source does not read the channel (stopped, past the
+    follow limit, no longer an item, or left by the app), when its members read failed,
+    or when it has more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES`
+    (`members_over_limit`, and none of its history is read). The source's other channels
+    stay readable.
+  - **Holding the listing back** when the channel's check, Slack's channel listing or
+    its members read failed, until half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its
+    members were last read; then its copies admit nobody and the listing goes on without
+    it. A channel whose members no pass read, or whose last read found it past the
+    member limit, never holds it back.
+
+  The source's listing is recorded once every channel's members were read and every
+  copy's list written, with none of its writes still waiting to be published. Once the
+  source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
+  copies admit nobody.
+
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
 - A channel that turns public, is shared with another organisation or is a group message
   is stopped and its copies are removed.
+- Slack answers a private channel the app is not in as one that does not exist, so a
+  deleted channel and one the app was removed from look the same, and both are taken as
+  the app removed: the channel is stopped and nothing is removed; with members access its
+  copies admit nobody. A followed one stops after two syncs, its copies retired, and is
+  read again if the app rejoins. To remove a deleted channel's copies, remove the channel
+  from the source.
 - A platform admin sees each channel and item of a private source in full on
   `knowledge.source.list` and `inspect`. A namespace admin sees each channel's id, name,
   status, follow state and waiting and confirmation times, without a document count, so
@@ -613,6 +625,9 @@ paused method's first, which it does not send.
 | The app was removed from the channel            | Stops reading it and removes nothing; invite the app back, then read it again.                       |
 | The channel was deleted                         | Removes the threads it read from it; remove the channel from the source.                             |
 | The channel was archived                        | Keeps its threads and reads nothing new.                                                             |
+
+On a source of private channels, a deleted channel is handled as one the app was removed
+from ([private channels](#private-channels)).
 
 Removal runs up to 500 documents a turn, and a document under a legal hold waits for the
 hold's end.

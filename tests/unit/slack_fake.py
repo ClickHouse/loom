@@ -6,7 +6,9 @@ unit suite's in-memory upstream budgets, inside the scope the caller opens.
 A channel is public, unshared and holds the app unless `channel(...)` says otherwise; a
 private one answers `missing_scope` (`groups:read`), as Slack does for a token without a
 private-channel scope, unless the token's scopes hold `groups:read` and `groups:history`
-(`PRIVATE_SCOPES`). `members[channel]` answers conversations.members, paged
+(`PRIVATE_SCOPES`). Such a token is answered `channel_not_found` for a private channel the
+app is not in, as Slack answers a bot token: as if the channel did not exist.
+`members[channel]` answers conversations.members, paged
 `page_size_members` at a time. `queue(method, response)` answers the next request of `method`
 with `response` instead.
 
@@ -114,6 +116,8 @@ class FakeSlack:
                 return _refused("channel_not_found")
             if found["is_private"] and not self._private(request):
                 return _refused("missing_scope", needed="groups:history")
+            if _hidden(found):
+                return _refused("channel_not_found")
             return self._history(params)
         if method == "conversations.replies":
             return self._replies(params)
@@ -181,10 +185,13 @@ class FakeSlack:
             return _refused("channel_not_found")
         if found["is_private"] and not private:
             return _refused("missing_scope", needed="groups:read")
+        if _hidden(found):
+            return _refused("channel_not_found")
         return httpx.Response(200, json={"ok": True, "channel": found})
 
     def _members(self, params: httpx.QueryParams) -> httpx.Response:
-        if params["channel"] not in self.channels:
+        found = self.channels.get(params["channel"])
+        if found is None or _hidden(found):
             return _refused("channel_not_found")
         held = self.members.get(params["channel"], [])
         size = min(int(params.get("limit") or self.page_size_members), self.page_size_members)
@@ -215,6 +222,11 @@ class FakeSlack:
         more = start + self.page_size < len(held)
         meta = {"next_cursor": str(start + self.page_size) if more else ""}
         return httpx.Response(200, json={"ok": True, "channels": page, "response_metadata": meta})
+
+
+def _hidden(channel: dict[str, Any]) -> bool:
+    """Whether Slack hides `channel` from the app: a private channel it is not in."""
+    return bool(channel["is_private"] and not channel["is_member"])
 
 
 def _key(ts: str) -> tuple[int, int]:

@@ -334,9 +334,17 @@ def test_the_check_runs_again_under_the_lease(
     assert calls == [True, True]
 
 
-def test_a_private_source_s_channel_must_be_private(world: _World, private: dict[str, Any]) -> None:
+def test_a_private_source_s_channel_must_be_a_private_channel_the_app_is_in(
+    world: _World, private: dict[str, Any]
+) -> None:
     world.slack.channel("G0123GDMS", "mpdm-a--b", private=True, mpim=True)
-    for cid, reason in ((DESIGN, "channel_public"), ("G0123GDMS", "not_a_channel")):
+    # Slack answers a private channel the app is not in as one that does not exist.
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True, member=False)
+    for cid, reason in (
+        (DESIGN, "channel_public"),
+        ("G0123GDMS", "not_a_channel"),
+        (OTHER_SECRET, "not_in_channel"),
+    ):
         refused = _refusal(
             app.handle_knowledge_source_add(
                 _private_add(MEMBERS, items=[{"type": "channel", "id": cid}])

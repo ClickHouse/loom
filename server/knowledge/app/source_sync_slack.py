@@ -56,23 +56,15 @@ legs, and the turn's state is written however it ends.
 
 A source of private channels reads the private channels the app is in, with a token of
 the private scopes; a channel that turns public, is shared outside the organisation or
-is a group direct message is stopped and its copies removed. With member access its
-copies, and its sync state, live in the namespace's mirror (`_mirrored_turn`): each
-reading channel's members are read before its history, in a cycle that goes on across
-turns when one turn's share does not reach them all (`_member_lists`), and each copy's
-access list holds the confirmed emails of the channel's human members whose identity
-the process holds, read one by one or from the workspace's directory (`_identities`). A
-copy of a channel that is stopped, past the follow limit or no longer an item admits
-nobody, as does one of a followed channel a lookup found the app left. A channel whose
-check failed, or a followed channel no follow listing showed (the listing failed, or
-missed it with no lookup settling it), keeps its copies' lists and reads none of its
-history. A members read that fails, or a channel past
-`knowledge_source_acl_max_entries` members, leaves its copies' lists unread and reads
-none of its history. The listing row that vouches for every list carries the start of
-the cycle, and is written only once every list of it is; a channel whose check, follow
-listing or members read keeps failing stops holding it back once its members were last
-read half of `knowledge_source_acl_stale_seconds` ago, or at once if no turn read them
-or that read found it past the member limit, its copies admitting nobody.
+is a group direct message is stopped and its copies removed. Slack shows a private
+channel the app is not in as deleted, so such a source takes a deleted channel as one
+the app left: stopped, its copies kept. With member access its copies, and its sync
+state, live in the namespace's mirror (`_mirrored_turn`): each reading channel's members
+are read before its history (`_member_lists`), each copy's access list holds the
+confirmed emails of the channel's human members (`_identities`), and the listing row
+vouches for the lists once every one is written. When a list is kept, unread or holds
+the listing back is set out in docs/architecture/document-sources.md ("Private
+channels").
 """
 
 from __future__ import annotations
@@ -152,11 +144,12 @@ IDENTITY_LOOKUPS = 15
 # not a setting: directory members read in the time of one users.info (users.list hands out
 # 1000 a page at a fifth of users.info's tier)
 DIRECTORY_COST = 200
-# not a setting: member identities one process keeps; a directory read stops once past
-# them, since reading on would evict the identities the read just kept
+# not a setting: member identities one process keeps unless LOOM_PROCESS_CACHE_ENTRIES
+# names `knowledge.slack_member_identities`; a directory read stops once past the cache's
+# bound (`_IDENTITIES.maxsize`), since reading on would evict the identities it just kept
 IDENTITY_CACHE_MAX = 50_000
 # not a setting: how long a process keeps where a workspace directory's read stands and its
-# size, so a directory past IDENTITY_CACHE_MAX is read again at most this often
+# size, so a directory past the identity cache's bound is read again at most this often
 DIRECTORY_TTL_S = 24 * 3600
 WALK_SHARE_LEFT = 0.25  # not a setting: the rotation stops with a quarter left for the walks
 RECHECK_PER_TURN = 60  # not a setting: thread re-reads a turn (72 s paced)
@@ -231,8 +224,8 @@ _IDENTITIES: TtlCache[tuple[str, str], tuple[slack_domain.MemberIdentity, float]
 class _Directory:
     """Where this process's read of one workspace's member directory stands: the cursor
     its next page starts from ('' at the start), the members read since the start, and
-    how many the last read that reached the end held, or that stopped past
-    IDENTITY_CACHE_MAX (0 before one)."""
+    how many the last read that reached the end held, or that stopped past the identity
+    cache's bound (0 before one)."""
 
     cursor: str = ""
     read: int = 0
@@ -967,12 +960,15 @@ async def _status_of(
 
 async def _channel_gone(t: _Turn, channel: str) -> str | None:
     """Whether a channel Slack's lookup did not find is deleted (`channel_not_found`)
-    or turned private, by one history read; None for any other answer."""
+    or turned private, by one history read; None for any other answer. Slack hides a
+    private channel from an app that is not in it as if it were deleted, so a source of
+    private channels takes that answer as the app removed (`not_in_channel`), which
+    removes no copy."""
     oldest = slack_domain.ts_of(t.floor(channel))
     try:
         await slack.history(t.token, channel, oldest=oldest, limit=1)
     except slack.ChannelNotFound:
-        return "channel_not_found"
+        return "not_in_channel" if t.private else "channel_not_found"
     except slack.MissingScope as e:
         if t.private or not e.needed.startswith("groups:"):
             raise
@@ -989,24 +985,15 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
 
 
 async def _member_lists(t: _Turn) -> None:
-    """Each reading channel's access list, from its members read now, in the cycle's
-    order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is left; then
-    every stored copy's list brought to its channel's (`_rewrite_lists`), and every copy
-    this turn writes takes it (`_Turn.lists`). A channel the reads did not reach, one
-    whose check failed this turn, or one the follow item reads that no follow listing
-    showed this turn (the listing failed, or missed it with no lookup settling it) keeps
-    its copies' lists and gets no history, and the cycle goes on from the first such
-    channel in a later turn; one a lookup found the app left (`_Turn.left`) is not read,
-    and its copies admit nobody at once. A channel whose members could not all be read,
-    or that has more than knowledge_source_acl_max_entries, has its copies' lists unread
-    and none of its history read. A list leaves out a member whose identity is not read
-    yet (`_identities`). The turn vouches for the start `ListsCycle.advance` answers once
-    every changed list is written, and for nothing after a failed members read. A channel
-    whose check failed, that no follow listing showed, or whose members read failed holds
-    neither back once its members were last read half of
-    knowledge_source_acl_stale_seconds ago, when no turn read them, or when that read
-    found it past the member limit (`_holds_listing`): its copies admit nobody until a
-    turn reads its members."""
+    """Each reading channel's access list, from its members read now (`_member_list`),
+    in the cycle's order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is
+    left, then every stored copy's list brought to its channel's (`_rewrite_lists`). A
+    channel whose change this turn is not known keeps its copies' lists while it holds
+    the listing back (`_holds_listing`) and is unread otherwise; one the reads did not
+    reach keeps them too. No history of either is read this turn, and the cycle goes on
+    from the first of them. The listing may vouch for the cycle's start once every
+    changed list is written (`_Turn.vouched`), and for nothing while a failed members
+    read holds it back."""
     # Whether these changed is not known: their check failed, or no listing showed them
     # and no lookup found the app left them.
     unchecked = t.unreadable | {
@@ -1042,13 +1029,11 @@ async def _member_lists(t: _Turn) -> None:
 
 
 def _holds_listing(t: _Turn, cid: str) -> bool:
-    """Whether `cid`, unchecked this turn or whose members read failed (`_member_lists`),
-    still holds the listing back: while its members were last read under half of
-    knowledge_source_acl_stale_seconds ago, so the listing it holds back stays within that
-    bound whatever the sync interval, and were within knowledge_source_acl_max_entries.
-    Past that bound, when no turn read its members, so no history of it was read either,
-    or when that read was past the limit, so its copies admit nobody already, it does not,
-    and the listing vouches for its copies admitting nobody."""
+    """Whether `cid`, unchecked this turn or whose members read failed, holds the
+    listing back: only while its last members read is under half of
+    knowledge_source_acl_stale_seconds old and found it within
+    knowledge_source_acl_max_entries, so the listing it holds back stays within that
+    bound. Otherwise its copies are left admitting nobody, which the listing vouches for."""
     entry = t.entries[cid]
     read_at = parse_iso_aware(entry["members_read_at"])
     hold = timedelta(seconds=settings.knowledge_source_acl_stale_seconds / 2)
@@ -1174,12 +1159,12 @@ async def _identities(
 def _directory_first(at: _Directory, due: int) -> bool:
     """Whether `due` identities, more than one turn reads one by one, are read from the
     workspace's directory first: while a read of it is under way, when its size is not
-    known yet (the read learns it, and stops past IDENTITY_CACHE_MAX), or when reading it
-    whole costs less than they do (DIRECTORY_COST) by its size at its last read; never a
-    directory past IDENTITY_CACHE_MAX."""
+    known yet (the read learns it, and stops past the identity cache's bound), or when
+    reading it whole costs less than they do (DIRECTORY_COST) by its size at its last
+    read; never a directory past that bound (`_IDENTITIES.maxsize`)."""
     if at.cursor or not at.size:
         return True
-    return at.size <= IDENTITY_CACHE_MAX and due > at.size // DIRECTORY_COST
+    return at.size <= _IDENTITIES.maxsize and due > at.size // DIRECTORY_COST
 
 
 def _kept_identities(
@@ -1221,8 +1206,9 @@ async def _read_directory(t: _Turn, phase: PassBudget) -> None:
     """Read the workspace's member directory (`users.list`) on from where this process
     stopped, a page at a time while `phase` lasts, keeping each member's identity. The
     read stops at the directory's end, and the next one starts over, as it does after a
-    page Slack failed; it also stops once past IDENTITY_CACHE_MAX members, a size that
-    keeps the directory from being read again for DIRECTORY_TTL_S (`_directory_first`)."""
+    page Slack failed; it also stops once past the identity cache's bound
+    (`_IDENTITIES.maxsize`), a size that keeps the directory from being read again for
+    DIRECTORY_TTL_S (`_directory_first`)."""
     team = t.auth.team_id
     at = _DIRECTORIES.get(team) or _Directory()
     while not phase.exhausted():
@@ -1242,7 +1228,7 @@ async def _read_directory(t: _Turn, phase: PassBudget) -> None:
         for user in users:
             _keep_identity(team, user, read_at)
         read = at.read + len(users)
-        more = bool(cursor) and read <= IDENTITY_CACHE_MAX
+        more = bool(cursor) and read <= _IDENTITIES.maxsize
         at = _Directory(cursor, read, at.size) if more else _Directory(size=read)
         _DIRECTORIES.put(team, at)
         if not more:
