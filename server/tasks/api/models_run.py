@@ -36,6 +36,7 @@ from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 from server.tasks.api.models_question import QuestionSummary
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.intents import (
@@ -991,7 +992,7 @@ class RunGradeOutput(BaseModel):
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
-class RunGetInput(BaseModel):
+class RunGetInput(ReplyChars):
     org: str
     namespace: str
     run_id: str = Field(min_length=1, max_length=128)
@@ -1120,7 +1121,7 @@ class RunGetOutput(BaseModel):
     cwd: str | None = None
 
 
-class RunActiveInput(BaseModel):
+class RunActiveInput(ReplyChars):
     org: str
     namespace: str
     # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
@@ -1309,7 +1310,7 @@ class RunActiveOutput(BaseModel):
     generated_at: str = ""
 
 
-class RunRelianceInput(BaseModel):
+class RunRelianceInput(ReplyChars):
     """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
     what the run's client reported relying on.
 
@@ -1477,7 +1478,7 @@ class RunRelianceOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class RunListInput(BaseModel):
+class RunListInput(ReplyChars):
     org: str
     namespace: str
     # Only this agent's runs; "", "*" or "-" = every agent.

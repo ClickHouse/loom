@@ -62,6 +62,7 @@ from server.knowledge.domain.sources import (
     MAX_WALK_FOLDERS,
 )
 from server.operations.base import CREDENTIAL
+from server.operations.reply_shape import ReplyChars
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -961,6 +962,14 @@ class KnowledgeSourceSync(BaseModel):
         "`checks_held` does not list included. 0 when none is held, and for a source "
         "whose copies are in a mirror.",
     )
+    held_now: int | None = Field(
+        default=None,
+        description="How many credential-shaped values the source's documents hold aside "
+        "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
+        "`knowledge.source.list` fills it; null there for a source whose copies are in a "
+        "mirror, whose list leaves out the documents a reader may not read, and when the "
+        "count could not be read (noted in `degraded`); null on every other read.",
+    )
     cut_reason: str = Field(
         default="",
         description="Which bound cut the last sync pass short: documents (the worker "
@@ -1382,7 +1391,7 @@ class KnowledgeSourceEntry(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceListInput(BaseModel):
+class KnowledgeSourceListInput(ReplyChars):
     """A namespace's document sources, each with its sync state and who reads its copies.
     Any reader of the namespace may list them; the credential is never returned."""
 
@@ -1952,7 +1961,7 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     card: SourceCardSummary | None = Field(default=None, description=_CARD_WRITTEN)
 
 
-class KnowledgeSourceParseLinksInput(BaseModel):
+class KnowledgeSourceParseLinksInput(ReplyChars):
     """Read pasted links as a source's items, with no request to any store and
     nothing written: each link answers its kind and item, or why it is unreadable.
     Any reader of the namespace may."""
@@ -1981,7 +1990,7 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
     links: list[KnowledgeSourceParsedLink] = Field(default_factory=list)
 
 
-class KnowledgeSourceInspectInput(BaseModel):
+class KnowledgeSourceInspectInput(ReplyChars):
     """One document source: its items, sync state, documents and who reads its copies.
     The documents are the 200 most recently ingested. Any reader of the namespace may;
     the credential is never returned."""

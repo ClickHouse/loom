@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.reply_shape import ReplyChars
+
 LearningStatus = Literal["pending", "promoted", "rejected"]
 ReviewDecision = Literal["promote", "reject", "rewrite"]
 # What a review decided: a rewritten draft is stored under the status `rejected`.
@@ -16,7 +18,7 @@ ReviewDecision = Literal["promote", "reject", "rewrite"]
 ListedDecision = Literal["", "promoted", "rejected", "rewritten"]
 
 
-class LearningsListInput(BaseModel):
+class LearningsListInput(ReplyChars):
     org: str
     namespace: str
     status: LearningStatus | None = None  # None = pending
@@ -143,7 +145,7 @@ class LearningsReviewOutput(BaseModel):
 
 # Per-namespace pending/promoted/rejected counts + approve-ratio for the
 # Health view's Extraction Quality panel.
-class LearningsQualityInput(BaseModel):
+class LearningsQualityInput(ReplyChars):
     org: str
     namespace: str | None = None  # None = org-wide rollup
     # Only candidates from this producer; None counts every producer. The default

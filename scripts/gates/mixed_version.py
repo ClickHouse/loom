@@ -208,6 +208,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 
@@ -2796,17 +2797,19 @@ class Scenario:
             version == str(boundary.ENTITY_VERSION),
             f"the analyst entities are at N's version ({version})",
         )
-        policy = sql(
-            self.ch_port,
-            "SELECT select_filter FROM system.row_policies WHERE short_name = {name:String} "
-            "AND database = 'loom' AND table = 'memory'",
-            {"name": boundary.POLICY_NAME},
-        )
-        try:
-            secrets = boundary.policy_spellings(policy)
-        except ValueError as e:
-            self.check(False, f"the memory policy names the scope key ({e})")
+        from server.insights.app.analysis import opened_secrets
+        from server.settings import settings
+
+        # The scope key from Loom's sealed row: from ClickHouse 26.12
+        # system.row_policies prints a policy's key as [HIDDEN]. This process's
+        # settings hold its own environment's JWT secret, not the servers'.
+        sealed = sql(self.ch_port, "SELECT sealed FROM loom.analysis_secrets FINAL WHERE id = 0")
+        with mock.patch.object(settings, "jwt_secret", JWT_SECRET):
+            opened = opened_secrets(sealed)
+        if opened is None:
+            self.check(False, "loom.analysis_secrets opens under the servers' JWT secret")
             return
+        secrets = boundary.key_spellings(opened[0])
         # An older build's probe errors can hold the pads in clear in the
         # server log: its search starts now.
         since = sql(self.ch_port, "SELECT now()")

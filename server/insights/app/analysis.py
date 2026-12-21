@@ -203,7 +203,7 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
         drawn = json.dumps({"key": secrets.token_hex(32), "password": _drawn_password()})
         await store.store_secrets(seal(_SECRETS_PURPOSE, drawn))
         sealed = await store.sealed_secrets()
-    opened = _opened(sealed)
+    opened = opened_secrets(sealed)
     if opened is None:
         return (
             "loom.analysis_secrets does not open with LOOM_JWT_SECRET (set "
@@ -214,7 +214,10 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
     return ""
 
 
-def _opened(sealed: str | None) -> tuple[bytes, str] | None:
+def opened_secrets(sealed: str | None) -> tuple[bytes, str] | None:
+    """The scope key and the analyst password a `loom.analysis_secrets` row
+    holds, or None when there is none or it does not open with this process's
+    JWT secrets."""
     plain = unseal(_SECRETS_PURPOSE, sealed or "")
     if not plain:
         return None
@@ -412,7 +415,7 @@ async def reprobe() -> None:
     no path serves on a check that did not pass."""
     global _loaded
     try:
-        stored = _opened(await store.sealed_secrets())
+        stored = opened_secrets(await store.sealed_secrets())
         if stored is not None and stored != _loaded:
             refused, _, _ = await _past_the_cap(functools.partial(_canary_refusal, stored))
             if not refused:

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingEvidence
+from server.operations.reply_shape import ReplyChars
 
 # The settings a proposal can change. Extraction rules are drafted as the per-request
 # instructions, the only place they live per writer: the operator extraction policy
@@ -32,7 +33,7 @@ TuneTarget = Literal[
 ]
 
 
-class NamespaceTuneInput(BaseModel):
+class NamespaceTuneInput(ReplyChars):
     """Draft changes to a namespace's rules, categories, guide, ontology and document
     settings. The rules, categories and guide come from what its rows and the audit show,
     the ontology from its entity graph, and the chunking and extractor settings from its

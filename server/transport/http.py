@@ -39,12 +39,21 @@ from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import admission, idempotency, llm_free, ratelimit, request_work, tenant_slots
+from server.core import (
+    admission,
+    idempotency,
+    llm_free,
+    ratelimit,
+    read_envelope,
+    request_work,
+    tenant_slots,
+)
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     LoomServerError,
     RateLimitedError,
+    ReplyBudgetTooSmallError,
     UnknownBranchError,
     handler_failure_detail,
     unverified_class,
@@ -55,6 +64,7 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.identity.app.request_scope import request_narrowed
+from server.memory.app import read_receipts
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -102,6 +112,7 @@ from server.transport.arg_check import ignored_block, named_argument_error, unse
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer, reply_budget
 
 SENTINEL = "-"
 
@@ -867,12 +878,51 @@ async def _finish_success(
     elapsed_ms: int,
     idem: tuple[idempotency.Scope | None, str | None],
 ) -> Any:
-    """After a successful handler: the ledger row (which ticks the request metrics), the
-    retrieval-quality metrics, the op.ok log line, the response body (with
-    its ignored_args) and the post-handler rows. Returns
-    the response body."""
+    """After a successful handler: the response body (with its ignored_args) and the
+    post-handler rows, which keep its full shape; the body fitted to the call's reply
+    budget and the receipts of what it carries; then the ledger row (which ticks the
+    request metrics and records the cut), the retrieval-quality metrics and the op.ok log
+    line. A body that does not fit its budget is refused with its ledger row. Returns the
+    response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
+
+    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
+
+    # The budget-violation, audit and replay rows, in one concurrent round.
+    await post_handler_rows(
+        op,
+        transport="http",
+        request_id=request_id,
+        org=identity["org"],
+        namespace=identity["namespace"],
+        # The ledger row's agent, read once the gate admitted the call.
+        agent=ledger_identity(op.name, raw_body)["agent"],
+        actor=op_audit_actor(auth),
+        input_obj=payload,
+        elapsed_ms=elapsed_ms,
+        response_body=response_body,
+        idem=idem,
+        replay_headers={"X-Schema-Version": SCHEMA_VERSION},
+    )
+    try:
+        fitted = await fit_answer(
+            op, result, response_body, input_obj=payload, auth=auth, measure=HTTP_MEASURE
+        )
+    except ReplyBudgetTooSmallError as refused:
+        _emit_event(
+            op,
+            request_id,
+            raw_body,
+            elapsed_ms,
+            success=False,
+            error_code=refused.code,
+            error=refused,
+        )
+        detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
+        raise HTTPException(refused.status_code, detail=detail) from refused
+    response_body = fitted.payload
+    await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
 
     _emit_event(
         op,
@@ -911,25 +961,6 @@ async def _finish_success(
             "loom.elapsed_ms": elapsed_ms,
             "loom.request_id": request_id,
         },
-    )
-
-    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
-
-    # The budget-violation, audit and replay rows, in one concurrent round.
-    await post_handler_rows(
-        op,
-        transport="http",
-        request_id=request_id,
-        org=identity["org"],
-        namespace=identity["namespace"],
-        # The ledger row's agent, read once the gate admitted the call.
-        agent=ledger_identity(op.name, raw_body)["agent"],
-        actor=op_audit_actor(auth),
-        input_obj=payload,
-        elapsed_ms=elapsed_ms,
-        response_body=response_body,
-        idem=idem,
-        replay_headers={"X-Schema-Version": SCHEMA_VERSION},
     )
     return response_body
 
@@ -970,6 +1001,20 @@ def _with_error_headers(
             raise HTTPException(status, detail=detail, headers=headers) from error
 
     return respond
+
+
+async def _handled_within_budget(
+    op: Operation, response: Response, call: _HttpCall, payload: Any, replay: gates.Replay
+) -> Any:
+    """The handler and its answer under the call's reply budget, which binds the handler,
+    the fit and the receipts, which wait for the fitted reply. Returns the response body."""
+    budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
+    with read_envelope.bind_budget(budget), read_receipts.deferring():
+        result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
+        _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
+        return await _finish_success(
+            op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
+        )
 
 
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
@@ -1061,11 +1106,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
                 **sli_columns(op.name, "http"),
             ):
-                result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
-                _success_headers(response, elapsed_ms, handler_ms, op, raw_body, result)
-                return await _finish_success(
-                    op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
-                )
+                return await _handled_within_budget(op, response, call, payload, replay)
 
     async def observed(request: Request, response: Response) -> Any:
         with invocation.http_call(request.headers, op.name) as span:

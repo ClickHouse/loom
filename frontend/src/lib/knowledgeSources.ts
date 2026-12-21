@@ -122,6 +122,10 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
+  /** How many values the source's documents hold aside, counted to 201; null for a
+   *  source whose copies are in a mirror or when the count could not be read, absent
+   *  from an older server. */
+  held_now?: number | null;
   /** Credential-shaped values the last turn masked. Absent from an older server. */
   secrets_masked?: number;
   /** Credential-shaped values the last turn held apart behind a placeholder. */
@@ -4022,3 +4026,38 @@ export const ASSIGN_WORDS = {
   narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
+
+/** One value a source's documents hold aside (`knowledge.source.held`). */
+export interface HeldItem {
+  item_id: string;
+  source_uri: string;
+  title: string;
+  kind: string;
+  revision: number;
+  chunk_idx: number;
+  /** The text around the value: its placeholder, every other credential masked. */
+  preview: string;
+  held_at: string;
+}
+
+/** A `knowledge.source.held` answer: a list's page, or a release's or a purge's result. */
+export interface HeldAnswer {
+  items: HeldItem[];
+  next_cursor: string;
+  item_id: string;
+  state: "" | "released" | "purged";
+  /** The document was rewritten now; false: its next write applies the decision. */
+  rewritten: boolean;
+  revision: number;
+}
+
+/** The toast after a release or a purge. */
+export function heldDoneWords(out: HeldAnswer): string {
+  const done = out.state === "purged" ? "Purged" : "Released";
+  return out.rewritten ? `${done} as revision ${out.revision}` : `${done}; the next write of this document applies it`;
+}
+
+/** The link of a source row's held values: "Held (N)", "Held (200+)" past a page. */
+export function heldLinkText(n: number): string {
+  return n > 200 ? "Held (200+)" : `Held (${n})`;
+}

@@ -392,8 +392,8 @@ def _pads(key: bytes) -> tuple[bytes, bytes]:
     return bytes(b ^ 0x36 for b in padded), bytes(b ^ 0x5C for b in padded)
 
 
-# key_spellings and policy_spellings serve the log checks (the isolation
-# tests and the mixed-version gate), kept beside the pads they spell.
+# key_spellings serves the log checks (the isolation tests and the
+# mixed-version gate), kept beside the pads it spells.
 def key_spellings(key: bytes) -> list[str]:
     """The hex spellings of `key` and its HMAC pads, and the printable runs
     of 0x36 ('6') and 0x5C ('\\') its zero padding XORs to."""
@@ -403,16 +403,6 @@ def key_spellings(key: bytes) -> list[str]:
 # A hex literal in a policy's text, as written or TSV-escaped: the key and
 # its pads are spelled so.
 KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)\\?'\)")
-
-
-def policy_spellings(select_filter: str) -> list[str]:
-    """The spellings of the key a policy filter holds; the filter may be
-    TSV-escaped."""
-    literals = KEY_LITERAL.findall(select_filter)
-    key = next((h for h in literals if len(h) == 64), None)
-    if key is None:
-        raise ValueError("the policy holds no 32-byte key literal")
-    return key_spellings(bytes.fromhex(key))
 
 
 def _hmac_sql(key: bytes, payload: str) -> str:
@@ -553,6 +543,18 @@ def policy_sql(db: str, name: str, table: str, using: str, to: str) -> str:
     )
 
 
+def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, str]:
+    """The analyst's scope policy by table, in the scope `key` signs: a policy
+    table's live rows, the canary's every row. `db` is already quoted."""
+    condition = policy_filter(names, key)
+    user = f"`{ANALYST_USER}`"
+    scoped = {
+        t.name: policy_sql(db, POLICY_NAME, t.name, f"({t.live}) AND {condition}", user)
+        for t in policy_tables()
+    }
+    return {**scoped, CANARY_TABLE: policy_sql(db, POLICY_NAME, CANARY_TABLE, condition, user)}
+
+
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant."""
     selected = ", ".join(c.name for c in _EVENT_COLUMNS)
@@ -599,7 +601,7 @@ def entity_sql(
     so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"
     identified = f"IDENTIFIED WITH sha256_password BY {sql_string(password)}"
-    condition = policy_filter(names, key)
+    scoped = scope_policies_sql(db, names, key)
     profile = [*inherit_settings(inherit), *profile_settings()]
 
     out = [
@@ -609,14 +611,14 @@ def entity_sql(
     ]
     for t in policy_tables():
         out.append(policy_sql(db, OTHERS_POLICY_NAME, t.name, "1", f"ALL EXCEPT {user}"))
-        out.append(policy_sql(db, POLICY_NAME, t.name, f"({t.live}) AND {condition}", user))
+        out.append(scoped[t.name])
     for name in REFUSED_TABLES:
         out.append(policy_sql(db, OTHERS_POLICY_NAME, name, "1", f"ALL EXCEPT {user}"))
         out.append(policy_sql(db, POLICY_NAME, name, "0", user))
     out.append(f"INSERT INTO {db}.{CANARY_TABLE} (id) VALUES (0)")
     out.append(policy_sql(db, OTHERS_POLICY_NAME, CANARY_TABLE, "1", f"ALL EXCEPT {user}"))
     # Last of the policies: a canary that reads under the key means all of them do.
-    out.append(policy_sql(db, POLICY_NAME, CANARY_TABLE, condition, user))
+    out.append(scoped[CANARY_TABLE])
     out.append(f"ALTER SETTINGS PROFILE {user} SETTINGS " + ", ".join(profile))
     out.extend(f"REVOKE SELECT ON {db}.{table} FROM {user}" for table in EVENT_STORAGE_TABLES)
     out.extend(

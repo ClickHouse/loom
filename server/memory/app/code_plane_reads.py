@@ -20,6 +20,7 @@ from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
+from server.llm import endpoint_posture
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
 from server.memory.domain.code_change import LOCATED, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
@@ -45,7 +46,10 @@ async def lesson_namespaces(org: str, code_namespace: str, extra: Sequence[str])
     candidates = [*own, *extra, trunk_namespace(org, code_namespace) or code_namespace]
     names = list(dict.fromkeys(n for n in candidates if n))
     seen = await readable_namespaces(org, set(names))
-    return [ns for ns in names if ns in seen]
+    shown = [ns for ns in names if ns in seen]
+    for ns in shown:  # the read's answer may quote their memories
+        endpoint_posture.note_quoted(org, ns, records=None)
+    return shown
 
 
 def _named(qualified_name: str, defs: list[Definition]) -> list[Definition]:

@@ -26,7 +26,6 @@ from server.knowledge.app.search import ChunkHit
 from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_call, mcp_tools
-from server.transport.mcp_runs import caller_session
 from tests.unit.test_mcp_lean_results import PAYLOAD as SEARCH_PAYLOAD
 
 ORG = "dev"
@@ -224,9 +223,7 @@ def test_the_loom_search_text_names_the_unread_namespaces() -> None:
         )
         if more:
             payload["coverage"]["legs"][0].update(reason="fanout_limit", namespaces_more=more)
-        answer = mcp_tools.search_answer(
-            payload, {"query": "q"}, "local", caller_session(None, "session-1")
-        )
+        answer = mcp_tools.search_answer(payload, {"query": "q"}, "local")
         return str(answer["content"][0]["text"])
 
     assert "Not read: work, home; name one to search it." in _text(["work", "home"]).splitlines()
@@ -261,9 +258,7 @@ def test_the_unread_count_of_legs_with_different_names_is_a_floor() -> None:
                 for leg, names, more in legs
             ],
         }
-        answer = mcp_tools.search_answer(
-            payload, {"query": "q"}, "local", caller_session(None, "session-1")
-        )
+        answer = mcp_tools.search_answer(payload, {"query": "q"}, "local")
         return str(answer["content"][0]["text"])
 
     fanned = ("memory", ["ns-0"], 9)

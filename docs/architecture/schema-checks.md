@@ -745,6 +745,10 @@ no decimal family. The account holds `SELECT` on both views and on `src`.
 | `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
 | `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
 
+Where `optimize_if_transform_const_strings_to_lowcardinality` is on, ClickHouse's default
+from 26.12, `multi_if` reads `LowCardinality(String)`. The comparison ignores the
+wrapper, so its finding is the same.
+
 ### Counts
 
 | Count                                              | Value   |

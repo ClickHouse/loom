@@ -16,10 +16,8 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
-# How long the doctor's rolled-back statements wait for a lock: under Postgres's
-# deadlock_timeout (1 s by default), so when a migration then waits on the doctor, the
-# doctor gives up before Postgres's deadlock check could cancel the migration.
-_TRIAL_LOCK_WAIT_MS = 100  # not a setting: kept under deadlock_timeout, as above
+# Postgres's deadlock_timeout in milliseconds, the unit pg_settings gives it in.
+_DEADLOCK_TIMEOUT_MS = "SELECT setting::int FROM pg_settings WHERE name = 'deadlock_timeout'"
 _ROLE = """
 SELECT rolconnlimit AS conn_limit, coalesce(rolconfig, '{}') AS config,
   pg_has_role(current_user, oid, 'USAGE WITH ADMIN OPTION') AS admin_option
@@ -305,10 +303,15 @@ async def role_after(
 ) -> surface_pg.RoleState:
     """The role as `statements`, sent in one transaction, leave it. The transaction commits
     when `keep` holds of that state and rolls back otherwise, so no other session sees
-    them. A password goes as its SCRAM verifier."""
+    them. A password goes as its SCRAM verifier. Until then it holds the catalog rows they
+    change, which DDL in schema loom takes too, so each statement waits for a lock at most
+    as long as `surface_pg.lock_wait_ms` derives from deadlock_timeout and fails past it:
+    DDL it would otherwise deadlock with goes on."""
+    wait_ms = surface_pg.lock_wait_ms(int(await conn.fetchval(_DEADLOCK_TIMEOUT_MS)))
     tx = conn.transaction()
     await tx.start()
     try:
+        await conn.execute(f"SET LOCAL lock_timeout = '{wait_ms}ms'")
         for sql in statements:
             await conn.execute(sql)
         state = await role_state(conn, role)
@@ -325,8 +328,5 @@ async def role_after(
 
 async def role_tried(conn: Any, role: str, statements: list[str]) -> surface_pg.RoleState:
     """The role as `statements` would leave it (`loom doctor`), in a transaction that always
-    rolls back. Until then it holds the catalog rows they change, which DDL in schema loom
-    takes too, so each statement waits at most _TRIAL_LOCK_WAIT_MS for a lock and fails
-    past it: a migration it would otherwise deadlock with goes on."""
-    bounded = [f"SET LOCAL lock_timeout = '{_TRIAL_LOCK_WAIT_MS}ms'", *statements]
-    return await role_after(conn, role, bounded, lambda _: False)
+    rolls back."""
+    return await role_after(conn, role, statements, lambda _: False)

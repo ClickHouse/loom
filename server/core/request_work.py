@@ -136,6 +136,10 @@ class RequestWork:
     # stored answer), `committed` (rebuilt from what an earlier send committed) or
     # `refused` (the store did not answer); "" for none.
     idempotent_replay: str = ""
+    # The reply budget the call ran under, in characters, None for none; and its cut as
+    # `<reason>:<dropped>:<clipped>`, "" when the reply was not cut (`note_reply`).
+    reply_chars: int | None = None
+    reply_cut: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
@@ -476,6 +480,13 @@ def note_idempotent_replay(outcome: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.idempotent_replay = outcome
+
+
+def note_reply(chars: int | None, cut: str = "") -> None:
+    """Note the call's reply budget and how its reply was cut, for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.reply_chars, bag.reply_cut = chars, cut
 
 
 def count_once(name: str) -> bool:

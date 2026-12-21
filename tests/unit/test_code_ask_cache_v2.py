@@ -21,11 +21,14 @@ import pytest
 
 from server.code.app import answers as ca
 from server.code.app import answers_cache, answers_entry
+from server.code.app import search as code_search
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.settings import settings
+from tests.unit.code_search_world import ChunkRepo, chunk_row
 
 _REAL_INJECT = ca._inject_memory_context
+_REAL_SEARCH = code_search.search
 
 ORG = "clickhouse"
 NS = "code-clickhouse"
@@ -201,6 +204,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             abstain_reason="no strong match in the code index",
             units=[] if state["abstain"] else _units(),
             history={},
+            history_as_caller=False,
             retrieval_confidence=0.5,
         )
 
@@ -412,6 +416,132 @@ def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
     assert out.source == "synthesized" and out.cache == "bypassed"
     assert canary not in out.answer
     assert len(repo.inserts) == 1  # nothing written for the narrowed caller either
+
+
+class _Echo(_LLM):
+    """A synthesizer whose answer repeats the prompt it was shown, so an answer holds the
+    tracker's records exactly when its history showed them."""
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        out = await super().complete(system, user, max_tokens, **kw)
+        if system != answers_entry._EXPAND_SYSTEM:
+            out.text = f"{user} [src/a.cpp:1-10].\nCOVERAGE: full"
+        return out
+
+
+def _numbered(granted: dict[str, Any], *, units: bool = True) -> Any:
+    """A search for issue 7 whose history looked it up in the bound tracker as its caller:
+    `granted` holds the tracker's record when the caller may read it."""
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        item = {"number": 7, "kind": "issue" if granted or units else "unknown", **granted}
+        return SimpleNamespace(
+            abstain=not units,
+            abstain_reason="no strong match in the code index",
+            units=_units() if units else [],
+            history={"intent": "number", "numbers": [7], "items": [item], "prs": []},
+            history_tracker="qa-restricted" if granted else "",
+            history_as_caller=True,
+            retrieval_confidence=0.5,
+        )
+
+    return _search
+
+
+def test_an_answer_on_a_history_read_under_the_trackers_grant_is_never_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A history of numbered items is read under the asking caller's grant on the bound
+    tracker, its records or none; the cache is served to every reader of the code
+    namespace, so each caller is answered from the history their own grant reads."""
+    import server.code.app.search as cs
+
+    canary = "CANARY-restricted-verdict"
+    granted: dict[str, Any] = {}
+    monkeypatch.setattr(cs, "search", _numbered(granted))
+    repo, q = env["repo"], "what fixed issue 7?"
+    first = _ask(repo, q, llm=_Echo())  # a caller who reads the code namespace, not the tracker
+    assert first.source == "synthesized" and "#7 is an issue" in first.answer
+    granted["tracker"] = {"kind": "issue", "bisect_outcome": canary}
+    second = _ask(repo, q, llm=_Echo())  # a caller with the grant
+    assert second.source == "synthesized" and canary in second.answer
+    granted.clear()
+    third = _ask(repo, q, llm=_Echo())
+    assert third.source == "synthesized" and canary not in third.answer
+    assert repo.inserts == []
+
+
+def test_an_abstain_on_a_history_read_under_the_trackers_grant_is_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 7 is in the bound tracker and not yet in the code index's items: a caller
+    without the grant on the tracker abstains, and a caller with it is answered from the
+    tracker's record, not served the first caller's abstain."""
+    import server.code.app.search as cs
+
+    granted: dict[str, Any] = {}
+    monkeypatch.setattr(cs, "search", _numbered(granted, units=False))
+    repo, q = env["repo"], "what is #7?"
+    first = _ask(repo, q, llm=_Echo())
+    assert first.abstain and first.abstain_reason == "no strong match in the code index"
+    granted["tracker"] = {"kind": "issue", "bisect_outcome": "bisected"}
+    second = _ask(repo, q, llm=_Echo())
+    assert second.source == "synthesized" and "bisect bisected" in second.answer
+    assert repo.inserts == []
+
+
+class _Indexed(ChunkRepo, _Repo):
+    """The answer cache's store beside a code index whose legs rank a unit of each cached
+    file and whose items hold issue 117585 and no pull request."""
+
+    rows = (
+        chunk_row("a1", "src/a.cpp", "a::drop", 1, lex_score=9.0, distance=0.1),
+        chunk_row("b1", "src/b.cpp", "b::merge", 1, lex_score=8.0, distance=0.2),
+    )
+
+    async def items_by_number(self, org: str, ns: str, nums: list[int]) -> dict[int, Any]:
+        return {
+            117585: {"number": 117585, "is_pr": 0, "title": "parts are dropped", "state": "closed"}
+        }
+
+    async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: Any) -> dict:
+        return {}
+
+    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: Any) -> list:
+        return []
+
+
+def test_a_number_question_through_the_search_pipeline_is_never_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """code.ask over the search pipeline itself: its history route looks issue 117585 up in the
+    bound tracker under the asking caller's grant and marks the result, so no answer is
+    cached, and a caller with the grant is answered from the record."""
+    from server.tracker.app import binding, facts
+
+    canary = "CANARY-restricted-verdict"
+    granted = {"qa-restricted": False}
+
+    async def authorized(org: str, code_ns: str, *, hides_answer: bool = True) -> str:
+        return "qa-restricted" if granted["qa-restricted"] else ""
+
+    async def records(org: str, tracker_ns: str, nums: list[int]) -> dict[int, Any]:
+        return {117585: {"kind": "issue", "bisect_outcome": canary}}
+
+    monkeypatch.setattr(code_search, "search", _REAL_SEARCH)
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", authorized)
+    monkeypatch.setattr(facts, "tracker_facts_for_numbers", records)
+    monkeypatch.setattr(settings, "code_search_card_leg", False)
+    monkeypatch.setattr(settings, "code_search_concept_expand_model", "")
+    repo, q = _Indexed(), "what fixed issue 117585?"
+    repo._ch.files.update(env["repo"]._ch.files)
+    first = _ask(repo, q, llm=_Echo())  # a caller who reads the code namespace, not the tracker
+    assert first.source == "synthesized" and "#117585 is an issue" in first.answer
+    assert canary not in first.answer
+    granted["qa-restricted"] = True
+    second = _ask(repo, q, llm=_Echo())
+    assert second.source == "synthesized" and canary in second.answer
+    assert repo.inserts == []
 
 
 def _memory(*items: tuple[str, str], org: str = ORG) -> ca.MemoryContext:

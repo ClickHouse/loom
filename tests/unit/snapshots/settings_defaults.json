@@ -871,6 +871,7 @@
  "mcp_loom_search_profile_soft_similarity": 0.3,
  "mcp_loom_search_tracker_timeout_s": 3.0,
  "mcp_ratelimit_retry_max_wait_s": 2.0,
+ "mcp_reply_max_chars": 48000,
  "mcp_schema_profile": "standard",
  "mcp_session_run_idle_seconds": 1800,
  "mcp_session_run_sweep_interval_seconds": 60,
