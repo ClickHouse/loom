@@ -31,23 +31,25 @@ from uuid import UUID
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.paths_jobs import KIND, RETENTION_DAYS
 from server.code.domain.index.scip_jobs import job_id
-from server.code.store.index import pg_scip_jobs
+from server.code.store.index import upload_jobs
 from server.core import governance_journal, jobs, pg
 
-# What an erasure waits for a part in flight, as for a `code_scip` part.
-UPLOAD_LEASE_S = pg_scip_jobs.UPLOAD_LEASE_S
 _KEEP_S = RETENTION_DAYS * 86400.0
 
-# The job as an upload finds it, locked: its state, payload and age, this part's recorded
-# hash, and for part 0 the stored header.
+# The job as an upload finds it, locked: its state, payload and age.
 _LOCK = """
-SELECT j.state, j.payload, extract(epoch FROM clock_timestamp() - j.created_at) AS age_s,
-    coalesce(h.payload_hash, '') AS recorded, coalesce(hd.header, '') AS header
-FROM loom.jobs j
-LEFT JOIN loom.job_part_hashes h ON h.org = j.org AND h.job_id = j.id AND h.seq = $5
-LEFT JOIN loom.job_headers hd ON hd.org = j.org AND hd.job_id = j.id AND $5 = 0
-WHERE j.org = $1 AND j.id = $2 AND j.kind = $3 AND j.namespace = $4
-FOR UPDATE OF j
+SELECT state, payload, extract(epoch FROM clock_timestamp() - created_at) AS age_s
+FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 AND namespace = $4
+FOR UPDATE
+"""
+# This part's recorded hash and, for part 0, the stored header. A statement of its own
+# after the lock: one that waits for a row lock re-reads only the locked row and keeps its
+# first snapshot of every other table, which misses what the lock's holder recorded.
+_RECORDED = """
+SELECT coalesce((SELECT payload_hash FROM loom.job_part_hashes
+        WHERE org = $1 AND job_id = $2 AND seq = $3), '') AS recorded,
+    coalesce((SELECT header FROM loom.job_headers
+        WHERE org = $1 AND job_id = $2 AND $3 = 0), '') AS header
 """
 # Held to the transaction's end: a namespace's starts run one at a time, so each one's
 # `created_at` is later than every job of the namespace already committed, and each counts
@@ -140,11 +142,12 @@ ORDER BY s LIMIT $4
 
 @dataclasses.dataclass(frozen=True)
 class Found:
-    """A job as an upload finds it under its row lock: its state, whether a run has taken
-    it, how long ago it was started, its part count, this part's recorded hash ('' for
-    none) and, for part 0, its stored header."""
+    """A job as an upload finds it under its row lock: its state and payload, whether a
+    run has taken it, how long ago it was started, its part count, this part's recorded
+    hash ('' for none) and, for part 0, its stored header."""
 
     state: str
+    payload: dict[str, Any]
     taken: bool
     age_s: float
     total_parts: int
@@ -218,15 +221,21 @@ def _id(batch_id: str, namespace: str) -> UUID:
     return job_id(KIND, batch_id, namespace)
 
 
-def _found(row: Any) -> Found:
-    payload = row["payload"]
+async def _locked(conn: Any, org: str, job: UUID, namespace: str, seq: int) -> Found | None:
+    """The job under its row lock with this part's recorded hash; None when there is none."""
+    row = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
+    if row is None:
+        return None
+    part = await conn.fetchrow(_RECORDED, org, job, seq)
+    payload = dict(row["payload"])
     return Found(
         state=str(row["state"]),
+        payload=payload,
         taken="cursor" in payload,
         age_s=float(row["age_s"]),
         total_parts=int(payload["total_parts"]),
-        recorded=str(row["recorded"]),
-        header=str(row["header"]),
+        recorded=str(part["recorded"]),
+        header=str(part["header"]),
     )
 
 
@@ -258,53 +267,51 @@ async def begin_part(
     limits: Limits,
     parts_at: str | None,
 ) -> Begun | None:
-    """The batch's job under an upload lease of `UPLOAD_LEASE_S` from now, in one
-    transaction under its row lock: started with `header` (part 0's) when missing, then
-    held to `check`. None when there is no job and no `header`. A cancelled job (an
-    erasure fenced it) and a part `check` finds recorded with this content take no lease.
-    A job created here keeps its parts under the bucket prefix `parts_at`, or in
-    ClickHouse for None, and every later part of it goes there. Full when the namespace
-    holds `limits.waiting` waiting jobs, asked under the start lock, so two starts cannot
-    both pass it; OrgFull when `size` more bytes would take the org's waiting jobs past
-    `limits.org_bytes`, which parts of other jobs recorded meanwhile can pass by what is
-    in flight."""
+    """The batch's job under an upload lease of `UPLOAD_LEASE_S` from now (`upload_jobs`),
+    in one transaction under its row lock: started with `header` (part 0's) when missing,
+    then held to `check` and `limits`. None when there is no job and no `header`. A
+    cancelled job (an erasure fenced it) and a part `check` finds recorded with this
+    content take no lease. A job created here keeps its parts under the bucket prefix
+    `parts_at`, or in ClickHouse for None."""
     job = _id(batch_id, namespace)
     bounds = (org, KIND, float(limits.window_s), float(limits.idle_s))
     async with pg.transaction() as conn:
-        row = await conn.fetchrow(_LOCK, org, job, KIND, namespace, seq)
+        found = await _locked(conn, org, job, namespace, seq)
         created = False
-        if row is None and header is not None:
+        if found is None and header is not None:
             await conn.execute(_START_LOCK, org, namespace)
-            args = (*bounds, namespace, int(limits.waiting))
-            waiting = [str(r["batch_id"]) for r in await conn.fetch(_WAITING, *args)]
-            if len(waiting) >= limits.waiting:
-                raise Full(waiting)
-            new = _new_payload(batch_id, header, parts_at)
-            start = (org, job, KIND, namespace, new, header.canonical())
-            created = await conn.fetchval(_START, *start) is not None
-            row = await conn.fetchrow(_LOCK, org, job, KIND, namespace, seq)
-        if row is None:
+            # A start of this batch that held the lock before this one may have made the job.
+            found = await _locked(conn, org, job, namespace, seq)
+            if found is None:
+                args = (*bounds, namespace, int(limits.waiting))
+                waiting = [str(r["batch_id"]) for r in await conn.fetch(_WAITING, *args)]
+                if len(waiting) >= limits.waiting:
+                    raise Full(waiting)
+                new = _new_payload(batch_id, header, parts_at)
+                start = (org, job, KIND, namespace, new, header.canonical())
+                created = await conn.fetchval(_START, *start) is not None
+                found = await _locked(conn, org, job, namespace, seq)
+        if found is None:
             return None
-        payload = row["payload"]
         begun = Begun(
             job=job,
-            state=str(row["state"]),
+            state=found.state,
             created=created,
             stored=False,
-            parts_in=str(payload["parts_in"]),
-            parts_at=str(payload.get("parts_at") or ""),
-            received=int(payload["received"]),
-            total_parts=int(payload["total_parts"]),
+            parts_in=str(found.payload["parts_in"]),
+            parts_at=str(found.payload.get("parts_at") or ""),
+            received=int(found.payload["received"]),
+            total_parts=found.total_parts,
             lease_end=None,
         )
         if begun.state == "cancelled":
             return begun
-        if check(_found(row)):
+        if check(found):
             return dataclasses.replace(begun, stored=True)
         held = int(await conn.fetchval(_ORG_WAITING_BYTES, *bounds))
         if held + size > limits.org_bytes:
             raise OrgFull(held)
-        lease_end = await conn.fetchval(_LEASE, org, job, float(UPLOAD_LEASE_S))
+        lease_end = await conn.fetchval(_LEASE, org, job, float(upload_jobs.UPLOAD_LEASE_S))
     return dataclasses.replace(begun, lease_end=lease_end)
 
 
@@ -335,12 +342,12 @@ async def record_part(
     part count; None when the job is gone or cancelled."""
     job = _id(batch_id, namespace)
     async with pg.transaction() as conn:
-        row = await conn.fetchrow(_LOCK, org, job, KIND, namespace, seq)
-        if row is None or row["state"] == "cancelled":
+        found = await _locked(conn, org, job, namespace, seq)
+        if found is None or found.state == "cancelled":
             return None
-        payload = dict(row["payload"])
-        total = int(payload["total_parts"])
-        if not check(_found(row)):
+        payload = dict(found.payload)
+        total = found.total_parts
+        if not check(found):
             await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
             payload["received"] = int(payload["received"]) + 1
             payload["bytes"] = int(payload["bytes"]) + size
@@ -373,10 +380,9 @@ async def status(org: str, namespace: str, batch_id: str, *, missing_shown: int)
 
 
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
-    """Delete the jobs enqueued more than the retention ago, as `pg_scip_jobs.sweep` does,
-    a job counting itself, its header row and its hash rows."""
-    own_rows = 2  # the job and its header row
-    return await pg_scip_jobs.sweep_uploads(KIND, _KEEP_S, limit, after, own_rows=own_rows)
+    """Delete the jobs enqueued more than the retention ago (`upload_jobs.sweep`), a job
+    counting itself, its header row and its hash rows."""
+    return await upload_jobs.sweep(KIND, _KEEP_S, limit, after, own_rows=2)
 
 
 async def due_age(after: datetime | None) -> float:

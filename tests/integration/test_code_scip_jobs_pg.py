@@ -28,7 +28,7 @@ from server.code.app import ingest as h
 from server.code.app.index import erasing, scip_delta
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store import index as store_index
-from server.code.store.index import pg_scip_jobs
+from server.code.store.index import pg_scip_jobs, upload_jobs
 from server.code.workers import scip_apply
 from server.core import election_fence, jobs, org_registry, pg, rmt_carry
 from server.core.errors import (
@@ -436,7 +436,7 @@ async def test_the_upload_lease_is_reported_in_every_state(ch: _ClickHouse) -> N
 async def test_a_write_its_lease_no_longer_covers_is_refused_unsent(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pg_scip_jobs, "UPLOAD_LEASE_S", 0.0)
+    monkeypatch.setattr(upload_jobs, "UPLOAD_LEASE_S", 0.0)
     with pytest.raises(OverloadedError) as e:
         await _upload(_batch(), 0)
     assert e.value.extra["retry_after_s"] == 1

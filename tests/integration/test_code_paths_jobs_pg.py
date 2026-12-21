@@ -205,6 +205,41 @@ async def _leave(batch: str, ns: str = NS) -> None:
     )
 
 
+class _HeldCommit:
+    """Holds the first Postgres transaction whose statements all ran open, before its
+    commit, until `release` is set: of two that queue on one lock, the one that holds it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.reached = asyncio.Event()
+        self.release = asyncio.Event()
+        real = pg.transaction
+
+        @asynccontextmanager
+        async def transaction() -> AsyncIterator[Any]:
+            async with real() as conn:
+                yield conn
+                if not self.reached.is_set():
+                    self.reached.set()
+                    await self.release.wait()
+
+        monkeypatch.setattr(pg, "transaction", transaction)
+
+
+async def _waits_on_a_lock(*uploads: asyncio.Task[Any]) -> None:
+    """Return once a statement of the test's database waits on a lock; fail when one of
+    `uploads` ends first, which it does when nothing made it wait."""
+    for _ in range(500):
+        assert not any(u.done() for u in uploads), "an upload did not wait"
+        waiting = await pg.fetchval(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        if waiting:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("no statement waits on a lock")
+
+
 async def test_part_0_starts_a_job_with_its_header_once_and_the_last_part_makes_it_due(
     env: SimpleNamespace,
 ) -> None:
@@ -268,12 +303,19 @@ async def test_a_part_again_is_kept_as_recorded_and_other_content_is_refused(
 async def test_starts_are_ordered_by_creation_under_the_advisory_lock(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(paths_ingest, "WAITING_BATCHES_MAX", 20)
-    batches = [_id(n) for n in range(10, 18)]
+    """A start waits for the namespace's start before it to commit, so the jobs are
+    created in the order their starts commit."""
+    first, second = _id(10), _id(11)
     head, payloads = _shipment(2)
-    await asyncio.gather(*(_upload(b, 0, head, payloads) for b in batches))
-    made = [(await _job(b))["created_at"] for b in batches]
-    assert len(set(made)) == len(batches)
+    held = _HeldCommit(monkeypatch)
+    one = asyncio.create_task(_upload(first, 0, head, payloads))
+    await asyncio.wait_for(held.reached.wait(), 10)  # its start is not committed
+    two = asyncio.create_task(_upload(second, 0, head, payloads))
+    await _waits_on_a_lock(one, two)
+    held.release.set()
+    await one
+    await two
+    assert (await _job(first))["created_at"] < (await _job(second))["created_at"]
 
 
 async def test_a_part_after_the_take_or_past_the_window_is_refused(env: SimpleNamespace) -> None:
@@ -369,15 +411,83 @@ async def test_a_namespace_holds_two_waiting_batches_and_a_third_start_waits(
     await _ship(_id(41))
 
 
-async def test_two_starts_for_the_last_waiting_slot_take_it_once(env: SimpleNamespace) -> None:
+async def test_two_starts_for_the_last_waiting_slot_take_it_once(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _ship(_id(25))
     head, payloads = _shipment(2)
-    racing = [_id(26), _id(27)]
-    done = await asyncio.gather(
-        *(_upload(b, 0, head, payloads) for b in racing), return_exceptions=True
-    )
-    assert sorted(type(d).__name__ for d in done) == ["CodePathsIngestOutput", "OverloadedError"]
+    held = _HeldCommit(monkeypatch)
+    one = asyncio.create_task(_upload(_id(26), 0, head, payloads))
+    await asyncio.wait_for(held.reached.wait(), 10)  # its start is not committed
+    two = asyncio.create_task(_upload(_id(27), 0, head, payloads))
+    await _waits_on_a_lock(one, two)
+    held.release.set()
+    assert (await one).parts_received == 1
+    with pytest.raises(OverloadedError) as full:
+        await two
+    assert _id(25) in full.value.message and _id(26) in full.value.message
     assert await pg.fetchval("SELECT count(*) FROM loom.jobs") == 2
+
+
+async def test_a_retry_of_part_0_while_the_first_is_in_flight_takes_its_job(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Part 0 of a new batch sent again while the first upload's start is not committed,
+    in a namespace with one waiting batch: the retry waits for that start, finds its job
+    and is not counted against it."""
+    await _ship(_id(60))
+    batch = _id(61)
+    head, payloads = _shipment(30)
+    held = _HeldCommit(monkeypatch)
+    one = asyncio.create_task(_upload(batch, 0, head, payloads))
+    await asyncio.wait_for(held.reached.wait(), 10)  # its start is not committed
+    two = asyncio.create_task(_upload(batch, 0, head, payloads))
+    await _waits_on_a_lock(one, two)
+    held.release.set()
+    done = await asyncio.gather(one, two, return_exceptions=True)
+    assert [type(d).__name__ for d in done] == ["CodePathsIngestOutput"] * 2
+    assert [d.parts_received for d in done] == [1, 1]
+    assert await pg.fetchval("SELECT count(*) FROM loom.jobs") == 2
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["same-content", "other-content"])
+async def test_two_uploads_of_one_part_in_flight_record_it_once(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """Two uploads of one part both lease the job and store the part; the second to
+    record waits for the first's commit and reads the hash it recorded: the same content
+    is answered with the counts, other content is refused."""
+    batch = _id(50)
+    head, payloads = _shipment(30)
+    await _upload(batch, 0, head, payloads)
+    env.ch.hold = asyncio.Event()
+    one = asyncio.create_task(_upload(batch, 1, head, payloads))
+    await asyncio.wait_for(env.ch.held.wait(), 10)  # leased, waiting to store the part
+    env.ch.held.clear()
+    other = payloads[1] if same else payloads[2]
+    two = asyncio.create_task(_upload(batch, 1, head, payloads, payload=other))
+    await asyncio.wait_for(env.ch.held.wait(), 10)
+    held = _HeldCommit(monkeypatch)
+    env.ch.hold.set()
+    await asyncio.wait_for(held.reached.wait(), 10)  # the first record is not committed
+    await _waits_on_a_lock(one, two)
+    held.release.set()
+    done = await asyncio.gather(one, two, return_exceptions=True)
+    if same:
+        assert [type(d).__name__ for d in done] == ["CodePathsIngestOutput"] * 2
+        assert [d.parts_received for d in done] == [2, 2]
+    else:
+        assert sorted(type(d).__name__ for d in done) == [
+            "CodePathsIngestOutput",
+            "ValidationError",
+        ]
+        refused = next(d for d in done if isinstance(d, ValidationError))
+        assert refused.to_detail()["code"] == "BATCH_CONFLICT"
+    assert (await _job(batch))["payload"]["received"] == 2
+    hashes = await pg.fetchval(
+        "SELECT count(*) FROM loom.job_part_hashes WHERE job_id = $1", _job_id(batch)
+    )
+    assert hashes == 2
 
 
 async def test_an_orgs_waiting_parts_are_bounded_across_its_namespaces(

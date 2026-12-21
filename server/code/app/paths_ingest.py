@@ -48,7 +48,7 @@ from server.code.api.models_paths import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index import erasing, tier_health
-from server.code.app.ingest import _JOB_STATUS, _lease_ended, shown_batch_error
+from server.code.app.ingest import JOB_STATUS, lease_ended, shown_batch_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.index import path_snapshot
@@ -56,7 +56,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects
+from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.ch import sequential_reads
@@ -519,7 +519,7 @@ def _part_check(
                 "start a new batch",
                 code="BATCH_CONFLICT",
             )
-        if (status := _JOB_STATUS[found.state]) != "pending":
+        if (status := JOB_STATUS[found.state]) != "pending":
             raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
         if found.taken or found.state != "ready":
             raise ValidationError(
@@ -592,20 +592,9 @@ async def _ingest_job(
     header: PathsHeader | None,
     began: int,
 ) -> CodePathsIngestOutput:
-    """Under the Postgres authority the batch is a `code_paths` job (`pg_paths_jobs`), and
-    a part is taken in three steps. The job is started by part 0 under the namespace's
-    advisory lock, which orders the starts with no lease and bounds the namespace's
-    waiting batches, and leased for the part under its row lock after `_part_check` and
-    the org's bound on waiting bytes; a job part 0 creates while `document_object_store`
-    is `s3` keeps its parts under a bucket prefix of its own, drawn here, and any other in
-    ClickHouse. Under that upload lease the erasure ledger is asked again since the upload
-    began, and the part is stored before the lease ends, where the job was placed. The
-    job then records it under its row lock, held to the same check: a part that a
-    concurrent upload recorded with other content, or a batch the apply took meanwhile, is
-    refused there. An erasure's fence reports the upload lease in every state, so it waits
-    for a part in flight before it purges, and a part whose re-check ran after the erasure
-    was recorded is refused. A job this upload created and was refused for before it
-    stored a part is deleted again (`drop_unrecorded`)."""
+    """Under the Postgres authority the batch is a `code_paths` job (`pg_paths_jobs`): the
+    job is leased for the part (started by part 0), the part is stored under that lease
+    where the job was placed, and the job records it."""
     batch_id, seq = input.batch_id, input.seq
     data = input.payload.encode("utf-8")
     payload_hash = hashlib.sha256(data).hexdigest()
@@ -620,13 +609,14 @@ async def _ingest_job(
             total_parts=total,
             complete=received >= total,
         )
-    ends_at = pg_lease.lease_deadline(pg_paths_jobs.UPLOAD_LEASE_S, started)
+    # An erasure's fence waits out this lease, so a part stored within it lands first.
+    ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
     put_id = None
     with rmt_carry.under_lease(ends_at):
         try:
             await _require_not_erased_since(org, ns, began)  # an erasure is the answer first
             if time.monotonic() >= ends_at:
-                raise _lease_ended()
+                raise lease_ended()
         except Exception:
             await pg_paths_jobs.drop_unrecorded(org, begun)
             raise
@@ -635,9 +625,10 @@ async def _ingest_job(
                 begun.parts_at, seq, input.payload, payload_hash, ends_at=ends_at
             )
             if put_id is None:
-                raise _lease_ended()
+                raise lease_ended()
         else:
             await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
+    # Held to the check again: a concurrent upload may have recorded the part meanwhile.
     recorded = await pg_paths_jobs.record_part(
         org, ns, batch_id, seq, payload_hash, len(data), check, put_id=put_id
     )
@@ -691,7 +682,7 @@ async def _shown_job(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
     found = await pg_paths_jobs.status(org, ns, batch_id, missing_shown=MISSING_PARTS_SHOWN)
     if found is None:
         return None
-    status = _JOB_STATUS[found.state]
+    status = JOB_STATUS[found.state]
     applied_at = ""
     if status == "applied" and found.finished_at is not None:
         applied_at = str(to_naive_utc(found.finished_at).replace(microsecond=0))
