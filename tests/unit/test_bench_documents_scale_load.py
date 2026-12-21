@@ -337,7 +337,7 @@ def test_an_entry_the_build_lacks_is_not_built_and_withholds_the_run() -> None:
         "facet.counts": "the answer holds no facet_counts",
     }
     built = tuple(e for e in dsl.MIX if e.name not in unbuilt)
-    # A cap above the plan's 167 arrivals: a loop running late skips no entry's only send.
+    # A cap above the plan's 167 arrivals: a loop running late skips no send.
     driven = _drive(run, _plan(rate=250.0, entries=built, max_in_flight=1000), _ok)
     assert {c.entry for c in driven.calls} == {e.name for e in built}
 
@@ -486,7 +486,7 @@ def test_tokens_per_answer_come_from_the_ledger_and_a_bound_refusal_fails() -> N
 
 
 def test_a_replayed_answer_keeps_its_run_id() -> None:
-    plan = _plan(rate=250.0, entries=(dsl.MIX_BY_NAME["assistant.ask"],))  # 100 arrivals
+    plan = _plan(rate=250.0, entries=(dsl.MIX_BY_NAME["assistant.ask"],))  # 167 arrivals
     driven = _drive(_run(), plan, _ok)
     assert driven.calls and {c.run_id for c in driven.calls} == {"run-1"}
 
