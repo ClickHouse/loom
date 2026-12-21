@@ -207,8 +207,10 @@ async def card_reads(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], int]:
     """How many receipts of `kind` naming `actor` each of `cards`, `(namespace, item_key)`,
-    has in `org` from the last `days` days; a card with none is left out. Each card is
-    one prefix of the sort key cut to the window. No card, no statement."""
+    has in `org` from the last `days` days; a card with none is left out. A receipt that
+    names a person, an audience or a bot is of a read made for another party, and is not
+    counted. Each card is one prefix of the sort key cut to the window. No card, no
+    statement."""
     from server.core.repo_base import _default_client
 
     pairs = list(dict.fromkeys((str(ns), str(key)) for ns, key in cards))
@@ -220,7 +222,8 @@ async def card_reads(
         FROM loom.read_receipts
         WHERE org = {org:String} AND kind = {kind:String}
           AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
-          AND actor = {actor:String} AND ts >= now() - toIntervalDay({days:UInt16})
+          AND actor = {actor:String} AND person = '' AND empty(audience) AND bot = ''
+          AND ts >= now() - toIntervalDay({days:UInt16})
         GROUP BY namespace, item_key
         LIMIT {n:UInt32}
         """,

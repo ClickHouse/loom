@@ -2959,10 +2959,9 @@ def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
     card_reads: list[tuple[Any, ...]],
 ) -> None:
     cards = [("n", "source:chat"), ("n", "source:mail")]
+    assert rr.card_reads_readable()
     assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
     assert card_reads == [("o", cards, {"kind": CATALOG_CARD, "actor": "alice", "days": 30})]
-    assert asyncio.run(rr.card_reads("o", [], days=30)) == {}
-    assert len(card_reads) == 1
 
 
 @pytest.mark.parametrize(
@@ -2975,30 +2974,30 @@ def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
         {"read_scope": "own_user"},
     ],
 )
-def test_a_request_that_asks_for_another_reads_no_card_reads(
-    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+@pytest.mark.usefixtures("card_reads")
+def test_a_request_that_asks_for_another_cannot_read_card_reads(
+    monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
 ) -> None:
     """Fails when a request another party makes for the subject, or one that reads as an
-    end user, reads the subject's receipts: they can be another person's reads."""
+    end user, may read the subject's receipts: they can be another person's reads."""
     from server.auth import context as auth_context
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
-    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
-    assert card_reads == []
+    assert not rr.card_reads_readable()
 
 
-def test_no_card_reads_for_a_named_person_or_with_receipts_off(
-    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("card_reads")
+def test_card_reads_cannot_be_read_for_a_named_person_or_with_receipts_off(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import unmapped_person
 
-    cards = [("n", "source:chat")]
     monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
-    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    assert not rr.card_reads_readable()
     monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    assert rr.card_reads_readable()
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
-    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
-    assert card_reads == []
+    assert not rr.card_reads_readable()
 
 
 def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
@@ -3012,7 +3011,7 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
         "FROM loom.read_receipts WHERE",
         "org = {org:String} AND kind = {kind:String}",
         "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
-        "actor = {actor:String}",
+        "actor = {actor:String} AND person = '' AND empty(audience) AND bot = ''",
         "ts >= now() - toIntervalDay({days:UInt16})",
         "GROUP BY namespace, item_key LIMIT {n:UInt32}",
     ):
@@ -3033,7 +3032,8 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
     """Run against the table: a card's reads are the receipts of the kind, org,
-    namespace and actor asked for, from the window; a card with none is left out."""
+    namespace and actor asked for, from the window, made for no person, audience or bot;
+    a card with none is left out."""
 
     def receipt(key: str, **other: Any) -> str:
         row = {
@@ -3060,6 +3060,10 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
         receipt("source:mail", namespace="'n2'"),
         receipt("source:mail", kind=f"'{DOCUMENT}'"),
         receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
+        # Reads the actor made for another party: a person it named, an audience, a bot.
+        receipt("source:mail", person="'unmapped:U0ACME42'"),
+        receipt("source:mail", audience="['group:acme']"),
+        receipt("source:mail", bot="'bot:helper'"),
     )
     cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
     found = asyncio.run(

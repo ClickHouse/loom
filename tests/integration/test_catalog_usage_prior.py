@@ -3,7 +3,8 @@
 HTTP router in this process on a server that requires a token
 (`tests/integration/_archived.py`): a card the caller fetched at its address in the last
 30 days rises among the cards it is shown, and no other read moves it: not another
-subject's, not one in another org, not one of another kind or from before the window.
+subject's, not one in another org, not one of another kind or from before the window, and
+not one the subject made for a person, an audience or a bot.
 The statement that counts the reads names only the cards the caller is shown, never one
 of a namespace it does not read. A card the query names stays first. With receipts off,
 with the weight at 0 and for a request another party makes for the subject, nothing is
@@ -123,6 +124,9 @@ async def test_only_the_callers_own_reads_of_a_card_it_is_shown_lift_it(
     _read(ch_client, unique_org("catalog-usage-foreign"), ns, last, subject, 5)
     _read(ch_client, org, ns, last, subject, 5, ts=datetime.now(UTC) - timedelta(days=31))
     _read(ch_client, org, ns, last, subject, 5, kind="document")
+    _read(ch_client, org, ns, last, subject, 5, person="unmapped:U0ACME42")
+    _read(ch_client, org, ns, last, subject, 5, audience=["group:acme"])
+    _read(ch_client, org, ns, last, subject, 5, bot="bot:helper")
     _read(ch_client, org, other, HIDDEN, subject, 5)
     assert await _names(served, viewer, org, ns) == baseline
 

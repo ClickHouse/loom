@@ -290,7 +290,8 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject. Another caller's reads and another org's never move its order.
+  the org it searches that name its token's subject and no person, audience or bot. Another caller's reads, another
+  org's and those a trusted caller made for a person it named never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
 - A call that does not ask as its token's subject alone reads no prior: a delegated token, a bearer acting for

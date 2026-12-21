@@ -738,7 +738,7 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             h.pop("namespace", None)
 
 
-def lean_catalog_hits(section: Any, home_ns: str, *, reads_by_address: bool = True) -> None:
+def lean_catalog_hits(section: Any, home_ns: str, *, reads_by_address: bool) -> None:
     """Trim the catalogue hits in place: `evidence`, which every one holds as
     `discovery`, a `next` that reads the card at the hit's own address and namespace
     where the reader was told to read a hit by its address (`reads_by_address`), and

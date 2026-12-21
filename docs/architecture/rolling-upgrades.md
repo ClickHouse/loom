@@ -13890,9 +13890,11 @@ in ClickHouse as before.
      call's arguments, which N-1 cannot validate when its `sections` names `catalog`. N
      stores such a list as version 5 in place of 3, or 6 in place of 4, and reads all
      four; N-1 answers a page of version 5 or 6 `page_expired`, and the caller runs the
-     search again. After a rollback those lists expire after `search_page_ttl_s`. The
-     receipts live in `loom.read_receipts`, which the erasure of a namespace or a user
-     covers, so a rollback leaves nothing behind. `tests/unit/test_catalog_section.py`,
+     search again. A rollback leaves three things behind: N's `catalog_card` receipts in
+     `loom.read_receipts`, which N-1 does not read and which retention and the erasure of
+     a namespace or a user remove; the `out_catalog_hits` key on N's `loom.agent_events`
+     rows, which N-1 does not read; and the version 5 and 6 lists, which expire after
+     `search_page_ttl_s`. `tests/unit/test_catalog_section.py`,
      `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
      side; the mixed-version gate does not check this rule.
 

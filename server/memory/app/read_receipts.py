@@ -568,11 +568,12 @@ async def recorded(
 
 
 def card_reads_readable() -> bool:
-    """Whether `card_reads` reads anything for this request: read receipts are on and the
-    request asks as its token's subject alone, so the receipts that name the subject are
-    its own principal set's reads. No party acts for another (a delegated token's
-    creator, a bearer acting on the subject's behalf, an end user's agent), and it reads
-    as no end user, under no read scope and for no person a trusted caller named."""
+    """Whether this request may read the caller's card reads (`card_reads`): read receipts
+    are on and the request asks as its token's subject alone. No party acts for another
+    (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
+    agent), and it reads as no end user, under no read scope and for no person a trusted
+    caller named. `card_reads` then counts the subject's receipts that name no person,
+    audience or bot, so a read a trusted caller made for a person it named is not counted."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
 
@@ -594,10 +595,9 @@ async def card_reads(
 ) -> dict[tuple[str, str], int]:
     """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
     start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject. Nothing is read, and {} answered, when `card_reads_readable` is
-    false. A failed read raises."""
-    if not cards or not card_reads_readable():
-        return {}
+    own token subject, made for no person, audience or bot. Asked only once
+    `card_reads_readable` holds, which the caller checks first: `catalog_section.search`
+    shows more cards on it. A failed read raises."""
     return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
 
 

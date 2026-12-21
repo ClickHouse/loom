@@ -666,8 +666,10 @@ The `catalog` section of `search.query` reads the table for its usage prior
 statement counts the caller's `catalog_card` receipts of the last 30 days in the org it
 searches, for at most 20 `(namespace, item_key)` pairs: the cards the section ranked and
 showed the caller, never a card it cannot read. It matches `actor`, the token's subject,
-so it runs only for a request that asks as that subject alone; a delegated call, one that
-reads as an end user or under a read scope, and one that names a person read no prior.
+and counts only a receipt that names no `person`, `audience` or `bot`, so a read a trusted
+caller made for a person it named is not counted. It runs only for a request that asks as
+that subject alone; a delegated call, one that reads as an end user or under a read scope,
+and one that names a person read no prior.
 Each pair with the window is a range of the sort key. A card read while the request read
 a mirror is in the private store, which the statement does not read, and with
 `read_receipts_enabled` off the statement does not run.
