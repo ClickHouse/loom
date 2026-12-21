@@ -232,7 +232,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     write retires it under `newest_wins` (a templated substitution or the same key) or
     the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
-    An event `observe_extract` distils (source trace `observe.extract:event:…`, the
+    An event an older build's `observe_extract` distilled (source trace `observe.extract:event:…`, the
     only transcript row that reaches a conflict check: an `observe.record` slice has no
     embedding) is a step record of a run, not a claim, and the events of one run read
     alike. It disputes nothing wherever an undecided row disputes nothing, the event read
