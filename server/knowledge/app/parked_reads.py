@@ -4,13 +4,15 @@ read with now.
 
 A ref's namespace must still be one the caller reads. A chunk of the namespace's own
 documents is read through the fresh search's statement scope (`search._where`), its filters
-and the copy freshness check included, so a predicate that scope gains holds on a page too;
-one of the repository a code scope added is read under that leg's filters.
-A mirrored copy is admitted to the reader as a search admits one (`ReadPlan.check`), under
-the original namespace it was served in, and read at its key once admitted (`hydrate`). The
-survivors get their document's fields as a search serves them (`dressed_hits`). A ref that
-any step leaves out fails: a document changed or removed since, an excluded one, a copy
-whose access list no longer admits the reader, a read that failed.
+and the copy freshness check included, so a predicate that scope gains holds on a page too.
+A chunk of the repository a code scope added is read under that leg's filters, and a
+passage the glossary added under its pass's `match`. A mirrored copy is admitted to the
+reader as a search admits one (`ReadPlan.check`), under the original namespace it was
+served in, and read at its key once admitted (`hydrate`). The survivors get their
+document's fields as a search serves them (`dressed_hits`), and what the first answer set
+on each beside its chunk (`_as_served`). A ref that any step leaves out fails: a document
+changed or removed since, an excluded one, a copy whose access list no longer admits the
+reader, a read that failed.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import hydrate
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.search_order import UNSCORED_SOURCE
 from server.knowledge.store import source_candidates
 from server.knowledge.store.source_candidates import HIT_FIELDS, ChunkKey, VersionKey
 
@@ -62,20 +65,24 @@ async def serve_parked_chunks(
     plan = await source_access.prepare(input.org, readable) if mirrored else None
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
-    chunks = await _own_chunks(input, model, [(i, r) for i, r in own if r["ns"] != repo_namespace])
+    searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
+    chunks = await _own_chunks(input, model, [(i, r) for i, r in searched if not _named(r)])
+    if named := [(i, r) for i, r in searched if _named(r)]:
+        # The glossary's pass wants any of the names' words, not every word of the query.
+        glossary = input.model_copy(update={"match": "any"})
+        chunks |= await _own_chunks(glossary, model, named)
     if repo:
         chunks |= await _own_chunks(repo_input(input, repo_namespace), model, repo)
     if plan is not None:
         chunks |= await _mirrored_chunks(plan, model, mirrored)
     order = [(i, chunks[i]) for i, _ in refs if i in chunks]
-    spans = {i: ref.get("span_at") for i, ref in refs}
+    by_index = dict(refs)
     with private_work() if plan is not None and plan.marked else nullcontext():
         hits = _as_search_hits([(chunk.namespace, [chunk]) for _, chunk in order])
         index_of: dict[int, int] = {}
         for hit, (i, _) in zip(hits, order, strict=True):
             index_of[id(hit)] = i
-            if span := spans[i]:
-                _narrowed(hit, span)
+            _as_served(hit, by_index[i], recent=input.order == "recent")
         # In any order but relevance a mark keeps each hit in its place.
         hits = await dressed_hits(
             input,
@@ -101,13 +108,26 @@ def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(m) for m in ref.get("matched_by") or ())
 
 
-def _narrowed(hit: _SearchHit, span: Sequence[float]) -> None:
-    """Give `hit` the span the search narrowed it to (`narrow_spans`), parked as its
-    offsets in the chunk, which the page read at the version they were taken from, and
-    its similarity."""
-    start, end = int(span[0]), int(span[1])
-    hit.span, hit.span_start, hit.span_end = hit.content[start:end].strip(), start, end
-    hit.span_similarity = float(span[2])
+def _named(ref: Mapping[str, Any]) -> bool:
+    """Whether the parked chunk is a passage the glossary added to its search."""
+    return bool(ref.get("glossary_name"))
+
+
+def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None:
+    """Give `hit` what the first answer set on it beside its chunk, as parked: what ranked
+    it, the chunks of its section folded into it, the glossary name that brought it in,
+    the span `narrow_spans` narrowed it to (its offsets in the chunk, which the page read
+    at the version they were taken from, and its similarity), and with `recent` the mark
+    of a hit a search ordered by date served unscored."""
+    hit.ranked_by = ref.get("ranked_by")
+    hit.siblings_folded = int(ref.get("siblings_folded") or 0)
+    hit.glossary_name = str(ref.get("glossary_name") or "")
+    if recent:
+        hit.source = UNSCORED_SOURCE
+    if span := ref.get("span_at"):
+        start, end = int(span[0]), int(span[1])
+        hit.span, hit.span_start, hit.span_end = hit.content[start:end].strip(), start, end
+        hit.span_similarity = float(span[2])
 
 
 async def _own_chunks(

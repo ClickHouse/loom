@@ -1393,14 +1393,13 @@ async def read_turns_around(
     """For each of `refs`, in order, the live turns `window` either side of its turn,
     numbered as search numbers them, each cut to `max_chars`: its head, or with `needles`
     the characters centred on the first of them it holds, as a search hit's excerpt
-    (`session_refs.excerpt`). A session is read in the
-    first namespace that holds it, the addressed one and then the caller's others in
-    fan-out order (where a search hit can come from), under the caller's reach in that
-    namespace. A missing session, a turn outside the reach and a held-back turn answer
-    alike, so a turn the caller may not read looks missing. The fan-out, the reach, the
-    writers' labels and who may delete are read once for all the refs; each session's
-    holder, thread and turns once, its turns from its first ref's window to its last's,
-    `_SESSION_READS_AT_ONCE` sessions at a time."""
+    (`session_refs.excerpt`). A session is read in the first namespace that holds it, the
+    addressed one and then the caller's others in fan-out order (where a search hit can
+    come from), under the caller's reach in that namespace. A missing session, a turn
+    outside the reach and a held-back turn answer alike, so a turn the caller may not read
+    looks missing. The fan-out, the reach, the writers' labels and who may delete are read
+    once for all the refs; each session's holder, thread and turns once, its turns those
+    some ref's window holds, `_SESSION_READS_AT_ONCE` sessions at a time."""
     from server.core.ch import sequential_reads
 
     out = [ConversationGetOutput(found=False, thread_id=ref.session_id) for ref in refs]
@@ -1433,13 +1432,8 @@ async def read_turns_around(
                 (thread_heads.fetch_thread(org, held[sid][0], None, sid) for sid in recorded),
             ),
         )
-    # The turns some ref's window holds: those between two refs' windows are left out.
-    near: list[list[dict[str, Any]]] = []
-    for sid, rows in zip(held, windows, strict=True):
-        wanted = {n for turn in turns[sid] for n in range(turn - window, turn + window + 1)}
-        near.append([r for r in rows if int(r["n"]) in wanted])
     # Turns can be long: the sensitivity check runs off the event loop.
-    kept = await asyncio.to_thread(lambda: [without_high(rows, _turn_text) for rows in near])
+    kept = await asyncio.to_thread(lambda: [without_high(rows, _turn_text) for rows in windows])
     session_rows = dict(zip(held, kept, strict=True))
     around: dict[int, list[dict[str, Any]]] = {}
     for i, ref in enumerate(refs):
@@ -1496,18 +1490,19 @@ async def _turn_window(
     window: int,
     reach: Reach,
 ) -> list[dict[str, Any]]:
-    """The rows of the session `session_id` from `window` before the first of `turns` to
-    `window` after the last, in the namespace and source that hold it (`held`), those the
-    caller's reach there admits."""
+    """The rows of the session `session_id` within `window` of one of `turns`, in the
+    namespace and source that hold it (`held`), those the caller's reach there admits. The
+    turns between two refs' windows are not read: refs far apart in a long session read
+    their windows alone."""
     namespace, source = held
     writers = None if reach.by_ns[namespace].everyone else reach.mine
-    first, last = max(1, min(turns) - window), max(turns) + window
+    numbers = {n for turn in turns for n in range(max(1, turn - window), turn + window + 1)}
     read = (
         session_lexical.conversation_window
         if source == "conversation"
         else session_lexical.evidence_window
     )
-    return await read(org, namespace, session_id, first, last, writers=writers)
+    return await read(org, namespace, session_id, numbers, writers=writers)
 
 
 def _turn_text(row: Mapping[str, Any]) -> str:

@@ -653,8 +653,9 @@ async def fit_answer(
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
     by `op`'s shape, with the parker `PARKERS` names for it. The ledger row records the
     budget and the cut, the fit's or else the one an op that fits itself made
-    (`request_work.note_reply`), and a cut is counted. A reply that is no object, or of an
-    op with no shape, is sent as it is."""
+    (`request_work.note_reply`). A cut the op made, or one that left out or clipped an item,
+    is counted: a page within its budget that names the rest of its list is no cut to the
+    budget. A reply that is no object, or of an op with no shape, is sent as it is."""
     budget, shape = current_budget(), shape_of(op)
     if budget.chars is None or shape is None or not isinstance(payload, dict):
         return Fitted(payload)
@@ -674,9 +675,10 @@ async def fit_answer(
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None:
         request_work.note_reply(budget.chars, ledger_cut(cut))
-        metrics.record_reply_cut(
-            shape.kind if op.reply_shape is not None else "default", cut.reason
-        )
+        if fitted.cut is None or fitted.cut.dropped or fitted.cut.clipped:
+            metrics.record_reply_cut(
+                shape.kind if op.reply_shape is not None else "default", cut.reason
+            )
     return fitted
 
 

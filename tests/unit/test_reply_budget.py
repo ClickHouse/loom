@@ -368,6 +368,50 @@ async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
     assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
 
 
+async def test_a_page_within_its_budget_that_names_its_rest_is_no_counted_cut(monkeypatch):
+    """A page whose reply fits but names the rest of its list carries a cut that left
+    nothing out: the ledger row records it, and the reply-cut count, which says how often
+    budgets cut replies, does not. A reply cut to its budget is counted."""
+    from server.core import request_work
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import reply_budget as budgets
+
+    counted: list[str] = []
+    ledger: list[str] = []
+    monkeypatch.setattr(
+        budgets.metrics, "record_reply_cut", lambda op_class, reason: counted.append(reason)
+    )
+    monkeypatch.setattr(
+        request_work, "note_reply", lambda chars, cut="": ledger.append(cut) if cut else None
+    )
+
+    def parker(result: Any, auth: Any, input: Any) -> Any:
+        async def park(dropped: list[Any], kept: int) -> NextCall:
+            return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+        return park
+
+    monkeypatch.setitem(budgets.PARKERS, "knowledge.search", parker)
+    op = OPERATIONS_BY_NAME["knowledge.search"]
+    asked = KnowledgeSearchInput(org="acme", namespace="team", query="plan")
+    out = KnowledgeSearchOutput(results=[], embedding_model="m")
+    payload = {"results": _hits(20)}
+
+    async def fitted(chars: int) -> Any:
+        with bind_budget(ReplyBudget(chars, "call")):
+            return await budgets.fit_answer(
+                op, out, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+            )
+
+    page = await fitted(50_000)
+    assert page.cut is not None and page.cut.dropped == 0
+    assert ledger == ["reply_budget:0:0"] and counted == []
+    cut = await fitted(2_000)
+    assert cut.cut is not None and cut.cut.dropped
+    assert counted == ["reply_budget"]
+
+
 async def test_a_step_back_to_the_last_item_clips_it_rather_than_serve_none():
     async def park(dropped: list[Any], kept: int) -> NextCall:
         return NextCall(op="memory.search", arguments={"page": "p" * 900})

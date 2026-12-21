@@ -10,23 +10,23 @@ hit with no row identity have no key to read again.
 
 A page runs no retrieval. Each ref is read again by its key through its own plane's app,
 under the caller's current access and the scope the fresh search would read with: a
-document chunk at its parked version (`parked_reads.serve_parked_chunks`), a memory row
-under `memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn
-by its ref and a tracker record by its number. A ref that fails is counted
-`withheld.changed_since_page`; the others are served in parked order. Under a reply budget
-a page reads its refs in two bounded windows (`serve_page`), and names the refs after
-them as the rest of its list. A handle that is unknown, expired, of another version or
-another op, or parked for another principal gets one expired answer, so none tells
-whether a page exists.
+document chunk at its parked version (`knowledge.app.parked_reads`), a memory row under
+`memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn by its
+ref and a tracker record by its number (`tracker.app.parked_reads`). A ref that fails is
+counted `withheld.changed_since_page`; the others are served in parked order. Under a
+reply budget a page reads its refs in two bounded windows (`serve_page`), and names the
+refs after them as the rest of its list. A handle that is unknown, expired, of another
+version or another op, or parked for another principal gets one expired answer, so none
+tells whether a page exists.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
 the org it was read in. Each render of a document hit or a tracker record notes its
 address in the request's ref book (`note`), which the transport binds before the handler
 runs (`ref_book`) when the call has a budget, and which a page's own reads leave alone;
-the parker reads the book, never a hit's text. A record of a duplicate check is noted
-with the check's reading of it, which a page cannot compute again, and a page serves it
-under the check's verdict, or `related` when none of the records on the page is a
-duplicate (`served_verdict`).
+the parker reads the book, never a hit's text. What the answer set on a document hit
+beside its chunk (what ranked it, its folded siblings, its glossary name, its span) is
+parked from the hit as served. A record of a duplicate check is noted with the check's
+reading of it, which a page cannot compute again either.
 """
 
 from __future__ import annotations
@@ -65,7 +65,6 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
 from server.memory.app.loom_search.plan import knowledge_input
-from server.memory.app.loom_search.tracker_leg import search_record
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -74,10 +73,7 @@ from server.memory.app.search.output import (
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
 from server.settings import settings
-from server.tracker.api.models import TrackerItemInput
-from server.tracker.app.dupcheck_fanout import readable_of
-from server.tracker.app.dupcheck_links import PR_TITLE_CHARS
-from server.tracker.app.handlers import tracker_records
+from server.tracker.app import parked_reads as tracker_reads
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -110,6 +106,10 @@ _READING: Final = (
 _AT_ANOTHER_TIME: Final = ("as_of", "known_as_of")
 # A narrowed document hit's span, parked as offsets in the chunk it narrows.
 _SPAN_FIELDS: Final = ("span_start", "span_end", "span_similarity")
+# The refs a page reads at first under a budget, at the least: a hit the first answer
+# clipped to its budget and the ones after it, so a page does not serve them one at a time.
+# not a setting: a floor under the window the budget sizes
+FIRST_WINDOW_MIN_REFS: Final = 4
 
 
 class ParkedRef(TypedDict, total=False):
@@ -122,13 +122,15 @@ class ParkedRef(TypedDict, total=False):
     revision: int  # knowledge: the revision the chunk was written at
     row: dict[str, Any]  # memory: the hit as `search_pages.parked_row` stores it
     span_at: list[float]  # knowledge: a narrowed hit's `_SPAN_FIELDS`
+    ranked_by: str  # knowledge: what ordered the hit in a ranked answer
+    siblings_folded: int  # knowledge: the chunks of its section folded into the hit
+    glossary_name: str  # knowledge: the definition's name that brought the hit in
     item: str  # conversations: the turn's ref; tracker: the record's number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
     kind: str  # tracker: issue or pr
     org: str  # tracker: the org the record was read in
     verdict: str  # tracker: the verdict of the duplicate check that served the record
     reading: dict[str, Any]  # tracker: that check's reading of the record (`_READING`)
-    rank: int  # 1-based place in the first answer
     matched_by: list[str]
 
 
@@ -238,10 +240,10 @@ def chunk_ref(
     doc_version: int,
     revision: int,
     stored_at: tuple[str, str] | None,
-    matched_by: Sequence[str],
 ) -> ParkedRef:
     """The ref of a document hit served in `namespace` at `source_uri`: its chunk key, and
-    for a mirrored copy the row that stores it (`stored_at`)."""
+    for a mirrored copy the row that stores it (`stored_at`). What the answer set on the
+    hit is taken from the hit as served when it is parked (`_shown`)."""
     ref = ParkedRef(
         section="knowledge",
         ns=namespace,
@@ -249,7 +251,6 @@ def chunk_ref(
         chunk=int(chunk),
         doc_version=int(doc_version),
         revision=int(revision),
-        matched_by=list(matched_by),
     )
     if stored_at is not None:
         ref["stored"] = list(stored_at)
@@ -301,9 +302,27 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
     if noted is None:
         return None
     ref = ParkedRef(**noted)
-    if section == "knowledge" and (span := _span(hit)):
-        ref["span_at"] = span
+    if section == "knowledge":
+        ref.update(_shown(hit))
     return ref
+
+
+def _shown(hit: Any) -> ParkedRef:
+    """What the answer set on a served document hit beside its chunk, which a page cannot
+    compute again: how it matched, what ranked it, the chunks of its section folded into
+    it, the glossary name that brought it in and the span it was narrowed to, each when
+    set. A later pass of the search notes a chunk it reads again, so these come from the
+    hit, not the book."""
+    shown = ParkedRef(matched_by=[str(m) for m in _field(hit, "matched_by") or ()])
+    if ranked_by := _field(hit, "ranked_by"):
+        shown["ranked_by"] = str(ranked_by)
+    if folded := _field(hit, "siblings_folded"):
+        shown["siblings_folded"] = int(folded)
+    if glossary_name := _field(hit, "glossary_name"):
+        shown["glossary_name"] = str(glossary_name)
+    if span := _span(hit):
+        shown["span_at"] = span
+    return shown
 
 
 def _span(hit: Any) -> list[float]:
@@ -361,12 +380,11 @@ async def park(
     if len(items) != kept + dropped:
         return None  # not the answer that was cut
     book = _BOOK.get()
-    refs: list[ParkedRef] = []
-    for rank, (section, hit) in enumerate(items[kept:], start=kept + 1):
-        ref = _ref_of(section, hit, input, book)
-        if ref is not None:
-            ref["rank"] = rank
-            refs.append(ref)
+    refs = [
+        ref
+        for section, hit in items[kept:]
+        if (ref := _ref_of(section, hit, input, book)) is not None
+    ]
     if not refs:
         return None
     content = json.dumps(
@@ -375,8 +393,6 @@ async def park(
             "op": op,
             "principal": principal_of(auth),
             READ_SCOPE_KEY: stored_read_scope(request_scope()),
-            "order": getattr(input, "order", "relevance"),
-            "ranked_by": _ranked_by(op, result),
             "args": _continued(input),
             # The repository namespace a code scope added to the documents searched, whose
             # refs a page reads as that leg searched them ("" for none).
@@ -386,7 +402,6 @@ async def park(
             "kept": kept,
             "kept_chars": current_budget().chars,
             "refs": refs,
-            "live_dropped": 0,
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -403,17 +418,6 @@ async def park(
         summary="search parked references",
     )
     return _next(op, input, search_pages.make_handle(blob_key, 0))
-
-
-def _ranked_by(op: str, result: Any) -> str:
-    """What ranked the documents the list holds: a reranker, else the fusion."""
-    knowledge = result if op == "knowledge.search" else None
-    endpoint = (
-        knowledge.reranked_by
-        if knowledge is not None
-        else str((result.knowledge or {}).get("reranked_by") or "")
-    )
-    return f"rerank:{endpoint}" if endpoint else "fusion"
 
 
 def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
@@ -480,8 +484,9 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     for the expired answer: no page, one of another version or op, or one parked for
     another principal. Under a reply budget the page reads its refs in two windows at
     most: about as many as fit its budget (`_first_window`), then
-    `REFILL_PER_MISSING_HIT` for each of them that failed. The refs after those are left
-    to the next page. With no budget it reads every ref."""
+    `REFILL_PER_MISSING_HIT` for each of them that failed, as a `memory.search` page
+    refills. The refs after those are left to the next page. With no budget it reads
+    every ref."""
     if found is None:
         return None
     blob_key, offset, blob = found
@@ -516,14 +521,13 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
 def _first_window(blob: Mapping[str, Any], total: int) -> int:
     """How many of the `total` refs of `blob` a page reads at first: as many as the first
     answer kept, scaled by the page's budget against the one they were kept within, and
-    no fewer than `REFILL_PER_MISSING_HIT`, so the hits after one the first answer clipped
-    to its budget are not served one a page; all of them with no budget."""
+    no fewer than `FIRST_WINDOW_MIN_REFS`; all of them with no budget."""
     chars = current_budget().chars
     if chars is None:
         return total
     kept, within = int(blob.get("kept") or 0), int(blob.get("kept_chars") or 0)
     scaled = math.ceil(kept * chars / within) if within else kept
-    return max(REFILL_PER_MISSING_HIT, scaled)
+    return max(FIRST_WINDOW_MIN_REFS, scaled)
 
 
 async def _serve_window(
@@ -588,7 +592,7 @@ async def _serve_section(
         return [], len(refs)
     if section == "conversations":
         return await _serve_conversations(args, refs)
-    return await _serve_tracker(refs)
+    return await tracker_reads.serve_parked_records(refs)
 
 
 def _knowledge_input(op: str, args: dict[str, Any]) -> KnowledgeSearchInput:
@@ -674,73 +678,6 @@ def _match(ref: ParkedRef) -> Any:
     return match if match in ("lexical", "semantic", "both") else "lexical"
 
 
-async def _serve_tracker(
-    refs: list[tuple[int, ParkedRef]],
-) -> tuple[list[tuple[int, Any]], int]:
-    """Each parked record read again by its number, in its tracker namespace of the org it
-    was read in, while the caller still reads that namespace; ten numbers a read. A record
-    of a duplicate check is served with the check's reading of it, each linked fix's title
-    read again with the records."""
-    names: dict[str, set[str]] = {}
-    for _, ref in refs:
-        org, namespace = _place(ref)
-        names.setdefault(org, set()).add(namespace)
-    readable = {(org, ns) for org, held in names.items() for ns in await readable_of(org, held)}
-    wanted: dict[tuple[str, str], dict[int, None]] = {}
-    for _, ref in refs:
-        number = str(ref.get("item") or "")
-        if _place(ref) in readable and number.isdigit():
-            numbers = wanted.setdefault(_place(ref), {})
-            numbers[int(number)] = None
-            numbers.update(dict.fromkeys(int(link["number"]) for link in _links(ref)))
-    reads = [
-        (place, list(numbers)[start : start + 10])
-        for place, numbers in wanted.items()
-        for start in range(0, len(numbers), 10)
-    ]
-    outputs = await asyncio.gather(
-        *(
-            tracker_records(TrackerItemInput(org=org, namespace=ns, numbers=nums))
-            for (org, ns), nums in reads
-        )
-    )
-    found = {
-        (*place, str(item["number"]), str(item["kind"])): item
-        for (place, _), items in zip(reads, outputs, strict=True)
-        for item in items
-    }
-    served: list[tuple[int, Any]] = []
-    for i, ref in refs:
-        place = _place(ref)
-        item = found.get((*place, str(ref.get("item") or ""), str(ref.get("kind") or "")))
-        if item is None:
-            continue
-        record = {**search_record(str(ref["ns"]), item), **(ref.get("reading") or {})}
-        if links := _links(ref):
-            record["links"] = [
-                _titled(link, found.get((*place, str(link["number"]), "pr"))) for link in links
-            ]
-        served.append((i, record))
-    return served, len(refs) - len(served)
-
-
-def _links(ref: ParkedRef) -> list[dict[str, Any]]:
-    """The linked fixes of a parked record's reading that name a number."""
-    links = (ref.get("reading") or {}).get("links") or []
-    return [link for link in links if str(link.get("number") or "").isdigit()]
-
-
-def _titled(link: dict[str, Any], pr: Mapping[str, Any] | None) -> dict[str, Any]:
-    """A parked linked fix with its pull request's title as read now, cut as the check
-    cuts it; as parked when the pull request is not read."""
-    return link if pr is None else {**link, "title": str(pr["title"])[:PR_TITLE_CHARS]}
-
-
-def _place(ref: ParkedRef) -> tuple[str, str]:
-    """The org and tracker namespace a parked record was read in."""
-    return str(ref.get("org") or ""), str(ref.get("ns") or "")
-
-
 def page_coverage(answer: PageAnswer, *, view: Any) -> Coverage:
     """The coverage of a page: one searched leg per section it serves refs of, and the
     refs that failed as `changed_since_page`."""
@@ -786,7 +723,7 @@ async def search_query_page(
         # A duplicate check's records keep its verdict, over the trackers they come from.
         sections["tracker"] = (
             {
-                "verdict": served_verdict(answer.verdict, tracker),
+                "verdict": tracker_reads.served_verdict(answer.verdict, tracker),
                 "namespaces": sorted({record["namespace"] for record in tracker}),
                 "results": tracker,
             }
@@ -799,15 +736,6 @@ async def search_query_page(
     out._memory_hits = memory
     out._parked_page = answer.parked_page()
     return out
-
-
-def served_verdict(verdict: str, records: Sequence[Mapping[str, Any]]) -> str:
-    """The verdict a page serves a duplicate check's `records` under: the check's, but
-    `related` for a `duplicate_of` check none of whose records on the page is a duplicate.
-    The check serves its duplicates first, so a cut mostly leaves out related records."""
-    if verdict == "duplicate_of" and all(r.get("relation") != "duplicate" for r in records):
-        return "related"
-    return verdict
 
 
 __all__ = [
@@ -829,5 +757,4 @@ __all__ = [
     "search_query_page",
     "section_ref",
     "serve_page",
-    "served_verdict",
 ]

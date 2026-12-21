@@ -33,6 +33,7 @@ from server.memory.app import search_pages
 from server.memory.app.loom_search import parked, sections, tracker_leg
 from server.memory.app.search.output import serve_parked_rows
 from server.operations.base import Role
+from server.tracker.app import parked_reads as tracker_reads
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG, NS = "acme", "team"
@@ -111,15 +112,23 @@ def _search_answer(memory: list[_MemorySearchHit]) -> SearchOutput:
             "memory": {"results": [h.model_dump(mode="json") for h in memory]},
             "knowledge": {
                 "results": [
-                    # Narrowed to a span of its chunk (`narrow_spans`).
+                    # Narrowed to a span of its chunk (`narrow_spans`), ordered by the
+                    # reranker, with two chunks of its section folded into it.
                     {
                         **_document("doc-ref-1", "doc://a"),
                         "span": "private text",
                         "span_start": 4,
                         "span_end": 16,
                         "span_similarity": 0.81,
+                        "matched_by": ["meaning"],
+                        "ranked_by": "rerank:acme-rerank",
+                        "siblings_folded": 2,
                     },
-                    _document("doc-ref-2", "doc://b"),
+                    {
+                        **_document("doc-ref-2", "doc://b"),
+                        "matched_by": ["words"],
+                        "ranked_by": "fusion",
+                    },
                 ]
             },
             "conversations": {
@@ -157,13 +166,11 @@ def _note_documents() -> None:
     """The notes a knowledge render takes for the two document hits, the second a
     mirrored copy, whose stored row the dumped hit no longer names; and the note the
     tracker leg takes for its record, read in another org than the request's."""
-    parked.note(
-        "knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None, ["semantic"])
-    )
+    parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None))
     parked.note(
         "knowledge",
         "doc-ref-2",
-        parked.chunk_ref(NS, "doc://b", 0, 3, 9, ("mirror-ns", "mirror://b"), ["lexical"]),
+        parked.chunk_ref(NS, "doc://b", 0, 3, 9, ("mirror-ns", "mirror://b")),
     )
     record = {"namespace": "tracker-acme", "kind": "issue", "number": 41, "title": "t"}
     parked.note_records("acme-qa", {"mode": "search", "results": [record]})
@@ -173,9 +180,10 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
     """Every dropped hit parks as its address: a memory hit as the row a memory search
-    page parks, a document by its chunk key (a mirrored copy with its stored row), a turn
-    by its ref and a record by its number in the org its leg read it in. None but the
-    memory rows holds the hit's text."""
+    page parks, a document by its chunk key (a mirrored copy with its stored row) with
+    what the answer set on it, a turn by its ref and a record by its number in the org its
+    leg read it in. None but the memory rows holds the hit's text, and the list holds
+    nothing a page does not read."""
     memory = [_memory_hit("kept"), _memory_hit("chunk", chunk=True), _memory_hit("bare")]
     memory[2]._row_identity = None
     answer = _search_answer(memory)
@@ -203,24 +211,41 @@ async def test_a_parked_list_holds_addresses_and_no_text(
         "conversations",
         "tracker",
     ]
-    assert [r["rank"] for r in blob["refs"]] == [2, 3, 4, 5, 6, 7]
+    assert set(blob) == {
+        "v",
+        "op",
+        "principal",
+        READ_SCOPE_KEY,
+        "args",
+        "repo",
+        "kept",
+        "kept_chars",
+        "refs",
+    }
     # A memory ref is the row a memory search page parks, its identity and version kept.
     assert blob["refs"][0]["row"] == json.loads(json.dumps(search_pages.parked_row(memory[1])))
     assert blob["refs"][1]["row"] == json.loads(json.dumps(search_pages.parked_row(memory[2])))
-    assert set(blob["refs"][0]) == {"section", "row", "rank"}
+    assert set(blob["refs"][0]) == {"section", "row"}
     first, mirrored = blob["refs"][2], blob["refs"][3]
     assert (first["uri"], first["chunk"], first["doc_version"]) == ("doc://a", 0, 2)
     assert "stored" not in first
     # A narrowed hit parks its span as offsets in the chunk, never as its text.
     assert first["span_at"] == [4, 16, 0.81] and "span_at" not in mirrored
     assert mirrored["stored"] == ["mirror-ns", "mirror://b"] and mirrored["revision"] == 9
+    # What the answer set on each hit beside its chunk, from the hit as served.
+    assert (first["matched_by"], first["ranked_by"], first["siblings_folded"]) == (
+        ["meaning"],
+        "rerank:acme-rerank",
+        2,
+    )
+    assert (mirrored["matched_by"], mirrored["ranked_by"]) == (["words"], "fusion")
+    assert "siblings_folded" not in mirrored and "glossary_name" not in first
     assert blob["refs"][4] == {
         "section": "conversations",
         "ns": NS,
         "item": "session:s1#3",
         "msg": "m-3",
         "matched_by": ["both"],
-        "rank": 6,
     }
     assert blob["refs"][5] == {
         "section": "tracker",
@@ -228,7 +253,6 @@ async def test_a_parked_list_holds_addresses_and_no_text(
         "ns": "tracker-acme",
         "item": "41",
         "kind": "issue",
-        "rank": 7,
     }
     for ref in blob["refs"][2:]:
         assert not _TEXT_KEYS & set(ref), ref
@@ -277,7 +301,7 @@ async def test_with_no_ref_book_a_document_hit_parks_nothing(
 ) -> None:
     """A document hit parks only with the note its render took: without a bound book
     the note is dropped and the dumped hit is never read for an address."""
-    parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None, []))
+    parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None))
     answer = KnowledgeSearchOutput(
         results=[
             _SearchHit(
@@ -368,7 +392,7 @@ async def test_sections_run_as_child_tasks_note_into_the_one_book(
 
         async def run(self, plan: Any) -> sections.SectionResult:
             await asyncio.sleep(0)
-            parked.note("knowledge", self.name, parked.chunk_ref(NS, self.name, 0, 1, 1, None, []))
+            parked.note("knowledge", self.name, parked.chunk_ref(NS, self.name, 0, 1, 1, None))
             return sections.SectionResult(self.name, {"results": []}, None)  # type: ignore[arg-type]
 
     monkeypatch.setattr(sections, "_SECTIONS", {n: _Noting(n) for n in ("one", "two")})
@@ -382,7 +406,7 @@ async def test_sections_run_as_child_tasks_note_into_the_one_book(
         await sections.run_sections(plan, _NoDeadline())
         assert set(book.notes) == {("knowledge", "one"), ("knowledge", "two")}
     # Outside the bound book a note is dropped.
-    parked.note("knowledge", "three", parked.chunk_ref(NS, "three", 0, 1, 1, None, []))
+    parked.note("knowledge", "three", parked.chunk_ref(NS, "three", 0, 1, 1, None))
     assert ("knowledge", "three") not in book.notes
 
 
@@ -621,7 +645,6 @@ async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_kee
             "links": [{"number": 57, "state": "merged"}],
             "fixed_in": "4.2",
         },
-        "rank": 1,
     }
 
     async def readable_of(org: str, namespaces: Any) -> set[str]:
@@ -637,8 +660,8 @@ async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_kee
     async def narrow(org: str, namespaces: list[str]) -> None:
         return None
 
-    monkeypatch.setattr(parked, "readable_of", readable_of)
-    monkeypatch.setattr(parked, "tracker_records", records)
+    monkeypatch.setattr(tracker_reads, "readable_of", readable_of)
+    monkeypatch.setattr(tracker_reads, "tracker_records", records)
     monkeypatch.setattr(parked, "narrow_to", narrow)
     handle = call.arguments["page"]
     blob_key, offset = search_pages.parse_handle(handle) or ("", 0)
@@ -760,8 +783,8 @@ async def test_a_tracker_record_is_read_again_in_its_org_while_its_namespace_is_
         reads.append((input.org, input.namespace, list(input.numbers)))
         return [_record(n, "issue") for n in input.numbers if n != 404]
 
-    monkeypatch.setattr(parked, "readable_of", readable_of)
-    monkeypatch.setattr(parked, "tracker_records", records)
+    monkeypatch.setattr(tracker_reads, "readable_of", readable_of)
+    monkeypatch.setattr(tracker_reads, "tracker_records", records)
     record = {"section": "tracker", "kind": "issue"}
     refs: list[Any] = [
         (3, {**record, "org": "acme", "ns": "tracker-acme", "item": "41"}),
@@ -769,7 +792,7 @@ async def test_a_tracker_record_is_read_again_in_its_org_while_its_namespace_is_
         (5, {**record, "org": "acme-qa", "ns": "tracker-qa", "item": "41"}),
         (6, {**record, "org": "acme-qa", "ns": "tracker-qa", "item": "404"}),
     ]
-    served, failed = await parked._serve_tracker(refs)
+    served, failed = await tracker_reads.serve_parked_records(refs)
     assert [(i, hit["namespace"], hit["number"]) for i, hit in served] == [
         (3, "tracker-acme", 41),
         (5, "tracker-qa", 41),
@@ -1027,6 +1050,7 @@ def test_the_parker_reads_documents_through_the_knowledge_app_alone() -> None:
         "server.memory.app.loom_search.parked",
         "server.knowledge.app.knowledge_search",
         "server.knowledge.app.parked_reads",
+        "server.tracker.app.parked_reads",
     ],
 )
 def test_each_module_of_the_cycle_imports_first(first: str) -> None:
@@ -1169,10 +1193,8 @@ async def test_a_repository_document_a_tagged_search_parked_is_read_without_its_
     answer._repo_namespace = repo
     input = SearchInput(org=ORG, namespace=NS, query="plan", tags=["plan"], reply_chars=900)
     with parked.ref_book():
-        parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None, []))
-        parked.note(
-            "knowledge", "repo-ref", parked.chunk_ref(repo, "repo://adr", 0, 1, 1, None, [])
-        )
+        parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None))
+        parked.note("knowledge", "repo-ref", parked.chunk_ref(repo, "repo://adr", 0, 1, 1, None))
         call = await parked.park(
             op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=2
         )
@@ -1228,13 +1250,18 @@ async def test_a_repository_document_a_tagged_search_parked_is_read_without_its_
     assert scopes == [((NS,), ["plan"]), ((repo,), [])]
 
 
-async def test_a_page_narrows_a_document_hit_to_the_span_the_search_did(
+async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A hit the search narrowed to a span (`narrow_spans`) is served with that span cut
-    from its chunk again at the parked offsets; one it did not narrow has none."""
+    from its chunk again at the parked offsets; one it did not narrow has none. Each keeps
+    what ranked it, the chunks of its section folded into it and the glossary name that
+    brought it in; a page of a search ordered by date marks its hits unscored. A passage
+    the glossary added is read under the glossary pass's `match: any`, not the request's
+    `match: all`, which its words need not meet."""
     from server.knowledge.app import parked_reads
     from server.knowledge.app.search import ChunkHit
+    from server.knowledge.domain.search_order import UNSCORED_SOURCE
 
     def chunk(uri: str) -> ChunkHit:
         return ChunkHit(
@@ -1251,7 +1278,11 @@ async def test_a_page_narrows_a_document_hit_to_the_span_the_search_did(
     async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
         return set(namespaces)
 
+    reads: list[tuple[str, list[int]]] = []
+
     async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        if refs:
+            reads.append((input.match, [i for i, _ in refs]))
         return {i: chunk(ref["uri"]) for i, ref in refs}
 
     async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
@@ -1262,15 +1293,40 @@ async def test_a_page_narrows_a_document_hit_to_the_span_the_search_did(
     monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     refs: list[Any] = [
-        (1, {"ns": NS, "uri": "doc://a", "span_at": [19, 34, 0.8]}),
-        (2, {"ns": NS, "uri": "doc://b"}),
+        (
+            1,
+            {
+                "ns": NS,
+                "uri": "doc://a",
+                "span_at": [19, 34, 0.8],
+                "ranked_by": "rerank:acme-rerank",
+                "siblings_folded": 2,
+            },
+        ),
+        (2, {"ns": NS, "uri": "doc://b", "ranked_by": "fusion"}),
+        (3, {"ns": NS, "uri": "doc://c", "ranked_by": "fusion", "glossary_name": "SLO"}),
     ]
-    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", narrow_spans=True)
+    input = KnowledgeSearchInput(
+        org=ORG, namespace=NS, query="plan", narrow_spans=True, match="all"
+    )
     served, failed = await parked_reads.serve_parked_chunks(input, refs)
-    narrowed, whole = (hit for _, hit in served)
+    narrowed, whole, named = (hit for _, hit in served)
     assert (narrowed.span, narrowed.span_start, narrowed.span_end) == ("The plan holds.", 19, 34)
     assert narrowed.span_similarity == 0.8
     assert (whole.span, whole.span_end) == ("", 0) and failed == 0
+    assert [
+        (h.ranked_by, h.siblings_folded, h.glossary_name) for h in (narrowed, whole, named)
+    ] == [
+        ("rerank:acme-rerank", 2, ""),
+        ("fusion", 0, ""),
+        ("fusion", 0, "SLO"),
+    ]
+    assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
+    assert reads == [("all", [1, 2]), ("any", [3])]
+    # A page of a search ordered by date serves its hits unscored, as the search did.
+    recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
+    dated, _ = await parked_reads.serve_parked_chunks(recent, [(4, {"ns": NS, "uri": "doc://d"})])
+    assert [(hit.source, hit.ranked_by) for _, hit in dated] == [(UNSCORED_SOURCE, None)]
 
 
 async def test_a_page_of_a_duplicate_checks_related_records_is_served_as_related(

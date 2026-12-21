@@ -1781,10 +1781,10 @@ and shared duplicate selection by phrase completion.
 Search pages use a versioned payload: version 2 holds a memory search's ranked tail,
 version 3 the hits a reply budget cut from a `search.query` or `knowledge.search` reply
 (`loom_search/parked.py`), a memory hit as version 2 holds it and any other by its
-address. A reader accepts only the versions it
-serves, so a build that cannot enforce governed-hit freshness cannot read a page that
-carries one. Page handles may therefore answer `page_expired` across an upgrade or
-rollback; the caller repeats the original search.
+address. A reader accepts only the versions it serves, so a build that cannot enforce
+governed-hit freshness cannot read a page that carries one. Page handles may therefore
+answer `page_expired` across an upgrade or rollback; the caller repeats the original
+search.
 
 With `LOOM_ADAPTIVE_THRESHOLDS` on, the similarity gates come from the embedder's own
 cosine distribution (`memory/app/embedder_calibration.py`); the scalar settings are the

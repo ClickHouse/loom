@@ -113,9 +113,10 @@ Then it writes from each build and reads from the other, and checks:
   not;
 - a `knowledge.search` and a `search.query` reply N cuts to its reply budget name a page
   of the hits they left out, which N serves; a base build answers that page with
-  `page_expired` and no hits on both ops, or names `page` in `ignored_args` on a
-  `knowledge.search` that does not know the field; and N's `search.query` serves the
-  memory page a base build's `search.query` names;
+  `page_expired` and no hits on both ops (its `knowledge.search` check skipped where N-1
+  has no reply budget and so does not know `page`: a rolling upgrade to N starts from a
+  build that has it); and N's `search.query` serves the memory page a base build's
+  `search.query` names;
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -2189,9 +2190,11 @@ class Scenario:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the
         hits they left out as a version 3 list and name a page of it, which N serves. A
         base build reads no such list: it answers the page with `page_expired` and no
-        hits, or names `page` in `ignored_args` on a `knowledge.search` that does not know
-        the field. The memory page a base build's `search.query` names, a version 2 list,
-        is served by N's."""
+        hits. A base build without the reply budget does not know `page` on
+        `knowledge.search`: it runs the search again and serves its first hits as the
+        page, so N is not rolled out beside it, and that check is skipped there. The
+        memory page a base build's `search.query` names, a version 2 list, is served by
+        N's."""
         ns = "parked"
         token = mint(self.org, ns)
         scope = {"org": self.org, "namespace": ns}
@@ -2219,15 +2222,16 @@ class Scenario:
                 continue
             if out is None:
                 continue
+            if op == "knowledge.search" and "page" in (out.get("ignored_args") or []):
+                print("  skip  N's knowledge.search page on N-1: N-1 has no reply budget")
+                continue
             expired = "page_expired" in (
                 out.get("abstain_code"),
                 (out.get("memory") or {}).get("abstain_code"),
             )
-            ignored = op == "knowledge.search" and "page" in (out.get("ignored_args") or [])
             self.check(
-                (expired and not _hits_at(out, path)) or ignored,
-                f"N-1 answers N's {op} page page_expired with no hits or names page in "
-                "ignored_args",
+                expired and not _hits_at(out, path),
+                f"N-1 answers N's {op} page page_expired with no hits",
             )
         try:
             self.memory_page_across(scope, token)

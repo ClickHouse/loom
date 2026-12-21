@@ -490,30 +490,35 @@ identity, which the erasure of a namespace or a user covers as it covers a `memo
 page, and only the caller who made it can read it.
 
 A page runs no search. Each parked hit is read again by its address, under the caller's
-access at that time and the filters of the first call: a document chunk at the version it
-was served at (one of the repository a code scope added under that search's filters,
-which leave out the tags asked for), a mirrored copy only while its access list admits
-the caller, a memory row
-under the checks of a `memory.search` page, a tracker record while the caller reads its
-tracker namespace. A document chunk's write time met the first call's `since_seconds`
-when it was served, so the page does not count that window back again. A hit that changed
-since, was removed or excluded, or that the caller can no longer read is left out and
-counted in `coverage.withheld.changed_since_page`. The others are served in the order of
-the first answer, in the shape it served them in: a document hit with the span
-`narrow_spans` narrowed it to, a conversation turn with its `msg_id` and an excerpt
-centred on the first call's words. A duplicate check's records are served with the
-check's reading of each and their linked fixes' titles as read now, under its verdict, or
-under `related` when none of the records on the page is a duplicate. A page that serves
-none of its hits counts them so and carries no `abstain_code`.
+access at that time and the filters of the first call:
 
-Under a reply budget a page reads its list in two windows at most: as many hits as the
-first answer kept, scaled by the page's budget against the first answer's, and at least
-four, then, when some of them were withheld, four for each one missing. A page whose reply leaves hits
-out, or whose windows end before the list does, names the rest of the same list in its
-own `cut.next`, even when the reply is within its budget. With no budget a page reads the
-whole list.
-Each page counts the hits it withholds among those it read, so when a page is cut again,
-a withheld hit it read past the cut is counted again by the next page.
+- a document chunk at the version it was served at. A chunk of the repository that a code
+  scope added is read under the repository search's filters, which leave out the tags
+  asked for, and a passage the glossary added under the glossary search's `match: any`.
+- a mirrored copy only while its access list admits the caller.
+- a memory row under the checks of a `memory.search` page.
+- a tracker record while the caller reads its tracker namespace.
+
+A document chunk's write time met the first call's `since_seconds` when it was served, so
+the page does not count that window back again. A hit that changed since, was removed or
+excluded, or that the caller can no longer read is left out and counted in
+`coverage.withheld.changed_since_page`. The others are served in the order of the first
+answer, in the shape it served them in: a document hit with its `matched_by`, its
+`ranked_by`, its `siblings_folded`, its `glossary_name` and the span `narrow_spans`
+narrowed it to; a conversation turn with its `msg_id` and an excerpt centred on the first
+call's words. A duplicate check's records are served with the check's reading of each and
+their linked fixes' titles as read now, under its verdict, or under `related` when none of
+the records on the page is a duplicate. A page that serves none of its hits counts them
+so and carries no `abstain_code`.
+
+Under a reply budget a page reads its list in two windows at most. The first holds as many
+hits as the first answer kept, scaled by the page's budget against the first answer's, and
+at least four. When some of them were withheld, the second holds four more for each one
+missing. A page whose reply leaves hits out, or whose windows end before the list does,
+names the rest of the same list in its own `cut.next`, even when the reply is within its
+budget. With no budget a page reads the whole list. Each page counts the hits it withholds
+among those it read, so when a page is cut again, a withheld hit it read past the cut is
+counted again by the next page.
 
 A `page` that is unknown, expired, made by another caller or for another op answers no
 hits with `abstain_code: "page_expired"` and `coverage.complete: false`. `search.query`

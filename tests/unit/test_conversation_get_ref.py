@@ -58,7 +58,7 @@ class World:
     # What the reads were asked.
     asked_sources: list[list[str]] = field(default_factory=list)
     reach_asked: list[list[str]] = field(default_factory=list)
-    windows: list[tuple[str, str, str, int, int, Any]] = field(default_factory=list)
+    windows: list[tuple[str, str, str, tuple[int, ...], Any]] = field(default_factory=list)
     deletable_asked: list[tuple[set[tuple[str, str]], tuple[str, ...]]] = field(
         default_factory=list
     )
@@ -85,9 +85,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     def window(source: str):
         async def read(
-            _org: str, ns: str, sid: str, first: int, last: int, *, writers: Any = None
+            _org: str, ns: str, sid: str, numbers: Any, *, writers: Any = None
         ) -> list[dict[str, Any]]:
-            w.windows.append((source, ns, sid, first, last, writers))
+            w.windows.append((source, ns, sid, tuple(sorted(numbers)), writers))
             w.sequential.append(sequential_reads_active())
             total = max(w.turns, default=0)
             return [
@@ -100,7 +100,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                     "total": total,
                 }
                 for n, (text, writer) in sorted(w.turns.items())
-                if first <= n <= last and (writers is None or writer in writers)
+                if n in numbers and (writers is None or writer in writers)
             ]
 
         return read
@@ -150,7 +150,7 @@ async def test_the_window_holds_three_turns_each_side_of_the_ref(world: World, s
     assert [t.ref for t in out.turns] == [f"session:9f3c#{n}" for n in range(38, 45)]
     assert [t.content for t in out.turns] == [f"turn {n}" for n in range(38, 45)]
     assert out.turns[0].said == "assistant" and out.turns[0].ts == T0 + timedelta(minutes=38)
-    assert world.windows == [(source, "home", "9f3c", 38, 44, None)]
+    assert world.windows == [(source, "home", "9f3c", tuple(range(38, 45)), None)]
     # only a recorded session has a thread row, and so a title
     assert out.title == ("cache layer redesign" if source == "conversation" else "")
     assert world.threads_read == (1 if source == "conversation" else 0)
@@ -160,7 +160,7 @@ async def test_the_window_holds_three_turns_each_side_of_the_ref(world: World, s
 async def test_the_window_starts_at_the_first_turn(world: World) -> None:
     world.turns = _turns(4)
     out = await _get("session:s#2", window=3)
-    assert world.windows[0][3:5] == (1, 5)
+    assert world.windows[0][3] == (1, 2, 3, 4, 5)
     assert [t.ref for t in out.turns] == [f"session:s#{n}" for n in range(1, 5)]
 
 
@@ -205,7 +205,7 @@ async def test_where_only_the_callers_sessions_are_read_the_window_keeps_their_t
     world.everyone, world.own = False, False
     world.turns = {1: ("mine", ME), 2: ("theirs", "human:ben@example.com"), 3: ("mine too", ME)}
     out = await _get("session:s#1", window=2)
-    assert world.windows[0][5] == (ME,)
+    assert world.windows[0][4] == (ME,)
     assert [(t.ref, t.content) for t in out.turns] == [
         ("session:s#1", "mine"),
         ("session:s#3", "mine too"),
@@ -220,7 +220,7 @@ async def test_where_every_session_is_read_each_turn_names_its_writer(world: Wor
     world.turns = {1: ("mine", ME), 2: ("ben's", "human:ben@example.com"), 3: ("bot", token)}
     world.creators = {token: "ben@example.com"}
     out = await _get("session:s#2", window=1)
-    assert world.windows[0][5] is None
+    assert world.windows[0][4] is None
     assert [t.by for t in out.turns] == ["", "ben@example.com", "ben@example.com(token)"]
 
 
@@ -267,9 +267,8 @@ async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
 ) -> None:
     """Several refs read at once, as a parked page reads its turns: the fan-out, the
     reach, the labels and who may delete are read once, each session's holder, thread and
-    turns once (from its first ref's window to its last's), and each ref gets its own
-    answer in order, the turns between its refs' windows left out; a turn its window does
-    not hold answers as missing."""
+    turns once (the turns its refs' windows hold, none between them), and each ref gets
+    its own answer in order; a turn its window does not hold answers as missing."""
     from server.knowledge.domain.session_refs import parse_ref
 
     world.turns = _turns(5)
@@ -300,7 +299,7 @@ async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
     assert out[0].title == "cache layer redesign" and out[0].msg_count == 5
     assert fanouts == ["home"] and len(labelled) == 1
     assert world.asked_sources == [["home"], ["home"]] and world.reach_asked == [["home"]]
-    assert [w[2:5] for w in world.windows] == [("s", 2, 40), ("t", 9, 9)]
+    assert [w[2:4] for w in world.windows] == [("s", (2, 4, 40)), ("t", (9,))]
     assert world.threads_read == 2
     assert world.deletable_asked == [({("home", "s")}, (ME,))]
 

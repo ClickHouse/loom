@@ -1486,13 +1486,7 @@ def _as_search_hits(
                     "knowledge",
                     ref,
                     parked.chunk_ref(
-                        ns,
-                        h.source_uri,
-                        h.chunk_idx,
-                        h.doc_version,
-                        h.revision,
-                        h.stored_at,
-                        matched_by,
+                        ns, h.source_uri, h.chunk_idx, h.doc_version, h.revision, h.stored_at
                     ),
                 )
             hit = _SearchHit(
