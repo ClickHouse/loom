@@ -1,12 +1,13 @@
 """Follow a repository's anchors from the commit they were last checked at to its
 indexed head: moves, renames, edits, removals and parse failures. The engine knows no
 anchor table: an `AnchorSubject` reads and writes its rows, and memories' code links
-are one."""
+are one. Its baseline helpers hash a row's baseline the same way for every subject."""
 
 from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -22,6 +23,7 @@ from server.code.domain.anchor import (
     local_name,
     locate,
     recheck,
+    resolve,
     unnumbered,
 )
 from server.code.domain.anchor_rows import FileRead, FollowRow, Former, Move
@@ -139,10 +141,14 @@ async def follow_to[R: FollowRow](
     head: str,
     files: RepoReads,
     result: FollowResult,
-) -> None:
+    *,
+    until: float = math.inf,
+) -> bool:
     """Follow `checked..head` and record `head` checked under the subject's mark. A pass
     the deadline cut at another head is finished there first, or restarted in full when
-    a rewrite took that head."""
+    a rewrite took that head. False, with no head recorded, when the follow stopped at
+    `until` (`time.monotonic()`) between two chunks: the next call resumes from the
+    progress cursor."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     cut_at = (await progress.read()).get("head", "")
     if cut_at and cut_at != head and not await files.has(cut_at):
@@ -155,15 +161,25 @@ async def follow_to[R: FollowRow](
     elif cut_at and cut_at != head:
         # a pass the deadline cut at another head finishes there first, so every
         # head is followed in turn and no move it made is left behind
-        await follow(subject, org, cns, checked, cut_at, files, result)
+        if not await follow(subject, org, cns, checked, cut_at, files, result, until=until):
+            return False
         await code.set_checked_head(org, cns, cut_at, mark=subject.checked_mark)
         checked = cut_at
-    await follow(subject, org, cns, checked, head, files, result)
+    if not await follow(subject, org, cns, checked, head, files, result, until=until):
+        return False
     await code.set_checked_head(org, cns, head, mark=subject.checked_mark)
+    return True
 
 
-# paths rechecked between two writes: a pass the deadline cuts keeps what it did
+# paths rechecked between two writes: a pass the deadline cuts keeps what it did, and a
+# call given `until` runs past it by one such chunk at most
 _PATHS_PER_WRITE = 50
+
+
+def _stops_before(i: int, until: float) -> bool:
+    """A chunked step stops before its chunk at `i` once `until` has passed, never before
+    the first: a call that starts past `until` still makes progress."""
+    return i > 0 and time.monotonic() >= until
 
 
 # days a lost link's name is looked for in other files
@@ -195,10 +211,13 @@ async def follow[R: FollowRow](
     head: str,
     files: RepoReads,
     result: FollowResult,
-) -> None:
+    *,
+    until: float = math.inf,
+) -> bool:
     """Recheck, path by path, the links `checked..head` may have changed (all of them
     without a range), writing every `_PATHS_PER_WRITE` paths and recording the last one
-    done, so a cut pass resumes."""
+    done, so a cut pass resumes. Stops between two chunks once `until` has passed: False
+    then, True once every path is done."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     done = await progress.read()
     changed = await files.range(checked, head) if checked else None
@@ -224,7 +243,11 @@ async def follow[R: FollowRow](
     after = str(done.get("after", "")) if done.get("head") == head else ""
     paths = [p for p in sorted(by_path) if p > after]
     unparsed, failed = await _unparsed(subject, org, cns), set[str]()
+    finished = True
     for i in range(0, len(paths), _PATHS_PER_WRITE):
+        if _stops_before(i, until):
+            finished = False  # the progress cursor holds the last path done
+            break
         part = paths[i : i + _PATHS_PER_WRITE]
         known = len(unparsed)
         moves = await _recheck_paths(
@@ -246,9 +269,11 @@ async def follow[R: FollowRow](
         if len(unparsed) > known:  # owed before the cursor moves past them
             await _set_unparsed(subject, org, cns, unparsed)
         await progress.write({"head": head, "after": part[-1]})
-    await progress.clear()
+    if finished:
+        await progress.clear()
     if failed:
         result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
+    return finished
 
 
 async def _recheck_paths[R: FollowRow](
@@ -292,21 +317,27 @@ async def retry_unparsed[R: FollowRow](
     head: str,
     files: RepoReads,
     result: FollowResult,
+    *,
+    until: float = math.inf,
 ) -> None:
     """Recheck the links on the paths a pass could not parse, each from the commit it was
-    last checked at; a path that still does not parse is retried again next pass."""
-    paths = await _unparsed(subject, org, cns)
+    last checked at, `_PATHS_PER_WRITE` paths at a time in path order; a path that still
+    does not parse, and every path of the chunks not started once `until` has passed, is
+    retried again next pass. `files` reads a commit's range once, however many chunks
+    hold links checked at it."""
+    paths = sorted(await _unparsed(subject, org, cns))
     if not paths or not head:
         return
-    still, failed = await recheck_rows(
-        subject,
-        org,
-        cns,
-        head,
-        files,
-        result,
-        await subject.rows_for_paths(org, cns, sorted(paths)),
-    )
+    still, failed = set[str](), set[str]()
+    for i in range(0, len(paths), _PATHS_PER_WRITE):
+        if _stops_before(i, until):
+            still.update(paths[i:])  # not reached: left parked
+            break
+        part = paths[i : i + _PATHS_PER_WRITE]
+        rows = await subject.rows_for_paths(org, cns, part)
+        part_still, part_failed = await recheck_rows(subject, org, cns, head, files, result, rows)
+        still |= part_still
+        failed |= part_failed
     if failed:
         result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
     await _set_unparsed(subject, org, cns, still)
@@ -858,3 +889,49 @@ def check_time(state: str, stored: datetime, now: datetime) -> datetime:
     """When a row found unchanged in `state` is checked: a lost one keeps the time it was
     lost at (`stored`), which `AnchorSubject.lost` counts its days from."""
     return stored if state in LOST_STATES else now
+
+
+def baseline_prints(d: Definition) -> dict[str, Any]:
+    """The print columns of a row baselined on `d`: each print, and its checked copy."""
+    return {
+        "body_hash": d.body_hash,
+        "checked_hash": d.body_hash,
+        "sig_hash": d.sig_hash,
+        "checked_sig_hash": d.sig_hash,
+        "doc_blind_hash": d.doc_blind_hash,
+        "checked_doc_blind_hash": d.doc_blind_hash,
+        "own_hash": d.own_hash,
+        "checked_own_hash": d.own_hash,
+    }
+
+
+_CANDIDATE_FILES_MAX = 16  # not a setting: files a moved definition is looked for in
+
+
+async def resolve_at(
+    files: RepoReads, org: str, cns: str, name: str, path: str, at: str
+) -> Definition | None:
+    """The one definition at `at` that `name` names among the files the index places that
+    name in, the one in `path` first (`resolve`): a definition a write resolved on the
+    index may have moved by then."""
+    found = await code.candidates(org, cns, names=[bare_name(name)])
+    defs: list[Definition] = []
+    for p in sorted({c.path for c in found})[:_CANDIDATE_FILES_MAX]:
+        file = await files.at(at, p)
+        defs += file.defs if file is not None else []
+    return resolve(name, defs, [path])
+
+
+async def rehashed_prints(
+    files: RepoReads, r: FollowRow, at: str
+) -> tuple[Definition, Definition] | None:
+    """`r` hashed again under this build's rules: its baseline definition at `at`, where
+    `baseline_source` places it, and the one it was last checked against, at its checked
+    commit (the baseline when that one is gone there). None when the baseline is gone."""
+    _, path, name = baseline_source(r)
+    base = await files.defs(at, path, name)
+    if not base:
+        return None
+    read_path = r["checked_path"] or r["path"]
+    checked = await files.defs(r["checked_commit"] or at, read_path, r["qualified_name"])
+    return base[0], checked[0] if checked else base[0]

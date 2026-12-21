@@ -333,7 +333,12 @@ The engine asks it for:
 A subject keeps its own version arithmetic and decides what a move writes beyond the
 follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `anchored`
 compute the follow columns of a moved row, and `check_time` the `checked_at` time of a
-covered one, the same way for every subject.
+covered one, the same way for every subject. So do the baseline helpers:
+`baseline_prints` gives the print columns of a row baselined on a definition,
+`resolve_at` the one definition a name names at a commit among the files the index
+places that name in, and `rehashed_prints` a row's baseline and last-checked definitions
+hashed again under this build's rules. Documents' anchors take their owed baselines
+through them (`server/knowledge/app/anchor_baselines.py`).
 
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
 `loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
@@ -349,9 +354,19 @@ A pass calls the engine once per repository, under that repository's lease:
   so every head is followed in turn; one whose head a history rewrite took restarts in
   full, as after a force-push.
 - `retry_unparsed` rechecks the anchors on paths whose file did not parse, each from
-  the commit it was last checked at.
+  the commit it was last checked at, 50 paths at a time in path order.
 - `catch_up` covers the anchors an older build inserted, `batch` of them a call, in key
   order.
+
+`follow_to` and `retry_unparsed` take an optional deadline, `until` (a
+`time.monotonic()` value), so a pass can bound how long it holds a repository's lease.
+Each checks it between two chunks of 50 paths and stops once it has passed. A chunk
+always completes, so a call that starts past its deadline still makes progress, and one
+chunk is the most a call runs over. A cut `follow_to` returns False and records no
+checked head; the next call resumes after the last path the progress cursor holds. A
+cut `retry_unparsed` leaves the paths of the chunks it did not reach parked, with those
+that still do not parse, for the next call. Memories' links and documents' anchors pass
+no deadline: each call runs to the end.
 
 Each subject names the `loom.code_index_state` namespace of its cursors and the state key
 of its checked head, so two subjects never share a cursor:
@@ -370,9 +385,10 @@ and `doc_anchors_checked`.
 
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
-successors a search found. A pass makes its own, so no cache crosses passes or
-subjects. The cache of the commit at which a name left its file is shared: it holds
-facts of the repository's history alone.
+successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
+once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
+commit at which a name left its file is shared: it holds facts of the repository's
+history alone.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for

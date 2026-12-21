@@ -13,6 +13,7 @@ files."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -21,13 +22,16 @@ import pytest
 
 from server.code.app import anchor_follow
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import Range
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Definition, Link
 from server.code.domain.anchor_rows import Move
+from server.code.domain.declaration import fingerprint_version
 from server.knowledge.app import anchor_subject, mark_writes, source_claims
 from server.knowledge.app.anchor_pass import AnchorPassResult
 from server.knowledge.app.anchor_subject import DocumentAnchors
 from server.knowledge.app.mark_writes import WavePlan
+from server.knowledge.domain.anchor_check import CURSOR_NS
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
 from server.knowledge.domain.sections import SectionCol
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
@@ -42,12 +46,14 @@ HELD = [{"docs": [list(DOC), list(OTHER)]}, {"all": True}]
 
 
 class _Files:
-    """The mirror reads a pass makes: definitions by commit, ancestry, file commits."""
+    """The mirror reads a pass makes: definitions by commit, ancestry, ranges, file
+    commits."""
 
     def __init__(self) -> None:
         self.definitions: dict[tuple[str, str, str], Definition] = {}
         self.descends: set[tuple[str, str]] = set()
         self.commits: dict[str, CommitRef] = {}
+        self.ranges: dict[tuple[str, str], Range] = {}
         self.wide_ranges = 0
 
     async def defs(self, commit: str, path: str, name: str) -> list[Definition]:
@@ -56,6 +62,9 @@ class _Files:
 
     async def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return (ancestor, descendant) in self.descends
+
+    async def range(self, base: str, head: str) -> Range | None:
+        return self.ranges.get((base, head), Range(base, {}))
 
     async def last_commits(self, base: str, head: str, paths: Sequence[str]) -> dict[str, Any]:
         return {p: self.commits[p] for p in paths if p in self.commits}
@@ -400,3 +409,52 @@ async def test_ahead_rows_and_owed_baselines_are_left_out(world: dict[str, Any])
     owed = _row(anchor_key="k4", fingerprint_version="")
     kept = await _subject(world)._ready([current, older, ahead, owed])
     assert [r["anchor_key"] for r in kept] == ["k1", "k2"]
+
+
+async def test_a_pass_with_no_deadline_writes_its_followed_and_parked_rows_in_path_order(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The follow of `BASE..HEAD`, then the retry of the paths that did not parse, with the
+    default `until`: each writes its rows in path order, one claim wave each, the head is
+    recorded checked and no parked path is left owed."""
+    version = fingerprint_version()
+    followed = [
+        _row(anchor_key=f"f{i}", path=f"src/f{i}.py", fingerprint_version=version)
+        for i in (2, 0, 1)
+    ]
+    parked = [
+        _row(anchor_key=f"p{i}", path=f"src/p{i}.py", fingerprint_version=version) for i in (1, 0)
+    ]
+    world["stored"][DOC] = followed + parked
+    world["files"].ranges[BASE, HEAD] = Range(BASE, {r["path"]: r["path"] for r in followed})
+    unparsed = anchor_follow.unparsed_cursor(CURSOR_NS, ORG, CNS).name
+    world["cursors"].values[unparsed] = json.dumps(sorted(r["path"] for r in parked))
+    checked: list[str] = []
+
+    async def rows_for_paths(org: str, cns: str, paths: Any) -> list[AnchorRow]:
+        return [r for r in followed + parked if r["path"] in paths]
+
+    async def none(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def set_checked_head(org: str, cns: str, head: str, *, mark: str) -> None:
+        checked.append(head)
+
+    async def recheck(subject: Any, org: str, cns: str, rows: list[AnchorRow], *_: Any) -> Any:
+        """Every row's definition was edited where it is."""
+        return [Move(r, _changed(path=r["path"])) for r in rows]
+
+    monkeypatch.setattr(document_anchors, "follow_rows_for_paths", rows_for_paths)
+    monkeypatch.setattr(document_anchors, "lost_rows", none)
+    monkeypatch.setattr(code, "commits_after", none)
+    monkeypatch.setattr(code, "set_checked_head", set_checked_head)
+    monkeypatch.setattr(anchor_follow, "_recheck", recheck)
+    subject, files, result = _subject(world), world["files"], world["result"]
+    await anchor_follow.follow_to(subject, ORG, CNS, BASE, HEAD, files, result)
+    await anchor_follow.retry_unparsed(subject, ORG, CNS, HEAD, files, result)
+    assert [[(r["anchor_key"], r["state"]) for r in w.anchors] for w in world["waves"]] == [
+        [("f0", "changed"), ("f1", "changed"), ("f2", "changed")],
+        [("p0", "changed"), ("p1", "changed")],
+    ]
+    assert checked == [HEAD] and world["cursors"].values[unparsed] == "[]"
+    assert world["result"].rechecked == 5

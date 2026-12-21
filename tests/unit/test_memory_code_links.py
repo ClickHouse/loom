@@ -2874,6 +2874,137 @@ async def test_a_cut_head_the_mirror_lost_is_dropped_not_followed(monkeypatch) -
     assert state["read"] == [None] and state["checked"] == "h3"
 
 
+_PARKED_HISTORY = {
+    "c0": {"a.py": "def fa(n):\n    return n\n", "b.py": "def fb(n):\n    return n\n"},
+    "c1": {
+        "a.py": "def fa(n):\n    return n\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+    "c2": {
+        "a.py": "def fa(n):\n    return n + 1\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n + 1\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+}
+
+
+def _linked(mid: str, path: str, commit: str) -> dict[str, Any]:
+    """A fresh link from memory `mid` to the one definition of `path` at `commit`."""
+    (d,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    return _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "memory_id": mid,
+            "path": path,
+            "qualified_name": d.qualified_name,
+            "body_hash": d.body_hash,
+            "checked_hash": d.body_hash,
+            "start_line": d.start_line,
+            "end_line": d.end_line,
+            "state": "fresh",
+            "checked_commit": commit,
+            "anchored_commit": commit,
+            "anchored_path": path,
+            "anchored_hash": d.body_hash,
+            "anchored_name": d.qualified_name,
+            "version": 1,
+            "covered": 1,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_in_order(
+    monkeypatch,
+) -> None:
+    """The memory-link recheck passes no `until`: the retry of the parked paths a.py and
+    b.py (checked at c0) rechecks both, then the follow of c1..c2 rechecks c.py and d.py,
+    one write each in path order, the edited links changed at c2; nothing is left parked
+    and c2 is recorded checked."""
+    rows = [
+        _linked("ma", "a.py", "c0"),
+        _linked("mb", "b.py", "c0"),
+        _linked("mc", "c.py", "c1"),
+        _linked("md", "d.py", "c1"),
+    ]
+    diffs = {("c0", "c2"): {"a.py": "a.py"}, ("c1", "c2"): {"c.py": "c.py", "d.py": "d.py"}}
+    cursors = {"unparsed/o/code-a": json.dumps(["a.py", "b.py"])}
+    checked = ["c1"]
+    written: list[list[tuple[str, str, str]]] = []
+
+    async def parsed(org, cns, commit, path, *, named=""):
+        text = _PARKED_HISTORY[commit].get(path)
+        return None if text is None else _file(path, text)
+
+    async def kept_paths(org, cns, base, head):
+        return diffs[base, head]
+
+    async def for_code(org, cns, *, paths=None, **kw):
+        return [a for a in rows if a["path"] in (paths or ())]
+
+    async def get(name, *, namespace):
+        return cursors.get(name, "")
+
+    async def put(name, value, *, namespace):
+        cursors[name] = value
+
+    async def indexed_head(org, cns):
+        return "c2"
+
+    async def checked_head(org, cns, *, mark):
+        return checked[-1]
+
+    async def set_checked_head(org, cns, at, *, mark):
+        checked.append(at)
+
+    async def uncovered(org, cns, head, *, after, limit):
+        return [], None
+
+    async def write_moves(moves, head):
+        written.append([(m.row["memory_id"], m.link.state, m.link.changed_since) for m in moves])
+
+    async def passed(moves_or_org, *a, **k):
+        return a[0] if a else []
+
+    async def nothing(*a, **k):
+        return []
+
+    for module, name in (
+        (code_link_recheck, "_recheck_pending"),
+        (code_link_rehash, "refingerprint"),
+        (code_link_policy, "apply_policies"),
+        (code_links.code, "commits_after"),
+        (code_links.store, "lost"),
+    ):
+        monkeypatch.setattr(module, name, nothing)
+    for name, fn in (
+        ("parsed", parsed),
+        ("kept_paths", kept_paths),
+        ("link_cursor", get),
+        ("set_link_cursor", put),
+        ("indexed_head", indexed_head),
+        ("checked_head", checked_head),
+        ("set_checked_head", set_checked_head),
+    ):
+        monkeypatch.setattr(code_links.code, name, fn)
+    _stub_reads(monkeypatch, for_code)
+    monkeypatch.setattr(code_links.store, "uncovered", uncovered)
+    monkeypatch.setattr(code_link_recheck, "_current_moves", passed)
+    monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
+    result = code_link_pass.PassResult()
+    await code_link_recheck._recheck_repository("o", "code-a", code_link_pass.Budget(0), result)
+    assert written == [
+        [("ma", "changed", "c2"), ("mb", "fresh", "")],
+        [("mc", "changed", "c2"), ("md", "fresh", "")],
+    ]
+    assert (cursors["unparsed/o/code-a"], cursors["recheck/o/code-a"]) == ("[]", "")
+    assert checked == ["c1", "c2"] and result.rechecked == 4 and result.errors == []
+
+
 @pytest.mark.asyncio
 async def test_a_link_whose_last_read_commit_is_gone_is_unresolved(monkeypatch) -> None:
     async def has(self, commit):
