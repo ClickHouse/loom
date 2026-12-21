@@ -834,13 +834,18 @@ def render_journalled_fields() -> str:
         FieldRule,
     )
 
+    def stored(v: str) -> str:
+        return v or "''"  # the empty string, a column's default
+
     def rule_text(rule: FieldRule) -> str:
         notes = []
         if rule.kind == "per_value" and rule.values:
-            named = ", ".join(f"{v} {e or 'nothing'}" for v, e in sorted(rule.values.items()))
+            named = ", ".join(
+                f"{stored(v)} {e or 'nothing'}" for v, e in sorted(rule.values.items())
+            )
             notes.append(f"{named}; another value unclassified")
         if rule.kind == "rank":
-            notes.append(" < ".join(rule.order))
+            notes.append(" < ".join(map(stored, rule.order)))
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
             if 0 in rule.unlimited:

@@ -27,6 +27,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import (
+    bot_flags,
     machines,
     pg_machines,
     pg_revocation,
@@ -139,6 +140,7 @@ def _bot(**row: Any) -> machines.Machine:
         "max_agents": 1000,
         "max_access_token_s": 3600,
         "platform_admin": False,
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         **row,
     }
     return bot  # type: ignore[return-value]

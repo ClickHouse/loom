@@ -4535,6 +4535,9 @@ type PendingChange = wire.PendingChange
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
 
+// PendingItem is a model used by Loom operations.
+type PendingItem = wire.PendingItem
+
 // PersonAlias is a model used by Loom operations.
 type PersonAlias = wire.PersonAlias
 
@@ -4805,6 +4808,9 @@ type PushStatusInput = wire.PushStatusInput
 // PushStatusOutput is a model used by Loom operations.
 type PushStatusOutput = wire.PushStatusOutput
 
+// PushedSet is a model used by Loom operations.
+type PushedSet = wire.PushedSet
+
 // QueryAggregate is a model used by Loom operations.
 type QueryAggregate = wire.QueryAggregate
 
@@ -4924,6 +4930,15 @@ type RecordFieldInput = wire.RecordFieldInput
 
 // RecordPredicate is a model used by Loom operations.
 type RecordPredicate = wire.RecordPredicate
+
+// ReduceAggregate is a model used by Loom operations.
+type ReduceAggregate = wire.ReduceAggregate
+
+// ReduceOrder is a model used by Loom operations.
+type ReduceOrder = wire.ReduceOrder
+
+// ReducePlan is a model used by Loom operations.
+type ReducePlan = wire.ReducePlan
 
 // RefusedFact is a model used by Loom operations.
 type RefusedFact = wire.RefusedFact
@@ -15020,6 +15035,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
 	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"reply_offset", ""}, {"turns_cursor", ""}},
+	"knowledge.catalog":                      {{"cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}},
 	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},

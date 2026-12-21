@@ -235,6 +235,9 @@ def _connection(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> list[A
                 raise error
             return [(0, None)]
 
+        async def execute(self, sql: str, *args: Any) -> str:
+            return "DELETE 0"  # the delete of past days' answer keys
+
     @asynccontextmanager
     async def connection() -> AsyncIterator[_Conn]:
         yield _Conn()
@@ -762,7 +765,11 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         seen.append((sql, args))
         return answer
 
+    async def execute(sql: str, *args: Any) -> str:
+        return "DELETE 0"  # the expiry sweep's delete of past days' answer keys
+
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "execute", execute)
     return seen
 
 

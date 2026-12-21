@@ -60,6 +60,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
+- N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
+  gate), N lists it with every flag at its default and an empty label, the token each
+  build issues it is served by the other, and N replaces it, as N refuses a replace only
+  over a row that carries a flag;
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -117,6 +121,11 @@ Then it writes from each build and reads from the other, and checks:
   base build's `search.query` names (all but N's own checks skipped where N-1 has no
   reply budget, so names `page` on `knowledge.search` in `ignored_args`: a rolling
   upgrade to N starts from a build that has it);
+- a `knowledge.catalog` chain of one pushed set a page, each page read on from the
+  last one's `next` by the other replica of this checkout (N, then N+1, then N),
+  serves every set of the whole answer once and in order; a base build sent N's
+  cursor reads on as N does or names `cursor` in `ignored_args` (skipped where the
+  base build has no catalogue, beside which no set is counted);
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -591,7 +600,11 @@ class StoreRows:
         sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
 
 
-def mint(org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version") -> str:
+def mint(
+    org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version", person: bool = False
+) -> str:
+    """A token every build verifies; `person`: a person's, which the admin routes that
+    make lasting credentials require."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -604,6 +617,7 @@ def mint(org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-versio
         roles=[role],
         ttl_seconds=3600,
         secret=JWT_SECRET,
+        is_service_account=not person,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -680,6 +694,7 @@ class Scenario:
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
+        self.bot_rows_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -695,6 +710,7 @@ class Scenario:
         self.search_by_date_across()
         self.search_cursor_across()
         self.parked_pages_across()
+        self.catalog_cursor_across()
         self.fetch_tool_rename_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -1461,13 +1477,15 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
         """The status `build` answers `op` with, and the detail of its refusal: empty for
         an answer that carries none."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={"Authorization": f"Bearer {token or self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
         detail: Any = None
@@ -1646,6 +1664,53 @@ class Scenario:
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
+
+    def bot_rows_across(self) -> None:
+        """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
+        it is served by the other, as an unflagged bot's token carries no flag claim, and
+        N replaces it, as it refuses to replace only a bot whose row carries a flag; N
+        reports bot flags `pending`, since it enforces only `grants_only`. N-1 registers
+        the bot on N's schema, and a refusal fails the gate."""
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        name = f"gate-bot-{uuid.uuid4().hex[:8]}"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{self.ident['namespace']}=viewer"],
+            "generate_key": True,
+        }
+        created = self.call("N-1", "admin/bots.create", bot, operator)
+        listed = self.call("N", "admin/bots.list", {}, operator)
+        row = next((b for b in listed.get("bots", []) if b.get("name") == name), {})
+        flags = row.get("flags") or {}
+        unflagged = (
+            not any(flags.get(f) for f in ("read_only", "grants_only", "require_audience"))
+            and flags.get("acting_for") == "attribution"
+            and flags.get("unknown") == []
+            and row.get("label") == ""
+        )
+        self.check(bool(row) and unflagged, "N reads N-1's bot as unflagged")
+        read = {**self.ident, "memory_key": f"gate-bot-{uuid.uuid4().hex[:8]}"}
+        for issuer, server in (("N", "N-1"), ("N-1", "N")):
+            token = self.bot_token(issuer, name, created["private_key_pem"])
+            served = self.call(server, "memory.get", read, token)
+            self.check(bool(served), f"{server} serves the bot's token {issuer} issues")
+        replaced = self.call("N", "admin/bots.create", {**bot, "replace": True}, operator)
+        self.check(bool(replaced), "N replaces N-1's unflagged bot")
+        self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def bot_token(self, build: str, name: str, key_pem: str) -> str:
+        """The token `build` issues bot `name` for a client assertion signed with its
+        key, as the Python SDK's bot login asks for it."""
+        sdk = str(ROOT / "sdk" / "python")
+        if sdk not in sys.path:  # this checkout's SDK, not an installed one
+            sys.path.insert(0, sdk)
+        from loom.machine import MachineLogin
+
+        login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
+        return login.token()
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
@@ -2298,6 +2363,94 @@ class Scenario:
             if not served:
                 time.sleep(0.5)  # the page is parked by an unwaited insert
         self.check(bool(served), "N serves the memory page N-1's search.query names")
+
+    def catalog_cursor_across(self) -> None:
+        """A `knowledge.catalog` chain over three sets pushed to a namespace, under a budget
+        of one set a page, each page read on from the last one's `next` by the other
+        replica of this checkout (N+1 runs N's server): it serves the whole answer's sets
+        once and in order, so a cursor holds no state of the replica that made it. A base
+        build sent N's first cursor reads on as N does or names `cursor` in
+        `ignored_args`. Skipped where the base build has no catalogue: the sets are
+        counted only once every process runs the stats table's migration. The sets are
+        written before any build reads the catalogue, whose first read starts the count."""
+        ns = "catalog-gate"
+        token = mint(self.org, ns)
+        scope = {"org": self.org, "namespace": ns}
+        try:
+            for shelf in "abc":
+                document = {
+                    "source_uri": f"gate://catalog/{shelf}",
+                    "content": f"The shelf {shelf} holds the harbour charts.",
+                    "tags": [f"gate:shelf-{shelf}"],
+                }
+                self.new.call(token, "knowledge.add", {**scope, **document})
+        except AssertionError as e:
+            print(f"  {e}")
+        try:
+            self.call("N-1", "knowledge.catalog", scope, token)
+        except AssertionError as e:
+            if _no_such_op(e, "knowledge.catalog"):
+                print("  skip  a catalogue chain: N-1 has no catalogue, so no set is counted")
+                return
+            print(f"  {e}")
+        whole: dict[str, Any] = {}
+        try:
+            deadline = time.monotonic() + SETTLE_S
+            while time.monotonic() < deadline:
+                whole = self.new.call(token, "knowledge.catalog", scope)
+                legs = (whole.get("coverage") or {}).get("legs") or []
+                if not any(leg.get("reason") == "sets_pending" for leg in legs):
+                    break
+                time.sleep(1)
+        except AssertionError as e:
+            print(f"  {e}")
+        expected = [s.get("tag") for s in whole.get("pushed_sets") or []]
+        self.check(len(expected) == 3, "N lists the three sets pushed to a namespace")
+        least: Any = None
+        if len(expected) == 3:
+            # The least budget N serves the first page in: what it names refusing one character.
+            one = {**scope, "reply_chars": 1}
+            status, detail = self.answer("N", "knowledge.catalog", one, token)
+            least = detail.get("min_reply_chars") if status == 422 else None
+        self.check(isinstance(least, int), "N names the least budget of a catalogue page")
+        if not isinstance(least, int):
+            return
+        # Room for one set a page, not two: the sets' answers differ by a few characters.
+        body: dict[str, Any] = {**scope, "reply_chars": least + 16}
+        served: list[Any] = []
+        pages = 0
+        first_next: dict[str, Any] | None = None
+        try:
+            for page in range(len(expected) + 1):
+                out = (self.new, self.next)[page % 2].call(token, "knowledge.catalog", body)
+                pages += 1
+                served += [s.get("tag") for s in out.get("pushed_sets") or []]
+                nxt = out.get("next")
+                if not nxt:
+                    break
+                first_next = first_next or nxt
+                body = {"org": self.org, **nxt["arguments"]}
+        except AssertionError as e:
+            print(f"  {e}")
+        self.check(
+            served == expected and pages == len(expected),
+            "a catalogue chain read on by the other replica of N serves each set once, in order",
+        )
+        if first_next is None:
+            return
+        try:
+            out = self.call(
+                "N-1", "knowledge.catalog", {"org": self.org, **first_next["arguments"]}, token
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            out = {}
+        continued = [s.get("tag") for s in out.get("pushed_sets") or []] == expected[1:2]
+        ignored = "cursor" in (out.get("ignored_args") or [])
+        self.check(
+            continued or ignored,
+            "N-1 reads a catalogue on after N's cursor or names cursor in ignored_args",
+        )
 
     def fetch_tool_rename_across(self) -> None:
         """`knowledge.get` over MCP by its tool name, of one document N added. N lists it

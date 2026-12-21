@@ -283,6 +283,27 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** One of those refs is in a repository the caller cannot read: a confirm by them is
    *  refused. */
   stale_hidden?: boolean;
+  /** Agents are told this term when its name or code comes up. Unset from a server that
+   *  does not deliver terms, which reads as not delivered. */
+  delivered?: boolean;
+}
+
+/** Whether agents are told the namespace's terms, from a list of every accepted term
+ *  (`server/identity/api/models_namespace_catalog.py::VocabularyDelivery`). */
+export interface VocabularyDelivery {
+  /** False when delivery is off on this server (`vocabulary_section_tokens` is 0). */
+  enabled: boolean;
+  /** The accepted terms with usage notes or code refs. */
+  deliverable: number;
+  /** How many of those are past the delivery limit and not delivered. */
+  capped: number;
+}
+
+/** The team vocabulary as Structure lists it: every term, and the namespace's delivery,
+ *  null from a server that does not deliver terms. */
+export interface OntologyList {
+  entries: OntologyEntry[];
+  delivery: VocabularyDelivery | null;
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -313,14 +334,14 @@ function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyE
 }
 
 /** Every term at every status, seed relations included, in the server's order (kind, then
- *  name): the view filters by status. */
-export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[]; degraded?: string[] }>(
+ *  name), and whether agents are told them: the view filters by status. */
+export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyList> {
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; delivery?: VocabularyDelivery | null }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null },
     opts.signal,
   );
-  return marked(r);
+  return { entries: marked(r), delivery: r.delivery ?? null };
 }
 
 /** The terms of every status and kind whose name or alias the server folds as one of
@@ -436,6 +457,103 @@ export async function confirmOntology(
     onRetry?.();
     return send();
   }
+}
+
+// ===== Delivery to agents =====
+
+/** One term a try delivers (`_TriedEntry`): how it matched (`name`, `alias:<alias>`, or
+ *  `file` for a term whose code refs point at the file), its line and the line's tokens. */
+export interface TriedTerm {
+  id: string;
+  name: string;
+  why: string;
+  line: string;
+  tokens: number;
+}
+
+/** A term the prompt names but does not deliver (`_SkippedEntry`). With `common_word_guard`,
+ *  `why` is the key the guard held (`name` or `alias:<alias>`) and `code_only` says that no
+ *  name or alias of the term matches plain prose. */
+export interface SkippedTerm {
+  id: string;
+  name: string;
+  reason: string;
+  why: string;
+  code_only: boolean;
+}
+
+/** The line of one term as an edit would leave it; `why` says why agents would not be told
+ *  it when `delivered` is false. */
+export interface TryPreview {
+  line: string;
+  tokens: number;
+  /** `count`: the refs do not fit the budget and the line gives their number. */
+  code: "full" | "count" | "none";
+  file_line: string;
+  file_tokens: number;
+  delivered: boolean;
+  why: string;
+  /** The name and every alias are each one common word: only code names the term. */
+  code_only: boolean;
+  /** The sent refs as the server resolved them. */
+  code_refs: string[];
+  code_refs_declared: string[];
+}
+
+/** What `namespace.try_ontology` answers. */
+export interface TryAnswer {
+  matched: TriedTerm[];
+  skipped: SkippedTerm[];
+  /** The exact block an agent reads after the prompt, "" for none. */
+  text: string;
+  tokens: number;
+  /** What opening the file then adds, apart from the prompt's block. */
+  file_matched: TriedTerm[];
+  file_text: string;
+  file_tokens: number;
+  /** False when delivery is off on this server. */
+  enabled: boolean;
+  /** How many terms the namespace delivers; 0 when none. */
+  entries: number;
+  capped: number;
+  /** The tokens a prompt's block may use. */
+  budget_tokens: number;
+  preview?: TryPreview | null;
+}
+
+/** POST /v1/namespace.try_ontology: what agents would be told for `prompt`, as the first
+ *  prompt of a session, and what opening `filePath` in `repo` (a `repo:<id>`) then adds. */
+export async function tryOntology(
+  id: Scope,
+  { prompt, filePath, repo }: { prompt: string; filePath: string; repo: string },
+  opts: RequestOpts = {},
+): Promise<TryAnswer> {
+  return post("/v1/namespace.try_ontology", { ...scope(id), prompt, file_path: filePath, repo }, opts.signal);
+}
+
+/** The fields of a term that make its line, as an edit leaves them; a field left out keeps
+ *  the stored value. */
+export interface TryTerm {
+  kind: OntologyKind;
+  name: string;
+  status: OntologyStatus;
+  description: string;
+  usage_notes?: string;
+  /** The whole list, as a save sends it: a kept ref in its id form, a new one as typed. */
+  code_refs?: string[];
+  transitive?: boolean;
+  aliases?: string[];
+}
+
+/** POST /v1/namespace.try_ontology with `entry`: the line agents would read for a term as
+ *  an edit leaves it, its refs checked as a save checks them, and nothing saved. */
+export async function previewOntologyEntry(
+  id: Scope,
+  entry: TryTerm,
+  opts: RequestOpts = {},
+): Promise<{ preview: TryPreview; budget_tokens: number }> {
+  const r = await post<TryAnswer>("/v1/namespace.try_ontology", { ...scope(id), entry }, opts.signal);
+  return { preview: r.preview as TryPreview, budget_tokens: r.budget_tokens };
 }
 
 // ===== Code ref suggestions =====

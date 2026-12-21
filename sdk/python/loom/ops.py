@@ -8345,6 +8345,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reply_offset": "",
         "turns_cursor": "",
     },
+    "knowledge.catalog": {"cursor": ""},
     "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
@@ -11453,6 +11454,7 @@ class CodePathsIngestOutput(TypedDict, total=False):
 
 
 class CodePathsStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11462,6 +11464,7 @@ class CodePathsStatusInput(TypedDict, total=False):
 
 
 class CodePathsStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18428,6 +18431,7 @@ class KnowledgeCatalogInput(TypedDict, total=False):
     ]
     include_items: NotRequired[bool]
     lint: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeCatalogBody(TypedDict, total=False):
@@ -18461,6 +18465,7 @@ class KnowledgeCatalogBody(TypedDict, total=False):
     ]
     include_items: NotRequired[bool]
     lint: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeCatalogOutput(TypedDict, total=False):
@@ -18472,6 +18477,10 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     namespaces_unread_count: NotRequired[Optional[int]]
     set_changed: NotRequired[Optional[bool]]
     sources: NotRequired[list["CatalogCard"]]
+    repository_sets: NotRequired[list["CatalogCard"]]
+    pushed_sets: NotRequired[list["PushedSet"]]
+    summary: NotRequired[list[str]]
+    next: NotRequired[Optional["NextCall"]]
 
 
 class Applied(TypedDict, total=False):
@@ -18530,6 +18539,7 @@ class CatalogCard(TypedDict, total=False):
     clocks: NotRequired[Optional["ClocksView"]]
     data_sets: NotRequired[list["DataSetView"]]
     items: NotRequired[list["CatalogItem"]]
+    pending_notice: NotRequired[list["PendingItem"]]
     tags_pending: NotRequired[Optional[bool]]
     lifecycle: NotRequired[Optional["CardLifecycle"]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
@@ -18537,6 +18547,7 @@ class CatalogCard(TypedDict, total=False):
     probe: NotRequired[Optional["ProbeView"]]
     missing_fields: NotRequired[list[str]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    continued: NotRequired[bool]
 
 
 class ModeView(TypedDict, total=False):
@@ -18593,6 +18604,16 @@ class CatalogItem(TypedDict, total=False):
     content_state: NotRequired[Optional[str]]
 
 
+class PendingItem(TypedDict, total=False):
+    namespace: Required[str]
+    source: Required[str]
+    item_key: Required[str]
+    name: Required[str]
+    private: NotRequired[bool]
+    pending_since: NotRequired[Optional[str]]
+    age_s: NotRequired[Optional[int]]
+
+
 class ProbeView(TypedDict, total=False):
     ran_at: Required[str]  # date-time as ISO-8601 text
     failing: Required[bool]
@@ -18614,6 +18635,13 @@ class KnowledgeSourceRate(TypedDict, total=False):
     rate_rps: NotRequired[Optional[float]]
     paused_until: NotRequired[str]
     rate_limited_24h: NotRequired[int]
+
+
+class PushedSet(TypedDict, total=False):
+    namespace: Required[str]
+    tag: Required[str]
+    documents: Required[int]
+    newest_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
@@ -25282,6 +25310,7 @@ class LiveQueryInput(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
@@ -25299,6 +25328,30 @@ class LiveCallIn(TypedDict, total=False):
     estimate_only: NotRequired[bool]
     max_rows: NotRequired[Optional[int]]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
+
+
+class ReducePlan(TypedDict, total=False):
+    "Group and aggregate every row of a result in Loom's store, without reading its"
+
+    group_by: NotRequired[list[str]]
+    aggregates: NotRequired[list["ReduceAggregate"]]
+    order: NotRequired[list["ReduceOrder"]]
+    limit: NotRequired[int]
+
+
+class ReduceAggregate(TypedDict, total=False):
+    "One aggregate of a reduction, named in its result `count` for count() and"
+
+    fn: Required[Literal["count", "sum", "min", "max", "avg", "uniq"]]
+    column: NotRequired[Optional[str]]
+
+
+class ReduceOrder(TypedDict, total=False):
+    "One sort key of a reduction's groups."
+
+    column: Required[str]
+    desc: NotRequired[bool]
 
 
 class LiveQueryBody(TypedDict, total=False):
@@ -25309,6 +25362,7 @@ class LiveQueryBody(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
@@ -34193,6 +34247,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    bot_flags: NotRequired[Literal["pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):

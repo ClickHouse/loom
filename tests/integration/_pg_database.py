@@ -96,6 +96,7 @@ async def own_database(
     journal: bool = True,
     threads_copied: bool = True,
     saved_copied: bool = True,
+    steps_passed: bool = False,
     locale: str = "",
     owner: bool = False,
 ) -> AsyncIterator[str]:
@@ -103,8 +104,10 @@ async def own_database(
     journal partitions a commit needs, of `locale` when given. With `threads_copied` it
     records the copy of ClickHouse's thread rows as ended, as a booted deployment's database
     does, so erasure steps on the thread heads run, and with `saved_copied` the copy of the
-    saved messages, so a CLI saga runs. With `owner`, a role that is no superuser owns the
-    database and runs the migrations, as on a managed service, and the DSN is that role's."""
+    saved messages, so a CLI saga runs. With `steps_passed` it records every one-time step
+    of a boot (`boot.MODE_STEPS`) as passed, so a user erasure's steps on a table a boot
+    copied run. With `owner`, a role that is no superuser owns the database and runs the
+    migrations, as on a managed service, and the DSN is that role's."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 
@@ -144,6 +147,15 @@ async def own_database(
                 await conn.execute(
                     "INSERT INTO loom.saved_states_backfill (id, copied_through) "
                     "VALUES (true, now())"
+                )
+        if steps_passed:
+            from server import boot
+
+            async with _connect() as conn:
+                await conn.execute(
+                    "INSERT INTO loom.mode_step_passes (step, passed_at) "
+                    "SELECT unnest($1::text[]), now()",
+                    list(boot.MODE_STEPS),
                 )
         yield target
     finally:

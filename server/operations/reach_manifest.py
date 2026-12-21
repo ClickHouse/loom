@@ -630,7 +630,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.catalog": ("sdk_method",),
+    "knowledge.catalog": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -1514,7 +1517,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "namespace.try_ontology": ("sdk_method",),
+    "namespace.try_ontology": (
+        "sdk_method",
+        "plugin_hook",
+        "dashboard",
+    ),
     "namespace.tune": (
         "sdk_method",
         "dashboard",

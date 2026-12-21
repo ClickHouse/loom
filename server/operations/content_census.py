@@ -687,6 +687,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_catalog:CatalogItem.tags": "config",
     "server.knowledge.api.models_catalog:KnowledgeSourceRate.paused_until": "time",
     "server.knowledge.api.models_catalog:ModeView.missing": "enum",
+    "server.knowledge.api.models_catalog:PendingItem.source": "own_name",
     "server.knowledge.api.models_catalog:SourceCardSummary.item_tags": "config",
     "server.knowledge.api.models_catalog:SourceCardSummary.tags": "config",
     "server.knowledge.api.models_citations:CitationAnswer.recheck": "hash",
