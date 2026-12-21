@@ -13,7 +13,7 @@ import pytest
 from loom_source_worker.field_profile import FieldCounts
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.readers.mcp_mapped import MappedReader
-from loom_source_worker.sync_types import ReaderError, SyncDocument
+from loom_source_worker.sync_types import ReaderError, SyncDocument, ToolResult
 from test_mapped_v2_reader import _deadline, _listed, _raw, _reader, _Upstream
 from test_sync_engine import _NO_COUNTS, _Backend, _Server, _turn
 
@@ -219,6 +219,36 @@ async def test_an_unappliable_record_is_not_put_and_the_turn_goes_on() -> None:
     assert report.counts["uploaded"] == 1 and report.counts["failed"] == 0
     assert report.counts["fields_dropped"] == 2
     assert "Pat@" not in _put_texts(server)
+
+
+class _Parsed(_Upstream):
+    """An upstream whose fetch answers its record as parsed from the wire, with no copy:
+    a copy of a deep record would recurse as deep as it nests."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        if name == "get":
+            return ToolResult(self.pages[arguments["id"]], [], False)
+        return await super().call_tool(name, arguments, deadline=deadline)
+
+
+async def test_a_record_nested_past_the_render_bound_is_not_put_and_the_turn_goes_on() -> None:
+    """Fails when a kept value nested deeper than the interpreter recurses, which its
+    parser admits, ends the turn and the worker with it, so every turn would stop at the
+    same record, instead of refusing that one document `too_large`."""
+    upstream = _Parsed()
+    upstream.pages = {key: _record(key) for key in ("d1", "d2")}
+    deep: Any = "x"
+    for _ in range(1_200):
+        deep = {"a": deep}
+    upstream.pages["d1"]["contact"] = deep
+    reader = _reader(upstream, _profiled({"keep": ["id", "contact"], "redact": {}}))
+    server = _Server()
+    report = await _turn(server, _Backend(reader))
+    assert [put["document_id"] for put in server.sent("put")] == ["d2"]
+    assert report.outcome == "done"
+    assert report.counts["too_large"] == 1 and report.counts["uploaded"] == 1
 
 
 async def test_a_changed_profile_sends_every_document_again() -> None:

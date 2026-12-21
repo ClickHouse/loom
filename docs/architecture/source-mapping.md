@@ -230,8 +230,8 @@ only its id, revision and modified time, since a listed title, link, author or c
 time did not pass the profile. A mapping without `fields` keeps its digest.
 `loom-source-sync spec-check` and `qualify` check the profile as `load` does, and a
 refused entry is named `keep[<n>]` or `redact[<n>]`, never by its path. The credential
-rule does not read `fields`: its paths are the upstream record's, so a field named like
-a credential, which a redaction is for, is no credential.
+rules do not read `fields`: its paths are the upstream record's and no request carries
+them, so a field named like a credential, which a redaction is for, is no credential.
 
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
@@ -284,6 +284,9 @@ pasted by mistake.
 A version 1 file is held only to `size`, `version` and unique keys, and the rules after
 `version` hold a version 2 file only. A key written twice is refused right after `size`,
 as `a key written twice at <key path>`, such as `a key written twice at fetch.arguments.q`.
+Under `fields` the key path stops at the object that holds the key, `fields.keep`,
+`fields.redact` or `fields`, since a key there is a path of the upstream record; a table
+profile's `fields` is named the same way.
 The GraphQL rule reads the keyword of each operation the document defines at its top
 level, after it drops strings, block strings and comments, a comment ending at a line
 feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This

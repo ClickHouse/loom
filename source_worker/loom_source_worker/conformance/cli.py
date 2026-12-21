@@ -15,9 +15,9 @@ prints each finding. A read mapping is qualified on its recording alone, since i
 stage runs on its host's turn, and one with no block prints its digest and that it
 loads. It reads no settings file, calls no Loom op and prints no upstream text but what
 a field profile lets leave: a reason is a code. A spec with a field profile shows, after
-its report, the first record of its recording as it would leave the worker: the put's
-title, link, tags and text, control characters escaped, and what the profile dropped
-and redacted. Exit 0 when every claimed word is proven, a mapping with no block
+its offline report, the first record of its recording as it would leave the worker:
+the put's title, link, tags and text, control characters escaped, and what the profile
+dropped and redacted. Exit 0 when every claimed word is proven, a mapping with no block
 included, since it claims none; 1 when one failed; 2 for a usage error, a spec that
 cannot be read or is refused, a profile with no `conformance` block, or a mapping with a
 feature this worker does not run.
@@ -213,7 +213,7 @@ async def _profile_report(args: argparse.Namespace, stage: Stage) -> _Report | l
         subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
         if subject is None:
             return "the profile holds no conformance block"
-        return await _report(subject, stage, leaving=not args.json)
+        return await _report(subject, stage, leaving=stage == "offline" and not args.json)
     finally:
         await backend.aclose()
 

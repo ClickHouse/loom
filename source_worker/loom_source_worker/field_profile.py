@@ -45,6 +45,9 @@ MASKED: Final = "masked"
 # The longest address a mail path carries (RFC 5321); `domain` masks a longer value
 # unread, which also bounds the email pattern's backtracking.
 MAX_EMAIL_CHARS: Final = 254
+# The most objects and arrays a rendered record nests; a deeper one is refused, whatever
+# depth its parser admitted.
+MAX_RENDER_DEPTH: Final = 64
 RedactForm = Literal["domain", "mask", "drop"]
 _FORMS: Final[tuple[RedactForm, ...]] = get_args(RedactForm)
 # A path's step into each element of an array; every other step is a key.
@@ -126,6 +129,11 @@ class FieldCounts:
 
 class Unappliable(Exception):
     """The record does not have the shape the profile needs; nothing of it may leave."""
+
+
+class TooLarge(Exception):
+    """The record's rendering would pass its byte bound, or the record nests deeper
+    than MAX_RENDER_DEPTH; nothing of it may leave."""
 
 
 class _Dropped:
@@ -316,24 +324,56 @@ def _redacted(value: Any, redact: _Node, counts: FieldCounts) -> Any:
     return out
 
 
-def render(record: dict[str, Any]) -> str:
+def render(record: dict[str, Any], max_bytes: int) -> str:
     """One `path: value` line per leaf, in the record's order: nested keys joined by
     `.`, an array's elements as `path[]: value`, a string as itself and any other value
-    as JSON. The text of a record read with no text path."""
-    return "\n".join(f"{path}: {value}" for path, value in _leaves(record, ""))
+    as JSON. The text of a record read with no text path. TooLarge for a text over
+    `max_bytes` UTF-8 bytes, as soon as the lines so far or a path pass it, and for a
+    record nested deeper than MAX_RENDER_DEPTH objects and arrays."""
+    lines: list[str] = []
+    used = -1  # the text's bytes so far: each line after the first adds a line feed
+    # Each open object or array as its items left and its path's bytes, under a first
+    # frame that holds the record; `parts` is the path to each open one, a step each.
+    frames: list[tuple[Iterator[tuple[str, Any]], int]] = [(iter((("", record),)), 0)]
+    parts: list[str] = []
+    while frames:
+        items, size = frames[-1]
+        step = next(items, None)
+        if step is None:
+            frames.pop()
+            if parts:
+                parts.pop()
+            continue
+        part, value = step
+        path = size + _bytes(part)
+        if path > max_bytes:  # each line below starts with this path
+            raise TooLarge
+        if isinstance(value, dict | list) and value:
+            if len(frames) > MAX_RENDER_DEPTH:
+                raise TooLarge
+            frames.append((_items(value, joined=path > 0), path))
+            parts.append(part)
+            continue
+        shown = value if isinstance(value, str) else canonical(value).decode()
+        used += 1 + path + 2 + _bytes(shown)  # a line feed, the path, ": " and the value
+        if used > max_bytes:
+            raise TooLarge
+        lines.append(f"{''.join(parts)}{part}: {shown}")
+    return "\n".join(lines)
 
 
-def _leaves(value: Any, path: str) -> Iterator[tuple[str, str]]:
-    if isinstance(value, dict) and value:
-        for key, item in value.items():
-            yield from _leaves(item, f"{path}.{key}" if path else key)
-    elif isinstance(value, list) and value:
-        for item in value:
-            yield from _leaves(item, f"{path}[]")
-    elif isinstance(value, str):
-        yield path, value
-    else:
-        yield path, canonical(value).decode()
+def _items(value: dict[str, Any] | list[Any], *, joined: bool) -> Iterator[tuple[str, Any]]:
+    """Each item of an object or an array with its step of the path: `.key`, `key` at
+    the start of the path (`joined` false), and `[]` for an element."""
+    if isinstance(value, dict):
+        dot = "." if joined else ""
+        return ((f"{dot}{key}", item) for key, item in value.items())
+    return (("[]", item) for item in value)
+
+
+def _bytes(text: str) -> int:
+    # A lone surrogate is counted, not refused here: the caller's size check refuses it.
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def revision(upstream: str, digest: str) -> str:

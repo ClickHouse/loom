@@ -369,6 +369,10 @@ A profile applies wherever a record leaves the worker:
   its rendering when the body column is not kept as text. The row's id, times and
   revision are read whatever the profile keeps.
 
+A rendering that passes the reader's text bound is refused as soon as its lines so far
+pass it, `too_large` for a mapping or a table row and `limit` for a live read, and so is
+a record nested deeper than 64 objects and arrays.
+
 A document read through a profile is put at a revision that folds in the profile's
 digest (`<revision>~f<16 hex of the digest>`), so a changed profile sends each document
 again at the next pass that lists it, and the sync engine puts no document a reader

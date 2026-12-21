@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -16,10 +17,12 @@ from loom_source_worker.field_profile import (
     MAX_DEPTH,
     MAX_EMAIL_CHARS,
     MAX_ENTRIES,
+    MAX_RENDER_DEPTH,
     MAX_SEGMENT_CHARS,
     FieldCounts,
     FieldProfile,
     FieldsSpec,
+    TooLarge,
     Unappliable,
     parse_path,
     render,
@@ -327,8 +330,9 @@ def test_a_record_renders_as_one_line_per_leaf() -> None:
         "items": [{"sku": "a"}, {"sku": "b"}],
         "tags": [],
         "flag": None,
+        "name": "Zoë",
     }
-    assert render(record) == "\n".join(
+    text = "\n".join(
         [
             "id: r-1",
             "contact.email: example.com",
@@ -337,8 +341,58 @@ def test_a_record_renders_as_one_line_per_leaf() -> None:
             "items[].sku: b",
             "tags: []",
             "flag: null",
+            "name: Zoë",
         ]
     )
+    assert render(record, 4_000_000) == text
+    # The bound is in UTF-8 bytes: the text fits exactly, and one byte less refuses it.
+    assert render(record, len(text.encode())) == text
+    with pytest.raises(TooLarge):
+        render(record, len(text.encode()) - 1)
+
+
+def _nested(depth: int) -> dict[str, Any]:
+    """A record of `depth` objects, each but the last holding the next."""
+    record: dict[str, Any] = {"a": "x"}
+    for _ in range(depth - 1):
+        record = {"a": record}
+    return record
+
+
+def test_a_record_nested_past_the_bound_is_refused() -> None:
+    """Fails when a kept value nested deeper than the interpreter recurses raises
+    RecursionError, which would end the worker on every turn that reads the record,
+    instead of the refusal its reader counts against the one document."""
+    assert render(_nested(MAX_RENDER_DEPTH), 4_000_000) == ".".join("a" * MAX_RENDER_DEPTH) + ": x"
+    for depth in (MAX_RENDER_DEPTH + 1, 1_200):
+        with pytest.raises(TooLarge):
+            render(_nested(depth), 4_000_000)
+
+
+class _Counted(list[Any]):
+    """An array that counts the elements read from it."""
+
+    read = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        for item in super().__iter__():
+            self.read += 1
+            yield item
+
+
+def test_a_rendering_past_the_bound_is_refused_before_the_rest_is_built() -> None:
+    """Fails when the rendering is built whole before its size is checked: a value of
+    many leaves, or one under a long path, would hold leaves times path bytes."""
+    items = _Counted(["v" * 90] * 100_000)
+    with pytest.raises(TooLarge):
+        render({"items": items}, 1_000)
+    # A line and its line feed are 100 bytes: the eleventh passes the bound, and no
+    # element after it is read.
+    assert items.read == 11
+    under = _Counted([1])
+    with pytest.raises(TooLarge):
+        render({"k" * 2_000: {"a": under}}, 1_000)
+    assert under.read == 0
 
 
 def test_a_revision_names_the_profile_it_was_read_through() -> None:

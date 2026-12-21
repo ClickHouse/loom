@@ -275,6 +275,29 @@ def test_a_profiled_mapping_shows_its_first_record_as_it_leaves_the_worker(
     ]
 
 
+def test_a_live_report_shows_no_record_leaving_the_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `qualify --live --profile` shows a record leaving the worker after its
+    report: that preview follows the offline report alone."""
+    real = cli.qualified
+
+    async def recorded(subject: Any, *, stage: Any, deadline: float, now: Any) -> Any:
+        # The live stage would call the upstream: its recording stands in.
+        return await real(subject, stage="offline", deadline=deadline, now=now)
+
+    async def shown(*_: object) -> list[str]:
+        return ["Leaving the worker"]
+
+    monkeypatch.setattr(cli, "qualified", recorded)
+    monkeypatch.setattr(cli, "_leaving", shown)
+    profile = str(_profile(tmp_path, "listing", "meets"))
+    assert _qualify(monkeypatch, "--offline", "--profile", profile) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "Leaving the worker"
+    assert _qualify(monkeypatch, "--live", "--profile", profile) == 0
+    assert "Leaving the worker" not in capsys.readouterr().out
+
+
 def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

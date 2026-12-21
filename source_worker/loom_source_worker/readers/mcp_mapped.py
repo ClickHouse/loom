@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 from .._syntax import MAX_METADATA_BYTES, canonical, link_origin
 from ..conformance.fake_upstream import Recorded
-from ..field_profile import FieldCounts, Unappliable, render
+from ..field_profile import FieldCounts, TooLarge, Unappliable, render
 from ..mapping import (
     PARAM,
     Fetch,
@@ -441,7 +441,11 @@ class MappedReader:
             if _identity(at(value, fetch.id_path)) != document_id:
                 raise ReaderError("protocol")
             if fetch.text_path is None:  # a profiled record; load refuses it otherwise
-                text, mime_type = render(value), "text/plain"
+                try:
+                    text = render(value, self._mapping.limits.max_text_bytes)
+                except TooLarge:
+                    raise ReaderError("too_large") from None
+                mime_type = "text/plain"
             else:
                 text = at(value, fetch.text_path)
             if not isinstance(text, str):

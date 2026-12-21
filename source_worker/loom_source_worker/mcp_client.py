@@ -41,7 +41,7 @@ from ._syntax import (
     has_cc_control,
     visible_ascii,
 )
-from .field_profile import FieldCounts, FieldsSpec, Unappliable, render
+from .field_profile import FieldCounts, FieldsSpec, TooLarge, Unappliable, render
 from .protocol import CapabilityReport, Offered
 
 ErrorCode = Literal[
@@ -1491,10 +1491,17 @@ class MCPSourceClient:
         # A document without a title reads under its id.
         title = _optional(value, mapping.title_path)
         title = identity if title is None else _string(title)
-        text = _path(value, mapping.text_path) if mapping.text_path else render(value)
+        maximum = self._config.limits.max_content_bytes
+        if mapping.text_path:
+            text = _path(value, mapping.text_path)
+        else:
+            try:
+                text = render(value, maximum)
+            except TooLarge:
+                raise MCPSourceError("limit") from None
         if not isinstance(text, str):
             raise MCPSourceError("schema")
-        if len(text.encode()) > self._config.limits.max_content_bytes:
+        if len(text.encode()) > maximum:
             raise MCPSourceError("limit")
         # A document without a citation cites its id.
         uri = _optional(value, mapping.uri_path)
