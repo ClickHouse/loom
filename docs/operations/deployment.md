@@ -1041,11 +1041,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     inference's org, which cannot take it back.
   - **The rate.** A search that finds the slot taken keeps its order, before its wait or
     after it, when it has less time left than the alias's last finished inference took
-    for as much text. Before the wait that time counts from when the running inference
-    should end, so a search that would fit were the running inference faster can still
-    keep its order; waiting on that chance, it would keep other searches from the wait.
-    A search the rate refuses starts no inference, which would end past its deadline and
-    hold the slot from the next search.
+    for as much text. Before the wait, what is left counts from when the running
+    inference should end, so a search that would fit were the running inference faster
+    can still keep its order; waiting on that chance, it would keep other searches from
+    the wait. A search the rate refuses starts no inference, which would end past its
+    deadline and hold the slot from the next search.
   - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
     `search.query` section deadline comes within 500 ms. In `code.search` the rerank
     timeout is what `deadline_ms` leaves the stage when that ends first, and that
