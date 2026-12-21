@@ -1520,6 +1520,16 @@ module ClickHouse
       CODE = "UNKNOWN_FIELD"
     end
 
+    # `UNKNOWN_NAMESPACE`: Server code
+    class UnknownNamespace < Error
+      CODE = "UNKNOWN_NAMESPACE"
+    end
+
+    # `UNKNOWN_OP`: Server code
+    class UnknownOp < Error
+      CODE = "UNKNOWN_OP"
+    end
+
     # `UNSUPPORTED_FILE`: Server code
     class UnsupportedFile < Error
       CODE = "UNSUPPORTED_FILE"
@@ -1865,6 +1875,8 @@ module ClickHouse
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
+      "UNKNOWN_NAMESPACE" => UnknownNamespace,
+      "UNKNOWN_OP" => UnknownOp,
       "UNSUPPORTED_FILE" => UnsupportedFile,
       "VALIDATION" => Validation,
       "VALIDATION_FAILED" => ValidationFailed,
