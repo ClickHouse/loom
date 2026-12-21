@@ -315,7 +315,10 @@ async def test_a_marked_search_reranks_under_the_org_it_addresses(monkeypatch) -
     still names the org the search addresses, the one builtin:local takes its turn under."""
     from server.core.diagnostics import codes_only
     from server.knowledge.app.search import ChunkHit
+    from server.settings import catalog
 
+    # the input names builtin:local, which it refuses where fastembed is missing
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
     hits = [ChunkHit("n", f"{c}.md", 0, c, [], distance=0.1 * i) for i, c in enumerate("ab")]
     _stub_handler(monkeypatch, hits)
     calls: list[tuple[str, bool]] = []
