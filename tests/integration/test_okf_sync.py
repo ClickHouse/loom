@@ -340,7 +340,8 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
     control_plane_url: str, tmp_path: Path
 ) -> None:
-    """With no token, as on Loom Lite: `loom export` and `loom import` run in the org the
+    """With no token, as on Loom Lite: a first write registers its namespace, so the
+    export of every namespace lists it; `loom export` and `loom import` run in the org the
     server acts in, and `--prune` removes the copy whose source was deleted, which the
     server stamped with no actor."""
     url = control_plane_url
@@ -353,6 +354,8 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     for key in ("keep", "gone"):
         body = {"namespace": src, "agent": "claude", "memory_key": key, "value": f"Row {key}."}
         _op(url, "", "", "memory.set", {**body, "memory_type": "semantic"})
+    # The registry row the listing reads: namespace.get answers nulls for a name with none.
+    assert _op(url, "", "", "namespace.get", {"namespace": src})["active"] is True
 
     def export_and_import(out: Path, *flags: str) -> str:
         _loom(url, "", "export", "--namespace", src, "--out", str(out), home=home)

@@ -28,6 +28,7 @@ owner, or nobody:
 | An end user's, from its issuer (`user:<id>`, pinned to that user's rows)                                                                                             | that end user                                                                                           |
 | [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint`                                         | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
 | Any other service account's: `loom mint-token` without `--user-token`, a bot's, or one whose subject starts with `sa:` in any case                                   | nobody                                                                                                  |
+| None, on a single-user server (sign-in off and no other identity provider, as Loom Lite runs by default); with another identity provider, nothing is registered      | the single user (`you`), or nobody when machines other than this one reach the server                   |
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already

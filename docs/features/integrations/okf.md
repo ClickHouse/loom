@@ -31,10 +31,10 @@ token's `org` claim). The server and the token come from the flags, the environm
 session `loom login` stored or a saved token, in the
 [client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of
 them. A single-user server (sign-in off and no other identity provider set, as Loom Lite
-runs by default) takes both commands without a token, in its own org; on any other
-server, a run without a token needs `--org`. An import without a token reads a concept's
-`loom.org` as the target's, so a concept from another org whose namespace matches carries
-no `origin:` tags. Every flag is in the [CLI reference](../../reference/cli.md).
+runs by default) takes both commands without a token, in its own org; on another server
+without sign-in, a run without a token needs `--org`. An import without a token reads a
+concept's `loom.org` as the target's, so a concept from another org whose namespace matches
+carries no `origin:` tags. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
@@ -219,7 +219,8 @@ vector and is not searchable
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with the
-token this run sends (or without one, when it sends none). `--prune` refuses a bundle with no concepts (unless it is a
+token this run sends (or without one, when it sends none). `--prune` refuses a bundle with
+no concepts (unless it is a
 namespace's folder imported through the folder that holds it) and one whose concept files
 do not hash to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives
 deletes. A bundle whose root index does not carry `loom.complete: true` is written but not
@@ -334,18 +335,20 @@ people can read than the namespace's grants.
 
 ## Keep memory in a git repository
 
-`loom export` without `--namespace` writes every memory namespace the token lists into a
-folder of its name under `--out`: for an org admin, every namespace of the org but a
+`loom export` without `--namespace` writes every memory namespace listed for the caller
+into a folder of its name under `--out`: for an org admin, every namespace of the org but a
 restricted one it holds no grant on; else the namespaces the caller holds an active role
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
 exports its granted namespaces). For an org admin that includes every member's private
-namespaces, so check who can read the repository first. An org admin's listing reads the
-namespace registry, and a write made without a token (auth off, as on Loom Lite by
-default) does not register its namespace: export such a namespace with
-`loom export --namespace NS --out DIR/NS`, which writes the folder the import of `DIR`
-reads. A listing that says it left namespaces out (a restricted namespace whose gate could not be
-read, a token's inherited namespaces) ends the export with exit 1 before any folder is
-written. Only namespaces of kind `memory` are exported; code-index, collection, tracker
+namespaces, so check who can read the repository first. Without a token, on a single-user
+server such as Loom Lite, the listing is the server's own. The listing reads the namespace
+registry, where a namespace's first write registers it, a write without a token included
+on a single-user server. A namespace not listed (under a `*` claim, or one whose rows were
+written before a write registered it, as on a server with sign-in off and another identity
+provider) exports with `loom export --namespace NS --out DIR/NS`, which writes the folder
+the import of `DIR` reads. A listing that says it left namespaces out (a restricted
+namespace whose gate could not be read, a token's inherited namespaces) ends the export
+with exit 1 before any folder is written. Only namespaces of kind `memory` are exported; code-index, collection, tracker
 and benchmark namespaces are left out. The export refuses a folder that holds a single
 namespace's export (a root `index.md`), the export of one namespace refuses a folder of
 namespace folders, and the import refuses a folder that holds both, so start from an

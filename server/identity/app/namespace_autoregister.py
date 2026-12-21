@@ -27,11 +27,14 @@ grant on it; nothing else changes for the writer.
 The row also opts into nothing an absent row did not: every column reader
 treats "no row" and the register defaults alike.
 
-Runs from both transports after authorization, before the handler.
+Runs from both transports after authorization, before the handler. On a single-user
+server a write without a token registers too: its one user wrote it, so the row names
+that user (`single_user.single_user_subject`, "you") as owner, or nobody where others
+reach the server; without that, a namespace such a write made was in no listing.
 A new name of another alphabet than the rule's (`naming.fits_rule`) is registered only
 where rows are already stored under it; otherwise the write is refused
-(`refuse_new_name`), and the refusal is kept for a short while. With auth off, with
-`namespace_autoregister_enabled` off and for the planes
+(`refuse_new_name`), and the refusal is kept for a short while. With auth off and another
+identity provider, with `namespace_autoregister_enabled` off and for the planes
 `namespace_autoregister_skip_prefixes` names, nothing is registered, so nothing is
 refused here either.
 Best-effort otherwise: a registry failure never fails the write, and the process
@@ -230,15 +233,17 @@ async def ensure_registered(
     org: str,
     namespace: str,
     *,
-    auth: AuthInfo,
+    auth: AuthInfo | None,
     op_name: str,
     ch: Any | None = None,
 ) -> bool:
     """Insert the registry row for (org, namespace) if none exists. Returns
     True when a row was inserted. The row names the token `auth` as its first writer and
-    `row_owner(org, auth)` as its owner. Raises NewNameRefused for a new name of another
-    alphabet than the rule's with no rows stored under it (`refuse_new_name`); nothing
-    else: a failed read or write registers nothing and leaves the write to go on."""
+    `row_owner(org, auth)` as its owner; with no token (a single-user server's call), the
+    single user as both, or nobody as owner where others reach the server. Raises
+    NewNameRefused for a new name of another alphabet than the rule's with no rows stored
+    under it (`refuse_new_name`); nothing else: a failed read or write registers nothing
+    and leaves the write to go on."""
 
     known = _known.get((org, namespace))
     if known or reserved_for_sso(namespace):
@@ -254,7 +259,13 @@ async def ensure_registered(
         import server.operations  # noqa: F401 — wires handlers before importing one
         from server.identity.app.namespace import registry_row
 
-        owner = row_owner(org, auth)
+        if auth is not None:
+            owner, writer = row_owner(org, auth), str(auth.subject)
+        else:
+            from server.auth.single_user import single_user_subject
+
+            owner = single_user_subject()
+            writer = owner or "a call without a token"
         # A name that already holds state (data written with auth off, a grant) is not its
         # first writer's to own: the row names no owner, so only an admin completes it.
         # Identity's own directory: the gate's seam takes no `skip`. A name of another
@@ -271,7 +282,7 @@ async def ensure_registered(
                 org=org,
                 namespace=namespace,
                 owner_email=owner,
-                description=f"Auto-registered on first write ({op_name}) by {auth.subject}.",
+                description=f"Auto-registered on first write ({op_name}) by {writer}.",
                 kind=None,  # classified by name (`classify_kind`), as `kind` above
                 tags=[AUTO_REGISTER_TAG] + (["bench"] if kind == "bench" else []),
                 retention_days=0,
@@ -332,8 +343,12 @@ async def maybe_autoregister(
     namespace: str | None,
     auth: Any,
 ) -> bool:
-    """The transport hook: after authorization, before the handler."""
-    if auth is None or not getattr(auth, "subject", ""):
+    """The transport hook: after authorization, before the handler. A call without a
+    token registers only on a single-user server, whose one user made it."""
+    if auth is None:
+        if settings.effective_identity_provider() != "single-user":
+            return False
+    elif not getattr(auth, "subject", ""):
         return False
     if not should_autoregister(op, org, namespace):
         return False

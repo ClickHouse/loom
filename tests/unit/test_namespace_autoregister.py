@@ -531,7 +531,12 @@ def test_disabled_by_setting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_hook_requires_a_subject_or_a_single_user_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call without a token registers on a server with sign-in off and another
+    identity provider, or does not on a single-user server, or when a token without a
+    subject registers."""
     calls: list[tuple[str, str, Any, str]] = []
 
     async def _fake(org, ns, *, auth, op_name, ch=None):
@@ -539,13 +544,54 @@ async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.Monkey
         return True
 
     monkeypatch.setattr(ar, "ensure_registered", _fake)
+    monkeypatch.setattr(settings, "auth_required", False)
     op = OPERATIONS_BY_NAME["memory.set"]
     bob = _Auth("bob")
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=None) is False
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("")) is False
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=bob) is True
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=None) is True
     # The principal goes along: the row's owner is read from it only when a row is written.
-    assert calls == [("o", "n", bob, "memory.set")]
+    assert calls == [("o", "n", bob, "memory.set"), ("o", "n", None, "memory.set")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("single_user", "owner", "writer"),
+    [("you", "you", "you"), ("", "", "a call without a token")],
+)
+async def test_a_single_user_servers_first_write_without_a_token_registers(
+    monkeypatch: pytest.MonkeyPatch, single_user: str, owner: str, writer: str
+) -> None:
+    """Fails when a write without a token on a single-user server leaves its namespace out
+    of the registry (and so out of every listing), names an owner other than the single
+    user on a server only this machine reaches, or names one where others reach it."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: single_user)
+    row = await _first_write(monkeypatch, None)  # type: ignore[arg-type]
+    assert row["owner_email"] == owner
+    assert row["description"] == f"Auto-registered on first write (memory.set) by {writer}."
+
+
+@pytest.mark.asyncio
+async def test_a_single_user_servers_new_name_of_another_alphabet_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write without a token on a single-user server starts a namespace whose
+    name breaks the rule, which a signed-in server refuses."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: "you")
+    ch = _RecordingCH()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    with pytest.raises(ar.NewNameRefused):
+        await ar.maybe_autoregister(
+            OPERATIONS_BY_NAME["memory.set"], org="o", namespace="Team", auth=None
+        )
+    assert ch.inserts == []
 
 
 @pytest.mark.asyncio
