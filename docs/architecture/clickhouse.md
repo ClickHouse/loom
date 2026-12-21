@@ -3359,10 +3359,11 @@ and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
 update resend, the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by, the registry read the vocabulary reconcile pass
-makes under a retired repository's lease before it deletes the repository's ref rows and
-the registry read an add of a repository makes under its claim, whose snapshot decides
-the duplicate check
+Postgres restore ends a transfer by, the registry snapshot that decides the duplicate
+check under a repository add's branch claim and the repository registry's reads of
+whether a namespace is a repository's, which the authorization gate asks before platform
+or org admin authority covers a namespace and the vocabulary reconcile pass asks under a
+retired repository's lease before it deletes the repository's ref rows
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the

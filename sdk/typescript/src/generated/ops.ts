@@ -5832,6 +5832,16 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface CopyReachedOut {
+  store: string;
+  label?: string;
+  residue: number | null;
+  rows?: number | null;
+  step?: string;
+  gone_by?: string | null;
+  note?: string;
+}
+
 export interface MemoriesWrittenLeft {
   namespace: string;
   memories: number;
@@ -5847,6 +5857,7 @@ export interface ErasureRequestOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  copies_reached?: CopyReachedOut[] | null;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -6041,6 +6052,7 @@ export interface ErasureStatusOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  copies_reached?: CopyReachedOut[] | null;
   storage_clear_at?: string | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
@@ -12896,7 +12908,9 @@ export interface LearningsReviewOutput {
 
 export interface LiveCallIn {
   id?: string | null;
-  op: string;
+  op?: string | null;
+  source?: string | null;
+  sql?: string | null;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
   estimate_only?: boolean;
@@ -12959,6 +12973,8 @@ export interface LiveCallResult {
   estimate?: LiveCallEstimate | null;
   hint?: string | null;
   operation_digest?: string | null;
+  statement_digest?: string | null;
+  generated?: boolean;
   rewrite?: Record<string, unknown> | null;
   receipt?: LiveReceipt | null;
 }
@@ -13068,6 +13084,8 @@ export interface LiveSourceAddInput {
   value_columns?: string[] | null;
   /** `{table: column}` every statement over the table must filter on; the table must be one of `objects`. */
   required_filters?: Record<string, string> | null;
+  /** Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. */
+  ad_hoc_sql?: boolean | null;
 }
 
 export interface LiveOperationCard {
@@ -13128,6 +13146,7 @@ export interface LiveSourceRow {
   active_spec?: string;
   pending_spec?: string;
   operations?: LiveOperationCard[];
+  ad_hoc_sql?: boolean;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -13139,6 +13158,8 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+  ad_hoc_sql_stored?: boolean | null;
+  ad_hoc_sql_off?: "deployment" | "role" | null;
 }
 
 export interface LiveSourceApproveInput {

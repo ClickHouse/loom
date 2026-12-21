@@ -424,7 +424,11 @@ async def set_edge_state(
         with own_write_reads():
             await client.execute(_rewrite_sql(replaced), bound)
             if state == "deleted":
-                await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
+                # a purge's own path (`decision.purge`) does not hold the lineage
+                with governance_journal.not_journalled("store.derived"):
+                    await client.execute(
+                        f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound
+                    )
                 written += await _deleted_back(client, bound, [e for e, _ in part])
             else:
                 written += await _plain_back(client, bound, part, scrub_text)

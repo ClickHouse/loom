@@ -311,16 +311,24 @@ What counts:
 | `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                                                                                   | failure                     |
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation, an answer that sent nothing upstream (`upstream_calls` 0) | no verdict: frees the probe |
 
+What the target answered for an ad hoc statement is the statement's own and frees the
+probe: an error with a code, an end at the target's own time limit, and a run statement's
+kill at the deadline that the target confirmed. What the target answered for a reader's
+statement thus never opens the breaker that the source's named operations share. A plan or
+estimate statement cut at the deadline, a kill the target did not confirm, a dropped
+connection and a client timeout still count: they are how a hung target answers.
+
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
 its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`.
 
 ## Spans and audit rows
 
-A leg runs inside a span named after it, `live <operation>` or `live search <source>`,
-with `loom.live.engine`, `loom.live.registration` and `loom.live.outcome`. When the span
-is recorded, the runner gets its W3C `traceparent` to send upstream; under private work
-there is no span and no `traceparent`.
+A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
+`live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
+`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
+gets its W3C `traceparent` to send upstream; under private work there is no span and no
+`traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -575,6 +583,72 @@ registration counts in the in-use check of a namespace name
 (`server/identity/store/namespace_census.py`), so a new owner of a deleted name never
 inherits its host and credential.
 
+A registration's `ad_hoc_sql` holds the role of the act that turned its ad hoc SQL on: 0
+off, 30 a namespace admin, 40 an org admin. A statement runs only while `live_sql_enabled`
+is on and the stored role reaches `live_sql_approval_role`, so raising the setting turns
+off every switch a lower role turned on, with no write; only an act of the higher role
+turns one on again. A re-add that leaves the field out keeps the stored value and who set
+it. A re-add or a rotate that moves the target (another host, port, TLS, login or replica
+hosts) keeps the switch only for a caller who holds `live_sql_approval_role`, and
+otherwise stores 0, as the move sends the spec back to approval. The audit row of an add
+or a rotate records the stored role the change left (`ad_hoc_sql`), whether the call sent
+the switch or not: the answer shows only whether it serves, so the handler keeps the role
+on the request, off the wire, for the row.
+
+The call reads the statement's text once, off the event loop, and the leg carries what the
+text rules passed (`Leg.lexed`). An ad hoc leg (`kind` `sql`) runs `run_sql_leg`: the
+target's `EXPLAIN QUERY TREE` of a query as its `guard` statement, judged by
+`server/live/domain/guard.py`, then a `SELECT` or `WITH` query's estimate against the live
+source's `estimate_max_rows`, then the statement, killed at the leg's deadline as an
+operation's is. With `estimate_only`, a query answers its estimate once its plan passed,
+and a `DESCRIBE`, `SHOW` or `EXPLAIN ESTIMATE` form, which has none, answers before
+anything is sent. A refusal ranks the spec's operations by the tables they read, which are
+read from their statements once per spec digest, off the event loop
+(`query._operation_tables`).
+
+The text rules read a bare word in ASCII only, as ClickHouse does, and refuse any other
+character outside a string, quoted name, heredoc or comment: ClickHouse skips a Unicode
+space between tokens, which the rules would otherwise read as punctuation and so miss the
+`(SELECT` or `name (` it splits. A number that a word character follows is one name
+(`1where`), a `.` after a name, a number or a closing bracket is a dot (`t .5where` is the
+name `t.5where`), and after a dot only digits make a number: the rules read each as
+ClickHouse does, so a keyword spelled inside a name never ends a `FROM` list. The plan
+prints a quoted name raw, so the text rules refuse a name that holds a line break or an
+escape, and the plan reader refuses (`unparsed`) a line that is neither a node nor a
+section header ClickHouse prints, and a second line at the root's indent.
+
+ClickHouse runs a scalar subquery, an `EXISTS`, an `ANY` or `ALL` comparison and an
+`EXPLAIN` in brackets while it plans `EXPLAIN QUERY TREE`. The text rules therefore refuse
+every `EXPLAIN` in brackets, and every subquery but one right after the `FROM` or a `JOIN`
+of a query, the whole set of an `IN`, a set operation's operand or a common table
+expression's body in the `WITH` list that opens a query: a subquery there reads no table
+before the plan is judged. ClickHouse reads each of those keywords as a name after `AS`,
+in a dotted name and where a value starts (`SELECT from, (SELECT …)`, `in((SELECT …))`,
+`substring(1 + select FROM (SELECT …))`), and parses no call `name (SELECT …`, so the
+rules take a subquery only right after the keyword, and a `FROM` or `JOIN` only at the
+statement's top or in a query's brackets: never after a comma, whose `FROM` list may open
+at such a name, and never filling brackets of its own unless it is a set operation's first
+operand. The table function rule errs the other way: a word after `AS` may start a `FROM`
+list and ends none, and each `FROM` of a query starts one, so a name spelled `FROM` never
+hides the query's own (`SELECT DISTINCT as FROM numbers(1)` reads a column named `as`). A
+`PARALLEL WITH` joins a second statement and is refused as one.
+
+A function that answers the source's login, host or port (`currentUser`, `hostName`,
+`FQDN`, `tcpPort` and their other names, `guard.CONNECTION_FUNCTIONS`), which
+`live.source.list` shows to admins only, is refused by the text rules and in the plan. A
+named operation's statement is read by the same lexer with `strict=False`: the operation
+is the admin's, the target runs it when the spec is checked and no plan of it is judged,
+so it meets only the refusals of text the target cannot read, never the ASCII, `$` and
+quoted-name rules above.
+
+`guard.PlanReader` judges the plan line by line as it arrives and keeps only the open path
+from the root, with each open query's reads that need a filter and the filters on their
+columns, so a table read is held to its filter when its query ends; the first refusal
+stops the read. The plan's text counts against the process's live results
+(`broker.reserve_result_bytes`) as rows do, more than the reader holds. A failed leg
+counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
+estimate's included. The broker caches no ad hoc leg.
+
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
 on what it would store before it takes the claim, so a slow target never holds the claim,
@@ -753,7 +827,10 @@ no unknown key, so an estimate alone is never answered as a full read. An earlie
 runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
 range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
-more audit subject field.
+more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
+`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
+keeps the stored switch on its re-add, so turn a source's switch on once every replica
+runs this build.
 
 `loom.live_handles` is written only once every replica runs its migration
 (`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`

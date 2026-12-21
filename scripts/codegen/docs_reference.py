@@ -569,59 +569,95 @@ class _ModuleCodes(NamedTuple):
 
     path: str  # the module's file, from the repository root
     positions: dict[str, int]  # its own functions that take the code by position
+    constants: dict[str, str]  # its module-level names bound to a code literal
     imports: list[tuple[str, str, str]]  # a local name, the module and the name it comes from
     literals: set[str]  # the codes of a `"code"` dict entry or a `code=` keyword
+    named: set[str]  # the bare names such an entry or keyword takes its code from
     calls: list[tuple[str, dict[int, str]]]  # a called name: its code-shaped arguments
 
 
 def _module_codes(path: Path) -> _ModuleCodes:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    found = _ModuleCodes(path.relative_to(ROOT).as_posix(), {}, [], set(), [])
+    found = _ModuleCodes(
+        path=path.relative_to(ROOT).as_posix(),
+        positions={},
+        constants={},
+        imports=[],
+        literals=set(),
+        named=set(),
+        calls=[],
+    )
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
             # the first parameter of either name
             if at := [i for i, name in enumerate(names) if name in _CODE_NAMES]:
                 found.positions[stmt.name] = at[0]
+        elif isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if code := _code_text(stmt.value):
+                found.constants.update({t.id: code for t in targets if isinstance(t, ast.Name)})
     for node in ast.walk(tree):
-        named: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
+        pairs: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
         if isinstance(node, ast.ImportFrom):
             source = node.module or ""
             found.imports.extend((a.asname or a.name, source, a.name) for a in node.names)
         elif isinstance(node, ast.Dict):
             entries = zip(node.keys, node.values, strict=True)
-            named = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
+            pairs = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
         elif isinstance(node, ast.Call):
-            named = [(k.arg, k.value) for k in node.keywords]
+            pairs = [(k.arg, k.value) for k in node.keywords]
             if isinstance(node.func, ast.Name):
                 args = {i: code for i, a in enumerate(node.args) if (code := _code_text(a))}
                 if args:
                     found.calls.append((node.func.id, args))
-        for name, value in named:
-            if name in _CODE_NAMES and (code := _code_text(value)):
+        for name, value in pairs:
+            if name not in _CODE_NAMES:
+                continue
+            if code := _code_text(value):
                 found.literals.add(code)
+            elif isinstance(value, ast.Name):
+                found.named.add(value.id)
     return found
 
 
+def _in_scope[T](
+    codes: _ModuleCodes, scans: dict[str, _ModuleCodes], of: Callable[[_ModuleCodes], dict[str, T]]
+) -> dict[str, T]:
+    """What `of` holds under each name the module can use: the names it imports, then
+    its own, which win over an import of the same name. Of two imports of one name, the
+    later one `of` holds counts."""
+    imported = {
+        local: of(scans[source])[name]
+        for local, source, name in codes.imports
+        if source in scans and name in of(scans[source])
+    }
+    return imported | of(codes)
+
+
 def _code_literals() -> dict[str, set[str]]:
-    """Every code a module under server/ names as a literal, with the modules naming it:
-    `"code": "X"`, `code="X"`, and "X" passed in the code position of a helper such as
-    `_conflict("X", message)`, which the module defines or imports by name. A module is
-    parsed once and only what it says about codes is kept: the helper a call names may
-    be defined in a module read later. Of two imports of one name, the later one that
-    names such a helper counts."""
+    """Every code a module under server/ names, with the modules naming it: `"code": "X"`,
+    `code="X"`, either of them with a name the module binds to "X" at its top level or
+    imports (`"code": UNKNOWN_OP`), and "X" passed in the code position of a helper such
+    as `_conflict("X", message)`, which the module defines or imports by name. A module
+    is parsed once and only what it says about codes is kept: the helper or the
+    constant a module names may be defined in a module read later. The scan keeps no
+    scopes, so a parameter or local that shares a module constant's name reads as the
+    constant, and it does not follow a constant named through its module
+    (`gates.ROLE_REFUSAL_CODE`). The operator CLI (server/cli) is left out: it prints
+    the codes of its own outcomes and answers no request."""
     scans = {
-        _module_name(path): _module_codes(path) for path in sorted((ROOT / "server").rglob("*.py"))
+        _module_name(path): _module_codes(path)
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if path.relative_to(ROOT).parts[1] != "cli"
     }
     found: dict[str, set[str]] = defaultdict(set)
     for codes in scans.values():
-        known = {
-            local: scans[source].positions[name]
-            for local, source, name in codes.imports
-            if source in scans and name in scans[source].positions
-        } | codes.positions  # the module's own function wins over an import of its name
+        known = _in_scope(codes, scans, lambda m: m.positions)
+        constants = _in_scope(codes, scans, lambda m: m.constants)
         passed = {args[known[f]] for f, args in codes.calls if known.get(f) in args}
-        for code in codes.literals | passed:
+        by_name = {constants[name] for name in codes.named if name in constants}
+        for code in codes.literals | passed | by_name:
             found[code].add(codes.path)
     return found
 

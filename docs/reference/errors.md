@@ -370,15 +370,18 @@ by the code so its lowercase form is the anchor the `Link` header names:
   status (fixed by the class), the class and the first sentence of its docstring.
 - **Other codes**: every code under `server/` that is not a typed error, with
   the modules that contain it, written as a `"code": "X"` dictionary entry, a
-  `code="X"` keyword argument, or `"X"` passed by position as the `code` or
-  `error_code` parameter of a function the module defines at its top level or
-  imports by name (`_conflict("X", message)`). This catches per-op codes
-  (tracker source registration answers
-  `HOST_REFUSED`, `CREDENTIAL_NOT_READONLY` or `CONTRACT_FAILED`, for example)
+  `code="X"` keyword argument, either of them with a name the module binds to
+  `"X"` at its top level or imports by name (`"code": UNKNOWN_OP`), or `"X"`
+  passed by position as the `code` or `error_code` parameter of a function the
+  module defines at its top level or imports by name
+  (`_conflict("X", message)`). This catches per-op codes (tracker source
+  registration answers `HOST_REFUSED`, `CREDENTIAL_NOT_READONLY` or
+  `CONTRACT_FAILED`, for example)
   that a hand-written list would miss. Because the scan is syntactic, it also
   lists a few codes the server records on its own ledger rather than sending
   (`HANDLER_HTTP_ERROR`), and codes answered outside the op endpoints (sign-up,
-  OAuth, admin routes).
+  OAuth, admin routes). It leaves out `server/cli`: the operator commands print
+  the codes of their own outcomes and answer no request.
 - A code the "Common errors" table above covers links back to it.
 
 Each op documents its own codes in its description; they all use the envelope
@@ -1603,6 +1606,14 @@ HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call
 #### `UNKNOWN_FIELD`
 
 Raised in `server/memory/domain/record_values.py`.
+
+#### `UNKNOWN_NAMESPACE`
+
+Raised in `server/transport/namespace_resolve.py`.
+
+#### `UNKNOWN_OP`
+
+Raised in `server/transport/http.py`, `server/transport/mcp_call.py`, `server/transport/mcp_op.py`. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `UNSUPPORTED_FILE`
 
