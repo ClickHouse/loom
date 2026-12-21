@@ -86,6 +86,9 @@ WRITES_WHILE_TURNING_ON = 40
 WRITES_BEFORE_THE_SET = 10
 # The word every such note holds, which the reader then searches for.
 TURNING_ON_WORD = "turnstile"
+# The statuses of a write stored live, which a search serves: the notes differ only in
+# their gate's number, so a later one may read as contradicting an earlier one.
+SERVED_STATUSES = frozenset({"active", "conflicted"})
 
 
 @pytest.fixture(scope="module")
@@ -690,7 +693,7 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
 
     await asyncio.gather(writes(), turn_on())
     held = [key for key, after, _ in sent if after]
-    served = [key for key, after, status in sent if not after and status == "active"]
+    served = [key for key, after, status in sent if not after and status in SERVED_STATUSES]
     # Both sides of the answer hold writes: the first ten were answered before the set
     # was sent, and the writer was still sending when its answer returned.
     assert len(sent) == WRITES_WHILE_TURNING_ON and held
@@ -701,7 +704,8 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
         row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
         assert (row["found"], row["status"]) == (True, "proposed"), key
     # A write sent before it was stored one way or the other.
-    assert {status for _, after, status in sent if not after} <= {"active", "proposed"}, sent
+    stored = {status for _, after, status in sent if not after}
+    assert stored <= {*SERVED_STATUSES, "proposed"}, sent
 
     async def found() -> list[str] | None:
         query = {"query": TURNING_ON_WORD, **example.SEARCH, "top_k": 2 * len(sent)}

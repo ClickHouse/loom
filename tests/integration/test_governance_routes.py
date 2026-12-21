@@ -296,15 +296,17 @@ async def test_the_permission_lag_cap_restricts_when_lowered_and_widens_when_rai
 ) -> None:
     """Through the change `/v1/admin/settings.set` makes, each step against the value in
     force before it; the override is cleared after, which raises the cap to its default.
-    The values stay above every bound the suite's sources use."""
+    The values, both below the cap in force, stay above every bound the suite's sources
+    use."""
     from server.insights.app import settings_changes
     from server.settings import settings
 
     name = "knowledge_source_permission_lag_max_seconds"
     before = getattr(settings, name)
+    lowered, raised = before // 4, before // 2
     seen = []
     try:
-        for value in (86_400, 172_800):
+        for value in (lowered, raised):
             rid = _request()
             await settings_changes.change(name, value, actor="admin:ops")
             (record,) = await _records(journal, rid)
@@ -315,8 +317,8 @@ async def test_the_permission_lag_cap_restricts_when_lowered_and_widens_when_rai
         await settings_changes.change(name, clear=True, actor="admin:ops")
     (cleared,) = await _records(journal, rid)
     assert seen == [
-        ("restrictive", "deployment", "", {"value": {"old": before, "new": 86_400}}),
-        ("widening", "deployment", "", {"value": {"old": 86_400, "new": 172_800}}),
+        ("restrictive", "deployment", "", {"value": {"old": before, "new": lowered}}),
+        ("widening", "deployment", "", {"value": {"old": lowered, "new": raised}}),
     ]
     assert cleared["effect"] == "widening"
 

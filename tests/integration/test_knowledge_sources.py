@@ -128,13 +128,16 @@ def test_a_listed_source_states_who_reads_its_copies(
     )
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
-    # copy, and a later pass brings in what the folders then hold.
+    # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
+    # no access list's age bounds a read.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
         "stores_copy": True,
         "later_matches": True,
         "limits": [],
+        "permission_lag_bound_s": None,
+        "capped": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -235,6 +238,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "outside_bound": "",
         "next_due_at": "",
         "paused_until": "",
+        "reader_stats": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
@@ -243,6 +247,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,
+        "secrets_masked": 0,
+        "secrets_held": 0,
+        "documents_refused": 0,
         "skipped": 0,
         "error": "",
         "checks_held": [],
@@ -888,10 +895,12 @@ def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_m
     out = removed.json()
     assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
     assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
+    # The privacy records: the exclusion's retirement keeps a record of its own.
     records = _query(
         ch_client,
         "SELECT source_uri, kind, cause, state, change_id FROM loom.document_removals FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri",
+        "WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'privacy' "
+        "ORDER BY source_uri",
         org=org,
         ns=copy.mirror,
     )
