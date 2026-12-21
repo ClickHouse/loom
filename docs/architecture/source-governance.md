@@ -602,9 +602,10 @@ each of its lines becomes a tombstone, with no card read and nothing embedded, a
 tombstones are purged 30 days later. Four namespaces refresh at
 once, each under its index lease, in no retag slot. A refresh embeds the lines whose text,
 model or emitted width changed, inside the pass, in batches of 64; it starts no batch once
-20 seconds have passed since it began or past 95% of the pass's deadline, so a batch
-started before then can run past it, and the next pass embeds the rest. A namespace not
-started by then marks the pass behind. Each refresh writes the namespace's marker row
+20 seconds have passed since it took its lease or past 95% of the pass's deadline, so a
+batch started before then can run past it, and the lane's next turn at the namespace,
+within ceil(n / 4) passes, embeds the rest. A namespace not started by then marks the
+pass behind. Each refresh writes the namespace's marker row
 (card type `refresh`, no line and no vector, written as removed so no search reads it)
 with its time, whether a line changed or not and whether its cards' read or its embedding
 finished or failed, so a namespace that keeps failing waits its turn too; the table's key

@@ -301,7 +301,7 @@ class CatalogSearchHit(BaseModel):
     Its `next` fetches the whole card (`catalog://<namespace>/<card>`); an item's fetches
     its source's card."""
 
-    # source, item, registration or operation.
+    # source or item.
     type: IndexCardType
     name: str
     namespace: str

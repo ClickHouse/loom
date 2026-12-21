@@ -1045,7 +1045,7 @@ async def mirror_costs_of(
 TABLE_INDEX = "loom.knowledge_catalog_index"
 INDEX_MIGRATION = 325  # the migration that creates the catalogue index
 INDEX_READ_MAX = 100_000  # not a setting: index rows of one namespace one read returns
-MARKER_TYPE = INDEX_MARKER_TYPE  # a namespace's marker row (`index_marker`)
+INDEXED_NAMESPACES_MAX = 100_000  # not a setting: namespaces one read of the indexed ones returns
 
 
 class IndexRow(TypedDict):
@@ -1112,7 +1112,9 @@ def index_row(
 
 def index_marker(org: str, namespace: str) -> IndexRow:
     """The namespace's marker row, as a refresh writes it: its time is the refresh's."""
-    return index_row(org, namespace, card_type=MARKER_TYPE, card_key="", name="", removed=True)
+    return index_row(
+        org, namespace, card_type=INDEX_MARKER_TYPE, card_key="", name="", removed=True
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1158,7 +1160,7 @@ async def read_index(
         )
         for r in rows
     }
-    return entries, entries.pop((MARKER_TYPE, ""), None) is not None
+    return entries, entries.pop((INDEX_MARKER_TYPE, ""), None) is not None
 
 
 async def live_lines(
@@ -1182,14 +1184,14 @@ async def indexed_namespaces(
     *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], datetime | None]:
     """{(org, namespace): its last refresh} of every namespace the index holds a row of,
-    tombstones and markers included, at most INDEX_READ_MAX: those a refresh still has to
-    purge once their sources went. The last refresh is its marker row's newest time, None
-    for a namespace with no marker."""
+    tombstones and markers included, at most INDEXED_NAMESPACES_MAX: those a refresh still
+    has to purge once their sources went. The last refresh is its marker row's newest time,
+    None for a namespace with no marker."""
     rows = await (ch or _default_client()).query_all(
         "SELECT org, namespace, countIf(card_type = {marker:String}) > 0 AS marked,"
         " maxIf(written_at, card_type = {marker:String}) AS refreshed"
         f" FROM {TABLE_INDEX} GROUP BY org, namespace LIMIT {{n:UInt32}}",
-        params={"marker": MARKER_TYPE, "n": INDEX_READ_MAX},
+        params={"marker": INDEX_MARKER_TYPE, "n": INDEXED_NAMESPACES_MAX},
     )
     return {
         (str(r["org"]), str(r["namespace"])): (

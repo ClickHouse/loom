@@ -2367,9 +2367,8 @@ leaves it as it is.
   The words a line shares with the question only order the hits: exact names first, then
   the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `evidence` and `next`. `type` is `source` or `item`; `registration` and `operation`
-  are kept for the cards a registered provider adds. `description` is the
-  first sentence of the card's or the item's; an item a namespace admin sees by name alone
+  `evidence` and `next`. `type` is `source` or `item`. `description` is the first
+  sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. A card or an item the reader is not shown is no
   hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
   what is true.
@@ -2424,7 +2423,7 @@ leaves it as it is.
   deleted 30 days later. Nothing is indexed until every replica runs the release that adds
   the index, and a namespace erasure deletes the namespace's lines; the lines a deleted
   namespace still holds, as after an erasure by an earlier release, go as a removed
-  card's do at the governance worker's next pass.
+  card's do when the governance worker's index lane next reaches the namespace.
 - No tool listing reads the catalogue: adding a source changes no `tools/list` answer,
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`

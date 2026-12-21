@@ -107922,10 +107922,6 @@ pub enum CatalogSearchHitType {
     Source,
     #[serde(rename = "item")]
     Item,
-    #[serde(rename = "registration")]
-    Registration,
-    #[serde(rename = "operation")]
-    Operation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

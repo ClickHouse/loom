@@ -225,25 +225,25 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     loses its line to one that is not, or an item's line comes before a card's own: the
     namespace's bound (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
 
-    class _Registrations:
+    class _Provider:
         async def cards(self, org: str, namespaces: Any) -> list[Any]:
             return []
 
         async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
             return [
-                catalog.IndexLine("item", "api/op:list", "list", "api/list · registration item"),
-                catalog.IndexLine("registration", "api", "api", "api · registration"),
+                catalog.IndexLine("item", "api/op:list", "list", "api/list · provided item"),
+                catalog.IndexLine("source", "api", "api", "api · provided card"),
             ]
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Registrations())
+    catalog.register_provider(_Provider())
     monkeypatch.setattr(catalog, "INDEX_ITEMS_PER_SOURCE", 2)
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
     lines = asyncio.run(catalog.index_lines(ORG, NS))
     assert [(line.card_type, line.card_key) for line in lines] == [
         ("source", "chat"),
         ("source", "private"),
-        ("registration", "api"),
+        ("source", "api"),
         ("item", "chat/channel:c"),  # described first
         ("item", "chat/channel:a"),  # then by name: alpha before beta
         ("item", "api/op:list"),

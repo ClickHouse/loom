@@ -33,14 +33,14 @@ table's migration.
 Beside them an index lane refreshes the catalogue index (`catalog_section.refresh_index`)
 of each active namespace that holds an active source or index rows, of an org that takes
 work, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and each embeds until then
-at most, leaving the rest for the next pass. The lane takes the namespaces oldest
-refreshed first (`oldest_refreshed`): one never refreshed, then by the time of its marker
-row, which every refresh writes again (`catalog_store.index_marker`), so a pass that runs
-out of time leaves behind the namespaces a pass reached last, and n namespaces are each
-refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
+at most, leaving the rest for the lane's next turn at the namespace. The lane takes the
+namespaces oldest refreshed first (`oldest_refreshed`): one never refreshed, then by the
+time of its marker row, which every refresh writes again (`catalog_store.index_marker`),
+so a pass that runs out of time leaves behind the namespaces a pass reached last, and n
+namespaces are each refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
 CATALOG_CONCURRENCY. The order is read from the index and keeps nothing in the worker's
-cursor. An inactive namespace that holds index rows, such as one a build without
-the index erased, is refreshed as retired: its lines become tombstones, purged after their
+cursor. An inactive namespace that holds index rows, such as one a build without the
+index erased, is refreshed as retired: its lines become tombstones, purged after their
 keep.
 
 Beside the retags, a probe lane runs the examples of every active source's card that are

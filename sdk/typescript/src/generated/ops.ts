@@ -21486,7 +21486,7 @@ export interface CatalogSearchSection {
 }
 
 export interface CatalogSearchHit {
-  type: "source" | "item" | "registration" | "operation";
+  type: "source" | "item";
   name: string;
   namespace: string;
   kind: string;

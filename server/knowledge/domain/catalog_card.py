@@ -621,10 +621,10 @@ def rung_text(rung: RungLike) -> str:
 
 INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
 CARD_URI_SCHEME = "catalog://"
-# The cards the catalogue index holds a line of: a source, an item of one, and the
-# registrations and operations a registered provider adds. A provider of another card
-# type adds its value with it.
-IndexCardType = Literal["source", "item", "registration", "operation"]
+# The cards the catalogue index holds a line of: a source and an item of one. A provider of
+# another card type adds its value with a gate on every replica knowing it: a refresh
+# tombstones each line of the namespace that its build did not produce.
+IndexCardType = Literal["source", "item"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 # The card type of a namespace's marker row in the index, one a namespace under the key
 # '': each refresh writes it again with its time, so the governance pass refreshes the

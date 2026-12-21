@@ -23,6 +23,7 @@ from server.embedding import embedder as embedder_mod
 from server.knowledge.app import catalog, catalog_leg, catalog_section
 from server.knowledge.app.catalog import IndexLine
 from server.knowledge.app.source_governance import PassReads
+from server.knowledge.domain.catalog_card import INDEX_MARKER_TYPE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
@@ -93,10 +94,10 @@ class _IndexCH(RecordingCH):
 
     def rows(self) -> list[dict[str, Any]]:
         """The lines and tombstones inserted, the namespace's marker aside (`markers`)."""
-        return [r for r in self.inserted(TABLE) if r["card_type"] != catalog_store.MARKER_TYPE]
+        return [r for r in self.inserted(TABLE) if r["card_type"] != INDEX_MARKER_TYPE]
 
     def markers(self) -> list[dict[str, Any]]:
-        return [r for r in self.inserted(TABLE) if r["card_type"] == catalog_store.MARKER_TYPE]
+        return [r for r in self.inserted(TABLE) if r["card_type"] == INDEX_MARKER_TYPE]
 
 
 @dataclass
@@ -432,7 +433,7 @@ async def test_a_namespace_whose_index_holds_no_row_loses_its_marker(world: _Wor
     assert await catalog_section.refresh_index(ORG, NS, retired=True)
     tombstones, marker = world.ch.statements("DELETE FROM")
     assert tombstones.params["keys"] == [("source", "chat")]
-    assert marker.params["keys"] == [(catalog_store.MARKER_TYPE, "")]
+    assert marker.params["keys"] == [(INDEX_MARKER_TYPE, "")]
     assert world.ch.markers() == [] and world.ch.stored == []
     assert await catalog_store.indexed_namespaces() == {}
 
@@ -460,7 +461,7 @@ async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
     world.ch.calls.clear()
     await _refresh()
     [purge] = world.ch.statements("DELETE FROM")
-    assert purge.params["keys"] == [(catalog_store.MARKER_TYPE, "")]
+    assert purge.params["keys"] == [(INDEX_MARKER_TYPE, "")]
     assert world.ch.markers() == [] and world.ch.stored == []
     world.ch.calls.clear()
     await _refresh()
@@ -501,6 +502,30 @@ async def test_the_refresh_a_change_starts_waits_for_a_refresh_holding_the_lease
     world.held.discard(lease)
     freed.set()
     assert await background.drain_task_sets(timeout_s=5)
+    assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
+
+
+async def test_a_refresh_that_waited_for_the_lease_has_its_whole_embedding_time(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refresh's embedding time starts before its wait for the lease: one a
+    change started behind a lane refresh that held the lease past REFRESH_BOUND_S would
+    embed nothing and write a marker that sends the namespace behind the others."""
+    clock = [0.0]
+    monkeypatch.setattr(catalog_section, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    @asynccontextmanager
+    async def cluster_lease(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
+        clock[0] += catalog_section.REFRESH_BOUND_S + 1  # the lane's refresh held it
+        world.held.add(name)
+        try:
+            yield
+        finally:
+            world.held.discard(name)
+
+    monkeypatch.setattr(catalog_section.leases, "cluster_lease", cluster_lease)
+    waited = catalog_section.INDEX_LEASE_TTL_S
+    assert await catalog_section.refresh_index(ORG, NS, wait_s=waited)
     assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
 
 

@@ -37619,7 +37619,7 @@ class CatalogSearchSection(TypedDict, total=False):
 class CatalogSearchHit(TypedDict, total=False):
     "A catalogue card the query names or means: where to read, never an answer."
 
-    type: Required[Literal["source", "item", "registration", "operation"]]
+    type: Required[Literal["source", "item"]]
     name: Required[str]
     namespace: Required[str]
     kind: Required[str]

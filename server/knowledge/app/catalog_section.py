@@ -61,6 +61,7 @@ from server.knowledge.app.search import RRF_K
 from server.knowledge.domain.catalog_card import (
     INDEX_CARD_TYPES,
     INDEX_LINE_MAX,
+    INDEX_MARKER_TYPE,
     IndexCardType,
     card_of_key,
     card_uri,
@@ -390,7 +391,8 @@ async def refresh_index(
     wait_s: float = 0.0,
 ) -> bool:
     """The namespace's index brought to its cards under its index lease, embedding until
-    REFRESH_BOUND_S from now or `stop_at` (monotonic), whichever is first. A `retired`
+    REFRESH_BOUND_S after the lease is taken or `stop_at` (monotonic), whichever is first:
+    a wait for the lease takes none of the embedding's time. A `retired`
     namespace, one whose directory row is inactive, has no card: each of its lines becomes
     a tombstone, with no card read and nothing embedded. Its directory row is read again
     under the lease, and a namespace active again by then is refreshed as one. False, with
@@ -400,11 +402,11 @@ async def refresh_index(
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
         if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
-        bound = time.monotonic() + REFRESH_BOUND_S
         try:
             async with leases.cluster_lease(
                 index_lease(org, namespace), ttl_s=INDEX_LEASE_TTL_S, wait_s=wait_s
             ):
+                bound = time.monotonic() + REFRESH_BOUND_S
                 stop = bound if stop_at is None else min(bound, stop_at)
                 # The caller read the directory row before the lease: a namespace restored
                 # since has its cards again.
@@ -473,7 +475,7 @@ async def _mark(org: str, namespace: str, *, held: bool, marked: bool) -> None:
         return
     with governance_journal.not_journalled("knowledge.catalog_index_purge"):
         await catalog_store.purge_index_tombstones(
-            org, namespace, [(catalog_store.MARKER_TYPE, "")], cutoff=utc_now()
+            org, namespace, [(INDEX_MARKER_TYPE, "")], cutoff=utc_now()
         )
 
 
