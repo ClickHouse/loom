@@ -49,7 +49,7 @@ Rules for the models:
 
 A field holds content when a document, memory, record, code file or upstream wrote its text or rows: a reader's permission governs who may see it. Every string-like field of an output model (any leaf but a number, boolean, time, UUID, enum or `Literal`, in a list or as a mapping's key or value too) is classified, and `Operation.returns_content` follows from the classification (`server/operations/content.py`). `tests/unit/test_op_content_fields.py` fails on a field nothing classifies:
 
-- A field named `body`, `text`, `content`, `title`, `summary`, `snippet` or another name of `CONTENT_NAMES` is content.
+- A field named `body`, `text`, `content`, `title`, `summary`, `snippet`, `qualified_name` or another name of `CONTENT_NAMES` is content. An exact name wins over a suffix: `qualified_name` is content though it ends in `_name`.
 - A field named `namespace`, `memory_key` or `status`, or ending in `_id`, `_at` or another suffix of `NOT_CONTENT_SUFFIXES`, is not.
 - Any other string-like field is tagged in its model when it holds content, and gets a reason in the census when it does not.
 - A mapping is judged by its keys too: one keyed by names or labels a document or a person wrote is tagged, and a count keyed by a closed set, such as rows by state, gets `count`.

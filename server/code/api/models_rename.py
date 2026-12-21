@@ -57,7 +57,7 @@ class RenameTarget(BaseModel):
     site: Annotated[str, CONTENT] = Field(description="path:line of the definition.")
     tier: str
     scope: Literal["module", "member", "nested"]
-    old_name: str
+    old_name: Annotated[str, CONTENT]
     new_name: str
 
 

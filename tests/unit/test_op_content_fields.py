@@ -57,6 +57,8 @@ REQUIRED_CONTENT_OPS = frozenset({
     "knowledge.corrections.list", "stewardship.get", "assistant.ask",
     # A card describes a mirrored source's items; live rows are upstream content.
     "knowledge.catalog", "live.query",
+    # A draft quotes the guide, tags, names and code symbols it rests on.
+    "namespace.tune",
 })  # fmt: skip
 
 # The content paths each of those ops must keep, whatever a review decides about the
@@ -67,6 +69,16 @@ REQUIRED_CONTENT_PATHS: Mapping[str, frozenset[str]] = {
     "search.query": frozenset({f"memory.results[].{EXTRA}"}),
     # A call, a handle page and a reduction all answer their rows there.
     "live.query": frozenset({"calls[].rows"}),
+    "namespace.tune": frozenset(
+        {
+            "proposals[].title",
+            "proposals[].current",
+            "proposals[].proposed",
+            "proposals[].limits",
+            "proposals[].evidence.code_symbols[].path",
+            "proposals[].evidence.code_symbols[].qualified_name",
+        }
+    ),
 }
 
 # A code op whose answer holds no code, summary or answer, and why.
@@ -131,16 +143,6 @@ def test_required_read_ops_return_content() -> None:
         assert name in REQUIRED_CONTENT_OPS
         lost = paths - set(content_fields(OPERATIONS_BY_NAME[name].output_model))
         assert not lost, f"{name} no longer answers {sorted(lost)} as content"
-
-
-def test_a_tune_draft_answers_code_symbols_and_setting_text_as_content() -> None:
-    paths = set(content_fields(OPERATIONS_BY_NAME["namespace.tune"].output_model))
-    assert {
-        "proposals[].current",
-        "proposals[].proposed",
-        "proposals[].evidence.code_symbols[].path",
-        "proposals[].evidence.code_symbols[].qualified_name",
-    } <= paths
 
 
 def test_every_code_op_returns_content_or_says_why() -> None:

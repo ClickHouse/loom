@@ -218,7 +218,7 @@ class TuneProposal(BaseModel):
     # The scope the change takes effect in, e.g. "namespace acme/support".
     scope: str
     # One line on what the proposal changes.
-    title: str
+    title: Annotated[str, CONTENT]
     # Why, from the evidence, and the expected effect.
     rationale: Annotated[str, CONTENT]
     # The setting's current value ("" when none is set or the caller may not read it).
@@ -251,7 +251,7 @@ class TuneProposal(BaseModel):
     # The deterministic before/after a chunking draft rests on; null for other drafts.
     preview: ChunkingPreview | None = None
     # What the proposal does not account for.
-    limits: str = ""
+    limits: Annotated[str, CONTENT] = ""
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
 
@@ -303,7 +303,7 @@ class NamespaceTuneOutput(BaseModel):
     chunking: ChunkingSample | None = None
     # Sections that drafted nothing, as "section: reason": a read that failed, or evidence
     # that rules the draft out. A skipped section is not the same as nothing to draft.
-    skipped: list[str] = Field(default_factory=list)
+    skipped: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The causes of the code source drafting nothing or less, one each, beside their
     # `skipped` lines, for a surface that words them itself.
     code_skipped: list[TuneCodeSkip] = Field(default_factory=list)

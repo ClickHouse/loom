@@ -108,7 +108,7 @@ class MemoryDefinitionsListInput(BaseModel):
 
 
 class LostName(BaseModel):
-    name: str  # as the definition writes it
+    name: Annotated[str, CONTENT]  # as the definition writes it
     winner: str  # the key of the definition that holds it
 
 
@@ -288,7 +288,7 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # Folded names two or more compared definitions hold whose text was not read (the
     # request's text bound); a call with `term` set to one reads it when its definitions
     # fit the bound.
-    unread_names: list[str] = Field(default_factory=list)
+    unread_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # True when the correction requests could not be read: every claim's `reports` is
     # then empty whatever is filed, and the disputes are served as they are.
     reports_unread: bool = False

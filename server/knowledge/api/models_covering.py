@@ -51,7 +51,7 @@ class CoveringAnchor(BaseModel):
     # Where it resolved: the file (symbol, file) or the glob's literal prefix ('' for none).
     path: Annotated[str, CONTENT] = ""
     # A symbol's name without its module part (`Invoice.total`); '' otherwise.
-    name: str = ""
+    name: Annotated[str, CONTENT] = ""
     # A symbol's lines at the commit the anchor was last checked at; 0 otherwise.
     start_line: int = 0
     end_line: int = 0
@@ -201,7 +201,7 @@ class AnchoredSymbol(BaseModel):
     symbol: Annotated[str, CONTENT]
     qualified_name: str
     # The last component, which an edit's text is searched for.
-    name: str
+    name: Annotated[str, CONTENT]
     # Its lines in the indexed blob.
     start_line: int
     end_line: int
