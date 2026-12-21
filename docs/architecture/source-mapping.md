@@ -105,16 +105,16 @@ a default out.
 
 `fetch` and `list` both carry `tool`, `definition_sha256`, `arguments` and `result`.
 
-| `fetch` key                                                                             | Meaning                                                              |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `id_path`, `text_path`                                                                  | Required for a JSON result; the id must equal the requested one      |
-| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                    |
-| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result    |
-| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result        |
-| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers |
-| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title           |
-| `link_template`                                                                         | A link with `{id}` once, used when no other link is known            |
-| `truncated_marker`                                                                      | Text that marks a result the server cut short                        |
+| `fetch` key                                                                             | Meaning                                                                                            |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `id_path`, `text_path`                                                                  | Required for a JSON result, `text_path` only without `fields`; the id must equal the requested one |
+| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                                                  |
+| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result                                  |
+| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result                                      |
+| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers                               |
+| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title                                         |
+| `link_template`                                                                         | A link with `{id}` once, used when no other link is known                                          |
+| `truncated_marker`                                                                      | Text that marks a result the server cut short                                                      |
 
 `truncated_marker` is searched in the result's text block as the server wrote it. In a
 `structured` result it is searched in the canonical JSON of the structured content:
@@ -221,12 +221,17 @@ run, and the error names the file.
 A mapping with `fields` reads each fetched record through its field profile before any
 path of the fetch reads it, and a record the profile cannot be applied to refuses with
 `profile_refused`, which costs that document and not the turn. `load` refuses a profile
-around which the fetch reads: a `text` result, a path of the fetch outside `keep`, and a
-redacted `id_path`. Under a profile `text_path` is optional: without one the document's
-text is the profiled record's rendering, one `path: value` line per kept value, and its
-media type `text/plain`. The listing gives the document only its id, revision and
-modified time, since a listed title, link, author or creation time did not pass the
-profile. A mapping without `fields` keeps its digest.
+around which the fetch reads: a `text` result, a path of the fetch outside `keep`, a
+redacted `id_path`, and a redacted `revision_path`, whose revision would read the same
+after every edit, so no edit would be sent. Under a profile `text_path` is optional:
+without one the document's text is the profiled record's rendering, one `path: value`
+line per kept value, and its media type `text/plain`. The listing gives the document
+only its id, revision and modified time, since a listed title, link, author or creation
+time did not pass the profile. A mapping without `fields` keeps its digest.
+`loom-source-sync spec-check` and `qualify` check the profile as `load` does, and a
+refused entry is named `keep[<n>]` or `redact[<n>]`, never by its path. The credential
+rule does not read `fields`: its paths are the upstream record's, so a field named like
+a credential, which a redaction is for, is no credential.
 
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
@@ -681,6 +686,7 @@ before. The record goes through the
 and text are its columns of the names the profile maps, after the redactions. The text
 is the record's rendering when the body column is not kept as text. A row the profile
 cannot be applied to raises `profile_refused`, which costs the one document.
+`loom-source-sync spec-check --profile` checks the field profile as the reader does.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id

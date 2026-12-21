@@ -793,7 +793,8 @@ async def test_a_row_profile_reads_and_sends_only_the_columns_it_keeps(password:
     for column in ("`body`", "`link`", "`tags`", "`notes`"):
         assert column not in statement, column
     puts = {put["document_id"]: put for put in loom.sent("put")}
-    # The record's columns in the order of the keep paths.
+    # The record's columns in the sorted order of the columns the keep paths name, which
+    # the statement selects them in, not the order the paths are written in.
     assert puts["row-1"]["payload"] == (
         "contact.email: example.com\nitem_id: row-1\ntitle: Row title"
     )

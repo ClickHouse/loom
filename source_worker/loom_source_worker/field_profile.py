@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -46,6 +46,7 @@ MASKED: Final = "masked"
 # unread, which also bounds the email pattern's backtracking.
 MAX_EMAIL_CHARS: Final = 254
 RedactForm = Literal["domain", "mask", "drop"]
+_FORMS: Final[tuple[RedactForm, ...]] = get_args(RedactForm)
 # A path's step into each element of an array; every other step is a key.
 ELEMENT: Final = None
 Step = str | None
@@ -78,14 +79,36 @@ def parse_path(text: str, entry: str) -> tuple[Step, ...]:
     return tuple(steps)
 
 
+def _form(value: object, entry: str) -> RedactForm:
+    """The redaction form `value` names. ValueError naming the redaction's `entry` for
+    any other value."""
+    for form in _FORMS:
+        if value == form:
+            return form
+    raise ValueError(f"fields: {entry} names no form: domain, mask or drop")
+
+
 @dataclass
 class _Node:
-    """A keep path's step: the whole value is kept at a leaf; below other steps, the
-    keys `names` reaches and, for an array, each element through `element`."""
+    """A step of the keep paths, where the whole value is kept at a `leaf`, or of the
+    redactions, where `form` is applied to it; below other steps, the keys `names`
+    reaches and, for an array, each element through `element`."""
 
     leaf: bool = False
+    form: RedactForm | None = None
     names: dict[str, _Node] = field(default_factory=dict)
     element: _Node | None = None
+
+    def at(self, steps: tuple[Step, ...]) -> _Node:
+        """The node at `steps` below this one, made where it is missing."""
+        node = self
+        for step in steps:
+            if step is ELEMENT:
+                node.element = node.element or _Node()
+                node = node.element
+            else:
+                node = node.names.setdefault(step, _Node())
+        return node
 
 
 @dataclass
@@ -118,7 +141,10 @@ class FieldsSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
     keep: Annotated[tuple[_PathText, ...], Field(min_length=1, max_length=MAX_ENTRIES)]
-    redact: Annotated[dict[_PathText, RedactForm], Field(max_length=MAX_ENTRIES)] = {}
+    # Each path's form, as written. `compile` checks both and names a failing entry by
+    # its position, where a type pydantic checked would put its path in the error's
+    # location.
+    redact: Annotated[dict[str, object], Field(max_length=MAX_ENTRIES)] = {}
 
     @field_serializer("keep")
     def _sorted(self, keep: tuple[str, ...]) -> tuple[str, ...]:
@@ -144,39 +170,36 @@ class FieldProfile:
     redact: tuple[tuple[str, RedactForm], ...]
     digest: str
     _trie: _Node
-    _redactions: tuple[tuple[tuple[Step, ...], RedactForm], ...]
+    _redactions: _Node
 
     @classmethod
     def compile(cls, spec: FieldsSpec) -> FieldProfile:
         """ValueError naming the entry for a path that does not parse, a keep path
-        written twice, a redaction no keep path reaches, or one inside another's path,
-        which would apply or refuse by the order the two are written in."""
+        written twice, a redaction with no form of `domain`, `mask` or `drop`, one no
+        keep path reaches, or one inside another's path, which would apply or refuse by
+        the order the two are written in."""
         trie = _Node()
         for n, text in enumerate(spec.keep):
-            node = trie
-            for step in parse_path(text, f"keep[{n}]"):
-                if step is ELEMENT:
-                    node.element = node.element or _Node()
-                    node = node.element
-                else:
-                    node = node.names.setdefault(step, _Node())
+            node = trie.at(parse_path(text, f"keep[{n}]"))
             if node.leaf:  # one path's steps, which only its own text parses to
                 raise ValueError(f"fields: keep[{n}] repeats an earlier keep path")
             node.leaf = True
-        redactions = {
-            parse_path(text, f"redact[{n}]"): (n, form)
-            for n, (text, form) in enumerate(spec.redact.items())
-        }
-        for steps, (n, _form) in redactions.items():
+        redactions: dict[tuple[Step, ...], tuple[int, RedactForm]] = {}
+        written: list[tuple[str, RedactForm]] = []
+        for n, (text, value) in enumerate(spec.redact.items()):
+            form = _form(value, f"redact[{n}]")
+            redactions[parse_path(text, f"redact[{n}]")] = (n, form)
+            written.append((text, form))
+        redacted = _Node()
+        for steps, (n, form) in redactions.items():
             if not _reaches(trie, steps):
                 raise ValueError(f"fields: redact[{n}] is outside keep")
             for end in range(1, len(steps)):
                 if (outer := redactions.get(steps[:end])) is not None:
                     raise ValueError(f"fields: redact[{n}] is inside redact[{outer[0]}]")
-        redact = tuple(sorted(spec.redact.items()))
+            redacted.at(steps).form = form
         digest = hashlib.sha256(canonical(spec.model_dump(mode="json"))).hexdigest()
-        compiled = tuple((steps, form) for steps, (_n, form) in redactions.items())
-        return cls(tuple(sorted(spec.keep)), redact, digest, trie, compiled)
+        return cls(tuple(sorted(spec.keep)), tuple(sorted(written)), digest, trie, redacted)
 
     def keeps(self, steps: tuple[Step, ...]) -> bool:
         """Whether a keep path reaches the value at `steps`: it equals or lies under one."""
@@ -184,7 +207,12 @@ class FieldProfile:
 
     def redacts(self, steps: tuple[Step, ...]) -> bool:
         """Whether a redaction changes the value at `steps`: its path equals or lies above."""
-        return any(steps[: len(path)] == path for path, _ in self._redactions)
+        node: _Node | None = self._redactions
+        for step in steps:
+            if node is None or node.form is not None:
+                break
+            node = node.element if step is ELEMENT else node.names.get(step)
+        return node is not None and node.form is not None
 
     def columns(self) -> tuple[str, ...]:
         """The top-level keys the keep paths name, each once, sorted: one profile reads
@@ -200,11 +228,9 @@ class FieldProfile:
         if not isinstance(record, dict):
             raise Unappliable
         counted = FieldCounts()
-        kept = _kept(record, self._trie, counted)
-        for steps, form in self._redactions:
-            kept = _redact(kept, steps, form, counted, self._trie)
+        kept = _kept(record, self._trie, self._redactions, counted)
         counts.add(counted)
-        assert isinstance(kept, dict)  # a redaction's path has at least one key
+        assert isinstance(kept, dict)  # a keep path's first step is a key
         return kept
 
     def summary(self) -> dict[str, list[str]]:
@@ -221,24 +247,30 @@ def _reaches(trie: _Node, steps: tuple[Step, ...]) -> bool:
     return node is not None and node.leaf
 
 
-def _kept(value: Any, node: _Node, counts: FieldCounts) -> Any:
-    """What the keep trie at `node` reaches of `value`: the value at a leaf, the keys
-    the trie names of an object, each element of an array. Any other value, and every
-    key the trie does not name, is dropped and counted."""
+def _kept(value: Any, node: _Node, redact: _Node | None, counts: FieldCounts) -> Any:
+    """What the keep trie at `node` reaches of `value`, redacted as the redaction trie
+    at `redact` says, in one walk that builds each container once: the value at a leaf,
+    the keys the trie names of an object, each element of an array. Any other value,
+    and every key the trie does not name, is dropped and counted. A redaction lies at or
+    below a leaf, and one that meets a value of another type than its path needs above
+    that leaf, where the walk built the value, has nothing to redact."""
     if node.leaf:
-        return value
+        return value if redact is None else _redacted(value, redact, counts)
     if isinstance(value, dict) and node.names:
+        below = redact.names if redact is not None else {}
         out: dict[str, Any] = {}
         for key, item in value.items():
             child = node.names.get(key)
             if child is None:
                 counts.fields_dropped += 1
-            elif (kept := _kept(item, child, counts)) is not _DROPPED:
+            elif (kept := _kept(item, child, below.get(key), counts)) is not _DROPPED:
                 out[key] = kept
         return out
     if isinstance(value, list) and node.element is not None:
-        element = node.element
-        return [kept for item in value if (kept := _kept(item, element, counts)) is not _DROPPED]
+        element, each = node.element, None if redact is None else redact.element
+        return [
+            kept for item in value if (kept := _kept(item, element, each, counts)) is not _DROPPED
+        ]
     counts.fields_dropped += 1
     return _DROPPED
 
@@ -254,49 +286,34 @@ def _replaced(value: Any, form: RedactForm) -> Any:
     return MASKED
 
 
-def _redact(
-    value: Any, steps: tuple[Step, ...], form: RedactForm, counts: FieldCounts, node: _Node | None
-) -> Any:
-    """`value` with `form` applied at `steps` below it, copied where it changes; DROPPED
-    for a value dropped itself. `node` is the keep trie's node at `value`, None inside a
-    value kept whole: only there can a value of another type than the path needs hold
-    the field, and Unappliable is raised. A null holds nothing to redact."""
+def _redacted(value: Any, redact: _Node, counts: FieldCounts) -> Any:
+    """`value`, kept whole, with the redactions of the trie at `redact` applied, each
+    container on their paths copied once; DROPPED for a value dropped itself. A null
+    holds nothing to redact. Unappliable for a value of another type than a
+    redaction's path needs: it may hold the field the redaction is for."""
     if value is None:
         return None
-    if not steps:
-        counts.redactions[form] += 1
-        return _DROPPED if form == "drop" else _replaced(value, form)
-    if node is not None and node.leaf:
-        node = None
-    step, rest = steps[0], steps[1:]
-    if step is ELEMENT:
-        if not isinstance(value, list):
-            return _mismatched(value, node)
-        below = None if node is None else node.element
-        return [
-            done
-            for item in value
-            if (done := _redact(item, rest, form, counts, below)) is not _DROPPED
-        ]
+    if redact.form is not None:
+        counts.redactions[redact.form] += 1
+        return _DROPPED if redact.form == "drop" else _replaced(value, redact.form)
+    if redact.element is not None:
+        # One redaction steps into each element and another into a key: no value
+        # holds both.
+        if not isinstance(value, list) or redact.names:
+            raise Unappliable
+        each = redact.element
+        return [done for item in value if (done := _redacted(item, each, counts)) is not _DROPPED]
     if not isinstance(value, dict):
-        return _mismatched(value, node)
-    if step not in value:
-        return value
-    inner = _redact(value[step], rest, form, counts, None if node is None else node.names[step])
-    out = dict(value)
-    if inner is _DROPPED:
-        del out[step]
-    else:
-        out[step] = inner
-    return out
-
-
-def _mismatched(value: Any, node: _Node | None) -> Any:
-    """A value of another type than a redaction's path needs: one the keep walk built
-    holds nothing the redaction is for, one kept whole may."""
-    if node is None:
         raise Unappliable
-    return value
+    out = dict(value)
+    for key, below in redact.names.items():
+        if key not in out:
+            continue
+        if (done := _redacted(out[key], below, counts)) is _DROPPED:
+            del out[key]
+        else:
+            out[key] = done
+    return out
 
 
 def render(record: dict[str, Any]) -> str:

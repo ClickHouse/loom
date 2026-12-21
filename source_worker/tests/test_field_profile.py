@@ -89,11 +89,19 @@ def test_a_path_that_breaks_a_rule_is_refused(text: str) -> None:
             {"keep": ["id"], "redact": {"id": "mask", "pasted-token": "mask"}},
             "redact[1] is outside",
         ),
+        (
+            {"keep": ["id"], "redact": {"id": "mask", "pasted-token": "hash"}},
+            "redact[1] names no form",
+        ),
+        ({"keep": ["id"], "redact": {"pasted-token": 7}}, "redact[0] names no form"),
+        ({"keep": ["id"], "redact": {"pasted-token": None}}, "redact[0] names no form"),
+        ({"keep": ["id"], "redact": {"pasted-token" * 100: "mask"}}, "redact[0] has a key"),
     ],
 )
 def test_a_refusal_names_the_entry_and_never_its_path(raw: dict[str, Any], refusal: str) -> None:
-    """Fails when a refusal echoes a path's text, which a host's log and the qualify
-    run print: a spec is operator input and may hold a token pasted by mistake."""
+    """Fails when a refusal echoes a path's text, which a host's log, `spec-check` and
+    the qualify run print: a spec is operator input and may hold a token pasted by
+    mistake. A form pydantic checked itself would put the path in the error's location."""
     with pytest.raises(ValidationError) as refused:
         _spec(raw)
     assert f"fields: {refusal}" in str(refused.value)
@@ -223,6 +231,44 @@ def test_drop_removes_the_value_and_a_null_is_left_alone() -> None:
     kept, counts = _applied(profile, {"id": "x", "v": None})
     assert kept == {"id": "x", "v": None}
     assert counts.redactions == {}
+
+
+def test_many_redactions_under_a_wildcard_apply_in_one_walk() -> None:
+    """Fails when the redactions of a long array do not each apply to every element as
+    they would alone, or change the input: 40 redactions under `rows[]`, kept whole,
+    over 2,000 elements, two under `items[]`, built by the keep walk, and one beside."""
+    names = [f"f{n}" for n in range(50)]
+    forms = ("domain", "mask", "drop")
+    redact = {f"rows[].{name}": forms[n % 3] for n, name in enumerate(names[:40])}
+    redact |= {"items[].a": "mask", "items[].b": "drop", "owner": "domain"}
+    profile = _profile(["rows[]", "items[].a", "items[].b", "owner"], redact)
+    rows = [{name: f"u{i}@Example.com" for name in names} | {"n": i} for i in range(2000)]
+    items = [{"a": i, "b": i, "c": i} for i in range(2000)]
+    record = {"rows": rows, "items": items, "owner": "Pat@Example.com", "notes": "x"}
+    before = copy.deepcopy(record)
+    kept, counts = _applied(profile, record)
+
+    def row(i: int) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for n, name in enumerate(names):
+            form = forms[n % 3] if n < 40 else None
+            if form != "drop":
+                out[name] = {"domain": "example.com", "mask": "masked"}.get(
+                    form or "", f"u{i}@Example.com"
+                )
+        return out | {"n": i}
+
+    assert kept == {
+        "rows": [row(i) for i in range(2000)],
+        "items": [{"a": "masked"} for _ in range(2000)],
+        "owner": "example.com",
+    }
+    # Each row's 14 domains, 13 masks and 13 drops, each item's mask and drop, the owner.
+    assert counts.redactions == {"domain": 14 * 2000 + 1, "mask": 14 * 2000, "drop": 14 * 2000}
+    # Each item's `c`, and the notes.
+    assert counts.fields_dropped == 2000 + 1
+    assert record == before
+    assert kept["rows"][0] is not rows[0]
 
 
 def test_a_redaction_inside_a_value_kept_whole_reaches_every_element() -> None:

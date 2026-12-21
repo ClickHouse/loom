@@ -378,6 +378,42 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
     ]
 
 
+def test_a_field_profile_is_checked_as_the_worker_loads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a mapping's or a table profile's field profile that the worker refuses
+    passes, when a refusal names a path by its text, or when a redaction of a record's
+    field named like a credential is refused as one."""
+    kept = ["id", "title", "body", "url", "updated_at", "user"]
+    fields = {"keep": kept, "redact": {"user.api_key": "drop", "user.email": "domain"}}
+    path = _file(tmp_path, "mapping.json", _mapping(fields=fields))
+    assert _spec_check(monkeypatch, str(path)) == 0
+    assert capsys.readouterr().out == f"ok {digest(load(path.read_bytes()))}  {path}\n"
+
+    fields["redact"][_CANARY] = "hash"
+    path.write_text(json.dumps(_mapping(fields=fields)))
+    assert _spec_check(monkeypatch, str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == (
+        f"{path}: $.fields: fields: redact[2] names no form: domain, mask or drop (invalid)\n"
+    )
+    assert _CANARY not in out + err
+    outside = _mapping(fields={"keep": kept[:1] + kept[2:]})
+    assert [f.line() for f in _mapping_findings(outside)] == [
+        "$: fields: fetch.title_path reads outside keep (invalid)"
+    ]
+
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = table["profile"]
+    profile["fields"] = {"keep": ["item_id", "title", "body"], "redact": {"title": "mask"}}
+    assert _profile_findings(profile) == []
+    profile["fields"]["redact"] = {"title": "mask", _CANARY: 7}
+    (finding,) = _profile_findings(profile)
+    assert finding == Finding(
+        "$.fields", "fields: redact[1] names no form: domain, mask or drop", "invalid"
+    )
+
+
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:
     """Fails when a malformed `conformance` block is one finding with no key path, as
     against a finding for each key the block's format refuses."""

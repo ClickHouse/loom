@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -157,10 +158,18 @@ async def test_a_record_the_profile_cannot_be_applied_to_is_refused() -> None:
 
 
 async def test_a_removal_check_counts_nothing_for_the_turn() -> None:
-    reader = _reader(_upstream(), _profiled())
+    """Fails when a removal check, which reads the record through the profile to tell
+    that it is present, adds what the profile did to the counts of the turn's fetches."""
+    raw = _profiled()
+    gone = {"is_error": True, "text_prefix": "gone"}
+    raw["removed"] = {"mode": "fetch_not_found", "not_found": gone}
+    reader = _reader(_upstream(), raw)
     await _listed(reader)
-    assert await reader.removed("d1", deadline=_deadline()) in ("present", "unknown")
-    assert reader.field_counts == FieldCounts()
+    await reader.fetch("d1", deadline=_deadline())
+    fetched = copy.deepcopy(reader.field_counts)
+    assert fetched == FieldCounts(fields_dropped=2, redactions=Counter(domain=1))
+    assert await reader.removed("d2", deadline=_deadline()) == "present"
+    assert reader.field_counts == fetched
 
 
 def _engine(fields: dict[str, Any] | None = None) -> tuple[_Upstream, MappedReader]:

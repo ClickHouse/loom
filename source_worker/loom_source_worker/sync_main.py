@@ -28,8 +28,9 @@ from pydantic import Field
 
 from . import spec_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
-from ._syntax import https_origin, loads_once, visible_ascii
+from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
+from .field_profile import FieldsSpec
 from .loom_client import HttpLoom, LoomOps
 from .service_backend import Profile, ServiceBackend, load_profiles
 from .sync import SyncLimits, run_turn
@@ -243,12 +244,17 @@ async def _run(
 
 
 def _fields_line(profile: Profile) -> str:
-    """How many paths a profile's field profile keeps and redacts, '' for none. Its
-    reader checked it when the backend was built: `keep` is there, `redact` may not be."""
+    """How many paths a profile's field profile keeps and redacts, '' for none. The
+    field profile is read here as a reader reads it, since the backend builds no reader
+    of a profile whose reader does not run here; StartupError for one it refuses."""
     fields = profile.config.get("fields")
     if fields is None:
         return ""
-    return f"  fields keep={len(fields['keep'])} redact={len(fields.get('redact', {}))}"
+    try:
+        spec = FieldsSpec.model_validate_json(canonical(fields))
+    except ValueError:
+        raise StartupError("invalid reader profile") from None
+    return f"  fields keep={len(spec.keep)} redact={len(spec.redact)}"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -282,8 +288,10 @@ def main() -> None:
         profiles, backend = _backend(settings)
         if args.check:
             # What an administrator approves: each profile's digest, by its file.
-            for name, profile in profiles.items():
-                print(f"{profile.digest}  {name}{_fields_line(profile)}")
+            # Every line is built first, so a profile refused here prints none.
+            lines = [f"{p.digest}  {name}{_fields_line(p)}" for name, p in profiles.items()]
+            for line in lines:
+                print(line)
             return
         stop = asyncio.Event()
         asyncio.run(_run(settings, _loom(settings, stop), backend, stop))

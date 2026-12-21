@@ -393,11 +393,13 @@ full listing that completes clears the mark when none of its turns noted one, an
 otherwise clears the note for the next listing. The mark is written before the
 assignment's row, so a row write that fails leaves it shown.
 
-`loom-source-sync qualify --offline` prints the first recorded record of a mapping or
-table profile with a field profile as it would leave the worker, control characters
-written as `\xNN`, and `loom-source-sync --check` prints how many paths each profile
-keeps and redacts. The worker's configuration is the only place a profile is enforced;
-the routes file may state it for an administrator to read
+`loom-source-sync spec-check` checks the field profile of a mapping or a table profile
+as the worker loads it, and `qualify` runs the same checks first; the credential rule
+does not read `fields`, whose paths are the upstream record's. `qualify --offline` then
+prints the first recorded record of a spec with a field profile as it would leave the
+worker, control characters written as `\xNN`, and `loom-source-sync --check` prints how
+many paths each profile keeps and redacts. The worker's configuration is the only place
+a profile is enforced; the routes file may state it for an administrator to read
 ([worker provisioning](mcp-source-worker-boundary.md#worker-provisioning)).
 
 ## What it does not do

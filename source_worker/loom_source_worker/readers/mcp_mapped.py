@@ -426,8 +426,10 @@ class MappedReader:
                 value = profile.apply(value, counts)
             except Unappliable:
                 raise ReaderError("profile_refused") from None
-            # Only what passed the profile fills the document.
-            listed = None
+        # The listing's entry fills what the fetch left empty. Under a field profile only
+        # its revision and modified time do, which the walk compares and no field of the
+        # record holds: its title, link, creation time and author did not pass.
+        fills = profile is None
         if fetch.result == "text":
             text = _framed(value, fetch.text_frame)
             if fetch.title_regex is not None:
@@ -454,25 +456,22 @@ class MappedReader:
             author = optional(value, fetch.author_path)
         if size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
-        if not link and listed is not None:
+        if not link and listed and fills:
             link = listed.link
         if not link and fetch.link_template is not None:
             link = self._link(fetch.link_template.replace("{id}", quote(document_id, safe="")))
-        # A profiled document keeps the listing's revision and modified time: the walk
-        # compares them, and neither is a field of the record.
-        walked = self._listed.get(document_id)
         return SyncDocument(
             id=document_id,
-            title=title or (listed.title if listed else "") or document_id,
+            title=title or (listed.title if listed and fills else "") or document_id,
             text=text,
             link=link,
-            revision=self._revision(revision, walked, text),
-            modified_at=modified or (walked.modified_at if walked else ""),
+            revision=self._revision(revision, listed, text),
+            modified_at=modified or (listed.modified_at if listed else ""),
             tags=tags,
             mime_type=mime_type,
             access=access,
-            created_at=created or (listed.created_at if listed else ""),
-            author=author or (listed.author if listed else ""),
+            created_at=created or (listed.created_at if listed and fills else ""),
+            author=author or (listed.author if listed and fills else ""),
             fields_digest=self.fields_digest,
         )
 

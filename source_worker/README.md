@@ -1248,9 +1248,12 @@ profile or both offline, before anything is recorded: the format, the complexity
 budget and no credential written in either. It reads no settings file, opens no
 connection and never opens the credential file a profile names. Each finding is a
 line, `<file>: <JSON path>: <reason> (<code>)`, and never shows a value; with
-none, each file's digest is printed. It exits 0 when nothing is found, 1 with a
-finding and 2 for a usage error or a file it cannot read. `qualify` runs the same
-checks first and exits 2 on a finding
+none, each file's digest is printed. A field profile (`fields`) in a mapping or a
+table profile is checked as the worker loads it, and a refused entry is named
+`keep[<n>]` or `redact[<n>]`, never by its path; the credential rule does not
+read it, since its paths are the upstream record's. It exits 0 when nothing is
+found, 1 with a finding and 2 for a usage error or a file it cannot read.
+`qualify` runs the same checks first and exits 2 on a finding
 ([draft and check a spec](../docs/guides/document-worker-as-a-service.md#draft-and-check-a-spec)).
 
 **The loop.** After a turn that ended, the next claim follows at once. When

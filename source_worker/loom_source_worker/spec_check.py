@@ -93,6 +93,11 @@ _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
 # request carries.
 _MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
+# The top-level key of a field profile, in a mapping and in a table profile, which the
+# credential rule does not read. Its paths are the upstream record's, so a field named
+# like a credential, which a redaction is for, is no credential, and the profile's own
+# check refuses any other value, naming an entry by its position and never its text.
+_FIELDS: Final = "fields"
 
 
 class Finding(NamedTuple):
@@ -130,6 +135,8 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
     and each value that starts a PEM block."""
     if isinstance(value, dict):
         for key, inner in value.items():
+            if path == "$" and key == _FIELDS:
+                continue
             at = key_path(path, key)
             name = key.lower().replace("-", "").replace("_", "")
             if name.endswith(_SECRET_NAMES) and _written(inner):
