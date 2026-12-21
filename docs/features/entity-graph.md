@@ -507,7 +507,7 @@ is listed once, at the first hop that reaches it, through its strongest fact, so
 node carries `chain`, the stored facts from the seed to it in order: `entity_a` is the end nearer the seed, and
 `direction` is `out` when `entity_a` is the subject. `via_relation`, `via_direction`, `via_co_occur` and the validity
 fields are those of the chain's last fact. Identity clusters and hidden names apply as in a walk: a cluster is one
-node, and a hidden name is neither listed nor walked through.
+node and takes one place under `max_nodes`, and a hidden name is neither listed nor walked through and takes none.
 
 On the dashboard's Graph, **Follow one relation** draws the closure from the walked seed; `loom ontology closure`
 prints it from a shell ([team vocabulary](team-vocabulary.md#following-a-transitive-relation)).

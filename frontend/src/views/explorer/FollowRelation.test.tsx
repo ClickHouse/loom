@@ -8,12 +8,13 @@ import {
   closureResult,
   FOLLOW_HELP,
   FollowRelation,
+  markCommand,
   NONE_MARKED,
   type FollowRelationProps,
 } from "./FollowRelation";
 
-// Follow one relation: the picker lists the namespace's transitive relations, says where
-// to mark one when there is none, words each direction by what it lists, and names the
+// Follow one relation: the picker lists the namespace's transitive relations, names the
+// command that marks one when there is none, words each direction by what it lists, and names the
 // relation it follows while the read runs.
 
 const transitiveRelations = vi.hoisted(() => vi.fn());
@@ -68,12 +69,13 @@ describe("FollowRelation", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("says where to mark a relation when none is transitive, with no Follow", async () => {
+  it("names the command that marks a relation when none is transitive, with no Follow", async () => {
     transitiveRelations.mockResolvedValue([]);
     follow();
-    expect(await screen.findByText(NONE_MARKED, { exact: false })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Open Structure" }));
-    expect(useStore.getState().view).toBe("setup");
+    const said = await screen.findByText(NONE_MARKED, { exact: false });
+    expect(said).toHaveTextContent(
+      `${NONE_MARKED} loom ontology set NAME --kind relation_verb --transitive --namespace team --apply.`,
+    );
     expect(screen.queryByRole("button", { name: "Follow" })).not.toBeInTheDocument();
   });
 
@@ -106,6 +108,12 @@ describe("closure texts", () => {
     );
     expect(closureResult("checkout", "depends_on", "out", 0)).toBe("checkout reaches nothing by depends_on.");
     expect(closureResult("checkout", "depends_on", "in", 0)).toBe("Nothing reaches checkout by depends_on.");
+  });
+
+  it("name the command that marks a relation, quoted for a shell", () => {
+    expect(markCommand("team a")).toBe(
+      "loom ontology set NAME --kind relation_verb --transitive --namespace 'team a' --apply",
+    );
   });
 
   it("name the command that reads past the node limit, quoted for a shell", () => {

@@ -3,7 +3,7 @@ direction, with the chain of stored facts behind each node.
 
 The relation must be an accepted relation verb of the namespace marked transitive; a
 refusal names why it is not and the command that changes it. Each hop is one statement
-per frontier chunk that returns each node not yet reached once, through its strongest
+per frontier chunk that returns each name not yet reached once, through its strongest
 edge (`fact_graph._traverse_hop_sql` with `closure`), and `graph_closure.ClosureWalk`
 decides what the walk keeps. There is no per-parent top-K and no hub stop: `max_nodes`
 bounds the walk, and `truncated` says when it did.
@@ -28,6 +28,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.app.facts import (
     RELATIONS_SQL,
+    WalkSetup,
     _colour_by_community,
     _query_relation,
     _walk_setup,
@@ -44,9 +45,8 @@ NEEDS_ONE_RELATION = (
 
 
 async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutput:
-    """The closure of `input.relations[0]` from the seed in the direction `input.closure`.
-    The relation is checked before the seed is read, so a refusal never depends on it."""
-    await _require_transitive(input)
+    """The closure of `input.relations[0]` from the seed in the direction `input.closure`;
+    `handle_facts_traverse` has checked the relation (`require_transitive`)."""
     setup = await _walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
@@ -62,23 +62,12 @@ async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutpu
     walk = ClosureWalk(roots, max_hops=walk_hops(input), max_nodes=int(input.max_nodes))
     seed = setup.seeds[0]
     while not walk.done():
-        # The visited names past one parameter are not bound: `cap` counts them.
-        bound = fitting(walk.visited())
-        at = {**setup.params, "visited": bound, "cap": walk.cap(len(bound))}
-        parts = chunks(walk.frontier())
-        found = await asyncio.gather(
-            *(ch.query_all(sql, params={**at, "frontier": part}) for part in parts)
-        )
-        rows = [r for got in found for r in got]
+        rows, seen = await _hop(walk, sql, setup, ch)
         if walk.hop == 0:
             # The first of the seed's names with an edge, as a walk names the seed.
             with_edges = {str(r["src"]) for r in rows}
             seed = next((s for s in setup.seeds if s in with_edges), seed)
-        new = walk.take(rows)
-        if new:
-            seen = await setup.see(new)
-            walk.hide(n for n in new if n not in seen)
-            walk.join(seen)
+        walk.take(rows, seen)
     nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
     seed_cid = await _colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -88,6 +77,30 @@ async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutpu
         truncated=walk.truncated,
         identity=setup.block,
     )
+
+
+async def _hop(
+    walk: ClosureWalk, sql: str, setup: WalkSetup, ch: Any
+) -> tuple[list[dict[str, Any]], dict[str, tuple[str, ...]]]:
+    """One hop: the rows of every frontier chunk, and what `see` answered for their new
+    names. A statement that returned `cap` rows may hold more names; when the names the
+    hop returned make `room` nodes or fewer (one cluster's names take one place, a hidden
+    name none), the hop is read again with twice the cap, so the nodes the walk keeps and
+    `truncated` are those of the whole hop."""
+    # The visited names past one parameter are not bound: `cap` counts them.
+    bound = fitting(walk.visited())
+    cap = walk.cap(len(bound))
+    parts = list(chunks(walk.frontier()))  # a list: a hop may be read again
+    while True:
+        at = {**setup.params, "visited": bound, "cap": cap}
+        found = await asyncio.gather(
+            *(ch.query_all(sql, params={**at, "frontier": part}) for part in parts)
+        )
+        rows = [r for got in found for r in got]
+        seen = await setup.see(walk.fresh(rows))
+        if walk.overflows(seen) or all(len(got) < cap for got in found):
+            return rows, seen
+        cap *= 2
 
 
 def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
@@ -110,7 +123,7 @@ def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
     )
 
 
-async def _require_transitive(input: FactsTraverseInput) -> None:
+async def require_transitive(input: FactsTraverseInput) -> None:
     """Refuse (422) a closure that does not follow one relation, or whose relation, in its
     stored form (`_query_relation`), is no accepted relation verb of the namespace marked
     transitive. A failed read of the namespace's ontology raises: a closure never

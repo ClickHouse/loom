@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Coverage, PathResponse, TraversalNode, TraverseResponse } from "../../api";
+import type { Coverage, PathResponse, RelatedEntity, TraversalNode, TraverseResponse } from "../../api";
 import { useStore } from "../../lib/state";
 import { GRAPH_DATE_COPY } from "./notices";
 import { Explorer } from "./index";
@@ -11,6 +11,14 @@ import { Explorer } from "./index";
 const traverseFacts = vi.hoisted(() => vi.fn());
 const pathFacts = vi.hoisted(() => vi.fn());
 const transitiveRelations = vi.hoisted(() => vi.fn(async () => ["depends_on"]));
+const relatedFacts = vi.hoisted(() =>
+  vi.fn(
+    async (..._args: unknown[]): Promise<{ entity: string; related: RelatedEntity[] }> => ({
+      entity: "",
+      related: [],
+    }),
+  ),
+);
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   getTaxonomy: vi.fn(async () => ({
@@ -28,7 +36,7 @@ vi.mock("../../api", async (importOriginal) => ({
     authorized: false,
     templates: [],
   })),
-  relatedFacts: vi.fn(async () => ({ entity: "", related: [] })),
+  relatedFacts: (...args: unknown[]) => relatedFacts(...args),
   transitiveRelations: () => transitiveRelations(),
   traverseFacts: (...args: unknown[]) => traverseFacts(...args),
   pathFacts: (...args: unknown[]) => pathFacts(...args),
@@ -283,6 +291,29 @@ describe("Explorer Follow one relation", () => {
     await waitFor(() => expect(document.activeElement).toBe(ledger));
     expect(screen.queryByText(said)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to the walk" })).not.toBeInTheDocument();
+  });
+
+  it("counts only what the closure reached after an expand, and names an expanded node's co-mention", async () => {
+    scripted(async () => closureOf("out"));
+    await walkThenFollow();
+    const said = "checkout reaches 2 entities by depends_on, from facts recorded in memories.";
+    await saidPolitely(said);
+    relatedFacts.mockResolvedValueOnce({
+      entity: "pricing",
+      related: [{ entity: "logger", co_occur: 3, role: "both" }],
+    });
+    fireEvent.click(screen.getByRole("treeitem", { name: /^pricing/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand pricing in place" }));
+    await screen.findByRole("treeitem", { name: /^logger/ });
+    await saidPolitely(said);
+    // No depends_on fact reached logger: its readout names the co-mention, not a chain.
+    const readout = document.querySelector<HTMLElement>(".graph-readout");
+    const readouts = [...document.querySelectorAll<SVGGElement>("g.graph-node:not([data-id='s'])")].map((g) => {
+      fireEvent.mouseOver(g);
+      return readout?.textContent;
+    });
+    expect(readouts).toContain("logger · hop 3 · co-mentioned 3×");
+    expect(readouts).toContain("pricing · hop 2 · via: checkout -depends_on-> tax -depends_on-> pricing");
   });
 
   it("words an in closure by what reaches the seed, and names the command past the node limit", async () => {

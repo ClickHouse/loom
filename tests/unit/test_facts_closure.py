@@ -1,6 +1,6 @@
 """`facts.traverse` with `closure` (`server.memory.app.facts_closure`): the refusals, the
 hop statement each frontier chunk sends, the hop default, the walk memo's key, hidden
-names and the chain behind each node."""
+names, a full hop read again when its names fold, and the chain behind each node."""
 
 from __future__ import annotations
 
@@ -214,6 +214,26 @@ async def test_a_hidden_name_is_left_out_and_not_walked_through(
 
 
 @pytest.mark.asyncio
+async def test_a_full_hop_whose_names_make_room_nodes_or_fewer_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the hop's cut counts the names the statement returned: h1 and h2 are
+    # hidden, so the first read (cap 3) holds one node, and only a second read with twice
+    # the cap says whether a third node exists.
+    async def hide_h(identity: Any, names: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset(n for n in names if n.startswith("h"))
+
+    monkeypatch.setattr(identity_app, "hidden_among", hide_h)
+    edges = [("h1", 9), ("h2", 8), ("a", 7), ("b", 6)]
+    for extra, truncated in (([], False), ([("c", 5)], True)):
+        facts_handlers.reset_traverse_cache()
+        ch = ClosureCH({"s": edges + extra})
+        out = await _closure(monkeypatch, ch, seed_entity="s", max_nodes=2)
+        assert [n.entity for n in out.nodes] == ["a", "b"] and out.truncated is truncated
+        assert [h["cap"] for h in ch.hops()][:2] == [3, 6]
+
+
+@pytest.mark.asyncio
 async def test_under_the_support_test_each_chunk_is_one_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -249,6 +269,28 @@ async def test_a_closure_follows_exactly_one_relation(
 
 def _index(*defs: RelationDef) -> RelationIndex:
     return RelationIndex(relations={d.name: d for d in defs}, spellings={})
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_closure_is_refused_once_its_relation_is_unmarked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the relation check runs after the memo lookup: the second call would
+    # serve the closure remembered a moment before.
+    ch = ClosureCH(GRAPH)
+    assert (await _closure(monkeypatch, ch)).nodes
+
+    async def none_transitive(org: str, ns: str) -> frozenset[str]:
+        return frozenset()
+
+    async def relations(org: str, ns: str) -> RelationIndex:
+        return _index(RelationDef("depends_on"))
+
+    monkeypatch.setattr(namespace_ontology, "load_transitive", none_transitive)
+    monkeypatch.setattr(namespace_ontology, "load_relations", relations)
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ch)
+    assert refused.value.extra["reason"] == "relation_not_transitive"
 
 
 @pytest.mark.asyncio

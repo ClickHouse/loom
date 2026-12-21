@@ -512,7 +512,7 @@ export function Canvas({
   }, [selectedEntity, selectedEdge, placed, byEntity]);
 
   // ---- Hover: attributes on the DOM, never state. A closure node's readout names the
-  // chain of facts behind it, as its outline row does.
+  // chain of facts behind it, as its outline row does; a node expanded in place has none.
   const closure = model?.closure;
   const light = useCallback(
     (id: string | null) => {
@@ -537,7 +537,7 @@ export function Canvas({
         const above = py > 48;
         readout.textContent = isEdge
           ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typed)}${window_(n) ? ` · ${window_(n)}` : ""}`
-          : `${n.entity} · hop ${n.hop} · ${closure ? `via: ${viaText(n, closure)}` : edgeText(n, typed)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
+          : `${n.entity} · hop ${n.hop} · ${closure && n.chain ? `via: ${viaText(n, closure)}` : edgeText(n, typed)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
         readout.style.left = `${Math.round(px)}px`;
         readout.style.top = `${Math.round(above ? py - (isEdge ? 0 : n.r * scale) - 8 : py + (isEdge ? 0 : n.r * scale) + 8)}px`;
         readout.dataset.side = above ? "above" : "below";

@@ -657,7 +657,16 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     (server/memory/app/graph_write_marks.py); one still in flight after the wait counts as a
     write. A remembered walk read before the namespace's last graph write is not served, a
     walk inside the replication window after that write reads with sequential consistency,
-    and such a walk is not remembered — its edges may still be landing."""
+    and such a walk is not remembered — its edges may still be landing.
+
+    A closure's relation is checked first, against the namespace's ontology snapshot: a
+    relation unmarked or retired is refused at once, never served from the memo, and the
+    refusal neither waits for the graph projections nor reads the seed."""
+    if input.closure:
+        # Imported here: the closure module imports this one.
+        from server.memory.app.facts_closure import require_transitive
+
+        await require_transitive(input)
     return _dated(await _remembered_walk(input), input)
 
 

@@ -35,13 +35,14 @@ def _strongest_first(row: Mapping[str, Any]) -> tuple[int, str, str]:
 
 @dataclass
 class ClosureWalk:
-    """A bounded one-direction breadth-first closure. Each hop: `take` the rows every
-    frontier chunk returned, `hide` the new names a person hides, `join` the clusters of
-    the others; `done` says when to stop.
+    """A bounded one-direction breadth-first closure. Each hop: the handler asks `see`
+    about the `fresh` names the rows of every frontier chunk reach, and `take` records the
+    hop with what it answered; `done` says when to stop.
 
     Each name is reached once, at its first hop, through its strongest edge, so each
     node's chain is a shortest one and the same on every run. A name reached before, or
-    hidden, is never reached or expanded again, so a cycle ends the chain it closes."""
+    hidden, is never reached or expanded again, so a cycle ends the chain it closes. The
+    node cap counts nodes: the names of one cluster take one place, a hidden name none."""
 
     side: Side  # roots: the seed's names
     max_hops: int
@@ -53,8 +54,6 @@ class ClosureWalk:
     nodes: dict[str, ClosureNode] = field(default_factory=dict)
     # Each reached or joined stored name -> the display name of its node.
     _entity_of: dict[str, str] = field(default_factory=dict)
-    # The provenance of the edge behind each name the last `take` kept.
-    _taken: dict[str, str] = field(default_factory=dict)
 
     @property
     def hop(self) -> int:
@@ -72,21 +71,70 @@ class ClosureWalk:
         return self.truncated or self.hop >= self.max_hops or not self.side.frontier
 
     def room(self) -> int:
-        """Nodes the answer may still list. Spellings and hidden names take no place."""
+        """Nodes the answer may still list."""
         return self.max_nodes - len(self.nodes)
 
     def cap(self, bound: int) -> int:
         """The rows a hop statement returns: one past `room`, plus the visited names it
         could not bind (only `bound` of them fit one parameter), which it may return and
-        `take` drops. A statement that returns `cap` rows holds more new names than
-        `room`, so `truncated` is exact."""
+        `fresh` drops. A statement that returns fewer returned every new name of its
+        chunk; one that returns `cap` holds more than `room` new names, which may still
+        make `room` nodes or fewer (`overflows`)."""
         return self.room() + 1 + len(self.visited()) - bound
 
-    def take(self, rows: Iterable[Mapping[str, Any]]) -> list[str]:
-        """Record one hop: the rows of every frontier chunk, strongest edge first. Each
-        name not reached before is kept once, through its strongest edge from the
-        frontier; past `room` of them the strongest are kept and the walk is `truncated`.
-        Returns the new names, strongest first."""
+    def fresh(self, rows: Iterable[Mapping[str, Any]]) -> list[str]:
+        """The names `rows` reach that the walk has not, strongest first: what the handler
+        asks `see` about."""
+        return list(self._first(rows))
+
+    def overflows(self, clusters: Mapping[str, Sequence[str]]) -> bool:
+        """Whether the names `see` answered (each visible name with its cluster's names,
+        the display name first) make more new nodes than `room`."""
+        return len({names[0] for names in clusters.values()} - self.nodes.keys()) > self.room()
+
+    def take(
+        self, rows: Iterable[Mapping[str, Any]], clusters: Mapping[str, Sequence[str]]
+    ) -> None:
+        """Record one hop: the rows of every frontier chunk, and `clusters`, what `see`
+        answered for their `fresh` names; a name it leaves out is hidden. Each new name is
+        kept once, through its strongest edge from the frontier, under its cluster's
+        display name: two names of one cluster are one node, and a name of a node already
+        listed takes no place. Past `room` new nodes the strongest are kept, the walk is
+        `truncated`, and the other names are not recorded. The cluster's other names join
+        the frontier through the same edge."""
+        first = self._first(rows)
+        self.hidden.update(n for n in first if n not in clusters)
+        listed = set(self.nodes)
+        kept: dict[str, Mapping[str, Any]] = {}
+        for name, row in first.items():
+            names = clusters.get(name)
+            if names is None:  # hidden
+                continue
+            if names[0] not in listed:
+                if len(listed) >= self.max_nodes:
+                    self.truncated = True
+                    continue
+                listed.add(names[0])
+            kept[name] = row
+        for name in absorb(self.side, kept.values()):
+            names = clusters[name]
+            entity = names[0]
+            node = self.nodes.get(entity)
+            if node is None:
+                provenance = str(kept[name].get("provenance") or "")
+                self.nodes[entity] = ClosureNode(entity, self.hop, name, provenance, [name])
+            else:
+                node.spellings.append(name)
+            for other in (name, *names):
+                self._entity_of.setdefault(other, entity)
+        join(
+            self.side,
+            {n: [c for c in clusters[n] if c not in self.hidden] for n in self.side.frontier},
+        )
+
+    def _first(self, rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+        """Each name `rows` reach that the walk has not, with its strongest edge from the
+        frontier, strongest first."""
         seen = self.side.visited | self.hidden
         frontier = set(self.side.frontier)
         first: dict[str, Mapping[str, Any]] = {}
@@ -94,40 +142,7 @@ class ClosureWalk:
             dst = str(row["dst"])
             if dst and dst not in seen and dst not in first and row.get("src") in frontier:
                 first[dst] = row
-        kept = list(first.values())
-        if len(kept) > self.room():
-            self.truncated = True
-            kept = kept[: self.room()]
-        self._taken = {str(r["dst"]): str(r.get("provenance") or "") for r in kept}
-        return absorb(self.side, kept)
-
-    def hide(self, names: Iterable[str]) -> None:
-        """Names the last `take` reached that a person hides: out of the frontier and of
-        the parents, so no chain runs through them, and never reached again."""
-        gone = set(names)
-        self.hidden |= gone
-        for name in gone:
-            self.side.parents.pop(name, None)
-        self.side.frontier = [n for n in self.side.frontier if n not in gone]
-
-    def join(self, clusters: Mapping[str, Sequence[str]]) -> list[str]:
-        """Make a node of each visible name the last `take` reached, under its cluster's
-        display name (the first of `clusters[name]`); two names of one cluster are one
-        node. The cluster's other names join the frontier through the same edge. Returns
-        the frontier."""
-        for name in self.side.frontier:
-            names = clusters.get(name) or (name,)
-            entity = names[0]
-            node = self.nodes.get(entity)
-            if node is None:
-                provenance = self._taken.get(name, "")
-                self.nodes[entity] = ClosureNode(entity, self.hop, name, provenance, [name])
-            elif name not in node.spellings:
-                node.spellings.append(name)
-            for other in (name, *names):
-                self._entity_of.setdefault(other, entity)
-        kept = {n: [c for c in cs if c not in self.hidden] for n, cs in clusters.items()}
-        return join(self.side, kept)
+        return first
 
     def chain(self, name: str) -> tuple[list[str], list[PathEdge]]:
         """The path to the stored name `name`, the seed's stored name first and each node

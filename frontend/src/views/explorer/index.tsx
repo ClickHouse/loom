@@ -802,8 +802,14 @@ export function Explorer() {
   }, [model]);
   const hubsNote = hubsHeld ? `; ${hubsHeld} hub${hubsHeld === 1 ? "" : "s"} held` : "";
 
+  // Counts what the closure reached: a node expanded in place came by co-mention.
   const closureLine = model?.closure
-    ? closureResult(model.seed, model.closure.relation, model.closure.direction, model.nodes.size)
+    ? closureResult(
+        model.seed,
+        model.closure.relation,
+        model.closure.direction,
+        [...model.nodes.values()].filter((n) => n.origin === "walk").length,
+      )
     : null;
   const summary =
     model && visible
