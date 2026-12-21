@@ -10,14 +10,15 @@ skips its strings, and the prints are read from what is left:
 - `body`: the text as written;
 - `doc_blind`: the text without comments, every run of whitespace one space, so a comment
   edit, a reflow or a reindent leaves it;
-- `sig`: its first line left, the definition's name written `_`, so a rename is a rename
-  and not a change of its head;
+- `sig`: its head (`_head`: its attributes, the line naming it with a wrapped parameter
+  list's lines, up to its body), the definition's name written `_`, so a rename is a
+  rename and not a change of its head;
 - `own`: `doc_blind`'s text with each direct child definition (a method, a nested type, a
-  SQL column) written as its name and head line, so a child's body edit leaves it while a
+  SQL column) written as its name and head, so a child's body edit leaves it while a
   child added, removed, renamed or retyped, or a line of the container's own (a proto
-  field, a C# property, which the index does not list) moves it;
-- `members_sig`: the direct children's names and head lines alone ('' with none), the
-  print a tree-sitter lane takes from `Definition.members_sig`.
+  field, a C# auto-property, which the index does not list) moves it;
+- `members_sig`: the direct children's names and heads alone ('' with none), the print a
+  tree-sitter lane takes from `Definition.members_sig`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -68,7 +69,7 @@ _COMPONENT = CommentSyntax(("//",), (*_C_BLOCK, ("<!--", "-->")), quotes=('"', "
 
 # keyed by the language the index names a path by (`anchor.language`)
 COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
-    "sql": CommentSyntax(("--",), _C_BLOCK),
+    "sql": CommentSyntax(("--",), (*_C_BLOCK, ("{#", "#}"))),  # `{# #}`: a dbt model's Jinja
     **dict.fromkeys(
         ("csharp", "kotlin", "swift", "scala", "proto", "prisma", "flatbuffers"), _C_LIKE
     ),
@@ -129,9 +130,48 @@ def clean(text: str, language: str) -> str:
     return _folded(_uncommented(text, language))
 
 
-def _head(lines: Sequence[str]) -> str:
-    """The first line that holds more than whitespace, folded; '' when none does."""
-    return next((folded for t in lines if (folded := _folded(t))), "")
+# a line that starts with one is an attribute or an annotation: `[HttpGet]`, `@Override`,
+# `#[Route('/x')]`
+_ANNOTATIONS = ("[", "@", "#[")
+# what a head ends at after the name: a line break outside parentheses, a body's `{` or
+# `=>`, and `=` once a parameter list closed (`fun total() = a + b`); before that, `=`
+# binds a value (`M.total = function(a, b)`), which stays in the head as a constant's
+# does on the grammar lanes
+_HEAD_ENDS = re.compile(r"[(){\n]|=>|(?<![=!<>])=(?!=)")
+# the languages whose definition's head is its first line: a SQL table's `(` opens its
+# columns, a Markdown heading is one line
+_LINE_HEADS = frozenset({"sql", "doc"})
+
+
+def _head(lines: Sequence[str], name: str, language: str) -> str:
+    """A definition's head from its comment-blanked lines, folded; '' when all are blank.
+    It runs from its first line holding more than whitespace through the attribute and
+    annotation lines before the line naming it, and from the name on through the lines
+    a parenthesis stays open over (a wrapped parameter list), up to its body. A SQL or
+    Markdown head is its first line."""
+    rows = [row for row in lines if row.strip()]
+    if not rows or language in _LINE_HEADS:
+        return _folded(rows[0]) if rows else ""
+    named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
+    i, depth = 0, 0  # depth: the brackets an attribute left open
+    while i + 1 < len(rows) and (named is None or not named.search(rows[i])):
+        if depth <= 0 and not rows[i].lstrip().startswith(_ANNOTATIONS):
+            break
+        depth += sum(map(rows[i].count, "([")) - sum(map(rows[i].count, ")]"))
+        i += 1
+    found = named.search(rows[i]) if named else None
+    text = "\n".join(rows[i:])
+    end, depth, closed = len(text), 0, False
+    for mark in _HEAD_ENDS.finditer(text, found.end() if found else 0):
+        if mark[0] == "(":
+            depth += 1
+        elif mark[0] == ")":
+            depth -= 1
+            closed = closed or depth == 0
+        elif depth <= 0 and (mark[0] != "=" or closed):
+            end = mark.start()
+            break
+    return _folded("\n".join([*rows[:i], text[:end]]))
 
 
 def _children(d: Definition, defs: Sequence[Definition]) -> list[Definition]:
@@ -171,24 +211,25 @@ def symbol_prints(
     text = "\n".join(lines[first - 1 : d.end_line])
     bare = _uncommented(text, language).split("\n")
     children = _children(d, defs)
-    heads = [
-        (bare_name(c.name), _head(bare[c.start_line - first : c.end_line - first + 1]))
-        for c in children
-    ]
+    heads = []
+    for c in children:
+        child_name = bare_name(c.name)
+        rows = bare[c.start_line - first : c.end_line - first + 1]
+        heads.append((child_name, _head(rows, child_name, language)))
     # each child's lines as one line naming it; `d`'s first line is its own head, kept
     # whole even when a child starts on it
     own: list[str] = []
     at = 0
-    for c, (child, head) in zip(children, heads, strict=True):
+    for c, (child_name, head) in zip(children, heads, strict=True):
         start, end = max(c.start_line - first, 1), c.end_line - first + 1
         if start >= end:
             continue
         own.extend(bare[at:start])
-        own.append(f"{child} {head}")
+        own.append(f"{child_name} {head}")
         at = max(at, end)
     own.extend(bare[at:])
     name = bare_name(d.name)
-    sig = _head(bare)
+    sig = _head(bare, name, language)
     if name:
         sig = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "_", sig)
     return Prints(

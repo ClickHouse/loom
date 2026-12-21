@@ -107,6 +107,17 @@ _DECLARATIONS = {
     "mod_item",
     "macro_definition",
 }
+# the members a container lists that are no declaration here: their heads join its
+# members print, while its own and member prints leave them out as stored links and
+# anchors hold those prints
+_HEAD_ONLY = {
+    "property_signature",  # a TS interface's property
+    "enum_assignment",  # a TS enum's `A = 1`
+    "property_identifier",  # a TS enum's bare `A`
+    "enum_constant",  # Java
+    "enum_variant",  # Rust
+    "enumerator",  # C and C++
+}
 # a name written as more than one token: `~Reader`, `operator()`
 _COMPOSITE_NAMES = {"destructor_name", "operator_name"}
 _FIELDLESS_DECLARATORS = {"reference_declarator"}
@@ -295,10 +306,11 @@ def _joined(shapes: Sequence[Shape]) -> Shape:
 class Member(NamedTuple):
     """One declaration: what its fingerprint covers, its rename shapes and the text the
     judge reads, the first and last under its conditions. `signature` is its head (the
-    tokens before its body, the declared name written `_`), `doc_blind` what it hashes
+    tokens before its body, the declared name written `_`; read as a member, as its
+    container's members print reads it: `_member_body`), `doc_blind` what it hashes
     with a docstring's text left empty, `own` its tokens with each member declaration it
     nests as one placeholder ('' when it nests none), `members` each nested member's
-    name and fingerprint in source order, and `member_heads` each nested declaration's
+    name and fingerprint in source order, and `member_heads` each listed member's
     spelling, head and the line its name is on, stripped, in source order."""
 
     hashed: str
@@ -622,21 +634,19 @@ class Declarations:
         tokens = self._tokens(at, found[0])
         hashed = _guarded(guard, _hashed(tokens))
         shape = self._shape(found, name, guard, tokens) if shapes else NO_SHAPE
-        signature = _guarded(guard, _signature(found, tokens))
         if not nested:
-            return Member(hashed, shape, shown, signature)
+            head = _signature(found[1], _member_body(found), tokens)
+            return Member(hashed, shape, shown, _guarded(guard, head))
         spans = self._nested(found[2]) if _is_container(found[0]) else []
-        # a Go struct's fields and an interface's methods give their heads only: its own
-        # and member prints stay as stored memory links and document anchors hold them
-        members, heads = self._member_prints(spans or self._nested(_go_members(found[0])))
+        members, heads = self._member_prints(spans, self._head_only(found[0], found[2]))
         return Member(
             hashed,
             shape,
             shown,
-            signature,
+            _guarded(guard, _signature(found[1], found[2], tokens)),
             _guarded(guard, _hashed(tokens._replace(texts=_doc_blind(tokens)))),
             _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
-            members if spans else (),
+            members,
             heads,
         )
 
@@ -652,17 +662,44 @@ class Declarations:
                 found.append(((at[0].start_byte, node.end_byte), spelling, at))
         return sorted(found, key=lambda f: f[0])
 
+    def _head_only(
+        self, decl: Any, body: Any
+    ) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
+        """The members of `decl` that give its members print a head while its own and
+        member prints leave them out, as stored memory links and document anchors hold
+        those: a Go struct's fields or an interface's methods (in its type, not a body),
+        a TS interface's properties, an enum's members and the declarations after a Java
+        enum's constants. In source order, as `_nested` gives them."""
+        if not _is_container(decl):
+            return self._nested(_go_members(decl))
+        found = []
+        for c in body.named_children if body is not None else ():
+            if c.type == "enum_body_declarations":
+                found.extend(self._nested(c))
+            elif c.type in _HEAD_ONLY:
+                at = _prefixed(c, self.grammar)
+                named = c.child_by_field_name("name") or c  # a bare TS enum member is its name
+                found.append(((at[0].start_byte, c.end_byte), self._text(named), at))
+        return found
+
     def _member_prints(
-        self, spans: Sequence[tuple[tuple[int, int], str, tuple[Any, Any]]]
+        self,
+        spans: Sequence[tuple[tuple[int, int], str, tuple[Any, Any]]],
+        head_only: Sequence[tuple[tuple[int, int], str, tuple[Any, Any]]],
     ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]:
-        """(name, fingerprint) of each nested member name, first declared first, its
+        """(name, fingerprint) of each member name in `spans`, first declared first, its
         declarations joined in source order; and (spelling, head, the line its name is on)
-        of each nested declaration, in source order."""
+        of each member in `spans` and `head_only`, in source order. Each member is read
+        once for both."""
         prints: dict[str, list[str]] = {}
         heads: list[tuple[str, str, str]] = []
-        for _, spelling, at in spans:
+        listed = sorted(
+            [(*s, True) for s in spans] + [(*s, False) for s in head_only], key=lambda f: f[0]
+        )
+        for _, spelling, at, printed in listed:
             m = self._member(at, spelling, False, nested=False)
-            prints.setdefault(spelling, []).append(m.hashed)
+            if printed:
+                prints.setdefault(spelling, []).append(m.hashed)
             heads.append((spelling, m.signature, self._name_line(at, spelling)))
         return tuple((n, fingerprint(h)) for n, h in prints.items()), tuple(heads)
 
@@ -926,12 +963,25 @@ def _guarded(guard: str, text: str) -> str:
     return f"{guard}\n{text}" if guard else text
 
 
-def _signature(found: tuple[Any, Any, Any], tokens: _Tokens) -> str:
-    """The declaration's head as its fingerprint covers it: the tokens before its body
+def _member_body(found: tuple[Any, Any, Any]) -> Any:
+    """Where a member's head ends in its container's members print: at its body; at the
+    body of the function a TS field is bound to (`close = (r) => {…}`), as `_bound`
+    reads `const close = (r) => {…}`, so an edit inside that function is a body edit;
+    nowhere in a Rust variant, whose fields are its head as a function's parameters
+    are. A definition's own head keeps `_declared`'s body, as stored prints hold it."""
+    decl, _, body = found
+    if decl.type == "enum_variant":
+        return None
+    value = decl.child_by_field_name("value") if decl.type == "public_field_definition" else None
+    fn = None if value is None else _bound_function(value)
+    return body if fn is None else fn.child_by_field_name("body")
+
+
+def _signature(named: Any, body: Any, tokens: _Tokens) -> str:
+    """The declaration's head as its fingerprint covers it: the tokens before `body`
     (every token when it has none: an abstract method, an alias), the declared name token
-    written `_`. Comments and layout are already out of `tokens` (`_leaves`), so a
-    reformat or a comment leaves it, and so does a rename."""
-    _, named, body = found
+    `named` written `_`. Comments and layout are already out of `tokens` (`_leaves`), so
+    a reformat or a comment leaves it, and so does a rename."""
     leaves, marks, texts, _ = tokens
     end = body.start_byte if body is not None else None
     return "\n".join(

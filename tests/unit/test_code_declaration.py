@@ -693,7 +693,8 @@ _ACCOUNT_PY = (
 )
 _ACCOUNT_TS = (
     "export class Account {\n  id: number;\n  close(reason: string): void {\n"
-    "    this.closed = reason;\n  }\n}\n"
+    "    this.closed = reason;\n  }\n  open = (by: string) => {\n    this.openedBy = by;\n"
+    "  };\n}\n"
 )
 _ACCOUNT_GO = "package a\n\ntype Account struct {\n\tID    int\n\tOwner string\n}\n"
 _ACCOUNT_JAVA = (
@@ -703,6 +704,16 @@ _ACCOUNT_RS = "struct Account {\n    id: u32,\n    owner: String,\n}\n"
 _ACCOUNT_CPP = (
     "class Account {\n public:\n  int total() const;\n  void close() { closed = true; }\n};\n"
 )
+# containers whose members are no declarations the fingerprints read: heads only
+_ORDER_TS = "export interface Order {\n  total: number;\n  note?: string;\n}\n"
+_COLOR_TS = "export enum Color {\n  Red,\n  Green = 2,\n}\n"
+_COLOR_JAVA = (
+    "enum Color {\n  RED,\n  GREEN(2);\n  Color() {}\n  Color(int rgb) {}\n"
+    "  int code() {\n    return 1;\n  }\n}\n"
+)
+_COLOR_RS = "enum Color {\n    Red,\n    Green(u8),\n}\n"
+_COLOR_CPP = "enum class Color {\n  Red,\n  Green = 2,\n};\n"
+_STORE_GO = "package a\n\ntype Store interface {\n\tGet(id int) Order\n}\n"
 # path -> (the container's qualified name, its file)
 _CONTAINERS = {
     "a.py": ("a::Account", _ACCOUNT_PY),
@@ -711,6 +722,12 @@ _CONTAINERS = {
     "A.java": ("A::Account", _ACCOUNT_JAVA),
     "a.rs": ("crate::a::Account", _ACCOUNT_RS),
     "a.cpp": ("Account", _ACCOUNT_CPP),
+    "i.ts": ("i::Order", _ORDER_TS),
+    "e.ts": ("e::Color", _COLOR_TS),
+    "E.java": ("E::Color", _COLOR_JAVA),
+    "e.rs": ("crate::e::Color", _COLOR_RS),
+    "e.cpp": ("Color", _COLOR_CPP),
+    "i.go": ("root.a::Store", _STORE_GO),
 }
 # (path, text replaced, its replacement, the prints the edit leaves)
 _MEMBER_CHANGES = [
@@ -722,6 +739,16 @@ _MEMBER_CHANGES = [
     # a member added also moves the own print's placeholders
     ("a.rs", "    owner: String,\n", "    owner: String,\n    open: bool,\n", ("sig_hash",)),
     ("a.cpp", "int total()", "long total()", ("sig_hash", "own_hash")),  # a return type
+    ("i.ts", "total: number", "total: string", ("sig_hash", "own_hash")),  # a property
+    ("e.ts", "  Green = 2,\n", "  Green = 2,\n  Blue,\n", ("sig_hash", "own_hash")),
+    ("e.ts", "  Red,", "  Crimson,", ("sig_hash", "own_hash")),  # a bare member renamed
+    ("E.java", "GREEN(2)", "LIME(2)", ("sig_hash", "own_hash")),
+    # a method after a Java enum's constants
+    ("E.java", "int code()", "int code(int base)", ("sig_hash", "own_hash")),
+    ("e.rs", "    Red,\n", "    Red,\n    Amber,\n", ("sig_hash", "own_hash")),
+    ("e.rs", "Green(u8)", "Green(u16)", ("sig_hash", "own_hash")),  # a variant's fields
+    ("e.cpp", "Green = 2", "Lime = 2", ("sig_hash", "own_hash")),
+    ("i.go", "Get(id int)", "Get(id int, fresh bool)", ("own_hash",)),  # an interface's
 ]
 # (path, text replaced, its replacement): a member's body, a comment, a reformat
 _QUIET_EDITS = [
@@ -730,6 +757,7 @@ _QUIET_EDITS = [
     ("a.py", "close(self, reason: str)", "close(\n        self, reason: str\n    )"),
     ("a.ts", "this.closed = reason;", "this.closed = reason.trim();"),
     ("a.ts", "  id: number;\n", "  /** the key */\n  id:   number;\n"),
+    ("a.ts", "this.openedBy = by;", "this.openedBy = by.trim();"),  # an arrow property's
     ("a.go", "\tOwner string\n", "\t// the login\n\tOwner string // who holds it\n"),
     ("a.go", "\tID    int\n", "\tID int\n"),
     ("A.java", "closed = reason;", "closed = reason.trim();"),
@@ -737,6 +765,12 @@ _QUIET_EDITS = [
     ("a.rs", "    id: u32,\n", "    /// the key\n    id : u32,\n"),
     ("a.cpp", "closed = true;", "closed = false;"),
     ("a.cpp", "  int total() const;\n", "  // the sum\n  int  total()  const;\n"),
+    ("i.ts", "  note?: string;\n", "  /** free text */\n  note?:   string;\n"),
+    ("e.ts", "Green = 2", "Green  =  2"),
+    ("E.java", "return 1;", "return 2;"),
+    ("e.rs", "    Red,\n", "    /// the first\n    Red,\n"),
+    ("e.cpp", "  Red,\n", "  Red, // the first\n"),
+    ("i.go", "\tGet(id int) Order\n", "\t// reads one\n\tGet(id  int)  Order\n"),
 ]
 
 
@@ -773,6 +807,9 @@ def test_a_body_edit_a_comment_or_a_reformat_keeps_members_sig(
         ("a.py", ("id: int", 'owner: str = ""', "def close(self, reason: str) -> None:")),
         ("a.go", ("ID    int", "Owner string")),
         ("a.cpp", ("int total() const;", "void close() { closed = true; }")),
+        ("i.ts", ("total: number;", "note?: string;")),
+        ("E.java", ("RED,", "GREEN(2);", "Color() {}", "Color(int rgb) {}", "int code() {")),
+        ("i.go", ("Get(id int) Order",)),
     ],
 )
 def test_member_lines_are_the_line_each_member_is_named_on(
@@ -801,15 +838,21 @@ def test_a_container_in_two_branches_lists_the_members_of_both() -> None:
 
 
 # Every print a memory link or a document anchor stores, over the files above and each of
-# their edits, as it was before `members_sig` existed: a print that moves here ships with
-# a `_RULES` bump, which re-hashes every stored link and anchor.
+# their edits: a print that moves here ships with a `_RULES` bump, which re-hashes every
+# stored link and anchor.
 _STORED_PRINTS = {
     "a.py": "b50b31a5ca8d414a",
-    "a.ts": "b9057169a2e87f2d",
+    "a.ts": "0534383e8d5fe2f4",
     "a.go": "c9e383dc3d04b861",
     "A.java": "5dc7af0fed4a6a32",
     "a.rs": "76873a648b5fdf2e",
     "a.cpp": "5bad58c9a96f6e5d",
+    "i.ts": "0299b1555024b1f7",
+    "e.ts": "aa305eb7ea3c2687",
+    "E.java": "f1a56f32c1a14b01",
+    "e.rs": "81a732e9cc972e28",
+    "e.cpp": "a3d935f39942c8b4",
+    "i.go": "89c075a8bd32348c",
 }
 
 

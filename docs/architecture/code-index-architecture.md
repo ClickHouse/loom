@@ -2111,9 +2111,13 @@ TypeScript, JavaScript, Go, Java, Rust, C and C++):
 | `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
 | `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
 
-`member_lines` keeps the line each of those members is named on, for a reviewer. A Go
-struct's fields and an interface's methods are its members' heads, though its type has
-no body and no own print.
+`member_lines` keeps the line each of those members is named on, for a reviewer. The
+members print also lists members the other prints leave out, as stored links and anchors
+hold those: a Go struct's fields and an interface's methods (its type has no body and no
+own print), a TypeScript interface's properties, the members of a TypeScript, Java, Rust
+or C++ enum, and the declarations after a Java enum's constants. A member's head there
+ends before the body of the function a TypeScript field is bound to (`close = (r) => {`),
+and holds a Rust variant's fields.
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
@@ -2122,15 +2126,21 @@ anchor. `members_sig` tells a container whose member was renamed, retyped or giv
 parameters from one whose member bodies changed, which the own print cannot: it writes
 every member as the same placeholder.
 
-A language without a grammar has no parse to print from, so a definition there stands
-for itself by its whole text, and any edit, a comment included, changes its body, head
-and docstring-blind prints. `code.domain.symbol_prints` prints such a definition from its
-lines instead, under `PRINTS_VERSION`. One scan per language blanks its comments
-(`COMMENT_SYNTAX`: `--` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
+A language without a grammar has no parse to print from. Memory links and document
+anchors print a definition there by its whole text, so any edit to it, a comment
+included, changes its body, head and docstring-blind prints for them.
+`code.domain.symbol_prints` prints such a definition from its lines, under
+`PRINTS_VERSION`, for a follower that checks `has_grammar`; memory links and document
+anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
+and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
 for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
-text, the text without comments and with its whitespace folded, the first line with the
-name written `_`, the text with each direct child definition written as its name and
-head line, and those children alone. A proto or Prisma field, a C# property and a
+text, the text with its whitespace folded, the head with the name written `_`, the text
+with each direct child definition written as its name and head, and those children
+alone. A head runs from the definition's first line through the attribute and annotation
+lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
+parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
+parameter list (`fun total() = a + b`). A SQL or Markdown head is its first line, as a
+SQL table's `(` opens its columns. A proto or Prisma field, a C# auto-property and a
 GraphQL field other than a root operation type's are not definitions in the index, so
 they stay in the container's own text. A language with no comment syntax there
 (Markdown, plain text) only has its whitespace folded.

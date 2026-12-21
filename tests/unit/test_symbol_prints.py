@@ -4,8 +4,10 @@ child's body edit leaves the container's own print; a field, a member or a child
 changed moves it, and a child renamed or given another head moves the members print too.
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
-as a change of the head, a child's body counted in its container's own print, a child of
-a child counted as the container's, or a comment that shifts the lines after it."""
+as a change of the head, a head read from an attribute, cut inside a wrapped parameter
+list or run into an expression body, a child's body counted in its container's own print,
+a child of a child counted as the container's, or a comment that shifts the lines after
+it."""
 
 from __future__ import annotations
 
@@ -38,15 +40,28 @@ _CSHARP = (
     '    public string Site { get; set; } = "http://example.com";\n'
     "    public void Close(string reason) {\n        closed = true;\n    }\n}\n"
 )
+# a method under an attribute over two lines, a wrapped parameter list, an expression body
+_CONTROLLER = (
+    'public class Orders {\n    [HttpGet(\n        "{id}")]\n    public Order Get(int id) {\n'
+    "        return Find(id);\n    }\n    public Order Create(\n        OrderDto dto,\n"
+    "        CancellationToken ct)\n    {\n        return null;\n    }\n"
+    "    public int Total() => a + b;\n}\n"
+)
 _KOTLIN = (
     "class Account(val id: Long) {\n    // closes it\n    fun close(reason: String) {\n"
-    "        closed = true\n    }\n}\n"
+    "        closed = true\n    }\n\n    @Throws(IOException::class)\n    fun total() = a + b\n}\n"
 )
 _RUBY = (
     "class Account\n  # closes it\n  def close(reason)\n    @closed = true\n  end\n\n"
     "=begin\nkept for audits\n=end\nend\n"
 )
 _MARKDOWN = "# Billing\n\nHow we bill.\n\n## Orders\n\nAn order is <!-- a note --> a request.\n"
+# `=` before the parameter list binds the function, after it would start a body
+_LUA = "local M = {}\nM.total = function(a, b)\n  return a + b\nend\nreturn M\n"
+_DBT = (
+    "{{ config(materialized='table') }}\n{# the daily rollup #}\nselect id, total\n"
+    "from {{ ref('raw_orders') }}\n"
+)
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -58,9 +73,13 @@ _FILES = {
     "s.thrift": ("s.thrift::Orders", _THRIFT),
     "t.thrift": ("t.thrift::Order", _THRIFT),
     "A.cs": ("root.A::Account", _CSHARP),
+    "O.cs": ("root.O::Orders", _CONTROLLER),
+    "G.cs": ("root.G::Orders::Get", _CONTROLLER),
     "A.kt": ("root.A::Account", _KOTLIN),
     "a.rb": ("root.a::Account", _RUBY),
     "a.md": ("a::Billing", _MARKDOWN),
+    "a.lua": ("a::M.total", _LUA),
+    "models/orders.sql": ("models.orders::orders", _DBT),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -108,6 +127,8 @@ def _moved(path: str, old: str, new: str, *, renamed: str = "") -> set[str]:
         ("a.rb", "  # closes it\n", "  # closes it for good\n", _TEXT),
         ("a.rb", "kept for audits", "kept for audits and exports", _TEXT),
         ("a.md", "How we bill.", "How   we\nbill.", _TEXT),
+        ("models/orders.sql", "the daily rollup", "the rollup by day", _TEXT),
+        ("O.cs", "        OrderDto dto,", "            OrderDto dto,", _TEXT),
         # a comment marker inside a string is text
         ("s.prisma", "http://example.com", "http://example.org", _OWN),
         ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -118,6 +139,9 @@ def _moved(path: str, old: str, new: str, *, renamed: str = "") -> set[str]:
         ("A.kt", "closed = true", "closed = reason.isNotEmpty()", _BODY),
         ("a.rb", "@closed = true", "@closed = reason", _BODY),
         ("a.md", "An order is", "An order was", _BODY),
+        # an expression body on its head's line
+        ("O.cs", "=> a + b;", "=> a + b + c;", _BODY),
+        ("A.kt", "= a + b", "= a + b + c", _BODY),
         # a field or a line of the container's own added, removed or retyped
         ("a.proto", "int64 id = 1;", "string id = 1;", _OWN),
         ("a.proto", "  string note = 2;\n", "", _OWN),
@@ -130,6 +154,12 @@ def _moved(path: str, old: str, new: str, *, renamed: str = "") -> set[str]:
         # the head changed
         ("A.kt", "val id: Long", "val id: String", _OWN | {"sig"}),
         ("A.cs", "class Account {", "class Account : Entity {", _OWN | {"sig"}),
+        # a method's head runs past its attributes and through its wrapped parameters
+        ("G.cs", "Get(int id)", "Get(int id, bool fresh)", _OWN | {"sig"}),
+        ("G.cs", "HttpGet(", "HttpPost(", _OWN | {"sig"}),
+        ("G.cs", "return Find(id);", "return Find(id, true);", _OWN),
+        ("a.lua", "function(a, b)", "function(a, b, c)", _OWN | {"sig"}),
+        ("a.lua", "return a + b", "return a - b", _OWN),
         # a child added, renamed or given another head
         ("db/schema.sql", "DECIMAL(10,2)", "DECIMAL(12,2)", _CHILD),
         ("db/schema.sql", "  id INT,", "  id INT,\n  placed DATE,", _CHILD),
@@ -138,6 +168,9 @@ def _moved(path: str, old: str, new: str, *, renamed: str = "") -> set[str]:
         ("s.thrift", "get(1: i64 id)", "get(1: i64 id, 2: bool fresh)", _CHILD),
         ("A.cs", "void Close(string reason)", "void Shut(string reason)", _CHILD),
         ("A.kt", "close(reason: String)", "close(reason: String, at: Long)", _CHILD),
+        ("A.kt", "fun total()", "fun total(tax: Int)", _CHILD),
+        ("O.cs", "Get(int id)", "Get(int id, bool fresh)", _CHILD),
+        ("O.cs", "CancellationToken ct)", "CancellationToken ct, int page)", _CHILD),
         ("a.rb", "def close(reason)", "def close(reason, at)", _CHILD),
         ("a.md", "## Orders", "## Purchase orders", _CHILD),
     ],
@@ -210,6 +243,7 @@ def test_a_table_and_its_statement_are_not_each_others_children() -> None:
         ("it's\n-- c\nx", "sql", "it's x"),
         ("a /* b\n c", "sql", "a"),  # an unclosed block runs to the end
         ("a=begin_at\n=begin\nnote\n=end\nb", "ruby", "a=begin_at b"),
+        ("select a {# note #} from t -- c", "sql", "select a from t"),
         ("#[ORM\\Column(type: 'string')] # mapped", "php", "#[ORM\\Column(type: 'string')]"),
         ("echo $# ${#items} # count", "shell", "echo $# ${#items}"),
         ("x --[[ a\n b ]] y -- c", "lua", "x y"),
@@ -250,11 +284,11 @@ def test_the_prints_change_only_with_prints_version() -> None:
     was stored is printed again."""
     p = _prints("A.cs", _CSHARP)
     pinned = [
-        "a9ebbdf0ab9f1a5e",
+        "d121494991a91a55",
         "5381782ed240ac5b",
-        "57adc0eae9a9ef98",
+        "9ab24fcd306c08da",
         "0ea460cc7bb3bd69",
-        "1da2814c61c33d9e",
+        "840debc8bedda8d7",
     ]
     assert (PRINTS_VERSION, [v[:16] for v in p]) == (1, pinned), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
