@@ -88,7 +88,7 @@ import secrets
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple, get_args
 
 import httpx
 
@@ -110,7 +110,8 @@ KS = (1, 5, 10)
 TOP_K = max(KS)
 # The ops a run searches through: `knowledge.search`, or `search.query` asked for its
 # knowledge section alone.
-OPS = ("knowledge.search", "search.query")
+Op = Literal["knowledge.search", "search.query"]
+OPS: tuple[Op, ...] = get_args(Op)
 
 
 def digest(value: object) -> str:
@@ -251,7 +252,7 @@ SEARCH_FIELDS = frozenset(
 QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min_similarity"})
 
 
-def parse_params(pairs: list[str], op: str = "knowledge.search") -> dict:
+def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
     (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused."""
     knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
@@ -383,7 +384,7 @@ def check_reranked(rerank: str, reranked: int) -> None:
         raise SystemExit("no answer names a reranker: the rerank arm did not run")
 
 
-def sent_params(op: str, params: dict) -> dict:
+def sent_params(op: Op, params: dict) -> dict:
     """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
     reranker it names, `none` when it names none, whatever the deployment default.
     `search.query` takes no reranker."""
@@ -392,9 +393,17 @@ def sent_params(op: str, params: dict) -> dict:
     return {**params, "rerank": params.get("rerank") or "none"}
 
 
-def search_hits(post: SyncPost, op: str, body: dict[str, Any]) -> tuple[list[dict], bool, bool]:
-    """The hits of the search `body` asks through `op`, best first, whether a reranker
-    ordered them and whether its literal passes ran: the answer's own on
+class Hits(NamedTuple):
+    """One search's hits, best first, whether a reranker ordered them and whether its
+    literal passes ran."""
+
+    hits: list[dict]
+    reranked: bool
+    literal_ran: bool
+
+
+def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
+    """The `Hits` of the search `body` asks through `op`: the answer's own on
     `knowledge.search`, the knowledge section's on a `search.query` asked for that section
     alone. The passes ran when the knowledge leg of the answer's coverage reads `literal`
     `first` or `none`; none run under `literal: "off"` or for a query that names no
@@ -414,7 +423,7 @@ def search_hits(post: SyncPost, op: str, body: dict[str, Any]) -> tuple[list[dic
     literal = next((leg.get("literal") for leg in legs if leg["leg"] == "knowledge"), None)
     if literal == "dropped":
         raise SystemExit("the literal passes failed on a query: the arm did not run as sent")
-    return answer["results"], bool(answer.get("reranked_by")), literal in ("first", "none")
+    return Hits(answer["results"], bool(answer.get("reranked_by")), literal in ("first", "none"))
 
 
 def search(
@@ -423,7 +432,7 @@ def search(
     namespace: str,
     queries: list[dict],
     params: dict,
-    op: str = "knowledge.search",
+    op: Op = "knowledge.search",
 ) -> dict:
     rows, top_answerable, top_unanswerable = [], [], []
     any_hits = False
@@ -441,10 +450,11 @@ def search(
             "query": q["query"],
             "top_k": TOP_K,
         }
-        hits, was_reranked, passes_ran = search_hits(post, op, body)
+        found = search_hits(post, op, body)
+        hits = found.hits
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
-        literal_ran += passes_ran
-        reranked += was_reranked
+        literal_ran += found.literal_ran
+        reranked += found.reranked
         if not hits:
             no_hits["answerable" if q["gold"] else "unanswerable"] += 1
         elif q["gold"]:

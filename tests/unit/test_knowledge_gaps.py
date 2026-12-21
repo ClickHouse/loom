@@ -688,6 +688,29 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
+@pytest.mark.parametrize(
+    ("hit", "recorded"),
+    [
+        ({"similarity": 0.1, "matched_by": ["words"]}, True),
+        ({"similarity": 0.1, "matched_by": ["key"]}, True),
+        ({"similarity": 0.1, "matched_by": ["words", "literal"]}, False),
+        ({"similarity": 0.5, "matched_by": ["meaning"]}, False),
+    ],
+)
+def test_loom_search_judges_knowledge_hits_by_the_floor_under_literal_off(
+    misses: list[dict[str, Any]], hit: dict[str, Any], recorded: bool
+) -> None:
+    """Fails when a knowledge hit that the default `literal: "auto"` serves under the
+    similarity floor for its words or a key keeps `search.query` from recording a miss:
+    only a hit the floor keeps under `off`, a literal match among them, answers."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr")
+    handler._record_gap_miss(plan_of(q), {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
+    assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
 def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
     misses: list[dict[str, Any]],
 ) -> None:

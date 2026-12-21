@@ -27,6 +27,7 @@ from server.memory.app.loom_search.fanout import (
     SERVED_APPLIED,
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
+    knowledge_above_floor,
     memory_section,
     search_sections,
 )
@@ -239,7 +240,9 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     """A knowledge-gap miss of `plan`'s request: the memory section missed as
     `memory.search` does or had every hit fall below the precision floor, every other
     section came back empty, and nothing failed, led, narrowed the search or left archived
-    hits out (`cov`, the answer's legs and trims)."""
+    hits out (`cov`, the answer's legs and trims). A knowledge hit answers only when the
+    similarity floor keeps it under `literal: "off"`: a match by words or by key that
+    `auto` serves under the floor answers nothing."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
@@ -266,7 +269,10 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     if cov.trimmed.get("archived"):
         return  # `lifecycle: exclude_archived` left hits out, as `knowledge.search` judges it
     memory = payload.get("memory") or {}
-    others = [payload.get(k) or {} for k in ("knowledge", "profile", "conversations")]
+    knowledge, _ = knowledge_above_floor(
+        payload.get("knowledge") or {}, plan.min_similarity, literal="off"
+    )
+    others = [knowledge, *(payload.get(k) or {} for k in ("profile", "conversations"))]
     if any(s.get("results") for s in others):
         return
     hits = memory.get("results") or []

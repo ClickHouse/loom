@@ -286,6 +286,29 @@ def test_applied_names_literal_only_when_the_request_sent_it(
 
 
 @pytest.mark.parametrize(
+    ("fields", "same"),
+    [
+        ({"query": "", "contains": WHOLE_ID_NEEDLE}, True),
+        ({"order": "recent"}, True),
+        ({"order": "recent", "literal": "auto"}, False),
+    ],
+)
+def test_a_listing_cursor_digests_literal_only_when_sent(
+    fields: dict[str, Any], same: bool
+) -> None:
+    """A listing that sends no `literal` cuts the cursor a build defaulting to `off` cuts
+    for it, so its pages continue on either build: fails when the default reaches the
+    cursor digest, or an `auto` the listing sent leaves it."""
+    asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
+
+    def digest(input: SearchInput) -> str:
+        return knowledge_search._cursor_digest(loom_plan.knowledge_input(input, "this"))
+
+    off = asked.model_copy(update={"literal": "off"})
+    assert (digest(asked) == digest(off)) is same
+
+
+@pytest.mark.parametrize(
     ("served", "literal"), [(["lit", "far"], "first"), (["far"], "none"), ([], "none")]
 )
 def test_the_documents_leg_names_the_literal_of_the_hit_served_first(

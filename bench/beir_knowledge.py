@@ -77,6 +77,7 @@ from bench.bench_namespaces import (
 )
 from bench.knowledge_retrieval import (
     OPS,
+    Op,
     check_corpus,
     check_reranked,
     digest,
@@ -248,7 +249,7 @@ def search(
     queries: dict[str, str],
     qrels: dict[str, dict[str, int]],
     params: dict,
-    op: str = "knowledge.search",
+    op: Op = "knowledge.search",
 ) -> dict:
     rows = []
     reranked = lexical_fired = literal_ran = 0
@@ -265,11 +266,11 @@ def search(
             "query": text,
             "top_k": DEPTH,
         }
-        hits, was_reranked, passes_ran = search_hits(post, op, body)
-        reranked += was_reranked
-        lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
-        literal_ran += passes_ran
-        ranked = ranked_docs(hits, qid)
+        found = search_hits(post, op, body)
+        reranked += found.reranked
+        lexical_fired += any(h.get("lexical_score", 0) > 0 for h in found.hits)
+        literal_ran += found.literal_ran
+        ranked = ranked_docs(found.hits, qid)
         metrics = {**score(ranked, qrels[qid]), "depth": float(len(ranked))}
         rows.append({"id": qid, "cluster": qid, "metrics": metrics})
     if not any(r["metrics"]["depth"] for r in rows):
@@ -291,7 +292,7 @@ def search(
     }
 
 
-def arm_params(pairs: list[str], op: str = "knowledge.search") -> dict:
+def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`parse_params`, refusing `collapse_sections` too: the harness scores documents."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:

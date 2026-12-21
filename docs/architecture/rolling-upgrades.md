@@ -11825,9 +11825,9 @@ in ClickHouse as before.
      filtered on N-1 and unfiltered on N, and one with `contains` the other way round; the
      op is experimental and the release notes name the break. A `page` call N-1 answered
      under a literal filter, which it ignored, reads on N with the memory section skipped.
-     A `knowledge.search` cursor's digest holds no `literal`: only a search ordered by
-     date issues a cursor, and it runs no literal passes, so a cursor either build issued
-     reads on the other whatever `literal` its page sends. After a rollback
+     A `knowledge.search` cursor's digest holds `literal` only when it is not `off`, so
+     each build refuses with `CURSOR_FILTERS_CHANGED` the cursor the other issued under
+     `literal: "auto"`, while a request without it pages across both. After a rollback
      N-1 ignores the fields again and reads `phrase`. `tests/unit/test_loom_search_literal.py`
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
@@ -13698,15 +13698,14 @@ in ClickHouse as before.
      knowledge hit that its words or a key matched. N-1 serves the same call as `off`, so
      while both builds serve, one call can rank and floor its knowledge section otherwise
      on each replica; a call that sends `literal` is served as it asks by every build
-     that knows the field. `knowledge.search` keeps `off` on both builds. A cursor's
-     digest holds no `literal` (rule 560), so a page of a `search.query` ordered by date
-     that sends no `literal` continues on either build. Against an N-1 that digests
-     `literal` when it is not `off`, each build refuses with `CURSOR_FILTERS_CHANGED` a
-     cursor the other issued under `literal: "auto"`, of a `knowledge.search` or of a
-     `search.query` listing that sent it, and the caller runs the search again. A
-     rollback needs no step.
-     `tests/unit/test_loom_search_literal.py` checks N's default, and the mixed-version
-     gate does not check this rule.
+     that knows the field. `knowledge.search` keeps `off` on both builds. A
+     `search.query` ordered by date runs no literal passes, and N asks its knowledge
+     search for `off` there unless the request sent `literal`, so a listing that sends
+     none cuts the cursor N-1 cuts for it and its pages continue on either build (rule
+     560). N records a knowledge-gap miss for a call that sends no `literal` as N-1 does:
+     a knowledge hit answers only when the floor keeps it under `off`. A rollback needs no
+     step. `tests/unit/test_loom_search_literal.py` checks N's default and the listing's
+     cursor, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
