@@ -330,32 +330,32 @@ class _RelationAttribute(BaseModel):
 
 class _OntologyRef(BaseModel):
     # The ref as declared, '<owner/name>:<path>[#<Symbol>]'.
-    ref: str
+    ref: Annotated[str, CONTENT]
     # The same ref in id form, '<repo_id>:<path>[#<Symbol>]', as code_refs_declared holds it.
-    declared: str
+    declared: Annotated[str, CONTENT]
     # current | renamed | changed | missing | unresolved (a check, the first or a later
     # one, could not tell where the code is; served to admins only, others read current) |
     # pending (not checked yet).
     state: Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]
     # Where the code is now when it moved or was renamed, in the same form; "" otherwise.
-    now: str = ""
+    now: Annotated[str, CONTENT] = ""
     # changed: "signature" when the declaration head changed; else "columns" for a SQL
     # table or view whose columns changed, and "members" for a container or a model whose
     # members changed. A method-body edit is never a change.
     change: Literal["", "signature", "members", "columns"] = ""
     # The commit of the newest change since the entry was accepted or confirmed.
     commit: str = ""
-    signature_before: str = ""
-    signature_now: str = ""
+    signature_before: Annotated[str, CONTENT] = ""
+    signature_now: Annotated[str, CONTENT] = ""
     # change "members" or "columns" (the signature did not change): the line naming each
     # direct member or column at the baseline and now, at most 30 each.
-    members_before: list[str] = Field(default_factory=list)
-    members_now: list[str] = Field(default_factory=list)
+    members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # When the ref took this state.
     since: datetime | None = None
     confirmed_by: str = ""
     confirmed_at: datetime | None = None
-    confirmed_note: str = ""
+    confirmed_note: Annotated[str, CONTENT] = ""
 
 
 class _OntologyEntry(BaseModel):
