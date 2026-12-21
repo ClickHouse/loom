@@ -175,10 +175,8 @@ async def _rerank_units(
     the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
-    # builtin:local judges its turn at the inference slot by its timeout (`_Turns.admit`),
-    # so that is no later than the stage's cut: judged by a later one, a search that the
-    # stage then cuts could take the wait from another. The setting bounds it as it bounds
-    # every builtin:local rerank.
+    # builtin:local judges its turn at the slot by its timeout (`_Turns.admit`): one past the
+    # stage's cut would let a search the stage then cuts take the wait from another.
     timeout_s = None
     if left_s is not None and local_rerank_alias(endpoint) is not None:
         timeout_s = min(left_s, settings.memory_search_rerank_timeout_s)
