@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -196,6 +196,22 @@ def test_approve_records_one_consent_and_sends_a_code_with_the_bots_state(
     assert _decide(client, ticket, "approve").status_code == 400
 
 
+def test_an_approvals_journal_record_names_the_person(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page's approval records its widening with no actor: the request
+    that approves is not the one that signed the person in, and binds no caller of its
+    own."""
+    from server.core import governance_journal
+    from server.memory.app.provenance import writer_actor
+
+    monkeypatch.setattr(governance_journal, "_actor", writer_actor)
+    client = _client()
+    assert _decide(client, _ticket(_sign_in(client, _link())), "approve").status_code == 303
+    (record,) = [change for step, change in store.log if step == "widening"]
+    assert record.actor == "human:ada"
+
+
 def test_a_link_approved_once_is_refused_a_second_time(site: dict[str, Any], store: Store) -> None:
     client, state = _client(), _link()
     first, second = _ticket(_sign_in(client, state)), _ticket(_sign_in(client, state))
@@ -280,3 +296,36 @@ async def test_an_identity_provider_sign_in_ends_on_the_page_as_the_verified_ema
     identity = ("ada", "acme", ["ada"], ["writer"])
     page = await oauth._signed_in_as(pending, identity, "", "ada@example.com")
     assert page.status_code == 200 and "Signed in as <b>ada@example.com</b>" in page.body.decode()
+
+
+async def test_a_keyring_that_cannot_be_read_still_says_who_is_signed_in(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import delegation_page
+
+    state = _link()
+    unread = Mock(side_effect=consent.ConsentUnavailable("the keyring is not read"))
+    monkeypatch.setattr(consent, "read_link", unread)
+    pending = {"kind": "delegation", "link": state}
+    page = await delegation_page.consent_page(pending, PEOPLE["ada"], "ada@example.com")
+    assert page.status_code == 503 and "Signed in as <b>ada@example.com</b>" in page.body.decode()
+
+
+async def test_the_longest_link_fits_a_sign_in_at_the_identity_provider(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link `delegation.consent_link` issues seals into a sign-in cookie
+    past what a browser keeps, so the person never reaches the page."""
+    from server.auth import oidc
+    from tests.unit.org_connection_fake import connection
+
+    authorize = AsyncMock(return_value="https://idp.acme.example/authorize")
+    monkeypatch.setattr(oidc, "build_authorize_url", authorize)
+    started = await oauth.start_oidc_login(
+        "delegation",
+        "203.0.113.5",
+        connection=connection(),
+        link="x" * consent.STATE_MAX,
+        org="acme",
+    )
+    assert started.status_code == 302

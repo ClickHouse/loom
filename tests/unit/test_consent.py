@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pydantic
 import pytest
 
 from server.auth import aliases, consent, machines, org_view, reader_identity
@@ -15,10 +16,16 @@ from server.auth.jwt import TokenError, sign_artifact, verify_token
 from server.auth.org_view import OrgWideView
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, governance_journal
-from server.core.errors import BackendUnavailableError, GovernanceOutboxUnavailable
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    GovernanceOutboxUnavailable,
+    ValidationError,
+)
+from server.identity.api.models_delegation import DelegationConsentLinkInput, DelegationGrantInput
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore
-from tests.unit.principals import principal
+from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import column_names
 
 RETURN = "https://helpdesk.example.com/loom/callback"
@@ -386,7 +393,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
         "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
     )
     del store.log[:]
-    await consent.revoke("acme", c, by="admin", reason="test")
+    await consent.revoke("acme", c.consent_id, by="admin", reason="test")
     steps = [step for step, _ in store.log]
     assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
     token_id, kw = store.log[0][1]
@@ -399,7 +406,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
         "ada",
     )
     del store.log[:]
-    await consent.revoke("acme", c, by="admin", reason="again")
+    await consent.revoke("acme", c.consent_id, by="admin", reason="again")
     assert store.log == []
 
 
@@ -416,7 +423,7 @@ async def test_a_revoke_whose_record_fails_leaves_the_revocation_and_no_tombston
     monkeypatch.setattr(governance_journal, "record", refuse)
     del store.log[:]
     with pytest.raises(GovernanceOutboxUnavailable):
-        await consent.revoke("acme", c, by="admin", reason="test")
+        await consent.revoke("acme", c.consent_id, by="admin", reason="test")
     assert [step for step, _ in store.log] == ["revocation"]
     assert len(store.rows) == 1
 
@@ -427,7 +434,7 @@ async def test_by_id_answers_revoked_and_expired_consents_whatever_their_bot(
     c = await consent.grant(
         "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=1, by="ada"
     )
-    await consent.revoke("acme", c, by="admin", reason="test")
+    await consent.revoke("acme", c.consent_id, by="admin", reason="test")
     found = await consent.by_id("acme", c.consent_id)
     assert found is not None and found.revoked and found.bot == "helpdesk"
     assert await consent.live("acme", "helpdesk", "ada") is None
@@ -459,29 +466,79 @@ async def test_a_read_that_fails_is_unavailable(store: Store) -> None:
 # -- the approval ---------------------------------------------------------------------------
 
 
-async def test_an_approval_spends_the_link_once_and_answers_a_code_and_the_state(
+async def test_an_approval_checks_once_then_spends_the_link_once_and_answers_a_code(
     store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import oauth
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
-    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    bot = AsyncMock(return_value=_bot())
+    monkeypatch.setattr(machines, "get", bot)
+    asked: list[str] = []
+
+    async def shown(m: machines.Machine) -> list[str]:
+        asked.append(m["name"])
+        return ["support"]
+
     link = consent.read_link(_link(), now=_now())
-    c, url = await consent.approve(
-        link, person="ada", org="acme", verified_email="", namespaces=["support"]
-    )
+    c, url = await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
     assert c.namespaces == ("support",) and url.startswith(f"{RETURN}?code=")
     assert url.endswith("&state=s-1")
+    # The bot is read once, by the checks, and what was shown is asked for the bot they read.
+    assert asked == ["helpdesk"] and bot.await_count == 1
     with pytest.raises(consent.LinkSpent):
-        await consent.approve(
-            link, person="ada", org="acme", verified_email="", namespaces=["support"]
-        )
+        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
     assert len(store.rows) == 1
-    with pytest.raises(ValueError):
-        await consent.approve(
-            consent.read_link(_link(), now=_now()),
-            person="ada",
-            org="acme",
-            verified_email="",
-            namespaces=[],
+    # Another person is refused before anything is shown or the link spent.
+    fresh = consent.read_link(_link(), now=_now())
+    asked.clear()
+    with pytest.raises(consent.WrongAccount):
+        await consent.approve(fresh, person="bob", org="acme", verified_email="", shown=shown)
+    assert asked == [] and len(store.rows) == 1
+    await consent.approve(fresh, person="ada", org="acme", verified_email="", shown=shown)
+    assert len(store.rows) == 2
+
+
+# -- the link's length and the bot's op -----------------------------------------------------
+
+
+def test_a_link_longer_than_a_sign_in_carries_is_refused() -> None:
+    with pytest.raises(consent.LinkTooLong):
+        consent.link(
+            "acme",
+            "helpdesk",
+            hint="ada@example.com",
+            return_url=f"{RETURN}?{'a' * 1500}",
+            client_state="s" * 512,
+            code_challenge=CHALLENGE,
+            now=_now(),
         )
+    # delegation.grant takes every state a link carries, and none longer.
+    assert DelegationGrantInput(state="x" * consent.STATE_MAX).state
+    with pytest.raises(pydantic.ValidationError):
+        DelegationGrantInput(state="x" * (consent.STATE_MAX + 1))
+
+
+async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_another_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.app import delegation
+
+    long_url = f"{RETURN}?{'a' * 1500}"
+    registered = AsyncMock(return_value=_bot(redirect_uris=[long_url]))
+    monkeypatch.setattr(consent, "consented_bot", registered)
+    monkeypatch.setattr(machines, "require_fleet", AsyncMock())
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    asked = DelegationConsentLinkInput(
+        platform_user_hint="ada@example.com",
+        return_url=long_url,
+        client_state="s" * 512,
+        code_challenge=CHALLENGE,
+    )
+    with acting_as(principal(subject="sa:helpdesk")):
+        with pytest.raises(ValidationError) as raised:
+            await delegation.handle_consent_link(asked)
+        assert raised.value.extra == {"field": "return_url", "reason": "link_too_long"}
+        assert raised.value.message.startswith("return_url, client_state:")
+        with pytest.raises(AuthInsufficientError, match="in its own org"):
+            await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))

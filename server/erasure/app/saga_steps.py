@@ -20,6 +20,7 @@ from server.auth.grant_claims import account_change, collections_change, group_c
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, leases, pg, pg_groups
+from server.core.background import bounded_gather
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -83,6 +84,7 @@ from server.workers.registry import DEADLINE_CAP_SECONDS
 log = logging.getLogger(__name__)
 
 _NS = str | Sequence[str]
+CONSENT_REVOKE_CONCURRENCY = 8  # not a setting: a scope's consents revoked at once
 
 
 class ErasureResidueError(RuntimeError):
@@ -564,8 +566,8 @@ async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
-    """The consents that name the namespace, whole: the set the person approved has
-    changed. Each live one revoked, then every version deleted."""
+    """Every consent a version of which names the namespace, whole: the set the person
+    approved has changed. Each live one revoked, then every version deleted."""
     from server.erasure.store.predicates import CONSENT_NS
 
     scope = namespace if isinstance(namespace, str) else list(namespace)
@@ -573,16 +575,25 @@ async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
-    """Revoke each live consent `where` matches (`consent.revoke`: its tokens refused first,
-    then its tombstone with the restrictive record), then delete every matched version."""
+    """Every consent with a version `where` matches: each live one revoked first
+    (`consent.revoke`: its tokens refused, then its tombstone with the restrictive record),
+    then every version of each deleted, so no older version is served as the consent
+    again. A consent revoked already is left as it is, so a resumed saga writes nothing
+    twice."""
     from server.auth import consent
     from server.memory.app.provenance import writer_actor
 
-    for cid in await principal_steps.live_consent_ids(org, where, params):
-        found = await consent.by_id(org, cid)
-        if found is not None:
-            await consent.revoke(org, found, by=writer_actor("-"), reason="erasure")
-    return await principal_steps.delete_consents(org, where, params)
+    matched = await principal_steps.matched_consents(org, where, params)
+    by = writer_actor("-")
+    await bounded_gather(
+        CONSENT_REVOKE_CONCURRENCY,
+        [
+            consent.revoke(org, cid, by=by, reason="erasure")
+            for cid, live in matched.items()
+            if live
+        ],
+    )
+    return await principal_steps.delete_consents(org, matched)
 
 
 async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:

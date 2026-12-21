@@ -33,6 +33,7 @@ from server.observability import metrics
 from server.settings import settings
 
 _NOT_THE_BOT = "delegation.consent_link is called by the bot with its own token"
+_OTHER_ORG = "a bot asks for consent links in its own org only"
 _NOT_THE_PERSON = "delegation.grant is approved by the person in their own session"
 _DISABLED = "delegation is turned off in this deployment"
 
@@ -64,8 +65,10 @@ def _not_registered(e: Exception) -> AuthInsufficientError:
 async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationConsentLinkOutput:
     auth = current_auth()
     bot = _root_bot(auth)
-    if not bot or auth is None or (input.org or auth.org) != auth.org:
+    if not bot or auth is None:
         raise AuthInsufficientError(_NOT_THE_BOT)
+    if (input.org or auth.org) != auth.org:
+        raise AuthInsufficientError(_OTHER_ORG)
     if not settings.auth_delegation_enabled:
         raise _disabled()
     try:
@@ -77,15 +80,23 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
             "return_url: not one of the bot's registered redirect URIs", field="return_url"
         )
     await machines.require_fleet(ch.get_client(), consent.DELEGATION_CONSENTS_MIGRATION)
-    state, expires_at = consent.link(
-        auth.org,
-        bot,
-        hint=input.platform_user_hint,
-        return_url=input.return_url,
-        client_state=input.client_state,
-        code_challenge=input.code_challenge,
-        now=datetime.now(UTC),
-    )
+    try:
+        state, expires_at = consent.link(
+            auth.org,
+            bot,
+            hint=input.platform_user_hint,
+            return_url=input.return_url,
+            client_state=input.client_state,
+            code_challenge=input.code_challenge,
+            now=datetime.now(UTC),
+        )
+    except consent.LinkTooLong as e:
+        raise ValidationError(
+            "return_url, client_state: together they make a link longer than a sign-in "
+            "carries; send a shorter client_state, or register a shorter redirect URI",
+            field="return_url",
+            reason="link_too_long",
+        ) from e
     metrics.record_delegation(outcome="link_issued")
     return DelegationConsentLinkOutput(url=consent.page_url(auth.org, state), expires_at=expires_at)
 
@@ -100,12 +111,8 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     auth = current_auth()
     if auth is None or not is_primary_session(auth):
         raise AuthInsufficientError(_NOT_THE_PERSON)
-    now = datetime.now(UTC)
-    try:
-        link = consent.read_link(input.state, now=now)
-        m = await consent.opened_by(
-            link, person=auth.subject, org=auth.org, verified_email="", now=now
-        )
+
+    async def offered(m: machines.Machine) -> list[str]:
         # The transport bound the caller, whose view `offered` reads.
         namespaces = [ns for ns, _ in await consent.offered(m, auth)]
         if not namespaces:
@@ -113,8 +120,12 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
                 "this bot reads nothing you can read, so there is nothing to approve",
                 reason="nothing_to_approve",
             )
+        return namespaces
+
+    try:
+        link = consent.read_link(input.state, now=datetime.now(UTC))
         approved, url = await consent.approve(
-            link, person=auth.subject, org=auth.org, verified_email="", namespaces=namespaces
+            link, person=auth.subject, org=auth.org, verified_email="", shown=offered
         )
     except consent.LinkInvalid as e:
         raise ValidationError("state: not a consent link", field="state") from e

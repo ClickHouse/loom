@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -67,6 +67,10 @@ TOKEN_TTL_MAX_S: Final = 900
 # Past a link's own expiry, how long its spent nonce is kept: a clock a little behind
 # still finds it spent.
 _SPENT_GRACE_S: Final = 60
+# The longest link state issued: a sign-in at an identity provider carries it in its
+# sealed cookie (`oauth.COOKIE_MAX`) beside the sign-in's own fields, and
+# `delegation.grant` takes a state up to this long.
+STATE_MAX: Final = 2048
 _COLUMNS: Final = (
     "bot_id, person_id, consent_id, kind, group_name, namespaces, audiences, client_kind, "
     "granted_by, granted_at, expires_at, revoked"
@@ -88,6 +92,11 @@ class LinkInvalid(ValueError):
 
 class LinkSpent(ValueError):
     """The consent link was approved already."""
+
+
+class LinkTooLong(ValueError):
+    """The bot's return URL and state make a link state longer than `STATE_MAX`, which a
+    sign-in at an identity provider cannot carry."""
 
 
 class WrongAccount(ValueError):
@@ -296,11 +305,12 @@ async def grant(
     return consent
 
 
-async def revoke(org: str, consent: Consent, *, by: str, reason: str) -> None:
-    """End the consent: every token whose parents name it is revoked first, until the
-    longest a delegation token can outlive the consent, then the tombstone version (with
-    its restrictive record before it). A consent revoked already writes nothing."""
-    current = await by_id(org, consent.consent_id)
+async def revoke(org: str, consent_id: str, *, by: str, reason: str) -> None:
+    """End the consent `consent_id` of `org`, as a sequential read finds it: every token
+    whose parents name it is revoked first, until the longest a delegation token can
+    outlive the consent, then the tombstone version (with its restrictive record before
+    it). A consent revoked already, or none, writes nothing."""
+    current = await by_id(org, consent_id)
     if current is None or current.revoked:
         return
     expires_at = current.expires_at + timedelta(seconds=TOKEN_TTL_MAX_S)
@@ -341,8 +351,8 @@ def link(
     code_challenge: str,
     now: datetime,
 ) -> tuple[str, datetime]:
-    """The signed state of a consent link and when it expires. Never logged: it names the
-    person's address."""
+    """The signed state of a consent link and when it expires; LinkTooLong past
+    `STATE_MAX`. Never logged: it names the person's address."""
     issued = int(now.timestamp())
     ttl = settings.auth_delegation_link_ttl_s
     claims = {
@@ -355,6 +365,8 @@ def link(
         "jti": secrets.token_hex(16),
     }
     state = sign_artifact(claims, audience=_audience("link"), ttl_s=ttl, issued_at=issued)
+    if len(state) > STATE_MAX:
+        raise LinkTooLong(f"the link would be {len(state)} characters, past {STATE_MAX}")
     return state, datetime.fromtimestamp(issued + ttl, UTC)
 
 
@@ -504,16 +516,20 @@ async def _spend(state: LinkState) -> bool:
 
 
 async def approve(
-    state: LinkState, *, person: str, org: str, verified_email: str, namespaces: list[str]
+    state: LinkState,
+    *,
+    person: str,
+    org: str,
+    verified_email: str,
+    shown: Callable[[machines.Machine], Awaitable[list[str]]],
 ) -> tuple[Consent, str]:
     """The one approval, for the page and `delegation.grant` alike: `opened_by`'s checks,
-    the link's nonce spent once, then the consent on exactly `namespaces`, the list the
-    person was shown (`offered`, never empty), and the redirect to the bot with a code and
-    its state. A failure after the nonce is spent needs a new link."""
+    then `shown(bot)`, the namespaces the person was shown (`offered`, never empty), the
+    link's nonce spent once, the consent on exactly those, and the redirect to the bot with
+    a code and its state. A failure after the nonce is spent needs a new link."""
     now = datetime.now(UTC)
-    await opened_by(state, person=person, org=org, verified_email=verified_email, now=now)
-    if not namespaces:
-        raise ValueError("an approval records at least one namespace")
+    m = await opened_by(state, person=person, org=org, verified_email=verified_email, now=now)
+    namespaces = await shown(m)
     if not await _spend(state):
         raise LinkSpent("this approval link was used already")
     consent = await grant(

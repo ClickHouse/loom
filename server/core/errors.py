@@ -87,7 +87,9 @@ class ValidationError(LoomServerError):
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
-    was written.
+    was written; `delegation.consent_link` with `field` `return_url` and `reason`
+    `link_too_long` for a return URL and client state that make a link longer than a
+    sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or

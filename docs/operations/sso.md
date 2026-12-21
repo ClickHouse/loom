@@ -763,6 +763,8 @@ loom bot create --name helpdesk --org acme --namespace-role support=viewer \
 
 The bot calls `delegation.consent_link` with its own token, naming the person's address on
 its platform, one of its redirect URIs exactly, its PKCE challenge and its own state. The
+link carries them in a state of at most 2048 characters, so keep the URI and the bot's
+state short: a link that would be longer answers 422 with `reason: link_too_long`. The
 answer is a link to the authorization page (`/oauth/delegate`) that lasts
 `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The person opens it and signs in
 through the org's identity provider, or with a password where the org has none. The page
@@ -786,7 +788,8 @@ as people here. The link and the page also wait until every replica runs migrati
 `--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
 rotation never turns delegation off by omission. `loom bot list` labels such a bot "reads
 as consenting people". A user erasure revokes and deletes the consents the person gave, and
-a namespace erasure those that name the namespace.
+a namespace erasure every consent a version of which named the namespace, each whole, so no
+earlier version is served as the consent again.
 
 ## Sessions and logout
 
