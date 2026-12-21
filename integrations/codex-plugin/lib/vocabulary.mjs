@@ -324,8 +324,8 @@ function idsOf(all, agentKey) {
 function addIds(file, sessionId, agentKey, ids) {
   if (!ids.length) return;
   const all = readSessionState(file, sessionId);
-  const held = [...new Set([...idsOf(all, agentKey), ...ids])];
-  writeSessionState(file, sessionId, { ...all, [agentKey]: held.slice(-SEEN_MAX) });
+  const kept = [...new Set([...idsOf(all, agentKey), ...ids])];
+  writeSessionState(file, sessionId, { ...all, [agentKey]: kept.slice(-SEEN_MAX) });
 }
 
 /** The ids of the terms the agent context `agentKey` was told in this session. */
@@ -422,17 +422,17 @@ export function mayName(index, abs) {
 }
 
 /** `namespace.try_ontology` for `text` (sentQuery's, at most 2,000 characters) less the
- *  terms `seen` holds, within `boundMs`: {text, served, entries}; {gone: true} where the
- *  server will answer no try of this session: it has no such op (404) or refuses the
- *  token (401, 403), as it will again, where a timeout may pass; null when it did not
- *  answer. */
+ *  terms `seen` holds, within `boundMs`: {text, served, entries}; {gone: true} for a 404
+ *  (a replica without the op); {refused: true} for a refusal of the token (401, 403);
+ *  null when no usable answer came in time. */
 export async function askVocabulary(scope, text, seen, token, boundMs) {
   const res = await postBoundedResult(
     "namespace.try_ontology",
     { org: scope.org, namespace: scope.namespace, prompt: text, seen: seen.slice(-SEEN_MAX) },
     { token, serverUrl: resolveServerUrl(), timeoutMs: boundMs },
   );
-  if (res.status === 404 || refusedToken(res.status)) return { gone: true };
+  if (refusedToken(res.status)) return { refused: true };
+  if (res.status === 404) return { gone: true };
   const body = okBody(res);
   if (!body) return null;
   const matched = Array.isArray(body.matched) ? body.matched : [];
@@ -465,12 +465,12 @@ export function serverVocabulary(res) {
   };
 }
 
-/** The server's decision against the citations of the definitions the session was given
- *  (`held`, a Set): a shadowed term stays out when the session was given the definition
- *  that replaced it, on this prompt or before; any other one's line comes back after the
- *  server's lines, since the recall left that definition out or gave only its key
- *  (memory abstained, a confidence under the bar, a cut, a record left to the file
- *  hook). {text, served, withheld}. */
+/** The server's decision against `held`, a Set: the citations of the records this agent
+ *  context was given whole since its last start or compaction. A shadowed term stays out
+ *  when `held` has its `by`; any other one's line comes back after the server's lines,
+ *  since the recall left that definition out or gave only its key (memory abstained, a
+ *  confidence under the bar, a cut, a record left to the file hook). {text, served,
+ *  withheld}. */
 export function reconcileShadowed(decided, held) {
   const back = decided.shadowed.filter((s) => !held.has(s.by));
   const lines = back.map((s) => `- ${s.line}`);
@@ -483,16 +483,18 @@ export function reconcileShadowed(decided, held) {
 }
 
 /** The vocabulary of one prompt or one subagent's task. `res`: the pack the recall got
- *  (undefined when it did not run), `held`: the citations of the definitions the agent
+ *  (undefined when it did not run), `held`: the citations of the records the agent
  *  context was given whole, `local`: localVocabulary's answer, `ask`: the try request,
  *  for a caller that may make one, `isStub()`: whether the session's match file is a
  *  stub, asked on a `gone` answer alone. The server's decision first; else, where
  *  `local` says so (or there is no `local`), `ask()`; else the local block. {block:
  *  {text, served} | null, seenIds, asked, forget}: `seenIds` are the terms the agent
  *  context now holds (the served ones and the shadowed ones it holds the definition of),
- *  `forget` that the namespace delivers nothing here (`none`, `entries: 0`, or `gone` to
- *  a stub). `gone` beside a manifest is no answer: a 404 came from an older replica, and
- *  a newer one answered the start. */
+ *  `forget` that the session gets no more vocabulary: the namespace delivers nothing here
+ *  (`none`, `entries: 0`, or `gone` to a stub), or the server refused the token
+ *  (`refused`), as it will every later ask of the session: no file is left, as after a
+ *  refused start. `gone` beside a manifest is no answer: a 404 came from an older
+ *  replica, and a newer one answered the start. */
 export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
   const decided = serverVocabulary(res);
   if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };
@@ -502,7 +504,9 @@ export async function promptVocabulary({ local = null, res, held = new Set(), as
   }
   const asked = Boolean(ask && (!local || local.ask));
   const answer = asked ? await ask() : null;
-  if (answer?.entries === 0 || (answer?.gone && isStub())) return { block: null, seenIds: [], asked, forget: true };
+  if (answer?.entries === 0 || answer?.refused || (answer?.gone && isStub())) {
+    return { block: null, seenIds: [], asked, forget: true };
+  }
   const block = answer && !answer.gone ? answer : local;
   return {
     block: block?.text ? { text: block.text, served: block.served } : null,

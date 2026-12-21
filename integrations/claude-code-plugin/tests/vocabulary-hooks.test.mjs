@@ -376,11 +376,12 @@ for (const [name, answer] of [
   });
 }
 
-test("a prompt's terms are not held as told when the launcher stopped waiting for its answer", async (t) => {
-  // The recall's pack comes after the launcher's 50 ms: the block is never printed.
+test("a prompt's terms and records are not held when the launcher stopped waiting for its answer", async (t) => {
+  // The recall's pack, which gives a definition whole, comes after the launcher's 50 ms:
+  // nothing is printed.
   const box = await fixture(t, async () => {
     await sleep(400);
-    return pack();
+    return pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] });
   });
   box.started({ vocabulary_manifest: MANIFEST });
   const driver = path.join(box.tmp, "driver.mjs");
@@ -394,6 +395,7 @@ test("a prompt's terms are not held as told when the launcher stopped waiting fo
   assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
   assert.ok(box.has("prompt-recall"), "the hook ran on past the pack's answer");
   assert.deepEqual(box.seen(), []);
+  assert.equal(box.has("vocabulary-held"), false);
 });
 
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
@@ -492,6 +494,21 @@ test("a 404 to the try op removes a stub's files, and beside a manifest is no an
   assert.deepEqual(await subagent(box), SILENT);
   assert.equal(box.has("vocabulary-match"), false);
 });
+
+for (const [who, ask] of [
+  ["prompt", (box) => box.prompt("why is the customer count off?")],
+  ["subagent", subagent],
+]) {
+  test(`a ${who}'s try refused for the token removes a cut manifest's files, and nothing asks again`, async (t) => {
+    const box = await fixture(t, () => reply(403, { error: "FORBIDDEN" }), { LOOM_PROMPT_RECALL: "off" });
+    box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+    assert.deepEqual(await ask(box), SILENT);
+    assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+    assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+    assert.deepEqual(await subagent(box), SILENT);
+    assert.equal(box.requests.length, 1, "no file, no request");
+  });
+}
 
 test("a subagent of a session without terms sends its recall as before", async (t) => {
   const box = await fixture(t, () => pack());

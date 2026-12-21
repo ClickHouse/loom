@@ -1682,9 +1682,10 @@ in.
   for a stub, a cut manifest (`complete: false`) or a matched term without
   its line, one `namespace.try_ontology` with the same text and seen ids is
   asked within the recall's bound; not after a recall the server did not
-  answer. Its `entries: 0` removes the files, and a 404 or a refusal of the
-  token (401 or 403) a stub's; beside a manifest either is no answer (a 404
-  is an older replica's), and the local block is printed. Each read of
+  answer. Its `entries: 0` and a refusal of the token (401 or 403, which
+  every later ask of the session gets too) remove the files, and a 404 a
+  stub's; beside a manifest a 404 is an older replica's, and the local block
+  is printed. Each read of
   the match file touches both files, as the file hook's read of the paths
   file does, so the start's sweep of state untouched for 24 hours leaves an
   open session's vocabulary in place. The block comes before the
@@ -1694,13 +1695,13 @@ in.
   `vocabulary-held`. An answer the launcher no longer waits for marks none
   told and none given.
 - **loom-subagent-recall, team vocabulary.** Where the session holds a match
-  file (checked, and read only after a 404 or a refusal), the subagent's
-  recall pack carries `include_vocabulary`, with no seen ids, and its
-  decision is printed as above, a shadowed line back unless this recall
-  printed its definition whole; with the recall off,
-  `namespace.try_ontology` matches the task, and its 404 or refusal removes a
-  stub's files only. With no answer the subagent gets no term. The ids join
-  the subagent's own seen list.
+  file (checked, and read only after a 404), the subagent's recall pack
+  carries `include_vocabulary`, with no seen ids, and its decision is
+  printed as above, a shadowed line back unless this recall printed its
+  definition whole; with the recall off, `namespace.try_ontology` matches
+  the task: its refusal of the token removes the files, and its 404 a stub's
+  only. With no answer the subagent gets no term. The ids join the
+  subagent's own seen list.
 - **loom-prompt-pack.** `LOOM_PROMPT_PACK`, else the install option
   `prompt_pack`, says `auto` (the default), `on` or `off`, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) keeps it off

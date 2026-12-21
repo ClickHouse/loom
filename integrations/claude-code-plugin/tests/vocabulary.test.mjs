@@ -271,11 +271,12 @@ test("with no decision the local block stands, and the server is asked only wher
     text: tried.text,
     served: tried.served,
   });
-  // No answer: the local block; nothing delivered here: the files go.
+  // No answer: the local block; nothing delivered here, or a refused token: the files go.
   assert.deepEqual((await promptVocabulary({ local: cut, ask: ask(null) })).block.text, LOCAL.text);
   for (const [answer, isStub] of [
     [{ gone: true }, () => true],
     [{ text: "", served: [], entries: 0 }, () => false],
+    [{ refused: true }, () => false],
   ]) {
     assert.deepEqual(await promptVocabulary({ local: cut, ask: ask(answer), isStub }), {
       block: null,

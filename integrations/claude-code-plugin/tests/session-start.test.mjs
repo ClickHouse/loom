@@ -752,9 +752,8 @@ const REPOS = {
 };
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body (null: a refusal, 403); `packs`
- *  holds the bodies it was sent,
- *  and `headers` each op's last request headers.
+ *  unless `pack` answers a `context.pack` body (null: a refusal, 403); `packs` holds
+ *  the bodies it was sent, and `headers` each op's last request headers.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
  *  no argument that returns its body, null for a refusal (403); an op it does
