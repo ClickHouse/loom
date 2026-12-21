@@ -721,7 +721,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_covering:AnchoredMoreOut.one": "server_text",
     "server.knowledge.api.models_covering:AnchoredSymbol.indexed_commit": "hash",
     "server.knowledge.api.models_covering:CheckoutLinesOut.marking_commit": "hash",
-    "server.knowledge.api.models_covering:HookDocumentRow.substituted": "server_text",
     "server.knowledge.api.models_covering:RepositoryDocumentsOut.agent_note": "server_text",
     "server.knowledge.api.models_covering:RepositoryDocumentsOut.notice": "server_text",
     "server.knowledge.api.models_discussion:DiscussionHit.offset_text": "time",

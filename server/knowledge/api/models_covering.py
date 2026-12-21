@@ -140,7 +140,7 @@ class HookDocumentRow(CoveringRow):
     text: str = ""
     # Printed above `text` when nearer sections are marked and this row's text is shown in
     # their place: "(nearer sections are possibly stale; showing <location>)"; '' otherwise.
-    substituted: str = ""
+    substituted: Annotated[str, CONTENT] = ""
     # Who wrote the section's revision, and its source class.
     author_kind: Literal["person", "agent", "worker"] = "person"
     source_class: str = ""

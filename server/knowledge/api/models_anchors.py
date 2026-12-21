@@ -70,7 +70,7 @@ class AnchorOut(BaseModel):
     code_details: bool = False
     repo_id: str = ""
     path: Annotated[str, CONTENT] = ""
-    name: str = ""
+    name: Annotated[str, CONTENT] = ""
     start_line: int = 0
     end_line: int = 0
     # The commit the anchor was taken at, and the one it was last checked at.
@@ -207,7 +207,7 @@ class PlaceOut(BaseModel):
     when not known)."""
 
     path: Annotated[str, CONTENT]
-    name: str = ""
+    name: Annotated[str, CONTENT] = ""
     start_line: int = 0
     end_line: int = 0
 

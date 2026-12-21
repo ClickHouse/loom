@@ -177,7 +177,7 @@ class CuratorFinding(BaseModel):
     # or has no live head (`source_gone`), `document:` and the document's address, or
     # `knowledge:<namespace>/<address>` for a mined decision's document in another
     # namespace.
-    ref: str = ""
+    ref: Annotated[str, CONTENT] = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a

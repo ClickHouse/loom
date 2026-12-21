@@ -59,7 +59,7 @@ class AssistantCitation(BaseModel):
     reason: str = ""
     # The memory key, document source, documentation page or code path it names ('' for
     # sql).
-    ref: str = ""
+    ref: Annotated[str, CONTENT] = ""
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
     anchor: str = ""
