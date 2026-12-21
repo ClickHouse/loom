@@ -810,6 +810,21 @@ async def test_a_value_the_op_refuses_is_named_without_the_value(world: CardWorl
     assert "top_k" in e.value.message and "100000" not in e.value.message
 
 
+async def test_a_value_a_validator_refuses_is_named_without_its_text(world: CardWorld) -> None:
+    """Fails when the refusal carries a validator's own message, which quotes the value
+    it refuses, as `source_classes`' does."""
+    sent = "zz-sent-class"
+    call = {"op": "knowledge.search", "arguments": {"source_classes": [sent]}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value.message == (
+        "examples[0].expected_call.arguments do not fit knowledge.search: "
+        "source_classes holds a value the op refuses"
+    )
+
+
 @pytest.mark.parametrize(
     ("example", "field"),
     [

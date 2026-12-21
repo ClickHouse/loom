@@ -14055,12 +14055,17 @@ in ClickHouse as before.
      knows, so it runs an N example as a search for its question, and refuses an update
      whose example carries either key with 422, its example model being closed, and
      stores nothing. N reads the keys inside an expected call and property the same way,
-     so a later build may add one there and N runs the example by the part it knows. An example's probe digest leaves out the fields at their default, so
-     both builds share the probe rows of an example with neither key, while each takes
-     the other's row of an example with one for a row of other examples: until the fleet
-     runs N, such a card's examples run again at each pass of either build, and its probe
-     shows the result of the build that wrote the newest row, which the next N probe
-     settles. N's probe rows add keys and no value N-1 does not parse (it ignores
+     so a later build may add one there and N runs the example by the part it knows. A
+     later build may also add an argument to one of the four ops: N's probe reads an
+     example whose call sets one as `unknown` (`unknown_argument`), which flags nothing,
+     as N serves that call over HTTP and names the key in `ignored_args`; a value only a
+     later build's op takes reads `call_refused:VALIDATION_FAILED` on N, as N's HTTP
+     refusal of it would. An example's probe digest leaves out the fields at their
+     default, so both builds share the probe rows of an example with neither key, while
+     each takes the other's row of an example with one for a row of other examples: until
+     the fleet runs N, such a card's examples run again at each pass of either build, and
+     its probe shows the result of the build that wrote the newest row, which the next N
+     probe settles. N's probe rows add keys and no value N-1 does not parse (it ignores
      `hit_at_1` and `card_rank`); N reads N-1's rows with both null, so Hit@1 is null
      until N probes the card. An N-1 update that sends `examples` replaces the list
      without the new keys, as for any admin field. No fleet gate is possible: nothing is

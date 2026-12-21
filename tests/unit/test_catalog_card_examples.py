@@ -15,6 +15,7 @@ from pydantic import ValidationError as ModelError
 from server.knowledge.app.catalog_probe import CALL_INPUTS
 from server.knowledge.domain.catalog_card import (
     ARGUMENTS_MAX_BYTES,
+    ARGUMENTS_MAX_DEPTH,
     ARGUMENTS_MAX_KEYS,
     EXPECTED_CALL_OPS,
     RESERVED_ARGUMENTS,
@@ -49,6 +50,20 @@ def test_arguments_past_the_byte_bound_are_refused() -> None:
     assert ExpectedCall(op="knowledge.search", arguments=fits).arguments == fits
     said = _refusal(op="knowledge.search", arguments={"query": "x" * (ARGUMENTS_MAX_BYTES - 11)})
     assert f"arguments are {ARGUMENTS_MAX_BYTES + 1} bytes as JSON" in said
+
+
+def test_arguments_nested_past_the_depth_bound_are_refused_without_recursing() -> None:
+    """Fails when a deep nest within the byte bound reaches the texts' walk, which recurses
+    once a level, and fails there as a server error rather than the input's refusal."""
+    fits = {"live_sources": [[[["a"]]]], "tags": ["a"]}
+    assert ExpectedCall(op="knowledge.search", arguments=fits).arguments == fits
+    deeper = json.loads('{"tags":' + "[" * (ARGUMENTS_MAX_DEPTH + 1) + "]" * 5 + "}")
+    said = _refusal(op="knowledge.search", arguments=deeper)
+    assert f"an argument nests 5 levels of lists and objects; at most {ARGUMENTS_MAX_DEPTH}" in said
+    # Deeper than the interpreter's recursion limit, and still within the byte bound.
+    nest = 1_900
+    said = _refusal(op="knowledge.search", arguments={"tags": json.loads("[" * nest + "]" * nest)})
+    assert f"an argument nests {nest} levels" in said
 
 
 def test_more_arguments_than_the_bound_are_refused() -> None:
@@ -140,8 +155,11 @@ def test_an_examples_texts_are_its_question_its_argument_strings_and_its_propert
     ]
 
 
-# A field that names where a read goes or whom it reads as.
+# A field that names where a read goes or whom it reads as, or that shows hidden text.
 _SCOPE = re.compile(r"namespace|^org$|scope|session|agent|user_id|run_id|hidden")
+# Fields the pattern matches that keep a read within what a plain reader reads:
+# `knowledge.list`'s filters to the documents holding hidden text, or not checked for it.
+_NOT_SCOPE = frozenset({"query", "holds_hidden_text", "hidden_not_checked"})
 
 
 @pytest.mark.parametrize("op", EXPECTED_CALL_OPS)
@@ -149,7 +167,7 @@ def test_every_scope_field_of_the_four_reads_is_reserved(op: str) -> None:
     """Fails when one of the reads grows a field that sets its scope or identity and an
     example may send it."""
     model = OPERATIONS_BY_NAME[op].input_model
-    scoped = {f for f in model.model_fields if _SCOPE.search(f) and f != "query"}
+    scoped = {f for f in model.model_fields if _SCOPE.search(f)} - _NOT_SCOPE
     assert scoped <= RESERVED_ARGUMENTS, sorted(scoped - RESERVED_ARGUMENTS)
 
 

@@ -99,16 +99,16 @@ class ValidationError(LoomServerError):
     `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
     client state that make a link longer than a sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
-    answers it with `reason` `description_lint` for a description that instructs agents,
-    names an operation or a `loom_` word, links to another origin or holds a hidden or
-    control character, `reserved_prefix` for a tag of a prefix Loom sets itself and
-    `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a hidden or control
-    character, these with `findings` naming every refusing finding, `item_not_taggable`
-    for item tags on an item whose copies carry no item key, and `too_many_items`;
-    nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`;
-    an example's expected call whose arguments its op does not take or refuses answers
-    `BAD_CONFIG` with `reason` `example_call_arguments` and `field`.
+    answers it with `reason` `description_lint` for a description or a text of an example
+    that instructs agents, names an operation or a `loom_` word, links to another origin
+    or holds a hidden or control character, `reserved_prefix` for a tag of a prefix Loom
+    sets itself and `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a
+    hidden or control character, these with `findings` naming every refusing finding,
+    `item_not_taggable` for item tags on an item whose copies carry no item key, and
+    `too_many_items`; nothing was written. A card field sent beside another change
+    answers `BAD_CONFIG` with `reason` `card_alone`, and one sent to a connected or crawl
+    add `card_after_add`; an example's expected call whose arguments its op does not take
+    or refuses answers `BAD_CONFIG` with `reason` `example_call_arguments` and `field`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers

@@ -22,14 +22,15 @@ question. A search hit counts only when it answers the question
 (`knowledge_search.answering`), a `search.query` call's knowledge hits as a
 `knowledge.search`'s. An example whose hits miss its expected property (one hit from the
 source, unless it says otherwise), or whose read is refused for the example's sake (a 4xx
-but 429), flags the card with the reason. One the probe could not run, or
-whose read missed while it noted a part it could not read (`degraded`), is `unknown` and
-flags nothing, so an outage of the embedder or of the mirror's evidence flags no card. A
-failed check of a mirror's candidates is noted nowhere, as for any reader, so that it
-says nothing of what matched; the example is `no_hit`. The probe runs when the examples
-change (`start`, after the card write) and every CARD_PROBE_INTERVAL_S from the catalogue
-leg's probe lane (`due`), and writes one `probe` row in the source's namespace, which
-holds outcomes, reasons and places, never what a read answered.
+other than 429), flags the card with the reason. One the probe could not run, whose call
+sets an argument its op does not take, as a later build's op may, or whose read missed
+while it noted a part it could not read (`degraded`), is `unknown` and flags nothing, so
+an outage of the embedder or of the mirror's evidence flags no card. A failed check of a
+mirror's candidates is noted nowhere, as for any reader, so that it says nothing of what
+matched; the example is `no_hit`. The probe runs when the examples change (`start`, after
+the card write) and every CARD_PROBE_INTERVAL_S from the catalogue leg's probe lane
+(`due`), and writes one `probe` row in the source's namespace, which holds outcomes,
+reasons and places, never what a read answered.
 
 When a full listing of a source shown to every reader of its namespace completes,
 `record_fields` reads, beside the caller, the fields its live copies carry, which after
@@ -121,12 +122,18 @@ RANK_DEPTH = 10  # not a setting: the catalogue hits a routing read asks for
 PROBE_SUBJECT = "worker:catalog-probe"
 # An example's `reason` when its read missed and noted a part it could not read.
 PARTIAL = "partial"
+# An example's `reason` when its call sets an argument its op does not take. A write
+# refuses one, so it is a key a later build's op takes, which this build cannot judge.
+UNKNOWN_ARGUMENT = "unknown_argument"
 # The read an example with no expected call makes: a search of the source's copies.
 DEFAULT_OP = "knowledge.search"
 # The reads that rank copies for a question, each of which ranks some copy for any.
 _SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
-# The reason of an example whose expected call's arguments its op does not take or refuses.
+# The reason of an example whose expected call sets a value its op refuses.
 _UNFIT: Final = CALL_REFUSED + ValidationError.code
+# What a `knowledge.list` row shows that the property reads (`check_property`), which a
+# call's `fields` cannot leave out of the probe's read.
+_LIST_READ: Final = ("tags", "title", "content_preview")
 _SEARCH_TOP_K: Final[int] = KnowledgeSearchInput.model_fields["top_k"].default
 # The input model of each read an example may make, in `catalog_card.EXPECTED_CALL_OPS`'
 # order; `_handler` holds their handlers.
@@ -287,10 +294,10 @@ def _handler(op: str) -> Callable[[Any], Awaitable[BaseModel]]:
 def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseModel]:
     """The read an example makes and its input, in the source's namespace alone: its
     expected call, with its question as `query` where the op takes one and the arguments
-    set none; else a search of the source's copies for the question, kept to every one of
-    its tags, with no reranker, asking for as many hits as its property counts. Raises
-    ValidationError for an argument the op does not take, as a later change to the op
-    makes, and pydantic's for a value the op refuses."""
+    set none, and a list's `fields` widened to what the property reads; else a search of
+    the source's copies for the question, kept to every one of its tags, with no
+    reranker, asking for as many hits as its property counts. Raises ValidationError for
+    an argument the op does not take and pydantic's for a value the op refuses."""
     call = example.expected_call
     if call is None:
         op = DEFAULT_OP
@@ -310,6 +317,8 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
             raise ValidationError(f"the op does not take the {unknown_keys(unknown)}")
         if "query" in fields:
             args.setdefault("query", example.query)
+        if op == "knowledge.list" and isinstance(read := args.get("fields"), list):
+            args["fields"] = list(dict.fromkeys([*read, *_LIST_READ]))
     model = CALL_INPUTS[op]
     args |= {"org": src.org, "namespace": src.namespace}
     if "namespace_scope" in model.model_fields:
@@ -318,10 +327,10 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 
 def _refusal(e: Exception) -> str | None:
-    """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx but 429, or a
-    plain reader's PermissionError. None for one the service could not serve, a 429, a 5xx,
-    an access check that could not run or any other error, such as a model a handler
-    builds from its own data, which proves nothing."""
+    """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx other than
+    429, or a plain reader's PermissionError. None for one the service could not serve, a
+    429, a 5xx, an access check that could not run or any other error, such as a model a
+    handler builds from its own data, which proves nothing."""
     if isinstance(e, LoomServerError):
         return None if e.status_code == 429 or e.status_code >= 500 else CALL_REFUSED + e.code
     if isinstance(e, PermissionError) and not getattr(e, "unverified", False):
@@ -371,14 +380,17 @@ async def _route(src: KnowledgeSource, example: CardExample) -> int | None:
 
 async def _one(src: KnowledgeSource, i: int, example: CardExample) -> ExampleResult:
     """One example: the card's place for its question (`_route`), then its read
-    (`call_input`) and whether the answer shows its expected property. Arguments its op
-    no longer takes or refuses are the example's fault, as a write would refuse them. A
-    read that missed while it noted a part it could not read, such as a mirror's unread
-    evidence, proves nothing: `unknown`."""
+    (`call_input`) and whether the answer shows its expected property. A value its op
+    refuses is the example's fault, as a request's 422 is; an argument its op does not
+    take is a later build's, which a request would leave unread, so the example is
+    `unknown`. A read that missed while it noted a part it could not read, such as a
+    mirror's unread evidence, proves nothing: `unknown`."""
     rank = await _route(src, example)
     try:
         op, payload = call_input(src, example)
-    except (ValidationError, ModelError):
+    except ValidationError:
+        return _unknown(i, UNKNOWN_ARGUMENT, rank)
+    except ModelError:
         return ExampleResult(example=i, outcome="no_hit", reason=_UNFIT, card_rank=rank)
     try:
         with degradations.scoped():

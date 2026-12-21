@@ -438,12 +438,11 @@ RESERVED_ARGUMENTS = frozenset(
         "run_id",
         "include_scoped",
         "include_hidden",
-        "hidden_not_checked",
-        "holds_hidden_text",
     }
 )
 ARGUMENTS_MAX_KEYS = 16  # not a setting: the card wire contract
 ARGUMENTS_MAX_BYTES = 4096  # not a setting: the card wire contract, as compact JSON
+ARGUMENTS_MAX_DEPTH = 4  # not a setting: the card wire contract, lists and objects in one argument
 ARGUMENT_TEXT_MAX = 300  # not a setting: the card wire contract, one string of the arguments
 EXPECTED_HITS_MAX = 50  # not a setting: the card wire contract
 CONTAINS_MAX = 200  # not a setting: the card wire contract
@@ -451,6 +450,20 @@ CONTAINS_MAX = 200  # not a setting: the card wire contract
 
 def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+
+
+def _depth(value: Any) -> int:
+    """How many lists and objects `value` nests, a scalar none, read without recursion."""
+    deepest, pending = 0, [(value, 0)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, Mapping):
+            item = item.values()
+        elif not isinstance(item, list):
+            continue
+        deepest = max(deepest, level + 1)
+        pending += [(inner, level + 1) for inner in item]
+    return deepest
 
 
 class ExpectedCall(ClosedModel):
@@ -468,6 +481,13 @@ class ExpectedCall(ClosedModel):
             raise ValueError(
                 f"arguments may not set {', '.join(taken)}: the probe reads the card's "
                 "namespace as a plain reader"
+            )
+        # Before the JSON size, whose encoder recurses once a level.
+        depth = max(map(_depth, self.arguments.values()), default=0)
+        if depth > ARGUMENTS_MAX_DEPTH:
+            raise ValueError(
+                f"an argument nests {depth} levels of lists and objects; at most "
+                f"{ARGUMENTS_MAX_DEPTH}"
             )
         size = len(_compact(self.arguments).encode())
         if size > ARGUMENTS_MAX_BYTES:

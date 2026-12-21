@@ -2203,31 +2203,36 @@ An example may also name the read that answers its question and what the answer 
 show. An agent reads that call on the card as data, and the probe checks it:
 
 - `expected_call`: `op`, one of `search.query`, `knowledge.search`, `knowledge.get` and
-  `knowledge.list`, and `arguments`, that op's own arguments (at most 16, and 4,096 bytes
-  as JSON). `query` defaults to the example's question where the op takes one. The
-  arguments may not set `org`, `namespace`, `namespaces`, `namespace_scope`,
-  `glossary_namespaces`, `agent`, `user_id`, `session_id`, `session_ids`, `run_id`,
-  `include_scoped`, `include_hidden`, `hidden_not_checked` or `holds_hidden_text`: the
-  probe reads the card's namespace alone, as a plain reader. Arguments the op does not
-  take, or values it refuses, answer 422 `BAD_CONFIG` with `reason`
-  `example_call_arguments` and `field`, naming the first problem, and nothing is stored.
-  Every string of the arguments takes the lint's refusing rules, as the question does.
+  `knowledge.list`, and `arguments`, that op's own arguments (at most 16, 4,096 bytes as
+  JSON, and 4 levels of lists and objects in one argument). `query` defaults to the
+  example's question where the op takes one. The arguments may not set `org`,
+  `namespace`, `namespaces`, `namespace_scope`, `glossary_namespaces`, `agent`,
+  `user_id`, `session_id`, `session_ids`, `run_id`, `include_scoped` or
+  `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
+  Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
+  `reason` `example_call_arguments` and `field`, naming the first problem and not the
+  value, and nothing is stored. Every string of the arguments, at most 300 characters,
+  takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
   `search.query` answer are its `knowledge` section's, of `knowledge.get` the document
-  it found, and of `knowledge.list` its rows. A hit of `search.query` or
-  `knowledge.search` counts only when it answers the question, as for an example with no
-  expected call, whatever similarity floor the arguments set. A search by words alone
-  (`search_mode: "lexical"`) or ordered by date holds only hits that share the
-  question's words, and each of them counts.
+  it found, and of `knowledge.list` its rows, read with their tags, title and preview
+  whatever `fields` the call names. `contains` reads a hit's title and content, and a
+  list row's title and preview, which holds only the start of its text. A hit of
+  `search.query` or `knowledge.search` counts only when it answers the question, as for
+  an example with no expected call, whatever similarity floor the arguments set. A
+  search by words alone (`search_mode: "lexical"`) or ordered by date holds only hits
+  that share the question's words, and each of them counts.
 
 An example with no `expected_call` runs the search described above, asking for
 `min_hits` hits when that is more than 5. A failing example's `reason` says why:
 `min_hits` (fewer hits than asked, none included), `from_source`, `contains`, or
 `call_refused:<CODE>` for a read refused with a 4xx other than 429, `<CODE>` being the
-error's code. A read refused with a 429 or a 5xx, or one past 20 seconds, is `unknown`
-and flags nothing.
+error's code (`VALIDATION_FAILED` for a value the op refuses). A read refused with a 429
+or a 5xx, or one past 20 seconds, is `unknown` and flags nothing, as is an example whose
+call sets an argument the op does not take (`unknown_argument`), which a later
+release's op may take.
 
 Before each example's read, the probe searches the catalogue for the question
 (`search.query` with `sections: ["catalog"]`, the first 10 hits, as the same plain

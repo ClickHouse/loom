@@ -21,10 +21,11 @@ import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from pydantic import BaseModel
 from pydantic import ValidationError as ModelError
+from pydantic_core.core_schema import ErrorType
 
 from server.auth import authz, machines
 from server.core import ch
@@ -59,6 +60,9 @@ from server.settings import settings
 
 CATALOG_CARDS_MIGRATION: Final = 284  # the migration that creates the card table
 _IDENTITY = frozenset({"org", "namespace", "name"})
+# The pydantic rules whose message names the rule and its bounds, never the value; a
+# validator's own text (`value_error`, `assertion_error`, a custom type) may quote it.
+_RULE_ERRORS: Final = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
 _INSTRUCTS = "a card describes data and instructs no agent"
 # The tail of a refusal's message, by the rule of its first refusing finding.
 _WHY: Mapping[str, str] = {
@@ -172,7 +176,8 @@ def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> 
             problem = e.message
         except ModelError as e:
             first = e.errors(include_input=False)[0]
-            problem = f"{'.'.join(map(str, first['loc']))} {first['msg']}"
+            said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
+            problem = f"{'.'.join(map(str, first['loc']))} {said}"
         field = f"examples[{i}].expected_call.arguments"
         raise BadConfigError(
             f"{field} do not fit {example.expected_call.op}: {problem}",
@@ -184,8 +189,7 @@ def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> 
 def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     """The sent examples, which replace the stored ones whole, once each expected call
     fits its op."""
-    if ctx.src is None:
-        raise ValueError("a repository set takes no examples")
+    assert ctx.src is not None  # a repository set writes through _place_card, which takes none
     _check_calls(ctx.src, sent["examples"])
     return {"examples": card.examples_json(sent["examples"])}
 

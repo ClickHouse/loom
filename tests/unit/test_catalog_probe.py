@@ -482,7 +482,7 @@ def test_a_property_miss_flags_the_card_with_its_reason(
 
 
 def test_a_read_refused_for_the_examples_sake_flags_the_card(world: _Run) -> None:
-    """A 4xx but 429 is the example's fault: it names a read no reader can make."""
+    """A 4xx other than 429 is the example's fault: it names a read no reader can make."""
     world.examples = _with(REFUNDS)
     world.got = NotFoundError("no such document")
     probe = world.run()
@@ -510,13 +510,33 @@ def test_a_read_the_service_could_not_serve_is_unknown(world: _Run, error: Excep
     assert [r.outcome for r in probe.results] == ["unknown"]
 
 
-def test_arguments_the_op_no_longer_takes_are_the_examples_fault(world: _Run) -> None:
-    """A later change to an op can drop an argument a stored example sends: the probe
-    refuses it as the write path would, rather than run the read without it."""
+def test_an_argument_the_op_does_not_take_is_unknown_and_flags_nothing(world: _Run) -> None:
+    """A write refuses an argument its op does not take, so a stored one is a key a later
+    build's op takes. Fails when that build difference flags the card, or when the read
+    runs without the argument and is judged as if the example had asked it."""
     stored = [
         {
             "query": "q",
-            "expected_call": {"op": "knowledge.get", "arguments": {"source_uri": "a", "gone": 1}},
+            "expected_call": {"op": "knowledge.get", "arguments": {"source_uri": "a", "later": 1}},
+        }
+    ]
+    world.examples = json.dumps(stored)
+    with degradations.scoped():
+        probe = world.run()
+        noted = degradations.current()
+    assert probe is not None and not probe.failing
+    assert [(r.outcome, r.reason) for r in probe.results] == [("unknown", "unknown_argument")]
+    assert noted == ["catalog_probe: example_unknown (unknown_argument)"]
+    assert world.gets == []
+
+
+def test_a_value_the_op_refuses_is_the_examples_fault(world: _Run) -> None:
+    """A later change to an op can refuse a value a stored example sends, as a request's
+    422 does: the card is flagged, and the read is not made."""
+    stored = [
+        {
+            "query": "q",
+            "expected_call": {"op": "knowledge.get", "arguments": {"source_uri": ["a"]}},
         }
     ]
     world.examples = json.dumps(stored)
@@ -524,6 +544,23 @@ def test_arguments_the_op_no_longer_takes_are_the_examples_fault(world: _Run) ->
     assert probe is not None and probe.failing
     assert [r.reason for r in probe.results] == ["call_refused:VALIDATION_FAILED"]
     assert world.gets == []
+
+
+def test_a_list_call_reads_what_the_property_judges_whatever_its_fields() -> None:
+    """Fails when a call's `fields` leaves a list row without the tags `from_source`
+    counts or the text `contains` reads, so every row of the source misses."""
+
+    def sent(arguments: dict[str, Any]) -> Any:
+        call = ExpectedCall(op="knowledge.list", arguments=arguments)
+        return catalog_probe.call_input(SRC, CardExample(query="q", expected_call=call))[1]
+
+    assert sent({"fields": ["title", "ingested_at"]}).fields == [
+        "title",
+        "ingested_at",
+        "tags",
+        "content_preview",
+    ]
+    assert sent({}).fields is None  # every field already
 
 
 def test_the_card_ranked_first_counts_toward_hit_at_1_in_the_body(world: _Run) -> None:
