@@ -3852,3 +3852,30 @@ def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
     assert _selected(tmp_path, projects, "fixtures/large.json", base=base) == []
     # an explicit member config keeps its BASE content whatever it is named
     assert _selected(tmp_path, projects, "app/build.json", base=base) == projects
+
+
+@pytest.mark.parametrize("extends", ["./base.json", "./missing.json"], ids=["read", "unread"])
+def test_sources_moved_takes_any_module_of_a_package_a_config_of_unknown_suffixes_links(
+    tmp_path: Path, extends: str
+) -> None:
+    """Without the rewrite, `app` reaches `@x/lib` through the workspace's link in
+    node_modules. A config whose `moduleSuffixes` the check reads tries only the files its
+    suffixes name, so an added `src/helper.ts` moves no import of the package; one whose
+    `extends` chain it cannot follow can take any module of the package, and the added
+    file moves the import."""
+    lib = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const b = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, "packages/app/base.json", json.dumps({"compilerOptions": {}}))
+    app = {"extends": extends, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/helper.ts", "export const h = 1;\n")
+    _commit(tmp_path, "helper")
+    added = ["packages/lib/src/helper.ts"]
+    moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/app"], paths=False)
+    assert moved is (extends == "./missing.json")

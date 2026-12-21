@@ -964,7 +964,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   `typesVersions` sends it too, the same forms with each extension the compiler tries,
   `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, or any module
   below the source root a pattern target's entries lie in. A subpath import of a package
-  with no `exports` names no entry. A window that adds or deletes only files no export reaches, or under the
+  with no `exports` names no entry. With the rewrite or without it, the compiler tries
+  each `moduleSuffixes` entry of the config that takes the package on each of those
+  names and on the file an alias names, `src/index.native.ts` before `src/index.ts` under
+  `.native`, so a file of such a name counts too. Without the rewrite, where that config
+  or its `extends` chain cannot be read, the suffixes are unknown and any module the
+  window adds or deletes in the package counts; the rewrite patches no such config. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella

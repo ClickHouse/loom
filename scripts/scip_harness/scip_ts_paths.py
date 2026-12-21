@@ -409,6 +409,44 @@ def effective_options(
     return paths, paths_dir, base_url
 
 
+def module_suffixes(config: Path) -> tuple[str, ...] | None:
+    """The `moduleSuffixes` in effect for the tsconfig `config`: those of the last config
+    in its `extends` chain that sets them, whole, or `("",)` where none does or they are
+    empty, as the compiler then tries each name as it is. A config that does not exist
+    sets none. None where `config`, or a config it extends, cannot be read, parsed or
+    followed (`ExtendsNotFollowed`): the suffixes are unknown."""
+    if not os.path.isfile(config):
+        return ("",)
+    try:
+        if (cfg := _parse_tsconfig(_config_text(config))) is None:
+            return None
+        found = _suffixes_set(cfg, config.parent, frozenset({config.resolve()}))
+    except (OSError, ValueError, ExtendsNotFollowed):
+        return None
+    return tuple(found) if found else ("",)
+
+
+def _suffixes_set(cfg: dict[str, Any], cfg_dir: Path, seen: frozenset[Path]) -> list[str] | None:
+    """The `moduleSuffixes` the config `cfg`, or the last config of its `extends` chain that
+    sets them, sets; None where none does. A config met again is skipped, as in
+    `effective_options`. Raises `ExtendsNotFollowed`."""
+    co = cfg.get("compilerOptions")
+    if isinstance(co, dict) and isinstance(co.get("moduleSuffixes"), list):
+        return [s for s in co["moduleSuffixes"] if isinstance(s, str)]
+    ext = cfg.get("extends")
+    specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
+    for spec in reversed(specs):
+        target = _extends_target(spec, cfg_dir) if isinstance(spec, str) else None
+        if target is not None and target.resolve() in seen:
+            continue
+        parent = _parse_tsconfig(_config_text(target)) if target else None
+        if target is None or parent is None:
+            raise ExtendsNotFollowed(str(spec))
+        if (found := _suffixes_set(parent, target.parent, seen | {target.resolve()})) is not None:
+            return found
+    return None
+
+
 def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, Any]:
     """Inherited `paths` entries, which resolve from the config that wrote
     them when no `baseUrl` is set, rewritten to resolve from `to_dir`."""
