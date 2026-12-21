@@ -182,17 +182,23 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes.
+# What a purge below a floor deletes: every row and original of a document's versions
+# below it, their extractor audit samples, and the link, alias and facet keys the owner no
+# longer asserts.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",
-    "loom.document_links",
-    "loom.document_link_targets",
-    "loom.document_open_marks",
     "loom.knowledge_held_items",
+    "loom.item_links",
+    "loom.item_link_ends",
+    "loom.address_aliases",
+    "loom.address_alias_owners",
+    "loom.document_facets",
+    "loom.document_facet_items",
+    "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
@@ -332,6 +338,18 @@ _PATHS: dict[str, PathRule] = {
             "a restore keeps the version the recovery point held"
         ),
     ),
+    # The versions below a chat document's rewrite: run by the source governance worker's
+    # thread leg, which cuts the messages past the source's retention, and by the chat
+    # sync once a write dropped messages the stored version held.
+    "knowledge.rewrite_purge": PathRule(
+        "replace",
+        _DOCUMENT_PURGE,
+        "worker",
+        reason=(
+            "the rewrite serves in place of the versions below it; a restore keeps the "
+            "versions the recovery point held, and the purges owed there run again"
+        ),
+    ),
     "knowledge.restore_undo": PathRule(
         "replace",
         frozenset({"loom.documents", "pg:loom.knowledge_heads"}),
@@ -343,7 +361,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "code.reindex": PathRule(
         "replace",
-        frozenset({"loom.code_index_state", "loom.code_files", "loom.code_chunks"}),
+        frozenset({"loom.code_files", "loom.code_chunks"}),
         "worker",
         reason="re-derived from the repository at its indexed commit; a restore re-indexes",
     ),
@@ -512,8 +530,21 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document.
-        _DOCUMENT_PURGE | {"loom.decision_proposals"},
+        # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
+        # ingestions, drafts, marks, links and derivation records, and the decision
+        # proposals that quote it.
+        _DOCUMENT_PURGE
+        | {
+            "loom.knowledge_ingestions",
+            "loom.document_drafts",
+            "loom.document_open_marks",
+            "loom.document_marks",
+            "loom.document_mark_events",
+            "loom.document_links",
+            "loom.document_link_targets",
+            "loom.item_derivations",
+            "loom.decision_proposals",
+        },
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
@@ -640,6 +671,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_extraction_queue",
                 "loom.memory_projection_failures",
                 "loom.code_coverage_watches",
+                "loom.code_index_state",
                 "loom.knowledge_uploads",
                 "loom.learnings_queue",
                 "loom.instance_transfer_parts",
@@ -663,8 +695,8 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
-            "is done, and an account link nothing activated, or a row the authority holds a "
-            "copy of; no reader is served them"
+            "is done, a worker's cursors and owed items, and an account link nothing "
+            "activated, or a row the authority holds a copy of; no reader is served them"
         ),
     ),
     "knowledge.gaps_off": PathRule(

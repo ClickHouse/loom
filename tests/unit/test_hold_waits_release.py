@@ -8,15 +8,17 @@ at or below the `done` one."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.erasure.app import hold_waits
 from server.erasure.domain.held_scope import FilterOverflow
 from server.erasure.store import hold_waits as store
+from server.erasure.store import steps_index_vectors
 from server.knowledge.domain.legal_holds import HeldSet
 from server.workers import pass_context
 
@@ -193,6 +195,28 @@ def test_a_failed_rebuild_leaves_every_document_waiting(
 def test_no_rebuild_when_no_released_document_had_vectors(w: World) -> None:
     w.rows = [_row("doc://a")]
     assert _run() == (1, False) and w.rebuilds == []
+
+
+def test_the_runs_and_the_rebuild_delete_inside_the_erasures_journal_path(
+    w: World, census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leg finishes erasures whose records cover what it deletes: the strict guard lets
+    a runner's delete from a content table and the rebuild's partition drop through."""
+    from server.erasure.app import saga_steps
+
+    def purge(_docs: Sequence[str]) -> None:
+        governance_journal.observe_statement("DELETE FROM loom.chunks WHERE org = {org:String}")
+        hold_waits.note_index_due(NS)
+
+    rebuild = saga_steps.rebuild_document_index  # the fixture's
+
+    async def drop(org: str, names: Sequence[str], **kw: Any) -> int:
+        governance_journal.observe_statement(steps_index_vectors.DROP_PARTITION)
+        return await rebuild(org, names, **kw)
+
+    monkeypatch.setattr(saga_steps, "rebuild_document_index", drop)
+    w.rows, w.behaviour = [_row("doc://a")], purge
+    assert _run() == (1, False) and w.rebuilds == [NS]
 
 
 def test_a_stop_before_a_page_leaves_it_and_what_finished_waiting(

@@ -41,6 +41,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
 from server.code.store.index.files import GLOB_PREFIXES_MAX
+from server.core import governance_journal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -769,6 +770,9 @@ async def write_worker_cursors(values: Mapping[str, str], *, namespace: str) -> 
 
 
 async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
-    """Every version of those cursors."""
+    """Every version of those cursors. A worker's cursors and owed items are its own
+    rows, which no reader is served, so their delete is housekeeping whichever pass or op
+    calls it; a delete of any other state row stays outside this path."""
     if names:
-        await CodeRepo().delete_state_keys("", namespace, list(names))
+        with governance_journal.not_journalled("store.settled"):
+            await CodeRepo().delete_state_keys("", namespace, list(names))

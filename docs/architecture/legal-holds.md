@@ -673,8 +673,10 @@ namespace's removal from a `loom authority migrate` pre-copy under the ClickHous
 (`census.document_residue`). A user's runner erases the user's own originals of every stored
 version of its documents that no stored version of another document of the namespace names;
 a namespace's runner, those their heads name and no other head does. The index is rebuilt
-once per call when any released document had vectors. A page whose documents overflow one
-filter runs as two halves, down to one document. A finished row is written `done`, with one
+once per call when any released document had vectors. The runners and the rebuild run inside
+`journalled_by("erasure.request")`: the erasure's governance record covers what they delete,
+as it covers its saga's steps. A page whose documents overflow one filter runs as two
+halves, down to one document. A finished row is written `done`, with one
 `erasure.hold_wait.finished` audit row (an address hash, no user id); a document left, or a
 runner that fails, stays `waiting` for the next pass. A stopped pass writes nothing more,
 since another replica may hold the worker by then: the rows it finished stay `waiting`, and

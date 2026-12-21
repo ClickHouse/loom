@@ -84,7 +84,7 @@ from typing import Any, Literal
 
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import governance_journal, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -3504,13 +3504,14 @@ async def _purge_below(t: _Turn) -> None:
     if not uris:
         return
     try:
-        res = await document_purge.purge_documents(
-            t.src.org,
-            t.ns,
-            uris,
-            below_revision={u: int(t.purge_below[u][0]) for u in uris},
-            vectors="window",
-        )
+        with governance_journal.not_journalled("knowledge.rewrite_purge"):
+            res = await document_purge.purge_documents(
+                t.src.org,
+                t.ns,
+                uris,
+                below_revision={u: int(t.purge_below[u][0]) for u in uris},
+                vectors="window",
+            )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
         log.warning("slack purge of older versions failed: %s", type(e).__name__)
         return
@@ -3528,14 +3529,16 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
         for u in uris
     }
     try:
-        res = await document_purge.purge_documents(
-            t.src.org,
-            t.ns,
-            uris,
-            removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in uris},
-            removed_at=removed_at,
-            vectors="window",
-        )
+        # Each day's retire (`_retire_moved`) recorded its removal.
+        with governance_journal.not_journalled("knowledge.document_purge"):
+            res = await document_purge.purge_documents(
+                t.src.org,
+                t.ns,
+                uris,
+                removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in uris},
+                removed_at=removed_at,
+                vectors="window",
+            )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
         log.warning("slack purge of moved days failed: %s", type(e).__name__)
         return
