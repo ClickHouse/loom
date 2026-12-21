@@ -405,8 +405,9 @@ async def _rerank_with_builtin_local(
     the deadline is `left_s` from this call. The slot judges the search's turn by the
     deadline (`_Turns.admit`), so a caller that cuts at it is not judged by a later time.
     The checks before the inference can wait on a store read; when they leave a free
-    slot's inference too little time to the deadline, none starts (`Spent`). A timeout that
-    cuts an inference counts a provider failure, as memory search's does, unless
+    slot's inference too little time to the deadline, where the time from this call to the
+    deadline would have been enough, none starts (`Spent`). A timeout that cuts an
+    inference counts a provider failure, as memory search's does, unless
     `own_deadline` says it is the caller's own deadline (knowledge.search's). A cut at
     `left_s` is the caller's: its timer, started first, cancels this call.
 
