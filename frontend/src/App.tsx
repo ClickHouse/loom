@@ -802,6 +802,6 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
-  const Page = VIEWS[view] ?? VIEWS.memories;
+  const Page = VIEWS[view];
   return <Page />;
 }
