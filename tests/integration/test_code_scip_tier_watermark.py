@@ -4668,9 +4668,11 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
     empty = ScipDelta(commit=c["b"], base=c["a"], files=[ScipFile(path=extra)])
     await _stage_and_apply(repo, org, ns, monkeypatch, empty, 120)
+    assert await repo.get_state(org, ns, f"scip_dropped:typescript:{extra}") == c["b"]
     taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "transient")])
     await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
     assert await _names(repo, org, ns, extra) == set()
+    assert extra in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
     assert await repo.scip_stale_paths(org, ns, [extra]) == {extra}
 
 

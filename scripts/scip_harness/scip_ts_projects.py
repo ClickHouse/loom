@@ -2068,7 +2068,7 @@ def _with_links(paths: list[str], links: dict[str, frozenset[str]]) -> list[str]
 # package's aliases from (`scip_ts_paths.py` `workspace_packages`, `paths_for`), and those
 # the compiler reads beside them where it resolves the package itself (`typings`,
 # `typesVersions`), or a relative import of the manifest's directory, which names no
-# package (`main`, `types`, `typings`)
+# package (`main`, `types`, `typings`, `typesVersions`): each is compared, named or not
 _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module", "main")
 
 
@@ -2099,12 +2099,13 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     it the compiler follows the workspace's link in node_modules to the package and
     resolves the import by its `exports`, `types`, `typings`, `typesVersions` and `main`,
     so the window moves an import of a member whose files it does not change, whether
-    the rewrite runs or not. A manifest that names no package moves one too: a relative
-    import of its directory resolves by its `main`, `types` or `typings`. A manifest the
-    base holds as a link, or below a link to a directory, is read through it to the file
-    it leads to in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or where the
-    base's link leads out of the tree or to nothing, or its manifest is past the read
-    limit, each such `package.json` moves one."""
+    the rewrite runs or not. A manifest that names no package moves one too, by any of
+    those fields: a relative import of its directory resolves by its `main`, `types`,
+    `typings` and `typesVersions`. A manifest the base holds as a link, or below a link to
+    a directory, is read through it to the file it leads to in the tree, as TypeScript
+    reads it (`_followed_at`). Without `base`, or where the base's link leads out of the
+    tree or to nothing, or its manifest is past the read limit, each such `package.json`
+    moves one."""
     wanted = {
         path
         for path in map(posix_path, paths)
@@ -2215,13 +2216,20 @@ def sources_moved(
     )
 
 
+# The files a directory in node_modules holds a package by, for the compiler's lookup
+_PACKAGE_HELD = ("package.json", "index.ts", "index.tsx", "index.d.ts", "index.js", "index.jsx")
+
+
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
     """Whether the compiler resolves the package `name` from a file of the config in
     `config` to `pkg_dir` with no `paths` alias: the first `node_modules/<name>` in that
-    directory or one above it, up to the checkout `root`, that is a directory, through a
-    link or not, leads there, as Node reads it; a dangling link is passed over."""
+    directory or one above it, up to the checkout `root`, that holds a package, a
+    `package.json` or an index file, through a link or not, leads there. One that holds
+    none, a dangling link or a directory an interrupted install left empty, resolves
+    nothing, and the compiler reads the next one up."""
     for directory in (config, *config.parents):
-        if (found := directory / "node_modules" / name).is_dir():
+        found = directory / "node_modules" / name
+        if any((found / held).is_file() for held in _PACKAGE_HELD):
             return found.resolve() == pkg_dir.resolve()
         if directory == root:
             break

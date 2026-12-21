@@ -3154,11 +3154,12 @@ def test_exports_moved_reads_a_directory_manifest_that_names_no_package(tmp_path
 def test_a_package_is_linked_by_the_first_node_modules_entry_that_resolves(tmp_path: Path) -> None:
     """Without the paths rewrite the compiler resolves `@x/lib` from `packages/app` through
     the first `node_modules/@x/lib` in its directory or above it that holds a package: a
-    dangling link left by a stale install is passed over for the root's link to
-    `packages/lib`, and a nearer copy of a published version takes the import instead."""
+    dangling link left by a stale install, or a directory an interrupted one left empty,
+    is passed over for the root's link to `packages/lib`, and a nearer copy of a published
+    version, which holds its `package.json`, takes the import instead."""
     root, lib = tmp_path.resolve(), tmp_path.resolve() / "packages/lib"
     app = root / "packages/app"
-    lib.mkdir(parents=True)
+    _write(lib, "package.json", json.dumps({"name": "@x/lib"}))
     (app / "node_modules/@x").mkdir(parents=True)
     assert _MOD._linked(root, app, "@x/lib", lib) is False
     (root / "node_modules/@x").mkdir(parents=True)
@@ -3167,7 +3168,32 @@ def test_a_package_is_linked_by_the_first_node_modules_entry_that_resolves(tmp_p
     assert _MOD._linked(root, app, "@x/lib", lib) is True
     (app / "node_modules/@x/lib").unlink()
     (app / "node_modules/@x/lib").mkdir()
+    assert _MOD._linked(root, app, "@x/lib", lib) is True
+    _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
     assert _MOD._linked(root, app, "@x/lib", lib) is False
+
+
+def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(
+    tmp_path: Path,
+) -> None:
+    """With no member list and the paths rewrite off, `packages/app` resolves `@x/lib`
+    through the root's `node_modules/@x/lib`, a link to `packages/lib`, by its export
+    `./src/index.js`: adding `src/index.ts` beside `src/index.tsx` moves the import, and
+    the config check counts the window. Without the link it counts none."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": {".": "./src/index.js"}}))
+    _write(lib, "src/index.tsx", "export const b = 1;\n")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(tmp_path, "base")
+    _write(lib, "src/index.ts", "export const b = 2;\n")
+    _commit(tmp_path, "an earlier source")
+    added = "packages/lib/src/index.ts"
+    assert _run("has-config", tmp_path, added, "--base", base).returncode == 0
+    (tmp_path / "node_modules/@x/lib").unlink()
+    assert _run("has-config", tmp_path, added, "--base", base).returncode == 1
 
 
 def test_exports_moved_reads_a_linked_manifest_at_the_base_through_its_link(

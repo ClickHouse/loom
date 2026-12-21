@@ -716,7 +716,8 @@ async def test_a_full_delta_records_the_claim_or_withdraws_it(
     assert stats.ctor_calls_recorded is (state == ["1"])
 
 
-# a symbol the document holds, so its round reads the file's rows
+# a symbol the document holds: an empty one is first asked of `scip_rowed_paths`, which
+# the fake does not answer, and the round would fail before its read of the file's rows
 _A = {"qualified_name": "a", "line_start": 1, "line_end": 2}
 
 
