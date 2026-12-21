@@ -1817,6 +1817,7 @@ def test_a_namespace_whose_last_exportable_row_turned_high_is_not_pruned(
         title=None,
         include_high=False,
         complete=True,
+        links_complete=True,
     )
     assert held == 1
     cli_okf._write_bundle(tmp_path / "2" / "b", files)
@@ -1849,6 +1850,9 @@ def test_an_import_ends_with_the_notes_of_its_answers(
 _MARK = okf.IMPORT_LINK_MARK
 _AB = {"from_key": "a", "to_key": "b", "relation": "supports", "author": "x"}
 _AC = {"from_key": "a", "to_key": "c", "relation": "supports", "author": "x"}
+_A_GONE = {"from_key": "a", "to_key": "gone", "relation": "supports", "author": "x"}
+# The last line's note on a link the prune left: one of its keys is no end.
+_KEPT = "kept: an end is not in the bundle and was not pruned by this run"
 
 
 def _retracted(loom: _FakeLoom) -> list[tuple[str, str, str]]:
@@ -1869,11 +1873,11 @@ def test_prune_retracts_only_its_own_row_of_a_link_that_left_the_bundle(
 ) -> None:
     """Fails when a link the import wrote stays live after it left a complete bundle, or
     when the prune retracts a link still in the bundle, one someone made by hand, one
-    between keys this import did not write, or another author's row of the edge; or when
+    between keys the bundle does not hold, or another author's row of the edge; or when
     a second run of the same bundle sends a tombstone again."""
     assert _run(_bundle(tmp_path / "1" / "b", _abc(), edges=[_AB, _AC])) == 0
     # Another author links the same edge, the import's token links two keys by hand, and
-    # it holds a marked link between keys this import never wrote (another bundle's).
+    # it holds a marked link between keys this bundle never held (another bundle's).
     loom.link("a", "b", "supports", author="bo", why="bo checked it")
     loom.link("b", "c", "refines", author=loom.author, why="made by hand")
     loom.link("x", "y", "supports", author=loom.author, why=f"{_MARK}semantic/x.md")
@@ -1891,7 +1895,7 @@ def test_prune_retracts_only_its_own_row_of_a_link_that_left_the_bundle(
     # The edge is still served: the other author's row holds it.
     assert {"from_key": "a", "to_key": "b", "relation": "supports"} in loom.edges
     out = capsys.readouterr().out
-    assert "1 typed edges retracted (1 kept: an end is not a row this import wrote)" in out
+    assert f"1 typed edges retracted (1 {_KEPT})" in out
 
     loom.calls.clear()
     assert _run(root, "--prune") == 0
@@ -1902,10 +1906,9 @@ def test_prune_retracts_only_its_own_row_of_a_link_that_left_the_bundle(
 def test_a_link_whose_end_row_this_run_pruned_is_retracted(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the link of a row this run deletes outlives it: the row is no longer
-    live when the links are selected, yet it is a row this import wrote."""
-    gone = {"from_key": "a", "to_key": "gone", "relation": "supports", "author": "x"}
-    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[gone])) == 0
+    """Fails when the link of a row this run deletes outlives it: its key is no longer
+    in the bundle, yet this run pruned its row."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[_A_GONE])) == 0
     loom.calls.clear()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
@@ -1947,25 +1950,36 @@ def test_prune_with_no_links_retracts_none(
     assert capsys.readouterr().out.rstrip().endswith("0 pruned")
 
 
-def test_prune_dry_run_lists_the_link_it_would_retract_and_writes_nothing(
+def test_prune_dry_run_lists_the_links_the_run_retracts_and_writes_nothing(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _run(_bundle(tmp_path / "1" / "b", _abc(), edges=[_AB])) == 0
+    """Fails when a dry run writes, or lists other links than the run after it retracts:
+    the link at a row the run would prune is one of them, though the dry run leaves the
+    row in place."""
+    entries = [*_abc(), _entry("gone")]
+    assert _run(_bundle(tmp_path / "1" / "b", entries, edges=[_AB, _A_GONE])) == 0
+    held = dict(loom.link_rows)
     loom.calls.clear()
     capsys.readouterr()
-    assert _run(_bundle(tmp_path / "2" / "b", _abc()), "--prune", "--dry-run") == 0
-    assert loom.writes() == []
-    assert ("a", "b", "supports", loom.author) in loom.link_rows
+    root = _bundle(tmp_path / "2" / "b", _abc())
+    assert _run(root, "--prune", "--dry-run") == 0
+    assert loom.writes() == [] and loom.link_rows == held
     out = capsys.readouterr().out
-    assert "  would retract a supports b\n" in out
-    assert "1 typed edges would be retracted" in out
+    assert "  would delete gone\n" in out
+    assert "  would retract a supports b\n  would retract a supports gone\n" in out
+    assert "1 would be pruned, 2 typed edges would be retracted" in out
+
+    assert _run(root, "--prune") == 0
+    assert _retracted(loom) == [("a", "b", "supports"), ("a", "gone", "supports")]
+    assert "1 pruned, 2 typed edges retracted" in capsys.readouterr().out
 
 
-def test_two_bundles_under_two_agents_never_retract_each_others_links(
+def test_two_bundles_with_disjoint_keys_never_retract_each_others_links(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a bundle imported under one agent retracts the link another bundle's
-    import wrote with the same token: both carry the same mark and the same author."""
+    """Fails when a bundle retracts the link another bundle's import wrote with the same
+    token between keys this bundle does not hold: both carry the same mark and the same
+    author."""
     assert _run(_bundle(tmp_path / "a" / "kb", _abc(), edges=[_AB]), agent="sync-a") == 0
     loom.calls.clear()
     capsys.readouterr()
@@ -1973,8 +1987,137 @@ def test_two_bundles_under_two_agents_never_retract_each_others_links(
     assert _run(root_b, "--prune", agent="sync-b") == 0
     assert _retracted(loom) == []
     assert ("a", "b", "supports", loom.author) in loom.link_rows
+    assert f"0 typed edges retracted (1 {_KEPT})" in capsys.readouterr().out
+
+
+def test_a_bundle_retracts_the_link_another_bundle_of_its_token_holds_between_shared_keys(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """The documented limit of two bundles imported with one token that both hold a
+    link's two keys: the link is one row of that token, so the bundle without it retracts
+    it and the bundle with it writes it again, on each run. Fails when the selection
+    stops taking a key the bundle holds as an end."""
+    with_link = _bundle(tmp_path / "b" / "kb", _abc(), edges=[_AB])
+    without = _bundle(tmp_path / "a" / "kb", _abc())
+    assert _run(with_link, "--prune", agent="sync-b") == 0
+    for _cycle in range(2):
+        loom.calls.clear()
+        assert _run(without, "--prune", agent="sync-a") == 0
+        assert _retracted(loom) == [("a", "b", "supports")]
+        assert loom.link_rows == {}
+        loom.calls.clear()
+        assert _run(with_link, "--prune", agent="sync-b") == 0
+        assert loom.writes() == ["memory.link"] and _retracted(loom) == []
+        assert loom.link_rows == {("a", "b", "supports", loom.author): f"{_MARK}semantic/a.md"}
+
+
+def test_a_copy_the_prune_kept_keeps_its_links(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row that left the bundle and stays, because someone locked it, loses
+    the links the import wrote at it, in a dry run or a real one: the prune that keeps a
+    copy keeps what hangs on it, and counts the link as kept."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[_A_GONE])) == 0
+    loom.rows[("okf-sync", "-", "gone")]["lock_mode"] = "no_delete"
+    held = dict(loom.link_rows)
+    root = _bundle(tmp_path / "2" / "b", [_entry("a")])
+    for flags, would in ((("--prune", "--dry-run"), " would be"), (("--prune",), "")):
+        loom.calls.clear()
+        capsys.readouterr()
+        assert _run(root, *flags) == 0
+        assert loom.writes() == [] and loom.link_rows == held
+        out = capsys.readouterr().out
+        assert "would retract" not in out
+        assert f"0{would} pruned (1 kept: written by another writer" in out
+        assert f"0 typed edges{would} retracted (1 {_KEPT})" in out
+
+    # Unlocked, the next run prunes the row and retracts its link.
+    del loom.rows[("okf-sync", "-", "gone")]["lock_mode"]
+    assert _run(root, "--prune") == 0
+    assert _retracted(loom) == [("a", "gone", "supports")] and loom.link_rows == {}
+
+
+def test_a_key_pruned_in_one_session_and_kept_in_another_keeps_its_links(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the prune of one session's copy of a key retracts the key's links
+    while a copy of it that left the bundle too stays, locked, in another session."""
+    link = {"from_key": "a", "to_key": "k", "relation": "supports", "author": "x"}
+    both = [_entry("k", session_id="s1"), _entry("k", session_id="s2", agent="writer-b")]
+    first = _bundle(tmp_path / "1" / "b", [_entry("a"), *both], edges=[link])
+    assert _run(first, "--keep-sessions") == 0
+    loom.rows[("okf-sync", "s2", "k")]["lock_mode"] = "no_delete"
+    loom.calls.clear()
+    capsys.readouterr()
+    root = _bundle(tmp_path / "2" / "b", [_entry("a")])
+    assert _run(root, "--keep-sessions", "--prune") == 0
+    assert loom.writes() == ["memory.delete_version"]
+    assert ("okf-sync", "s1", "k") not in loom.rows and ("okf-sync", "s2", "k") in loom.rows
+    assert ("a", "k", "supports", loom.author) in loom.link_rows
+    assert f"0 typed edges retracted (1 {_KEPT})" in capsys.readouterr().out
+
+
+def test_a_link_whose_end_an_earlier_run_pruned_without_retracting_stays(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The documented limit of a run that prunes a row and cannot retract its link, here
+    against a server that does not list a caller's own links: on a later run, against a
+    server that does, the row's key is neither in the bundle nor pruned by that run, so
+    the link stays and the last line counts it as kept. Fails when a later run takes a
+    key outside both as an end."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[_A_GONE])) == 0
+    root = _bundle(tmp_path / "2" / "b", [_entry("a")])
+    loom.knows_own = False
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root, "--prune") == 0
+    assert loom.writes() == ["memory.delete_version"]
     out = capsys.readouterr().out
-    assert "0 typed edges retracted (1 kept: an end is not a row this import wrote)" in out
+    assert "1 pruned, no typed edge retracted: the server does not list a caller's own" in out
+
+    loom.knows_own = True
+    for _later in range(2):
+        loom.calls.clear()
+        assert _run(root, "--prune") == 0
+        assert loom.writes() == []
+        assert ("a", "gone", "supports", loom.author) in loom.link_rows
+        assert f"0 pruned, 0 typed edges retracted (1 {_KEPT})" in capsys.readouterr().out
+
+
+def test_an_import_without_prune_retracts_no_link_and_reads_no_own_listing(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import that was not asked to prune retracts a link that left the
+    bundle, or reads the caller's own links to look for one."""
+    assert _run(_bundle(tmp_path / "1" / "b", _abc(), edges=[_AB])) == 0
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", _abc())) == 0
+    assert loom.writes() == []
+    assert not any(body.get("own") for _, body in loom.calls)
+    assert ("a", "b", "supports", loom.author) in loom.link_rows
+    assert "retracted" not in capsys.readouterr().out
+
+
+def test_own_links_that_cannot_be_read_exit_1_and_retract_none(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a pruning import whose read of the caller's own links failed exits 0,
+    or does not say on its last line why it retracted no link."""
+    assert _run(_bundle(tmp_path / "1" / "b", _abc(), edges=[_AB])) == 0
+    _failing(loom, monkeypatch, "memory.export_evidence")
+    capsys.readouterr()
+    # A bundle with no link reads the target's links once: the caller's own.
+    assert _run(_bundle(tmp_path / "2" / "b", _abc()), "--prune") == 1
+    printed = capsys.readouterr()
+    assert "✗ cannot list this caller's links: memory.export_evidence → 503" in printed.err
+    assert printed.out.rstrip().endswith(
+        "0 pruned, no typed edge retracted: this caller's links could not be read"
+    )
+    assert ("a", "b", "supports", loom.author) in loom.link_rows
 
 
 def test_a_server_that_does_not_know_own_retracts_none_and_says_so(

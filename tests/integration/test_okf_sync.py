@@ -325,13 +325,15 @@ def test_prune_retracts_its_own_row_of_a_link_that_left_the_source(
     stored = (_audit_rows(ch_client, ns), _link_rows(ch_client, ns))
     dry = imp(bundle, "--prune", "--dry-run")
     assert "  would retract alert supports cause\n  would retract alert supports fix\n" in dry
-    assert "2 typed edges would be retracted (1 kept: an end is not a row this import" in dry
+    assert "2 typed edges would be retracted (1 kept: an end is not in the bundle and was" in dry
     assert (_audit_rows(ch_client, ns), _link_rows(ch_client, ns)) == stored
     assert _links(url, writer, ns, own=True) == sorted(by_import + others)
 
     pruned = imp(bundle, "--prune")
     assert "0 written, 4 unchanged, 0 failed" in pruned
-    assert "0 pruned, 2 typed edges retracted (1 kept: an end is not a row this import" in pruned
+    assert (
+        "0 pruned, 2 typed edges retracted (1 kept: an end is not in the bundle and was" in pruned
+    )
     assert _links(url, writer, ns, own=True) == kept
     assert _links(url, bot, ns, own=True) == [("alert", "fix", "the bot checked it")]
     assert _links(url, writer, ns) == sorted([("alert", "fix", "the bot checked it"), *kept])
@@ -346,7 +348,7 @@ def test_prune_retracts_its_own_row_of_a_link_that_left_the_source(
 
     again = imp(export(3), "--prune")
     assert "0 written, 4 unchanged, 0 failed" in again
-    assert "0 pruned, 0 typed edges retracted (1 kept: an end is not a row this import" in again
+    assert "0 pruned, 0 typed edges retracted (1 kept: an end is not in the bundle and was" in again
     assert (_audit_rows(ch_client, ns), _link_rows(ch_client, ns)) == (audit, rows)
 
 

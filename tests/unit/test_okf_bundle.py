@@ -485,17 +485,17 @@ def _own(
     return {"from_key": from_key, "to_key": to_key, "relation": relation, "explanation": marked}
 
 
-def test_only_a_marked_link_between_imported_rows_that_left_the_bundle_is_retracted() -> None:
+def test_only_a_marked_link_between_two_ends_that_left_the_bundle_is_retracted() -> None:
     """Fails when the selection retracts a link the bundle still wants, one without the
-    import's mark, or one with an end that is no row of this import; or when it leaves a
-    marked link between two of the import's rows that the bundle no longer holds."""
+    import's mark, or one with a key that is no end; or when it leaves a marked link
+    between two ends that the bundle no longer holds."""
     hand_made = {"from_key": "a", "to_key": "d", "relation": "supports", "explanation": "by hand"}
     own = [
         _own("a", "b"),  # left the bundle
         _own("a", "c"),  # still in it
         hand_made,
         {**_own("c", "d"), "explanation": ""},  # no explanation: not the import's
-        _own("a", "x"),  # x is another bundle's row
+        _own("a", "x"),  # x is no end: another bundle's row
         _own("y", "b"),  # so is y
         _own("b", "a", "blocked_by"),  # stored as `a blocks b`
         _own("a", "b"),  # listed twice: once
@@ -504,7 +504,7 @@ def test_only_a_marked_link_between_imported_rows_that_left_the_bundle_is_retrac
     gone, kept = okf.links_left_behind(own, wanted, {"a", "b", "c", "d"})
     assert gone == [("a", "b", "blocks"), ("a", "b", "supports")]
     assert kept == 2
-    # A bundle that still wants every link, or an import that wrote neither end, retracts none.
+    # A bundle that still wants every link, or a run with no ends, retracts none.
     every = {("a", "b", "supports"), ("a", "b", "blocks"), ("a", "x", "supports")} | wanted
     assert okf.links_left_behind(own, every | {("y", "b", "supports")}, {"a", "b"}) == ([], 0)
     assert okf.links_left_behind(own, wanted, set()) == ([], 4)

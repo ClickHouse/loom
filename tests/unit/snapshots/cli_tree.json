@@ -58460,7 +58460,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. Also retracts this caller's own row of each link an earlier import wrote, between rows the import wrote, that is no longer in the bundle, when the export marked its typed links complete. With --dry-run, lists the rows it would delete and the links it would retract.",
+       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. Also retracts this caller's own row of each link an earlier import wrote that is no longer in the bundle, when both its keys are in the bundle or pruned by this run and the export marked its typed links complete. With --dry-run, lists the rows it would delete and the links it would retract.",
        "metavar": null
       }
      ]

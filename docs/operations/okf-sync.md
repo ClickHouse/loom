@@ -39,10 +39,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   each bundle imported into the namespace its own `--agent` (`--prune` refuses without
   one). Pruning tombstones the row and permanently refuses its removed content.
 - **One `memory.link` with `tombstone` per retracted link.** `--prune` retracts the
-  import's own row of a link it wrote between rows it wrote, once the bundle no longer
-  has the edge: a link removed at the source leaves the copy on the next run. A link
-  another author also holds at the target stays live on that author's row, and a link
-  someone made by hand there stays
+  import's own row of a link it wrote, once the bundle no longer has the edge and both
+  keys of the link are in the bundle or pruned by that run: a link removed at the source
+  leaves the copy on the next run. A link another author also holds at the target stays
+  live on that author's row, and a link someone made by hand there stays
   ([links that left the bundle](../features/integrations/okf.md#links-that-left-the-bundle)).
 
 The last line reports the counts:
@@ -102,12 +102,14 @@ names no org with no `--org`, or an agent's run without a token.
   wrote has no marker. The import then reads the links its own token's subject authored
   (`memory.export_evidence kind=edges` with `own: true`) and retracts one only when its
   explanation starts with `okf bundle: `, as the import writes it, the bundle no longer
-  has the edge, and both its ends are rows the import wrote. The retraction removes that
-  author's row alone.
+  has the edge, and both its keys are in the bundle or are keys of rows that run pruned.
+  A link at a row the prune kept stays. The retraction removes that author's row alone.
 - A target replica too old to know `own` lists every author's links and names the field
   as not applied. The import trusts only an answer that says `own`, so it retracts no
-  link on that run, its last line says so, and a later run against an upgraded replica
-  retracts them.
+  link on that run and its last line says so. A later run against an upgraded replica
+  retracts the links whose two keys are still in the bundle. A link at a row the first
+  run pruned stays: each later run counts it as kept, and it is retracted by hand
+  ([limits](../features/integrations/okf.md#limits)).
 - The import runs only when the export exited 0 (`sh -e`), and each run writes its bundle
   to a fresh `emptyDir`, so a bundle left by an earlier run is never imported.
 - `--dry-run` lists what would be written, deleted and retracted, after the same checks,

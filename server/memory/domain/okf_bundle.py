@@ -728,16 +728,16 @@ def resolve_relates_to(
 def links_left_behind(
     own: Iterable[Mapping[str, Any]],
     wanted: Collection[tuple[str, str, str]],
-    imported_keys: Collection[str],
+    ends: Collection[str],
 ) -> tuple[list[tuple[str, str, str]], int]:
     """The links a pruning import retracts, each `(from_key, to_key, relation)` as
     memory.link stores it, and how many it keeps. `own` are the caller's live rows of the
     target's links (`from_key`, `to_key`, `relation`, `explanation`). A link an import
     wrote (its explanation starts with IMPORT_LINK_MARK) that is not among the bundle's
-    `wanted` edges has left the bundle. It is retracted when both its ends are among
-    `imported_keys`, the keys of the rows this import wrote, and kept otherwise: one token
-    writes the same mark for every bundle it imports into the namespace, so the mark
-    alone does not say which import a link belongs to."""
+    `wanted` edges has left the bundle. It is retracted when both its keys are among
+    `ends`, the keys the bundle holds and those of the rows the run pruned, and kept
+    otherwise: one token writes the same mark for every bundle it imports into the
+    namespace, so the mark alone does not say which import a link belongs to."""
     gone: set[tuple[str, str, str]] = set()
     kept: set[tuple[str, str, str]] = set()
     for row in own:
@@ -751,7 +751,7 @@ def links_left_behind(
         edge = (stored.from_key, stored.to_key, stored.relation)
         if edge in wanted:
             continue
-        ours = edge[0] in imported_keys and edge[1] in imported_keys
+        ours = edge[0] in ends and edge[1] in ends
         (gone if ours else kept).add(edge)
     return sorted(gone), len(kept)
 

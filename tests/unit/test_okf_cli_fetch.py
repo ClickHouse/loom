@@ -120,6 +120,7 @@ async def test_export_keeps_superseded_rows_and_pages_edges() -> None:
         title=None,
         include_high=False,
         complete=True,
+        links_complete=True,
     )
     newer = okf.parse_concept("semantic/new.md", files["semantic/new.md"])
     assert newer.relates_to == [{"path": "semantic/old.md", "kind": "supersedes"}]
@@ -377,7 +378,15 @@ async def test_export_keeps_high_and_unreadable_rows_home() -> None:
     )
     assert unreadable == ["gone-long"]
     files, _orphans, skipped = cli_okf._plan_export(
-        rows, [], [], [], namespace="ns", title=None, include_high=False, complete=False
+        rows,
+        [],
+        [],
+        [],
+        namespace="ns",
+        title=None,
+        include_high=False,
+        complete=False,
+        links_complete=False,
     )
     text = "\n".join(files.values())
     assert skipped == 3  # secret, split and gone-high

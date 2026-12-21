@@ -13162,7 +13162,7 @@ in ClickHouse as before.
      base's answers to the flagged tokens, and N's refusal of a write by the read-only
      bot's token the base mints.
 
-596. **`memory.export_evidence` lists a caller's own links** (no migration, no stored
+601. **`memory.export_evidence` lists a caller's own links** (no migration, no stored
      form; wire change): N's `memory.export_evidence` takes `own` with `kind: edges`,
      lists only the links the token's subject holds a live row of, each with that row's
      fields, and answers `own: true`; with any other `kind` it refuses `own` with 422
@@ -13172,7 +13172,9 @@ in ClickHouse as before.
      its own links this way to retract the ones that left the bundle, and takes a page
      as the caller's only when the answer says `own`: against N-1 it retracts no link,
      says so in its last line, prints the not-applied line and exits as it otherwise
-     would, and a later run against N retracts them. The retraction is `memory.link`
+     would. A later run against N retracts the links whose two keys are still in the
+     bundle; a link at a row the run against N-1 pruned stays, counted as kept on each
+     later run, until it is retracted by hand. The retraction is `memory.link`
      with `tombstone`, which N-1 serves. N's `loom export` writes
      `loom.links_complete` into a bundle's root index; N-1's import and lint ignore the
      key, and N's import retracts no link from a bundle without it, as N-1's export
