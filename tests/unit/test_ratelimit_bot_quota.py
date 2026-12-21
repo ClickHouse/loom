@@ -77,7 +77,9 @@ def _charge(auth: Any) -> CallerCharge:
 
 
 def test_a_bot_over_its_rate_is_refused_naming_the_bot_and_its_bound(limiter: Limiter) -> None:
-    _adopt(limiter, {(ORG, "b1"): {"rate_per_s": 2, "burst": 2}})
+    # The shared table refills on the real clock: a rate it cannot refill within the test.
+    rate = 0.001 if limiter.shared_active else 2
+    _adopt(limiter, {(ORG, "b1"): {"rate_per_s": rate, "burst": 2}})
     own = auth_shapes("b1")["own"]
     assert [_charge(own).refused for _ in range(2)] == [False, False]
     for _ in range(4):
@@ -86,9 +88,9 @@ def test_a_bot_over_its_rate_is_refused_naming_the_bot_and_its_bound(limiter: Li
         err = charge.refusal("rate limit exceeded; retry later")
         detail = err.to_detail()
         assert (detail["reason"], detail["tier"], detail["bot"]) == ("bot_rate", "bot_rate", "b1")
-        assert detail["limit"] == {"rate_per_s": 2.0, "burst": 2.0}
+        assert detail["limit"] == {"rate_per_s": float(rate), "burst": 2.0}
         assert detail["retry_after_s"] >= 1
-        assert "'b1'" in err.message and "2 calls a second" in err.message
+        assert "'b1'" in err.message and f"{rate:g} calls a second" in err.message
     # Another bot of the org and a person in it draw none of b1's buckets.
     assert not _charge(auth_shapes("b2")["own"]).refused
     assert not _charge(person()).refused
@@ -104,7 +106,7 @@ def test_the_daily_requests_bound_refills_over_the_rolling_day(
     assert refused.tier == "bot_daily_requests"
     err = refused.refusal("rate limit exceeded; retry later")
     assert err.to_detail()["reason"] == "bot_daily_requests"
-    assert err.to_detail()["limit"] == 3
+    assert err.to_detail()["limit"] == {"daily_requests": 3}
     assert "'b1'" in err.message and "3 requests" in err.message
     if not limiter.shared_active:  # the shared table keeps its own clock
         clock.now += DAY_S / 3 + 1
@@ -180,18 +182,13 @@ def test_set_bot_quota_installs_and_removes_in_this_process(limiter: Limiter) ->
 
 
 def test_a_quota_is_parsed_from_its_stored_value_alone() -> None:
+    # A rate's unset burst reads, and is stored, as the bucket's size.
     parsed = bot_quota.parse_quota({"rate_per_s": 2, "daily_cost_usd": 20})
-    assert parsed == BotQuota(rate_per_s=2.0, daily_cost_usd=20.0)
-    assert (
-        parsed is not None
-        and parsed.capacity == 2.0
-        and parsed.stored()
-        == {
-            "rate_per_s": 2.0,
-            "daily_cost_usd": 20.0,
-        }
-    )
-    assert BotQuota(rate_per_s=0.25).capacity == 1.0
+    assert parsed == BotQuota(rate_per_s=2.0, burst=2.0, daily_cost_usd=20.0)
+    assert parsed is not None
+    assert parsed.stored() == {"rate_per_s": 2.0, "burst": 2.0, "daily_cost_usd": 20.0}
+    assert BotQuota(rate_per_s=0.25).stored() == {"rate_per_s": 0.25, "burst": 1.0}
+    assert bot_quota.parse_quota({"daily_requests": 5}) == BotQuota(daily_requests=5)
     for bad in (
         {"rate_per_s": 0},
         {"rate_per_s": 10_001},

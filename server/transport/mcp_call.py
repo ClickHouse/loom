@@ -1582,7 +1582,7 @@ async def _bot_cost_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
     tier: its 429 as a refusal, its 503 as the error a gate's 503 gets, or None."""
     try:
-        await gates.bot_cost(call.op, call.auth, call.target)
+        await gates.bot_cost(call.auth, call.target)
     except (RateLimitedError, BackendUnavailableError) as e:
         _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
         if isinstance(e, RateLimitedError):

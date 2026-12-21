@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -31,6 +32,7 @@ from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain import review_policy
+from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
 
@@ -71,7 +73,7 @@ async def knowledge_download(
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    person_read = agents.person_read("knowledge.get", auth, cls)
+    person_read = partial(agents.person_read, "knowledge.get", auth, cls)
     charge = ratelimit.charge_route(
         "knowledge.get", auth, traffic_class=cls, bot=agents.bot_of(auth), person_read=person_read
     )
@@ -109,6 +111,7 @@ async def knowledge_download(
             org_tier=not ratelimit.org_charged(),
             person_read=person_read,
         )
+        await budget.admit_bot_of(auth, token_org or org)  # its daily cost, as an op's
         await note_restricted_access(
             auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
         )

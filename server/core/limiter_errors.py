@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Literal
 
 from server.core.errors import BackendUnavailableError
 from server.settings import settings
@@ -26,7 +27,10 @@ log = logging.getLogger(__name__)
 # Where a limiter error is met: the request's early charge, the namespace tier, a route's
 # buckets or its org's, an MCP session end, an MCP handshake, and the budget of a refusal's
 # hint (which admits nothing either way).
-GATES: Final = ("early", "namespace", "route", "route_org", "session_end", "initialize", "hint")
+type Gate = Literal["early", "namespace", "route", "route_org", "session_end", "initialize", "hint"]
+# Whether a call is a person's own interactive read (`server.auth.agents.person_read`),
+# asked only under `admit_interactive`; None for a call that is none.
+type PersonRead = Callable[[], bool] | None
 WINDOW_S: Final = 900.0  # not a setting: one log line and one incident entry per gate per window
 REFUSED: Final = (
     "the rate limiter failed, and this server refuses calls it cannot count against their "
@@ -41,7 +45,7 @@ _KEPT_MINUTES: Final = 1440
 class GateErrors:
     """One gate's limiter errors within a window, as `ops.incidents` lists them."""
 
-    gate: str
+    gate: Gate
     admitted: int
     refused: int
     mode: str  # ratelimit_on_error now
@@ -49,68 +53,89 @@ class GateErrors:
     age_s: float  # seconds since the latest error
 
 
+type _Outcome = Literal["admitted", "refused", "noted"]
+
+
+@dataclass(slots=True)
+class _Counts:
+    admitted: int = 0
+    refused: int = 0
+    noted: int = 0  # an error that admits nothing either way (`note`)
+
+
 @dataclass(slots=True)
 class _Gate:
-    # minute (monotonic // 60) -> [admitted, refused], the oldest first
-    minutes: dict[int, list[int]] = field(default_factory=dict)
-    # admitted, refused and noted since the last log line
-    unlogged: list[int] = field(default_factory=lambda: [0, 0, 0])
+    # minute (monotonic // 60) -> its admitted and refused calls, the oldest first
+    minutes: dict[int, _Counts] = field(default_factory=dict)
+    unlogged: _Counts = field(default_factory=_Counts)  # since the last log line
     logged_at: float | None = None
     last_at: float = 0.0
     last_kind: str = ""
 
 
-_gates: dict[str, _Gate] = {}
+_gates: dict[Gate, _Gate] = {}
 _totals: dict[tuple[str, str], int] = {}
 
 
-def on_limiter_error(gate: str, op_name: str, exc: BaseException, *, person_read: bool) -> None:
+def on_limiter_error(
+    gate: Gate,
+    op_name: str,
+    exc: BaseException,
+    *,
+    person_read: PersonRead = None,
+) -> None:
     """Admit or refuse a call whose limiter raised: `admit` admits; `admit_interactive`
-    admits only `person_read`; `refuse` admits none. A refused call raises
+    admits only a call `person_read` says is a person's own interactive read; `refuse`
+    admits none. A refused call raises
     BackendUnavailableError(REFUSED, reason='rate_limiter_unavailable', retry_after_s=5),
     which no caller catches, so the refusal reaches the transport."""
-    mode = str(settings.ratelimit_on_error)
-    admitted = mode == "admit" or (mode == "admit_interactive" and person_read)
-    outcome = "admitted" if admitted else "refused"
+    mode = settings.ratelimit_on_error
+    admitted = mode == "admit" or (
+        mode == "admit_interactive" and person_read is not None and person_read()
+    )
+    outcome: _Outcome = "admitted" if admitted else "refused"
     _totals[(op_name, outcome)] = _totals.get((op_name, outcome), 0) + 1
-    _record(gate, op_name, exc, mode, 0 if admitted else 1)
+    _record(gate, op_name, exc, mode, outcome)
     if not admitted:
         raise BackendUnavailableError(
             REFUSED, reason="rate_limiter_unavailable", retry_after_s=REFUSED_RETRY_S
         )
 
 
-def note(gate: str, op_name: str, exc: BaseException) -> None:
+def note(gate: Gate, op_name: str, exc: BaseException) -> None:
     """A limiter error that admits nothing (a lost refund, an unread hint): logged and
     listed as `on_limiter_error`'s are, counted in neither outcome."""
-    _record(gate, op_name, exc, str(settings.ratelimit_on_error), 2)
+    _record(gate, op_name, exc, settings.ratelimit_on_error, "noted")
 
 
-def _record(gate: str, op_name: str, exc: BaseException, mode: str, slot: int) -> None:
-    """Count one error of the gate in `slot` (0 admitted, 1 refused, 2 noted), and log the
-    gate's counts since its last line once WINDOW_S has passed since that line."""
+def _bump(counts: _Counts, outcome: _Outcome) -> None:
+    setattr(counts, outcome, getattr(counts, outcome) + 1)
+
+
+def _record(gate: Gate, op_name: str, exc: BaseException, mode: str, outcome: _Outcome) -> None:
+    """Count one error of the gate, and log the gate's counts since its last line once
+    WINDOW_S has passed since that line."""
     now = time.monotonic()
     g = _gates.setdefault(gate, _Gate())
     g.last_at, g.last_kind = now, type(exc).__name__
-    g.unlogged[slot] += 1
-    if slot < 2:
+    _bump(g.unlogged, outcome)
+    if outcome != "noted":
         minute = int(now // 60)
         if minute not in g.minutes:  # once a minute: drop the minutes no window reads
             g.minutes = {m: c for m, c in g.minutes.items() if m > minute - _KEPT_MINUTES}
-            g.minutes[minute] = [0, 0]
-        g.minutes[minute][slot] += 1
+            g.minutes[minute] = _Counts()
+        _bump(g.minutes[minute], outcome)
     if g.logged_at is not None and now - g.logged_at < WINDOW_S:
         return
-    admitted, refused, noted = g.unlogged
-    g.unlogged, g.logged_at = [0, 0, 0], now
+    counts, g.unlogged, g.logged_at = g.unlogged, _Counts(), now
     log.warning(
         "rate limiter failed at the %s gate (ratelimit_on_error=%s): %d admitted, %d refused "
         "and %d other error(s) since the last line; latest %s, %s",
         gate,
         mode,
-        admitted,
-        refused,
-        noted,
+        counts.admitted,
+        counts.refused,
+        counts.noted,
         op_name,
         g.last_kind,
     )
@@ -126,7 +151,7 @@ def status(window_s: float) -> list[GateErrors]:
     window, the mode now, the latest error's kind and its age."""
     now = time.monotonic()
     since = int((now - window_s) // 60)
-    mode = str(settings.ratelimit_on_error)
+    mode = settings.ratelimit_on_error
     out: list[GateErrors] = []
     for gate, g in _gates.items():
         if now - g.last_at > window_s:
@@ -135,8 +160,8 @@ def status(window_s: float) -> list[GateErrors]:
         out.append(
             GateErrors(
                 gate,
-                sum(c[0] for c in counts),
-                sum(c[1] for c in counts),
+                sum(c.admitted for c in counts),
+                sum(c.refused for c in counts),
                 mode,
                 g.last_kind,
                 round(now - g.last_at, 1),

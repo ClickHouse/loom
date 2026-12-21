@@ -705,7 +705,7 @@ async def _charged_call(
     except BackendUnavailableError as e:  # the limiter failed and its setting refuses
         name = _tool_name(req, op)
         emit_token_refusal(name, auth, error_code=e.code)
-        return gate_unavailable(req["id"], name, e)
+        return classify_tool_errors(_with_op_detail(gate_unavailable(req["id"], name, e), op))
     if charge.refused:
         name = _tool_name(req, op)
         return _early_refused(req, op, auth, charge.refusal(f"{name} rate limit exceeded"))

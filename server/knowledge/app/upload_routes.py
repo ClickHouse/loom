@@ -37,6 +37,7 @@ from server.core.document_formats import format_of
 from server.core.naming import WILDCARD_REFUSED
 from server.identity.app.namespace_autoregister import NewNameRefused, maybe_autoregister
 from server.identity.app.restricted_access import note_restricted_access
+from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
 
@@ -149,6 +150,7 @@ async def knowledge_upload(
             # A wildcard-org token's slot is the org it is authorized in.
             slots.enter_context(tenant_slots.hold(org))
         _admit(auth, org, namespace)
+        await budget.admit_bot_of(auth, _bucket_org(auth, org))  # its daily cost, as an op's
         await note_restricted_access(
             auth, op="knowledge.upload", org=org, namespace=namespace, transport="http"
         )

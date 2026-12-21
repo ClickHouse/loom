@@ -162,14 +162,34 @@ def test_a_gate_logs_one_line_a_window_with_the_kind_never_the_text(
     assert entry.last_kind == "OSError"
 
 
+def test_whether_a_call_is_a_persons_read_is_asked_under_admit_interactive_alone(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    def person_read() -> bool:
+        asked.append(settings.ratelimit_on_error)
+        return True
+
+    err = RuntimeError("x")
+    for mode in ("refuse", "admit", "admit_interactive"):
+        monkeypatch.setattr(settings, "ratelimit_on_error", mode)
+        try:
+            limiter_errors.on_limiter_error("early", "memory.get", err, person_read=person_read)
+        except BackendUnavailableError:
+            assert mode == "refuse"
+    assert asked == ["admit_interactive"]
+    assert limiter_errors.totals() == {("memory.get", "refused"): 1, ("memory.get", "admitted"): 2}
+
+
 def test_status_counts_the_window_and_drops_a_gate_with_no_error_in_it(clock: _Clock) -> None:
     err = RuntimeError("x")
     for _ in range(3):
         with pytest.raises(BackendUnavailableError):
-            limiter_errors.on_limiter_error("namespace", "memory.get", err, person_read=False)
+            limiter_errors.on_limiter_error("namespace", "memory.get", err)
     clock.now += 600.0
     with pytest.raises(BackendUnavailableError):
-        limiter_errors.on_limiter_error("namespace", "memory.get", err, person_read=False)
+        limiter_errors.on_limiter_error("namespace", "memory.get", err)
     limiter_errors.note("hint", "code.repos", err)
     by_gate = {g.gate: g for g in limiter_errors.status(300.0)}
     assert (by_gate["namespace"].refused, by_gate["hint"].refused) == (1, 0)
@@ -185,10 +205,10 @@ def test_an_admission_incident_names_the_gate_and_counts_and_no_tenant(
 ) -> None:
     err = OSError("acme/team bucket")
     monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
-    limiter_errors.on_limiter_error("early", "memory.get", err, person_read=False)
+    limiter_errors.on_limiter_error("early", "memory.get", err)
     monkeypatch.setattr(settings, "ratelimit_on_error", "refuse")
     with pytest.raises(BackendUnavailableError):
-        limiter_errors.on_limiter_error("namespace", "memory.get", err, person_read=False)
+        limiter_errors.on_limiter_error("namespace", "memory.get", err)
     found = {i.subject: i for i in incidents._admissions(900.0)}
     assert {i.kind for i in found.values()} == {"admission"}
     assert found["early"].severity == "error"

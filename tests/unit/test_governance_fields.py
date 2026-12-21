@@ -458,6 +458,33 @@ def test_a_rate_limit_compares_its_capacity_and_its_rate(
         }
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "restrictive", "widening"),
+    [
+        ({"rate_per_s": 2}, {"rate_per_s": 2, "burst": 100}, False, True),  # a burst raised
+        ({"rate_per_s": 2, "burst": 100}, {"rate_per_s": 2}, True, False),  # back to 2
+        ({"rate_per_s": 2}, {"rate_per_s": 4}, False, True),  # its unset burst follows
+        ({"daily_requests": 5}, {"daily_requests": 5, "rate_per_s": 1}, True, False),
+    ],
+)
+def test_a_bot_quota_compares_the_sizes_its_buckets_hold(
+    old: dict[str, Any], new: dict[str, Any], restrictive: bool, widening: bool
+) -> None:
+    """A rate's unset burst is stored as the bucket's size (`BotQuota.stored`), so a burst
+    set above one second's calls reads as the widening it is."""
+    from server.core.bot_quota import parse_quota
+
+    def quota(sent: dict[str, Any]) -> dict[str, Any]:
+        parsed = parse_quota(sent)
+        assert parsed is not None
+        row = _override("ratelimit.subject", json.dumps(parsed.stored()))
+        return {**row, "key": '["acme", "b1"]'}
+
+    found = classify("loom.runtime_overrides", quota(old), quota(new))
+    assert (bool(found.restrictive), bool(found.widening)) == (restrictive, widening)
+    assert set(found.filed_on.values()) == {"org"}
+
+
 def _setting(name: str, value: Any) -> dict[str, Any]:
     return {"kind": "setting", "key": json.dumps([name]), "value": json.dumps(value), "deleted": 0}
 

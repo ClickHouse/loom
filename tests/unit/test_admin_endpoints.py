@@ -1100,10 +1100,14 @@ def test_ratelimit_set_stores_a_bots_quota_and_applies_it_here(
     assert get_limiter().bot_quota("acme", "b1") == BotQuota(
         daily_requests=5000, daily_cost_usd=20.0
     )
-    # A bare name is the same bot; a second set replaces the first.
+    # A bare name is the same bot; a second set replaces the first. A rate's burst is
+    # stored as the bucket's size, one second's calls when unset.
     body = {"org": "acme", "subject": "b1", "rate_per_s": 2}
-    assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200
-    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), {"rate_per_s": 2.0})
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 200 and r.json()["burst"] == 2.0
+    stored = {"rate_per_s": 2.0, "burst": 2.0}
+    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), stored)
+    assert get_limiter().bot_quota("acme", "b1") == BotQuota(rate_per_s=2.0, burst=2.0)
     clear = {"org": "acme", "subject": "sa:b1", "clear": True}
     r = client.post("/v1/admin/ratelimit.set", json=clear)
     assert r.status_code == 200 and r.json()["cleared"] is True
@@ -1124,6 +1128,9 @@ def test_ratelimit_set_stores_a_bots_quota_and_applies_it_here(
         {"org": "acme", "subject": "sa:b1", "daily_cost_usd": -1},
         {"org": "acme", "subject": "", "daily_requests": 5},
         {"org": "acme", "capacity": 5, "rate": 1},
+        # A quota field needs a subject: never dropped from an org's limit.
+        {"org": "acme", "op_class": "memory", "capacity": 5, "rate": 1, "daily_requests": 5},
+        {"namespace": "team", "op_class": "memory", "capacity": 5, "rate": 1, "burst": 5},
     ],
 )
 def test_ratelimit_set_refuses_a_malformed_bot_quota_before_storing_it(

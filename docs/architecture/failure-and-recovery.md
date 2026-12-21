@@ -256,10 +256,11 @@ deletion or apply a write twice:
   conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the rate limiter, the audit insert (except
-the two restores in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the
-embedding caches and every telemetry write. The store of an idempotency answer fails open
-too, since its call has already applied
+availability control: traffic classification, the audit insert (except the two restores
+in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the embedding caches
+and every telemetry write. A rate limiter that raises refuses the call unless
+`ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an idempotency
+answer fails open too, since its call has already applied
 ([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
@@ -486,7 +487,8 @@ org's bucket in the late charge, beside the namespace's where the gate checks th
 namespace and alone where it does not, and one that names none draws no bucket.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
-`task.updates`, once per stream) and the assistant's chat route take the same two charges.
+`task.updates`, once per stream) and the assistant's chat route take the same two charges,
+and check a bot's daily cost as an op does.
 
 **A bot's own quota.** A platform admin sets one per (org, bot) with
 `/v1/admin/ratelimit.set` `{org, subject, rate_per_s?, burst?, daily_requests?,
@@ -502,14 +504,19 @@ above and never replaces them:
   subject tier's share.
 - **Daily requests.** A bucket of `daily_requests` refilled over a rolling 24 hours, drawn
   in the same charge. Its capacity is divided across replicas too, so the replicas
-  together hold one day's requests.
+  together hold one day's requests. The count lives in the bucket alone: a process that
+  restarts, or a bucket evicted from a process's buckets or from the shared table, starts
+  full again, so a rolling deploy gives every bot a fresh day.
 - **Daily cost.** Once the op's role gate admitted the call, the bot's paid spend in the
   org since the start of the hour a day ago (the spend rollup's scope `b`, plus the ledger
   rows its last refresh has not folded) is compared with `daily_cost_usd`; at or past it
   the call is refused, and a spend that cannot be read refuses with 503 reason
   `bot_spend_unread`. The read is cached as the cost caps' are
   (`LOOM_BUDGET_SPEND_CACHE_SECONDS`), so a burst can pass the bound by what it spends
-  within that time.
+  within that time; a failed read is retried after the same backoff. The bound counts
+  only the ledger rows whose `bot` column names the bot. The server writes that column
+  empty (`server.observability.ledger.TurnIdentity`), so on its own rows the bound reads
+  no spend and admits every call.
 
 A refusal is 429 `RATE_LIMITED` with reason and `tier` `bot_rate` or `bot_daily_requests`,
 or reason `bot_daily_cost`, naming the bot and its bound. A stored quota a process cannot
@@ -1336,8 +1343,9 @@ replaced, as with two text writes of one source.
 - `OVERLOADED` and `AUTH_UNAVAILABLE` carry a retry hint; `SCHEMA_PENDING` waits on an
   operator.
 - A worker pass is idempotent: running it twice converges.
-- Access checks and erasure fail closed; availability controls and telemetry fail open,
-  counted.
+- Access checks and erasure fail closed, and so does a failing rate limiter unless
+  `ratelimit_on_error` admits its calls; the other availability controls and telemetry
+  fail open, counted.
 - No request waits unboundedly on the pool, a provider or a queue. Every statement waits at
   most `LOOM_CH_POOL_WAIT_MS` for a slot and runs at most its class deadline.
 - A traffic class changes scheduling and buckets, never the rows returned.

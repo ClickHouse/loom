@@ -6900,10 +6900,8 @@ settings:
   # bucket's size; a trusted caller draws none. [live]
   # ratelimit_subject_fraction: 1.0
 
-  # What a call meets when the rate limiter itself fails: refuse (503
-  # BACKEND_UNAVAILABLE, reason rate_limiter_unavailable), admit_interactive (admit a
-  # person's own interactive read only) or admit (admit every call). Each call met is
-  # counted and listed in ops.incidents. [live]
+  # On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a
+  # person's own interactive reads) or admit (every call). [live]
   # ratelimit_on_error: "refuse"
 
   # Share rate buckets across one server's web workers via a memory-mapped file, so a

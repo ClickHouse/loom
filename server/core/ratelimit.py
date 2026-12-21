@@ -35,8 +35,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.core import bot_quota, limiter_errors
-from server.core.bot_quota import DAY_S, BotQuota
+from server.core.bot_quota import BOT_TIERS, DAY_S, BotQuota, BotTier
 from server.core.errors import RateLimitedError, error_kind
+from server.core.limiter_errors import PersonRead
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -524,8 +525,6 @@ _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "bot_rate": "bot_rate",
     "bot_daily_requests": "bot_daily_requests",
 }
-_BotTier = Literal["bot_rate", "bot_daily_requests"]
-_BOT_TIERS: tuple[_BotTier, ...] = ("bot_rate", "bot_daily_requests")
 
 
 @dataclass(frozen=True)
@@ -982,7 +981,7 @@ class Limiter:
         self._bot_quotas = quotas
         _resize(self._bot_buckets)
 
-    def _bot_limit(self, org: str, bot: str, tier: _BotTier) -> Limit | None:
+    def _bot_limit(self, org: str, bot: str, tier: BotTier) -> Limit | None:
         """The bot's own bucket of `tier` as its quota sizes it now, or None when the quota
         sets no such bound. Each process's copy refills at its share of the rate, as every
         tier's does; the daily bucket divides its size too, so the copies together hold one
@@ -1002,7 +1001,7 @@ class Limiter:
         day = quota.daily_requests
         return Limit(capacity=max(1.0, day / n), rate=day / DAY_S / n)
 
-    def _bot_bucket(self, org: str, bot: str, tier: _BotTier) -> TokenBucket | None:
+    def _bot_bucket(self, org: str, bot: str, tier: BotTier) -> TokenBucket | None:
         limit = self._bot_limit(org, bot, tier)
         if limit is None:
             return None
@@ -1110,8 +1109,8 @@ class Limiter:
         op_class = op_class_for(op_name)
         cls = bucket_class(traffic_class)
         share_of = org if group and op_class in GROUP_CLASSES else None
-        bot_tiers: tuple[_BotTier, ...] = (
-            _BOT_TIERS if org and bot and (org, bot) in self._bot_quotas else ()
+        bot_tiers: tuple[BotTier, ...] = (
+            BOT_TIERS if org and bot and (org, bot) in self._bot_quotas else ()
         )
         store = self._store()
         if store is not None:
@@ -1412,13 +1411,13 @@ def admit_route(
     traffic_class: str = "",
     org_tier: bool = True,
     group: str = "",
-    person_read: bool = False,
+    person_read: PersonRead = None,
 ) -> None:
     """The rate-limit buckets of `op_name`, drawn for a route that serves it outside
     the op dispatcher, as the transports draw them for the op in `traffic_class` (''
     for a route that does not classify its calls): RATE_LIMITED when one is empty. A
     limiter that fails meets `ratelimit_on_error` under `label` (the route) or the op,
-    `person_read` saying whether the call is a person's own interactive read
+    `person_read` telling whether the call is a person's own interactive read
     (`server.auth.agents.person_read`). `org_tier=False` when the request's early charge
     drew the org bucket. `group` is the trust domain of a calling agent, whose share is
     drawn with the org tier (`Limiter.check`). A route that names no namespace passes its
@@ -1448,7 +1447,7 @@ def admit_route_org(
     *,
     label: str = "",
     traffic_class: str = "",
-    person_read: bool = False,
+    person_read: PersonRead = None,
 ) -> None:
     """The org bucket of `op_name` for a route call that names no namespace, when the
     request's early charge did not draw it (a wildcard-org token, or an early charge
@@ -1540,12 +1539,12 @@ def charge_caller(
     traffic_class: str = "",
     group: str = "",
     bot: str = "",
-    person_read: bool = False,
+    person_read: PersonRead = None,
 ) -> CallerCharge:
     """Draw the early charge for a call to `op_name`, with the share of the calling
     agent's trust domain (`group`) and the own buckets of the bot behind it (`bot`). A
-    limiter that fails meets `ratelimit_on_error`, `person_read` saying whether the call is
-    a person's own interactive read; an admitted call's charge holds no result."""
+    limiter that fails meets `ratelimit_on_error`, `person_read` telling whether the call
+    is a person's own interactive read; an admitted call's charge holds no result."""
     try:
         result = get_limiter().check_caller(
             org, credential, op_name, traffic_class=traffic_class, group=group, bot=bot
@@ -1589,7 +1588,7 @@ def charge_route(
     *,
     traffic_class: str = "",
     bot: str = "",
-    person_read: bool = False,
+    person_read: PersonRead = None,
 ) -> CallerCharge:
     """The early charge for a route served outside the op dispatcher, from its verified
     token and the bot behind it (`server.auth.agents.bot_of`): RATE_LIMITED when the org,

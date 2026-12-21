@@ -724,8 +724,8 @@ export async function changeOrgAdmin(org: string, subject: string, admin: boolea
 
 // ===== Admin: bot quotas =====
 
-/** A bot's own quota as set (`server/core/bot_quota.py`): a null rate leaves the bot the
- *  subject tier's share, a null burst one second's calls, and a 0 daily bound none. */
+/** A bot's own quota as set (`server/core/bot_quota.py`): a null rate (and its null burst)
+ *  leaves the bot the subject tier's share, and a 0 daily bound sets none. */
 export interface BotQuota {
   rate_per_s: number | null;
   burst: number | null;

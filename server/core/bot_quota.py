@@ -13,14 +13,15 @@ the one quota. The org and subject tiers still apply to every call.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import Any, Final
+from dataclasses import dataclass, replace
+from typing import Any, Final, Literal
 
 from server.core.errors import RateLimitedError
 
 DAY_S: Final = 86_400  # not a setting: the rolling day of the daily bounds
 # The tiers of a bot's own buckets, as a refusal names them in `tier` and `reason`.
-BOT_TIERS: Final = ("bot_rate", "bot_daily_requests")
+type BotTier = Literal["bot_rate", "bot_daily_requests"]
+BOT_TIERS: Final[tuple[BotTier, ...]] = ("bot_rate", "bot_daily_requests")
 # Each field's bounds (low, high), the low end excluded for the rate: a stored value past
 # one is no quota.
 _BOUNDS: Final[dict[str, tuple[float, float]]] = {
@@ -37,7 +38,7 @@ class BotQuota:
     """A bot's bounds as set; a field left unset adds no bound of its own."""
 
     rate_per_s: float | None = None  # None: the subject tier's share (ratelimit_subject_fraction)
-    burst: float | None = None  # None with a rate: max(1, rate_per_s)
+    burst: float | None = None  # None with a rate: max(1, rate_per_s); `parse_quota` fills it
     daily_requests: int = 0  # 0: none
     daily_cost_usd: float = 0.0  # 0: none
 
@@ -47,12 +48,12 @@ class BotQuota:
         return self.burst if self.burst is not None else max(1.0, self.rate_per_s or 0.0)
 
     def stored(self) -> dict[str, Any]:
-        """The override row's value: the fields that bound something."""
+        """The override row's value: the fields that bound something, the burst as the rate
+        bucket's size whenever a rate is set, so that a record of the change compares sizes."""
         out: dict[str, Any] = {}
         if self.rate_per_s is not None:
             out["rate_per_s"] = self.rate_per_s
-        if self.burst is not None:
-            out["burst"] = self.burst
+            out["burst"] = self.capacity
         if self.daily_requests:
             out["daily_requests"] = self.daily_requests
         if self.daily_cost_usd:
@@ -67,7 +68,7 @@ def parse_quota(value: object) -> BotQuota | None:
     """A stored `ratelimit.subject` value, or None when it is not one: a dict whose keys are
     a subset of the four fields, each a finite number in its bounds (rate 0 < r <= 10,000,
     burst 1 to 100,000 and only with a rate, daily requests a whole number 0 to 10**9, daily
-    cost 0 to 10**6 USD), that bounds something."""
+    cost 0 to 10**6 USD), that bounds something. A rate's unset burst reads as its size."""
     if not isinstance(value, dict) or not value or not value.keys() <= _BOUNDS.keys():
         return None
     fields: dict[str, Any] = {}
@@ -82,9 +83,10 @@ def parse_quota(value: object) -> BotQuota | None:
             return None
         fields[name] = v if integral else float(v)
     quota = BotQuota(**fields)
-    if quota.burst is not None and quota.rate_per_s is None:
-        return None  # a burst sizes the rate bucket, which only a rate makes
-    return quota if quota != DEFAULT else None
+    if quota.rate_per_s is None:
+        # A burst sizes the rate bucket, which only a rate makes.
+        return None if quota.burst is not None or quota == DEFAULT else quota
+    return replace(quota, burst=quota.capacity)
 
 
 def quota_for(org: str, bot: str) -> BotQuota:
@@ -99,15 +101,17 @@ def quota_for(org: str, bot: str) -> BotQuota:
 def bot_refusal(tier: str, bot: str, quota: BotQuota, wait: int) -> RateLimitedError | None:
     """429 RATE_LIMITED for a refusal by a bot's own bucket, None for any other tier (or a
     quota that no longer sets the bound): reason `bot_rate` or `bot_daily_requests`, with the
-    bot, its bound (`limit`) and `retry_after_s` in the detail."""
+    bot, its bound (`limit`, the quota's fields that make it) and `retry_after_s` in the
+    detail."""
+    limit: dict[str, float]
     if tier == "bot_rate" and quota.rate_per_s is not None:
-        limit: Any = {"rate_per_s": quota.rate_per_s, "burst": quota.capacity}
+        limit = {"rate_per_s": quota.rate_per_s, "burst": quota.capacity}
         text = (
             f"bot {bot!r} is over its rate quota of {quota.rate_per_s:g} calls a second "
             f"(burst {quota.capacity:g}); retry after {wait} s, {_RAISE}"
         )
     elif tier == "bot_daily_requests" and quota.daily_requests > 0:
-        limit = quota.daily_requests
+        limit = {"daily_requests": quota.daily_requests}
         text = (
             f"bot {bot!r} used its daily request quota of {quota.daily_requests:,} requests a "
             f"rolling 24 hours; retry after {wait} s, {_RAISE}"

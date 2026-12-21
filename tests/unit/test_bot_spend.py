@@ -6,6 +6,8 @@ that cannot be read answers 503 `bot_spend_unread` rather than letting the call 
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -16,8 +18,7 @@ from server.core.errors import BackendUnavailableError, RateLimitedError
 from server.core.ratelimit import Limiter
 from server.observability import budget
 from server.settings import settings
-
-ORG = "acme"
+from tests.unit.bot_auth_shapes import ORG, auth_shapes, person
 
 
 class _CH:
@@ -36,17 +37,20 @@ class _CH:
 
 
 @pytest.fixture
-def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
+def ch(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     client = _CH()
     limiter = Limiter()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr("server.core.ratelimit.get_limiter", lambda: limiter)
     monkeypatch.setattr(settings, "budget_spend_cache_seconds", 60.0)
     monkeypatch.setattr(settings, "budget_spend_stale_seconds", 600.0)
+    monkeypatch.setattr(budget, "_bot_unread", budget._Unread())
     limiter.set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
     budget._bot_spends.clear()
+    budget._bot_failed_at.clear()
     yield client
     budget._bot_spends.clear()
+    budget._bot_failed_at.clear()
 
 
 def _age(bot: str, seconds: float) -> None:
@@ -64,11 +68,11 @@ def test_the_statement_reads_the_bot_rows_and_the_ledger_rows_naming_the_bot() -
 
 def test_under_the_bound_the_call_passes_and_at_it_answers_429(ch: _CH) -> None:
     ch.spent["b1"] = 19.99
-    asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+    asyncio.run(budget.admit_bot(ORG, "b1"))
     budget._bot_spends.clear()
     ch.spent["b1"] = 20.0
     with pytest.raises(RateLimitedError) as caught:
-        asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+        asyncio.run(budget.admit_bot(ORG, "b1"))
     detail = caught.value.to_detail()
     assert (detail["reason"], detail["bot"], detail["limit_usd"]) == ("bot_daily_cost", "b1", 20.0)
     assert ch.reads[-1][1] == {"org": ORG, "bot": "b1"}
@@ -76,40 +80,85 @@ def test_under_the_bound_the_call_passes_and_at_it_answers_429(ch: _CH) -> None:
 
 def test_a_fresh_entry_answers_with_no_read(ch: _CH) -> None:
     for _ in range(3):
-        asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+        asyncio.run(budget.admit_bot(ORG, "b1"))
     assert len(ch.reads) == 1
 
 
 def test_an_unread_spend_refuses_and_a_stale_entry_still_answers(ch: _CH) -> None:
     ch.down = True
     with pytest.raises(BackendUnavailableError) as caught:
-        asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+        asyncio.run(budget.admit_bot(ORG, "b1"))
     assert caught.value.to_detail()["reason"] == "bot_spend_unread"
     assert caught.value.to_detail()["retry_after_s"] == 5
     ch.down = False
+    budget._bot_failed_at.clear()  # past the backoff
     ch.spent["b1"] = 25.0
     with pytest.raises(RateLimitedError):
-        asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+        asyncio.run(budget.admit_bot(ORG, "b1"))
     # Past the fresh window, within the stale one: the entry answers while a read runs.
     _age("b1", 120.0)
     ch.down = True
 
     async def stale_answer() -> None:
         with pytest.raises(RateLimitedError):
-            await budget.admit_bot(ORG, "b1", "memory.search")
+            await budget.admit_bot(ORG, "b1")
         await asyncio.sleep(0)
 
     asyncio.run(stale_answer())
 
 
 def test_a_bot_with_no_cost_bound_reads_nothing(ch: _CH) -> None:
-    asyncio.run(budget.admit_bot(ORG, "b2", "memory.search"))
-    asyncio.run(budget.admit_bot("other", "b1", "memory.search"))
+    asyncio.run(budget.admit_bot(ORG, "b2"))
+    asyncio.run(budget.admit_bot("other", "b1"))
     assert ch.reads == []
 
 
 def test_forgetting_an_org_drops_its_bots_entries(ch: _CH) -> None:
-    asyncio.run(budget.admit_bot(ORG, "b1", "memory.search"))
+    asyncio.run(budget.admit_bot(ORG, "b1"))
     assert (ORG, "b1") in budget._bot_spends
     budget.forget_org(ORG)
     assert (ORG, "b1") not in budget._bot_spends
+
+
+def test_a_failed_read_backs_off_and_is_logged_once_a_minute(
+    ch: _CH, caplog: pytest.LogCaptureFixture
+) -> None:
+    ch.down = True
+    with caplog.at_level(logging.WARNING, logger="server.observability.budget"):
+        for _ in range(3):
+            with pytest.raises(BackendUnavailableError) as caught:
+                asyncio.run(budget.admit_bot(ORG, "b1"))
+            assert caught.value.to_detail()["reason"] == "bot_spend_unread"
+        # Within a second of the failure, a check refuses without a read.
+        assert len(ch.reads) == 1
+        budget._bot_failed_at.clear()
+        with pytest.raises(BackendUnavailableError):
+            asyncio.run(budget.admit_bot(ORG, "b1"))
+    assert len(ch.reads) == 2
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["budget: 1 bot spend read(s) failed since the last line; latest RuntimeError"]
+
+
+def test_a_stale_entry_of_a_backed_off_bot_starts_no_read(ch: _CH) -> None:
+    asyncio.run(budget.admit_bot(ORG, "b1"))
+    _age("b1", 120.0)
+    budget._back_off((ORG, "b1"), budget._bot_failed_at)
+
+    async def stale_answers() -> None:
+        await budget.admit_bot(ORG, "b1")
+        await asyncio.sleep(0)
+
+    asyncio.run(stale_answers())
+    assert len(ch.reads) == 1
+
+
+def test_admit_bot_of_reads_the_bot_behind_the_call(ch: _CH) -> None:
+    ch.spent["b1"] = 20.0
+    for auth in auth_shapes("b1").values():
+        budget._bot_spends.clear()
+        with pytest.raises(RateLimitedError):
+            asyncio.run(budget.admit_bot_of(auth, ORG))
+    reads = len(ch.reads)
+    asyncio.run(budget.admit_bot_of(person(), ORG))
+    asyncio.run(budget.admit_bot_of(None, ORG))
+    assert len(ch.reads) == reads

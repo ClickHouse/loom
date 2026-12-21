@@ -94,6 +94,9 @@ Then it writes from each build and reads from the other, and checks:
   started again beside that entry, lists it with its upstream id, and the runbook's
   rollback check counts it (all of it skipped where N-1 carries the person sources gate
   migration; the listing noted, not judged, where N-1 runs no keep-out of upstream ids);
+- a bot quota N stores (`daily_requests: 1`, a `ratelimit.subject` override) refuses the
+  bot's second call on N, and a base build that does not read the kind serves every call
+  of the bot on its org and subject tiers (skipped where N-1 carries the bot quota);
 - while N-1 serves, N answers a bot's delegation code redemption and token exchange at
   `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
   reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
@@ -809,6 +812,7 @@ class Scenario:
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
+        self.bot_quota_across()
         self.delegation_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
@@ -2095,6 +2099,50 @@ class Scenario:
 
         login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
         return login.token()
+
+    def bot_quota_across(self) -> None:
+        """A bot quota is a `ratelimit.subject` override, which a build that does not know
+        the kind never reads: past `daily_requests: 1`, N refuses the bot's call with 429
+        `bot_daily_requests`, while N-1 serves the bot's calls on the org and subject tiers
+        alone. A base build that carries the bot quota is no such replica."""
+        if (self.builds["N-1"].tree / "server" / "core" / "bot_quota.py").exists():
+            print("  skip  bot quota: N-1 carries it")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        name = f"gate-quota-{uuid.uuid4().hex[:8]}"
+        bot = {"name": name, "org": self.org, "namespace_roles": [f"{ns}=viewer"]}
+        self.call("N", "admin/bots.create", {**bot, "generate_key": True}, operator)
+        quota = {"org": self.org, "subject": f"sa:{name}"}
+        self.call("N", "admin/ratelimit.set", {**quota, "daily_requests": 1}, operator)
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+        read = {**self.ident, "memory_key": "gate/bot-quota"}
+
+        def reason(build: str) -> str:
+            """'' for a call `build` serves (the key is absent, so 404 serves it too), else
+            a 429's reason or the status."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/memory.get",
+                json=read,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            if r.status_code in (200, 404):
+                return ""
+            detail = r.json().get("detail") if r.status_code == 429 else None
+            return str((detail or {}).get("reason") or r.status_code)
+
+        try:
+            on_new = [reason("N") for _ in range(2)]
+            self.check(
+                on_new == ["", "bot_daily_requests"],
+                f"N refuses a bot's call past its daily requests {on_new}",
+            )
+            on_base = [reason("N-1") for _ in range(3)]
+            self.check(on_base == [""] * 3, f"N-1 serves the bot past N's quota {on_base}")
+        finally:
+            self.call("N", "admin/ratelimit.set", {**quota, "clear": True}, operator)
+            self.call("N", "admin/bots.disable", {"name": name}, operator)
 
     def flagged_bots_wait_for_the_fleet(self) -> None:
         """While N-1 serves, N refuses to register a read-only, grants-only or strict bot

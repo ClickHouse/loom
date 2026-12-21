@@ -99,6 +99,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -983,11 +984,12 @@ def _trust_group(auth: AuthInfo | None) -> str:
 
 def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
     """The early charge of a call to `op_name` (`server.core.ratelimit.charge_caller`):
-    the token's org bucket, its credential's and, for an agent's worker call, its trust
-    domain's share, in the class known without a read (the token claim, the cached
-    registry class, the request's hint or bench prefix), so a bench sweep draws the
-    bench bucket. A wildcard-org token draws only its credential's here; its org bucket
-    is drawn with the namespace tier, against the target org."""
+    the token's org bucket, its credential's, for an agent's worker call its trust
+    domain's share and, for a call a bot is behind, the bot's own rate and daily request
+    buckets, in the class known without a read (the token claim, the cached registry
+    class, the request's hint or bench prefix), so a bench sweep draws the bench bucket.
+    A wildcard-org token draws only its credential's here; its org bucket is drawn with
+    the namespace tier, against the target org."""
     from server.core.ratelimit import caller_credential, caller_org, charge_caller
     from server.identity.app.traffic_class_registry import classify_cached
 
@@ -1008,7 +1010,7 @@ def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
         traffic_class=cls,
         group=_trust_group(auth),
         bot=agents.bot_of(auth),
-        person_read=agents.person_read(op_name, auth, cls),
+        person_read=partial(agents.person_read, op_name, auth, cls),
     )
 
 
@@ -1047,23 +1049,20 @@ def rate_limit(
         )
     except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
         limiter_errors.on_limiter_error(
-            "namespace", op.name, e, person_read=agents.person_read(op.name, auth, traffic)
+            "namespace", op.name, e, person_read=partial(agents.person_read, op.name, auth, traffic)
         )
         return None
 
 
-async def bot_cost(op: Operation, auth: AuthInfo | None, target: Target) -> None:
+async def bot_cost(auth: AuthInfo | None, target: Target) -> None:
     """The daily cost bound of the bot behind the call, in the org it acts in (the
     verified token's, else the target's), once the namespace tier admitted it
     (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503
     BACKEND_UNAVAILABLE when its spend cannot be read. Nothing with auth off, nor for a
     call no bot is behind."""
-    from server.observability.budget import admit_bot
+    from server.observability.budget import admit_bot_of
 
-    bot = agents.bot_of(auth)
-    org = _rate_limit_org(auth, target)
-    if bot and org:
-        await admit_bot(org, bot, op.name)
+    await admit_bot_of(auth, _rate_limit_org(auth, target) or "")
 
 
 def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
@@ -1082,7 +1081,7 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
             org=org or None,
         )
     except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
-        limiter_errors.on_limiter_error("session_end", "run.complete", e, person_read=False)
+        limiter_errors.on_limiter_error("session_end", "run.complete", e)
         return None
 
 
@@ -1116,7 +1115,7 @@ def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None
             "initialize",
             "context.pack",
             e,
-            person_read=agents.person_read("context.pack", auth, cls),
+            person_read=partial(agents.person_read, "context.pack", auth, cls),
         )
         return None
 

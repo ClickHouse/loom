@@ -8201,7 +8201,7 @@
             "admit"
           ],
           "type": "string",
-          "description": "What a call meets when the rate limiter itself fails: refuse (503 BACKEND_UNAVAILABLE, reason rate_limiter_unavailable), admit_interactive (admit a person's own interactive read only) or admit (admit every call). Each call met is counted and listed in ops.incidents."
+          "description": "On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call)."
         },
         "ratelimit_shared": {
           "default": "auto",

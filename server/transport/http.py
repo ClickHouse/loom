@@ -707,7 +707,7 @@ async def _bot_cost(op: Operation, call: _HttpCall, target: gates.Target) -> Non
     """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
     tier: a 429 at or past its bound, a 503 when its spend cannot be read."""
     try:
-        await gates.bot_cost(op, call.auth, target)
+        await gates.bot_cost(call.auth, target)
     except (RateLimitedError, BackendUnavailableError) as e:
         raise _refuse_error(op, call, e) from e
 

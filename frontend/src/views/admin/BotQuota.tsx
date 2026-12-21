@@ -241,7 +241,8 @@ export function BotQuotaDialog({
           <p className="text-sm text-text-muted leading-relaxed">
             Every call this bot is behind draws its quota, beside the org's and its credential's rate limits. A blank
             rate leaves it the shared rate, and a blank daily field sets no daily cap. Daily counts run over the last 24
-            hours.
+            hours. Daily spend counts only the spend records that name this bot, and the server's own records name none,
+            so on its own calls the spend cap refuses nothing.
           </p>
           <NumberField
             id="bot-quota-rate"

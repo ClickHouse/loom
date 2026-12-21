@@ -252,3 +252,33 @@ async def test_an_upload_over_its_namespaces_rate_leaves_no_audit_row_or_registr
     # Refused before its handler: the org token came back.
     org = world["limiter"]._org_buckets[(ORG, "knowledge.add")]
     assert org.tokens == pytest.approx(org.capacity, abs=0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [_download, _watch, _upload])
+async def test_a_bot_past_its_daily_cost_is_refused_as_its_ops_are(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, route: Any
+) -> None:
+    """Each route serves an op outside the dispatcher, so it checks the daily cost of the
+    bot behind the call once the namespace's bucket admitted it, before the audit row."""
+    from server.core.bot_quota import BotQuota
+    from server.observability import budget
+
+    bot = AuthInfo(
+        subject="sa:b1", org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=True
+    )
+    monkeypatch.setattr(
+        "server.auth.bearer.authenticate_token", AsyncMock(side_effect=lambda token: bot)
+    )
+
+    async def spent(org: str, name: str) -> float:
+        assert (org, name) == (ORG, "b1")
+        return 20.0
+
+    monkeypatch.setattr(budget, "bot_spend", spent)
+    world["limiter"].set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
+    r = await route(world, monkeypatch)
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["bot"]) == ("bot_daily_cost", "b1")
+    assert world["seen"]["audit"] == [] and world["seen"]["registered"] == []

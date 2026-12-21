@@ -38,7 +38,7 @@ import random
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import bot_quota, pg, pg_registry
 from server.core.background import detached_task
@@ -49,6 +49,9 @@ from server.core.naming import ANONYMOUS_IDS
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +145,12 @@ class _Entry:
     users: dict[str, float] | None  # spend by named user; None when not read
 
     def fresh(self) -> bool:
-        return time.monotonic() - self.read_at < float(settings.budget_spend_cache_seconds)
+        return _fresh(self.read_at)
+
+
+def _fresh(read_at: float) -> bool:
+    """Whether a read started at `read_at` (time.monotonic()) still answers every check."""
+    return time.monotonic() - read_at < float(settings.budget_spend_cache_seconds)
 
 
 # Which named users a read returns: none, those of a namespace a positive user cap
@@ -383,11 +391,11 @@ class BudgetUnread(BackendUnavailableError):
     none: ask again in a second."""
 
 
-def _back_off(key: _Key) -> None:
+def _back_off(key: _Key, failed: TtlCache[_Key, float] = _failed_at) -> None:
     """No background read of `key` for half to one `budget_spend_cache_seconds`, at least
     a second, drawn so that processes that failed together do not retry together."""
     ttl = float(settings.budget_spend_cache_seconds)
-    _failed_at.put(key, time.monotonic(), ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
+    failed.put(key, time.monotonic(), ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
 
 
 async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
@@ -666,25 +674,58 @@ class _BotSpend:
     read_at: float  # time.monotonic() before the read
     spent: float
 
-    def fresh(self) -> bool:
-        return time.monotonic() - self.read_at < float(settings.budget_spend_cache_seconds)
+
+# not a setting: failed bot spend reads are logged at most once a minute, with their count
+_UNREAD_LOG_S = 60.0
+
+
+@dataclass(slots=True)
+class _Unread:
+    """The bot spend reads that failed since the last log line."""
+
+    count: int = 0
+    logged_at: float | None = None
+
+    def note(self, e: BaseException) -> None:
+        self.count += 1
+        now = time.monotonic()
+        if self.logged_at is not None and now - self.logged_at < _UNREAD_LOG_S:
+            return
+        log.warning(
+            "budget: %d bot spend read(s) failed since the last line; latest %s",
+            self.count,
+            type(e).__name__,
+        )
+        self.count, self.logged_at = 0, now
 
 
 # One entry per (org, bot), kept for the stale window as a namespace's is.
 _bot_spends: TtlCache[_Key, _BotSpend] = TtlCache(_stale_s, name="budget.bot", maxsize=_ENTRIES_MAX)
+# When each bot's last spend read failed, kept while it backs off as a namespace's does.
+_bot_failed_at: TtlCache[_Key, float] = TtlCache(
+    1.0, name="budget.bot_failed_at", maxsize=_ENTRIES_MAX
+)
 # The read in flight per (org, bot), a background read's included.
 _bot_loading: dict[_Key, tuple[asyncio.Task[Any], int | None]] = {}
+_bot_unread = _Unread()
 
 
 async def _load_bot_spend(key: _Key) -> _BotSpend:
-    """Read the bot's spend now and keep it, unless a `forget` ran meanwhile."""
+    """Read the bot's spend now and keep it, unless a `forget` ran meanwhile; a failed read
+    backs the bot off."""
     from server.core.ch import get_client, set_query_tag
 
     set_query_tag("budget.bot_spend")
     generation = _bot_spends.generation
     started = time.monotonic()
     org, bot = key
-    row = await get_client().query_one(BOT_SPEND_SQL, params={"org": org, "bot": bot})
+    try:
+        row = await get_client().query_one(BOT_SPEND_SQL, params={"org": org, "bot": bot})
+    except Exception as e:  # backed off and counted, then raised to the caller
+        _back_off(key, _bot_failed_at)
+        _bot_unread.note(e)
+        raise
+    _bot_failed_at.pop(key)
     entry = _BotSpend(started, float((row or {}).get("spent") or 0.0))
     if float(settings.budget_spend_cache_seconds) > 0:
         _bot_spends.put(key, entry, started=started, generation=generation)
@@ -694,26 +735,30 @@ async def _load_bot_spend(key: _Key) -> _BotSpend:
 async def _refresh_bot_spend(key: _Key) -> None:
     try:
         await shared_load(_bot_loading, key, None, lambda: _load_bot_spend(key))
-    except Exception as e:  # noqa: BLE001 — the stale entry keeps answering until it expires
-        log.warning("budget: the spend of a bot could not be read again: %s", type(e).__name__)
+    except Exception:  # noqa: BLE001 — backed off and logged; the stale entry answers meanwhile
+        return
 
 
 async def bot_spend(org: str, bot: str) -> float:
     """The bot's spend since the start of the hour a day ago, in USD: from this process's
     entry read within `budget_spend_cache_seconds`; from one read within
-    `budget_spend_stale_seconds` while it is read again in the background; else read now,
-    one read per (org, bot) at a time. Raises when no entry can be had."""
+    `budget_spend_stale_seconds`, read again in the background unless the bot backs off
+    after a failed read; else read now, one read per (org, bot) at a time, unless the last
+    read failed less than `_INLINE_RETRY_S` ago. Raises when no entry can be had."""
     key = (org, bot)
     entry = _bot_spends.get(key) if float(settings.budget_spend_cache_seconds) > 0 else None
     if entry is not None:
-        if not entry.fresh() and key not in _bot_loading:
+        if not _fresh(entry.read_at) and key not in _bot_loading and key not in _bot_failed_at:
             detached_task(_refresh_bot_spend(key), name="budget.bot_spend")
         return entry.spent
+    failed_at = _bot_failed_at.get(key)
+    if failed_at is not None and time.monotonic() - failed_at < _INLINE_RETRY_S:
+        raise BudgetUnread(f"the spend of bot {bot!r} could not be read: ask again in a second")
     found: _BotSpend = await shared_load(_bot_loading, key, None, lambda: _load_bot_spend(key))
     return found.spent
 
 
-async def admit_bot(org: str, bot: str, op_name: str) -> None:
+async def admit_bot(org: str, bot: str) -> None:
     """The daily cost bound of the bot's quota (`bot_quota.quota_for`), checked once the
     op's role gate admitted the call: nothing for a bot with none, which reads no spend;
     429 RATE_LIMITED, reason `bot_daily_cost` (`limit_usd`, `spent_usd`, `retry_after_s`
@@ -726,9 +771,17 @@ async def admit_bot(org: str, bot: str, op_name: str) -> None:
     try:
         spent = await bot_spend(org, bot)
     except Exception as e:  # an unread spend refuses: the quota fails closed
-        log.warning("budget: bot spend unread for %s: %s", op_name, type(e).__name__)
         raise BackendUnavailableError(
             BOT_SPEND_UNREAD, reason="bot_spend_unread", retry_after_s=5
         ) from e
     if spent >= limit:
         raise bot_quota.cost_refusal(bot, spent, limit)
+
+
+async def admit_bot_of(auth: AuthInfo | None, org: str) -> None:
+    """`admit_bot` for the bot behind the call (`server.auth.agents.bot_of`) in the org it
+    acts in: nothing for a call no bot is behind, or with no org."""
+    from server.auth.agents import bot_of
+
+    if (bot := bot_of(auth)) and org:
+        await admit_bot(org, bot)

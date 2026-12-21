@@ -7549,10 +7549,8 @@ class RateLimitSettings(BaseModel):
     # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
     # org bucket's size; a trusted caller draws none.
     ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
-    # What a call meets when the rate limiter itself fails: refuse (503 BACKEND_UNAVAILABLE,
-    # reason rate_limiter_unavailable), admit_interactive (admit a person's own interactive
-    # read only) or admit (admit every call). Each call met is counted and listed in
-    # ops.incidents.
+    # On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a
+    # person's own interactive reads) or admit (every call).
     ratelimit_on_error: Annotated[Literal["refuse", "admit_interactive", "admit"], LIVE] = "refuse"
     # Share rate buckets across one server's web workers via a memory-mapped file, so a
     # keep-alive client pinned to one worker sees the full rate. auto = when

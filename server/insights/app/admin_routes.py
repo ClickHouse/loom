@@ -8,10 +8,11 @@ cross-cutting tables); handlers are dispatch+adapt only.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.auth import authz, machines
 from server.auth.authz import unwielded_note
 from server.clients._http import new_client
-from server.core import pg
+from server.core import bot_quota, pg
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -782,6 +783,15 @@ async def admin_ratelimit_set(
         )
     if input.subject is not None:
         return await _set_bot_quota(input, info, org)
+    if any(getattr(input, f) is not None for f in _QUOTA_FIELDS):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "`rate_per_s`, `burst`, `daily_requests` and `daily_cost_usd` "
+                "set a bot's quota and need `subject`",
+            },
+        )
     if not input.op_class:
         raise HTTPException(
             status_code=422,
@@ -874,14 +884,18 @@ async def admin_ratelimit_set(
     )
 
 
+# A bot quota's fields, and the bounds in force with none, which a governance record
+# compares with.
+_NO_QUOTA: Final = dataclasses.asdict(bot_quota.DEFAULT)
+_QUOTA_FIELDS: Final = tuple(_NO_QUOTA)
+
+
 async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> RatelimitSetOutput:
     """Install or remove the bot's own quota (`server.core.bot_quota`), in the org the body
     names, which must hold the bot."""
-    from server.core import bot_quota
     from server.core import runtime_overrides as ro
     from server.core.ratelimit import get_limiter
 
-    quota_fields = ("rate_per_s", "burst", "daily_requests", "daily_cost_usd")
     if not org or input.op_class or input.capacity is not None or input.rate is not None:
         raise HTTPException(
             status_code=422,
@@ -899,15 +913,13 @@ async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> Ratel
             detail={"code": "NOT_FOUND", "message": f"no bot {name!r} in org {org!r}"},
         )
     key = (org, name)
-    # The bounds in force with no quota, which a governance record compares with.
-    default = {"rate_per_s": None, "burst": None, "daily_requests": 0, "daily_cost_usd": 0.0}
     out: dict[str, Any] = {"ok": True, "scope": "subject", "key": name, "op_class": ""}
     out["subject"] = machines.subject(name)
     if input.clear:
-        await ro.clear(ro.RATELIMIT_SUBJECT, key, default=default)
+        await ro.clear(ro.RATELIMIT_SUBJECT, key, default=_NO_QUOTA)
         get_limiter().set_bot_quota(org, name, None)
         return RatelimitSetOutput.model_validate({**out, "cleared": True})
-    sent = {f: getattr(input, f) for f in quota_fields if getattr(input, f) is not None}
+    sent = {f: getattr(input, f) for f in _QUOTA_FIELDS if getattr(input, f) is not None}
     quota = bot_quota.parse_quota(sent)
     if quota is None:
         raise HTTPException(
@@ -919,7 +931,7 @@ async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> Ratel
             },
         )
     value = quota.stored()
-    await ro.put(ro.RATELIMIT_SUBJECT, key, value, default=default)
+    await ro.put(ro.RATELIMIT_SUBJECT, key, value, default=_NO_QUOTA)
     get_limiter().set_bot_quota(org, name, quota)
     return RatelimitSetOutput.model_validate({**out, **value})
 

@@ -85,8 +85,8 @@ def bot_of(auth: AuthInfo | None) -> str:
 def person_read(op_name: str, auth: AuthInfo | None, traffic_class: str) -> bool:
     """Whether `ratelimit_on_error: admit_interactive` admits the call while the limiter
     fails: a read-only op by a person's own token (no service account, no
-    `impersonated_by`, no bot behind it, a delegation's included) in the interactive class
-    ('' when unclassified)."""
+    `impersonated_by`, no bot behind it) in the interactive class ('' when unclassified).
+    A delegation token is never one: the bot it names in `act` is behind the call."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(op_name)
