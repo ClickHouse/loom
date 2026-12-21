@@ -375,6 +375,37 @@ def test_a_window_that_retargets_an_export_rebuilds_every_member_without_the_rew
     assert _targets(_runs(_run(tmp_path, repo, head, bumped, env))) == ["packages/lib"]
 
 
+def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_rewrite(
+    tmp_path: Path,
+) -> None:
+    """With the paths rewrite off, `app` resolves `@x/lib` through the workspace's link
+    `node_modules/@x/lib` by its export `./src/index.js`, which NodeNext reads as
+    `src/index.ts` before `src/index.tsx`. Adding `src/index.ts` beside `src/index.tsx`
+    moves `app`'s import, though no file of `app` and no manifest changed: the window
+    rebuilds every member. An added file the export does not reach rebuilds `lib` alone,
+    and so does the same window where no link leads `app` to the package."""
+    repo = _lib_workspace(tmp_path, {"index.tsx": "export const b = 1;\n"})
+    (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.js"))
+    node = {"module": "NodeNext", "moduleResolution": "NodeNext", "jsx": "react-jsx"}
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"compilerOptions": node, "include": ["src"]})
+    )
+    (repo / ".gitignore").write_text("node_modules/\n")  # installed, as a checkout's is
+    (repo / "node_modules/@x").mkdir(parents=True)
+    (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(repo, "resolve through the workspace link")
+    (repo / "packages/lib/src/index.ts").write_text("export const b = 2;\n")
+    head = _commit(repo, "an earlier source")
+    env = {"SCIP_TS_PATHS": "0"}
+    members = ["packages/app", "packages/lib"]
+    assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
+    (repo / "packages/lib/src/helper.ts").write_text("export const h = 1;\n")
+    helper = _commit(repo, "helper")
+    assert _targets(_runs(_run(tmp_path, repo, head, helper, env))) == ["packages/lib"]
+    (repo / "node_modules/@x/lib").unlink()
+    assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == ["packages/lib"]
+
+
 def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_member(
     tmp_path: Path,
 ) -> None:

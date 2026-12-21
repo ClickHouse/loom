@@ -3133,6 +3133,24 @@ def test_exports_moved_reads_the_fields_the_compiler_resolves_a_package_by(
     assert _MOD.exports_moved(tmp_path, base, ["packages/lib/package.json"]) is True
 
 
+def test_exports_moved_reads_a_directory_manifest_that_names_no_package(tmp_path: Path) -> None:
+    """A relative import of `packages/lib/src` resolves by the `main` of the directory's
+    `package.json`, which names no package: retargeting it moves the import, and a version
+    bump, or a manifest added with no field the compiler resolves by, moves none."""
+    path = tmp_path / "packages/lib/src/package.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"main": "./b.ts"}))
+    base = _commit(tmp_path, "base")
+    changed = ["packages/lib/src/package.json"]
+    path.write_text(json.dumps({"main": "./b.ts", "version": "1.0.1"}))
+    assert _MOD.exports_moved(tmp_path, base, changed) is False
+    path.write_text(json.dumps({"main": "./c.ts"}))
+    assert _MOD.exports_moved(tmp_path, base, changed) is True
+    (tmp_path / "packages/app/package.json").parent.mkdir(parents=True)
+    (tmp_path / "packages/app/package.json").write_text(json.dumps({"private": True}))
+    assert _MOD.exports_moved(tmp_path, base, ["packages/app/package.json"]) is False
+
+
 def test_exports_moved_reads_a_linked_manifest_at_the_base_through_its_link(
     tmp_path: Path,
 ) -> None:

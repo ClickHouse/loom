@@ -1316,8 +1316,9 @@ def _reach(
     each entry of the first of its roots that holds one, a file of any name or a
     directory, so adding or deleting one, or retargeting a link on the way to one, can move
     the import of each member that names the package. This over-approximates the harness,
-    which rebuilds every member only where its paths rewrite runs and the path moves an
-    alias that rewrite writes, or a link changes (`scip_ts_projects.sources_moved`): the
+    which rebuilds every member only where the path moves an alias its paths rewrite
+    writes, or without it the source a package linked in node_modules resolves its export
+    to, or a link changes (`scip_ts_projects.sources_moved`): the
     server reads no manifest, so it counts each such path of a window. An edit of a file
     that is no link at either end moves no export."""
     out: set[str] = set()

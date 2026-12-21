@@ -944,15 +944,19 @@ memory the workers process has. The full index of such a tree takes about an hou
   resolves an import it follows the workspace's link in `node_modules` for; a
   `package.json` that is a link changes when the file it names does),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
-  not change. Where the workspace `paths` rewrite runs, so does a window whose added or
-  deleted files move the source the rewrite maps an export to, or that changes a link (a
+  not change. So does a window whose added or deleted files move the source the
+  workspace `paths` rewrite maps an export to, or that changes a link (a
   retarget, a link added or deleted, a file turned into one or back) that a read of those
   sources passes (of every member, under an umbrella root): it takes the first file it finds of the forms the export's target can
   have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and expands a
   pattern export over the entries of its target's source root, so moving `src/index.ts`
   to `src/index/index.ts` moves each other package's imports of that package. Only a
   package whose aliases the rewrite writes into another package's or member's config
-  counts, so the one package of a checkout counts for none, and a window that adds or
+  counts, so the one package of a checkout counts for none. Without the rewrite only a
+  package a member reaches through the first `node_modules/<name>` in its directory or
+  above it counts, as the compiler resolves such a package's export to the first of the
+  same forms, `src/index.ts` before `src/index.tsx` for `./src/index.js` under NodeNext.
+  A window that adds or
   deletes only files no export reaches, or reaches after the file it takes, converts the
   files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows

@@ -511,9 +511,10 @@ cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # has_config: whether the window changes a config `scip_ts_projects.py has-config`
 # counts, the configs every member reads included, adds or deletes a TypeScript file that
-# can move a member an umbrella's include covers, or, with the paths rewrite, adds or
-# deletes a file or changes a link that moves an alias it writes; a check that fails,
-# rather than answering no, fails the run.
+# can move a member an umbrella's include covers, or adds or deletes a file or changes a
+# link that moves an alias the paths rewrite writes, or without it the source a package
+# linked in node_modules resolves its export to; a check that fails, rather than
+# answering no, fails the run.
 has_config() {
   local rc=0 projects=() rewrite=()
   ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
@@ -557,7 +558,8 @@ if [[ "$BASE" != "--full" ]]; then
     # file, so a window that changes one, a config a reference or a named project reads,
     # or a config one of them extends, converts the whole index (deleting a config one
     # still extends fails the indexer), and so does one that adds or deletes a file the
-    # paths rewrite resolves an export to, or changes a link on the way to one.
+    # paths rewrite, or without it the compiler through a link in node_modules, resolves
+    # an export to, or changes a link on the way to one.
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
@@ -565,7 +567,8 @@ if [[ "$BASE" != "--full" ]]; then
     # `--base`: a change to a config that was a hub at the base keeps every member too, as
     # does a window that moves a package's name or exports, which the compiler reads
     # through a workspace link in node_modules and the paths rewrite writes into every
-    # member's config, or, with the rewrite, a file it adds or deletes or a link it changes
+    # member's config, or a file it adds or deletes or a link it changes that moves an
+    # alias the rewrite writes, or without it the source of a linked package's export
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" --tree "$WORK/tree.json" \

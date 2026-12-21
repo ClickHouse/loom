@@ -23,8 +23,9 @@ cannot read it fails with a message. This module turns the oracle into:
   or `package.json` that makes it a member at one end of the window alone
   (`workspace_moved`), an added or deleted file that can move a member an
   umbrella's `include` covers (`covered_moved`), to a package's name or export
-  targets (`exports_moved`), or, where the workspace `paths` rewrite runs, to
-  the files its exports resolve to, by adding or deleting one or changing a
+  targets (`exports_moved`), or to the files the workspace `paths` rewrite
+  resolves its exports to, or without it those of a package a member reaches
+  through a link in node_modules, by adding or deleting one or changing a
   link (`sources_moved`), keeps the full set, and so does a TypeScript path
   that no member's directory holds when the window also selects a member or
   changes a manifest, a lockfile, a tsconfig or a jsconfig. A changed source
@@ -2066,18 +2067,18 @@ def _with_links(paths: list[str], links: dict[str, frozenset[str]]) -> list[str]
 # The fields an import of a package resolves by: those the workspace rewrite reads a
 # package's aliases from (`scip_ts_paths.py` `workspace_packages`, `paths_for`), and those
 # the compiler reads beside them where it resolves the package itself (`typings`,
-# `typesVersions`)
+# `typesVersions`), or a relative import of the manifest's directory, which names no
+# package (`main`, `types`, `typings`)
 _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module", "main")
 
 
-def _alias_fields(data: object) -> tuple[str, ...] | None:
-    """A manifest's `_ALIAS_FIELDS`, each as its JSON text, None when the rewrite lists no
-    package for it: no JSON object, or no name. The text keeps the order of an object's
-    keys, which the rewrite and the compiler read: a condition no standard one matches
-    takes the first target (`scip_ts_paths._pick`)."""
-    if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"]:
-        return None
-    return tuple(json.dumps(data.get(field)) for field in _ALIAS_FIELDS)
+def _alias_fields(data: object) -> tuple[str, ...]:
+    """A manifest's `_ALIAS_FIELDS`, each as its JSON text, every one `null` for no JSON
+    object, as for no manifest. The text keeps the order of an object's keys, which the
+    rewrite and the compiler read: a condition no standard one matches takes the first
+    target (`scip_ts_paths._pick`)."""
+    fields = data if isinstance(data, dict) else {}
+    return tuple(json.dumps(fields.get(field)) for field in _ALIAS_FIELDS)
 
 
 def _manifest_at(data: bytes) -> object:
@@ -2098,9 +2099,10 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     it the compiler follows the workspace's link in node_modules to the package and
     resolves the import by its `exports`, `types`, `typings`, `typesVersions` and `main`,
     so the window moves an import of a member whose files it does not change, whether
-    the rewrite runs or not. A manifest the base holds
-    as a link, or below a link to a directory, is read through it to the file it leads to
-    in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or where the
+    the rewrite runs or not. A manifest that names no package moves one too: a relative
+    import of its directory resolves by its `main`, `types` or `typings`. A manifest the
+    base holds as a link, or below a link to a directory, is read through it to the file
+    it leads to in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or where the
     base's link leads out of the tree or to nothing, or its manifest is past the read
     limit, each such `package.json` moves one."""
     wanted = {
@@ -2133,7 +2135,7 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
             head = _manifest_at((checkout / path).read_bytes())
         except OSError:  # deleted at the head, or no file there
             head = None
-        if _alias_fields(head) != before.get(path):
+        if _alias_fields(head) != before.get(path, _alias_fields(None)):
             return True
     return False
 
@@ -2144,11 +2146,17 @@ def sources_moved(
     changed: Iterable[str],
     deleted: Iterable[str],
     projects: Iterable[str] = (),
+    *,
+    paths: bool = True,
 ) -> bool:
     """Whether a window that changes `changed` and deletes `deleted` moves an alias the
     workspace rewrite writes into the configs of the members (`scip_ts_paths.py`) through
     a file it adds or deletes, the manifests' fields left as they are (`exports_moved`
-    reads those). The rewrite maps a package's export to the first file it finds of the
+    reads those). Without the rewrite (not `paths`) the compiler resolves a package a
+    member reaches through a link in node_modules (`_linked`) to the first source of its
+    export's forms as the rewrite does, `src/index.ts` before `src/index.tsx` for
+    `./src/index.js` under NodeNext, so the window moves an import of such a package
+    alone. The rewrite maps a package's export to the first file it finds of the
     forms the export's target can have, `src/index.ts` before `src/index/index.ts` for
     `./dist/index.js`, and a pattern export to each entry of its target's source root
     (`scip_ts_paths.package_sources`), so moving `src/index.ts` to `src/index/index.ts`
@@ -2191,6 +2199,7 @@ def sources_moved(
         for config in configs
         for pkg in rewrite.received(config, seen)
         if pkg[1] in real  # a stub exports nothing
+        and (paths or _linked(root, config, pkg[0], pkg[1]))
     }
     if relinked and aliased:
         read = _ReadPaths()
@@ -2204,6 +2213,18 @@ def sources_moved(
         != rewrite.package_sources(name, pkg_dir, data, at_base)
         for name, pkg_dir, data in aliased.values()
     )
+
+
+def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
+    """Whether the compiler resolves the package `name` from a file of the config in
+    `config` to `pkg_dir` with no `paths` alias: the first `node_modules/<name>` in that
+    directory or one above it, up to the checkout `root`, leads there, as Node reads it."""
+    for directory in (config, *config.parents):
+        if os.path.lexists(found := directory / "node_modules" / name):
+            return found.resolve() == pkg_dir.resolve()
+        if directory == root:
+            break
+    return False
 
 
 def _stubbed(member: Path) -> bool:
@@ -2811,17 +2832,17 @@ def main(argv: list[str] | None = None) -> int:
         "umbrella config there keeps the full set too (`hubs_at`), as does a change to a "
         "workspace package's tsconfig.json or package.json that makes it a member at one "
         "end of the window alone (`workspace_moved`); each changed manifest's name and "
-        "export targets are compared with theirs there (`exports_moved`); with "
-        "--workspace-paths, a changed path the diff from it lists as added is an "
-        "added one, and one it lists as a link at either end a changed link "
-        "(`sources_moved`)",
+        "export targets are compared with theirs there (`exports_moved`); a changed "
+        "path the diff from it lists as added is an added one, and one it lists as a "
+        "link at either end a changed link (`sources_moved`)",
     )
     filt.add_argument(
         "--workspace-paths",
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the members' configs "
         "(scip_ts_paths.py): a window that moves one by a file it adds or deletes or a "
-        "link it changes keeps the full set (`sources_moved`), as one that moves a "
+        "link it changes keeps the full set (`sources_moved`); without it, one that moves "
+        "the source a linked package's export resolves to does, as one that moves a "
         "manifest's exports does with or without it (`exports_moved`)",
     )
     filt.add_argument("--changed-file-list", type=Path)
@@ -2863,8 +2884,9 @@ def main(argv: list[str] | None = None) -> int:
         "has-config",
         help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
         "jsconfig, a discovered member's own config, or a config one of them, or a "
-        "project, extends or references, or, with --workspace-paths, adds or deletes a "
-        "file or changes a link that moves an alias the paths rewrite writes",
+        "project, extends or references, or adds or deletes a file or changes a link "
+        "that moves an alias the paths rewrite writes, or without it the source a "
+        "linked package's export resolves to",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
@@ -2885,7 +2907,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the configs "
         "(scip_ts_paths.py): a window whose added or deleted files or changed links move "
-        "one counts (`sources_moved`)",
+        "one counts (`sources_moved`); without it, one that moves the source a linked "
+        "package's export resolves to",
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
@@ -2937,8 +2960,10 @@ def main(argv: list[str] | None = None) -> int:
             if not counted and args.discovered and args.checkout:
                 tree = load_or_build_tree(args.checkout, args.tree, _explicit_configs(projects))
                 counted = covered_moved(tree, args.checkout, args.base, edited, deleted)
-            if not counted and args.workspace_paths and args.checkout:
-                counted = sources_moved(args.checkout, args.base, edited, deleted, projects)
+            if not counted and args.checkout:
+                counted = sources_moved(
+                    args.checkout, args.base, edited, deleted, projects, paths=args.workspace_paths
+                )
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(
                 f"has-config: cannot follow the tsconfig extends chains, the package.json"
@@ -2974,8 +2999,16 @@ def main(argv: list[str] | None = None) -> int:
                     # the compiler resolves a package through a workspace link in
                     # node_modules by the exports the rewrite reads, so with or without it
                     moved = exports_moved(args.checkout, args.base, changed)
-                if args.workspace_paths and not moved:
-                    moved = sources_moved(args.checkout, args.base, edited, deleted, args.projects)
+                if not moved:
+                    # the compiler resolves a linked package's export as the rewrite does
+                    moved = sources_moved(
+                        args.checkout,
+                        args.base,
+                        edited,
+                        deleted,
+                        args.projects,
+                        paths=args.workspace_paths,
+                    )
         except subprocess.CalledProcessError as e:  # the base, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
