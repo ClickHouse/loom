@@ -5,7 +5,6 @@
  * anything is sent.
  */
 import type { KnowledgeIngestTranscription } from "../api";
-import { type FileVerdict, isMediaJob } from "./fileIngest";
 import { fmtInt } from "./format";
 
 /** The most words a transcription takes, and the most characters in one. */
@@ -34,12 +33,6 @@ export const TRANSCRIPTION_DEFAULTS: TranscriptionForm = { language: "", speaker
 
 /** Why the server would refuse a field of the form, by field; empty when it takes them all. */
 export type TranscriptionRefusals = Partial<Record<"language" | "words", string>>;
-
-/** Whether a picked file is read as audio or video: the only files the options apply to,
- *  since the server names them as ignored on any other. */
-export function isMediaVerdict(verdict: FileVerdict): boolean {
-  return isMediaJob(verdict);
-}
 
 /** The words field's entries: each line trimmed, blank and repeated lines dropped. */
 function wordsOf(text: string): string[] {

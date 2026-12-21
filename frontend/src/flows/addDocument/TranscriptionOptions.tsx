@@ -90,7 +90,7 @@ export function TranscriptionOptions({
       <div>
         <TextAreaField
           id={`${id}words`}
-          label="Words to recognise (optional)"
+          label="Words to recognise"
           value={value.words}
           onChange={(words) => set({ words })}
           disabled={disabled}

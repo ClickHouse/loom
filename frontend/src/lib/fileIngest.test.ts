@@ -21,6 +21,7 @@ import {
   ingestClock,
   ingestFile,
   ingestStep,
+  isMediaJob,
   LOST_LABEL,
   lostLabels,
   titleFromName,
@@ -154,6 +155,16 @@ describe("fileVerdict", () => {
     expect(video).toMatchObject({ format: "", available: false, listed: false });
     expect(fileVerdict(file("call", "audio/mp4", size), withMedia).refusal).toMatch(/Export the audio only/);
     expect(fileVerdict(file("spec.pdf", "", size), withMedia).refusal).toBe(`spec.pdf is 200.0 MB; ${capSaid}`);
+  });
+});
+
+describe("isMediaJob", () => {
+  // Fails when a transcript's text counts as media: Add document would offer it transcription
+  // options the server names as ignored.
+  it("is true for audio and video only", () => {
+    expect(isMediaJob({ format: "audio" })).toBe(true);
+    expect(isMediaJob({ format: "video" })).toBe(true);
+    for (const format of ["pdf", "transcript", "text", ""]) expect(isMediaJob({ format })).toBe(false);
   });
 });
 

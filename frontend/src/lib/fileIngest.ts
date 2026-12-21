@@ -186,7 +186,8 @@ export const WAIT_CODES: ReadonlySet<string> = new Set([
   "optout_unreadable",
 ]);
 
-/** Whether a job's file is audio or video, which the server transcribes. */
+/** Whether a job's file, or a picked file's verdict, is audio or video, which the server
+ *  transcribes. */
 export function isMediaJob(status: Pick<KnowledgeIngestStatus, "format">): boolean {
   return MEDIA_FORMATS.has(status.format);
 }

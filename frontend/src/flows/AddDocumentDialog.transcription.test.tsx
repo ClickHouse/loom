@@ -3,6 +3,7 @@
  * `transcription` with the options changed from their defaults, refused before sending past
  * the server's bounds, and followed through the transcribe stage in the words of
  * `ingestStep`. A server a release behind that did not read them has its job cancelled.
+ * Every role that may add a document sees them.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -16,6 +17,8 @@ vi.mock("../api", async (importOriginal) => ({
   knowledgeIngestStatus: vi.fn(),
   cancelIngestion: vi.fn(),
   liveRevision: vi.fn(),
+  listKnowledge: vi.fn(),
+  listCollections: vi.fn(),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
@@ -26,19 +29,32 @@ import { toast } from "../components/Toast";
 import {
   cancelIngestion,
   ingestKnowledge,
+  type KnowledgeIngestJob,
   type KnowledgeIngestStatus,
   knowledgeFormats,
   knowledgeIngestStatus,
+  listCollections,
+  listKnowledge,
   liveRevision,
   uploadKnowledgeFile,
 } from "../api";
 import { ingestClock, ingestStep } from "../lib/fileIngest";
+import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
+import { ROLE_NAMESPACE, renderAsRoles } from "../test/renderAsRoles";
+import { Documents } from "../views/Documents";
 import { AddDocumentDialog } from "./AddDocumentDialog";
 
 const realSleep = ingestClock.sleep;
 const identity = { org: "o", namespace: "n" };
 const CANCELLED = "Not applied by this server: transcription options. The upload was cancelled; nothing was stored.";
+/** The ingest answer of a server a release behind, which queued the file without the options. */
+const QUEUED_WITHOUT: KnowledgeIngestJob = {
+  ingestion_id: "job-1",
+  state: "pending",
+  source_uri: "standup.m4a",
+  ignored_args: ["transcription"],
+};
 
 function media(state: string, more: Partial<KnowledgeIngestStatus> = {}): KnowledgeIngestStatus {
   return {
@@ -75,47 +91,47 @@ async function pick(dialog: HTMLElement, name: string, type: string) {
 async function setOptions(dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
   await user.type(within(dialog).getByLabelText("Spoken language"), "de");
   await user.click(within(dialog).getByRole("radio", { name: "Label speakers" }));
-  await user.type(within(dialog).getByLabelText(/^Words to recognise/), "Acme Cloud{Enter}quorum");
+  await user.type(within(dialog).getByLabelText("Words to recognise"), "Acme Cloud{Enter}quorum");
 }
 
 const upload = (dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) =>
   user.click(within(dialog).getByRole("button", { name: "Upload" }));
 
-describe("AddDocumentDialog transcription options", () => {
-  beforeEach(() => {
-    ingestClock.sleep = async () => {};
-    vi.mocked(knowledgeFormats).mockResolvedValue({
-      formats: [
-        { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
-        { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: true },
-        { format: "audio", extensions: ["m4a"], media_types: ["audio/mp4"], available: true },
-        { format: "video", extensions: ["mp4"], media_types: ["video/mp4"], available: true },
-      ],
-      max_upload_bytes: 1_000_000,
-      refused_extensions: [],
-      default_format: "text",
-    });
-    vi.mocked(uploadKnowledgeFile).mockResolvedValue({
-      upload_id: "up-1",
-      sha256: "",
-      size: 5,
-      filename: "standup.m4a",
-      format: "audio",
-      expires_at: "",
-    });
-    vi.mocked(ingestKnowledge).mockResolvedValue({
-      ingestion_id: "job-1",
-      state: "pending",
-      source_uri: "standup.m4a",
-    });
-    vi.mocked(liveRevision).mockResolvedValue(null);
+beforeEach(() => {
+  ingestClock.sleep = async () => {};
+  vi.mocked(knowledgeFormats).mockResolvedValue({
+    formats: [
+      { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
+      { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: true },
+      { format: "audio", extensions: ["m4a"], media_types: ["audio/mp4"], available: true },
+      { format: "video", extensions: ["mp4"], media_types: ["video/mp4"], available: true },
+    ],
+    max_upload_bytes: 1_000_000,
+    refused_extensions: [],
+    default_format: "text",
   });
-  afterEach(() => {
-    cleanup();
-    vi.resetAllMocks();
-    ingestClock.sleep = realSleep;
+  vi.mocked(uploadKnowledgeFile).mockResolvedValue({
+    upload_id: "up-1",
+    sha256: "",
+    size: 5,
+    filename: "standup.m4a",
+    format: "audio",
+    expires_at: "",
   });
+  vi.mocked(ingestKnowledge).mockResolvedValue({
+    ingestion_id: "job-1",
+    state: "pending",
+    source_uri: "standup.m4a",
+  });
+  vi.mocked(liveRevision).mockResolvedValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  ingestClock.sleep = realSleep;
+});
 
+describe("AddDocumentDialog transcription options", () => {
   it("shows the options for an audio or video file and not for a PDF", async () => {
     const { dialog } = mount();
     const user = await pick(dialog, "standup.m4a", "audio/mp4");
@@ -166,7 +182,7 @@ describe("AddDocumentDialog transcription options", () => {
     const { dialog } = mount();
     const user = await pick(dialog, "standup.m4a", "audio/mp4");
     const language = within(dialog).getByLabelText("Spoken language");
-    const words = within(dialog).getByLabelText(/^Words to recognise/);
+    const words = within(dialog).getByLabelText("Words to recognise");
     await user.type(language, "English");
     await user.type(words, "x".repeat(65));
     await upload(dialog, user);
@@ -221,12 +237,7 @@ describe("AddDocumentDialog transcription options", () => {
   // Fails when a job a server a release behind queued without the options is followed: the
   // recording would be transcribed without them and shown as added.
   it("cancels a job whose options the server did not read, and keeps the form", async () => {
-    vi.mocked(ingestKnowledge).mockResolvedValue({
-      ingestion_id: "job-1",
-      state: "pending",
-      source_uri: "standup.m4a",
-      ignored_args: ["transcription"],
-    });
+    vi.mocked(ingestKnowledge).mockResolvedValue(QUEUED_WITHOUT);
     vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "cancelled", cancelled: true });
     const { dialog, onAdded } = mount();
     const user = await pick(dialog, "standup.m4a", "audio/mp4");
@@ -243,12 +254,7 @@ describe("AddDocumentDialog transcription options", () => {
   });
 
   it("says a cancel that failed may leave the upload added without the options", async () => {
-    vi.mocked(ingestKnowledge).mockResolvedValue({
-      ingestion_id: "job-1",
-      state: "pending",
-      source_uri: "standup.m4a",
-      ignored_args: ["transcription"],
-    });
+    vi.mocked(ingestKnowledge).mockResolvedValue(QUEUED_WITHOUT);
     vi.mocked(cancelIngestion).mockRejectedValue(new Error("the connection closed"));
     const { dialog } = mount();
     const user = await pick(dialog, "standup.m4a", "audio/mp4");
@@ -256,6 +262,82 @@ describe("AddDocumentDialog transcription options", () => {
     await upload(dialog, user);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Not applied by this server: transcription options. Cancelling the upload failed, so it may be added without them: the connection closed",
+    );
+  });
+
+  // Fails when a job that published before its cancel is said to be not stored: the document
+  // stands, without the options, and the Library lists it.
+  it("says a job that published before its cancel was added without the options", async () => {
+    vi.mocked(ingestKnowledge).mockResolvedValue(QUEUED_WITHOUT);
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "ready", cancelled: false });
+    const { dialog, onAdded } = mount();
+    const user = await pick(dialog, "standup.m4a", "audio/mp4");
+    await setOptions(dialog, user);
+    await upload(dialog, user);
+    expect(
+      await within(dialog).findByText(
+        "Not applied by this server: transcription options. standup.m4a was already added without them.",
+      ),
+    ).toBeInTheDocument();
+    expect(onAdded).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a page left during the ingest call leaves the job queued: the recording would
+  // be transcribed without its options, and nobody told.
+  it("cancels a job queued without the options after the page has gone", async () => {
+    let answer: (job: KnowledgeIngestJob) => void = () => {};
+    vi.mocked(ingestKnowledge).mockReturnValue(new Promise((r) => (answer = r)));
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "cancelled", cancelled: true });
+    const { dialog } = mount();
+    const user = await pick(dialog, "standup.m4a", "audio/mp4");
+    await setOptions(dialog, user);
+    await upload(dialog, user);
+    await waitFor(() => expect(ingestKnowledge).toHaveBeenCalled());
+    cleanup();
+    answer(QUEUED_WITHOUT);
+    await waitFor(() => expect(cancelIngestion).toHaveBeenCalledWith(identity, "job-1"));
+    expect(knowledgeIngestStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("Add document's transcription options by role", () => {
+  beforeEach(() => {
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [], next_cursor: null });
+    vi.mocked(listCollections).mockResolvedValue({ collections: [], next_cursor: null });
+    useStore.setState({
+      authed: true,
+      identity: { org: "dev", namespace: ROLE_NAMESPACE, agent: "loom-ui" },
+      view: "knowledge",
+    });
+    history.replaceState(null, "", "/documents");
+  });
+  afterEach(() => {
+    useStore.setState({ identity: null, whoami: null, myNamespaces: null });
+    history.replaceState(null, "", "/");
+  });
+
+  // Fails when a role that may add a document is not offered the options, or a viewer
+  // reaches them: the op's own role decides who adds, and the options follow it.
+  it("shows them to every role that may add a document, and a viewer opens no Add document", async () => {
+    await renderAsRoles(
+      () => <Documents />,
+      ["viewer", "writer", "admin"],
+      async (role, view) => {
+        const user = userEvent.setup({ applyAccept: false });
+        // The empty Library's one Add, once the list is read.
+        await view.findByText("No documents yet");
+        const add = view.getByRole("button", { name: "Add document" });
+        await user.click(add);
+        if (role === "viewer") {
+          expect(add).toHaveAttribute("aria-disabled", "true");
+          expect(view.queryByRole("dialog")).toBeNull();
+          return;
+        }
+        const dialog = await view.findByRole("dialog", { name: "Add document" });
+        await pick(dialog, "standup.m4a", "audio/mp4");
+        expect(within(dialog).getByRole("group", { name: "Transcription" }), role).toBeInTheDocument();
+      },
     );
   });
 });

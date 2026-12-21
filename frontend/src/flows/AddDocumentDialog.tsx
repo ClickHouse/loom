@@ -68,7 +68,6 @@ import {
   transcribedLine,
 } from "../lib/fileIngest";
 import {
-  isMediaVerdict,
   TRANSCRIPTION_DEFAULTS,
   type TranscriptionForm,
   transcriptionBody,
@@ -298,7 +297,7 @@ export function AddDocumentDialog({
   const verdict = file ? fileVerdict(file, formats) : null;
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
-  const speechShown = mode === "file" && !!verdict && !verdict.refusal && isMediaVerdict(verdict);
+  const speechShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
   const speechErrors = speechShown && speechChecked ? transcriptionRefusals(speech) : {};
   const speechRefused = () => speechShown && Object.keys(transcriptionRefusals(speech)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
@@ -675,6 +674,9 @@ export function AddDocumentDialog({
       setStep("");
       setError(status.found ? `${file.name}: ${ingestStep(status)}` : "The ingest job was not found.");
     } catch (e) {
+      // Queued without its options: cancelled even when the page has gone meanwhile, or the
+      // recording would be transcribed without them and nobody told.
+      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri);
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
@@ -683,7 +685,6 @@ export function AddDocumentDialog({
         onOpenChange(false);
         return;
       }
-      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri);
       setFailure(failureOf(e, identity.namespace));
     }
     setBusy(null);

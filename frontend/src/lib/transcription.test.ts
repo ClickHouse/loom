@@ -1,12 +1,10 @@
 /**
  * Add document's transcription options: an upload with every option at its default sends no
- * `transcription`, a changed option is sent alone, the options apply to audio and video
- * only, and a value past the server's bounds is refused before anything is sent.
+ * `transcription`, a changed option is sent alone, and a value past the server's bounds is
+ * refused before anything is sent.
  */
 import { describe, expect, it } from "vitest";
-import type { FileVerdict } from "./fileIngest";
 import {
-  isMediaVerdict,
   TRANSCRIPTION_DEFAULTS,
   transcriptionBody,
   transcriptionRefusals,
@@ -15,7 +13,6 @@ import {
 } from "./transcription";
 
 const form = (more: Partial<typeof TRANSCRIPTION_DEFAULTS>) => ({ ...TRANSCRIPTION_DEFAULTS, ...more });
-const verdict = (format: string): FileVerdict => ({ format, available: true, refusal: "", listed: true });
 
 describe("transcriptionBody", () => {
   // Fails when a plain upload sends the field, which a server a release behind names as
@@ -32,14 +29,6 @@ describe("transcriptionBody", () => {
     expect(transcriptionBody(form({ words: " Acme Cloud \nquorum\n\nAcme Cloud" }))).toEqual({
       vocabulary: ["Acme Cloud", "quorum"],
     });
-  });
-});
-
-describe("isMediaVerdict", () => {
-  it("is true for audio and video only", () => {
-    expect(isMediaVerdict(verdict("audio"))).toBe(true);
-    expect(isMediaVerdict(verdict("video"))).toBe(true);
-    for (const format of ["pdf", "transcript", "text", ""]) expect(isMediaVerdict(verdict(format))).toBe(false);
   });
 });
 
