@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from server.assistant.api.models import AssistantAskInput, AssistantAskOutput
-from server.assistant.app import runtime, service
+from server.assistant.app import runtime
 from server.auth.context import current_auth
 from server.core.logging_config import request_id_var
 
@@ -15,6 +15,8 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
     answer = await runtime.ask(
         auth, inp.org, inp.namespace, messages, options=inp, request_id=request_id_var.get() or ""
     )
+    done = answer.completion
+    assert done is not None, "an answer that returned passed its checks"
     return AssistantAskOutput(
         mirrored=answer.mirrored,
         answer="".join(answer.text),
@@ -24,6 +26,8 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         unknown_names=answer.unknown_names,
         searched=answer.searched,
         coverage=answer.coverage,
-        model=service.current_definition().model,
-        completion=answer.completion,
+        # The model the answer ran on, as its completion names it, not the one the
+        # settings name now.
+        model=done.model,
+        completion=done,
     )

@@ -34,7 +34,7 @@ from server.llm import agent as model
 from server.observability import cost_accumulator, metrics, provider_budget
 from server.observability.event_args import request_work_columns
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -186,10 +186,23 @@ def test_a_live_route_change_leaves_a_running_answer_its_own_model_and_price(
         return {"results": []}
 
     turns = [Turn(calls=[(SEARCH, {"query": "q"})]), ABSTAIN]
-    _, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=switched)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=switched)
     assert not service.current_definition().has_verified_price()
     got = AssistantCompletion.model_validate(_done(events)["completion"])
     assert (got.model, got.cost_usd, got.cost_status) == ("fake-echo-1", 0.0, "reported")
+    # The whole chat response and the op name that model at their top level too.
+    whole = json.loads(whole_response(answer).body)
+    assert whole["model"] == whole["completion"]["model"] == "fake-echo-1"
+
+    async def answered(*_: Any, **__: Any) -> runtime.Answer:
+        return answer
+
+    monkeypatch.setattr(runtime, "ask", answered)
+    monkeypatch.setattr(runtime, "caller", lambda *_: _caller())
+    out = asyncio.run(
+        ask.handle_assistant_ask(AssistantAskInput(org=ORG, namespace=NS, question="hi"))
+    )
+    assert out.model == "fake-echo-1"
 
 
 def test_an_unknown_cost_is_never_a_number() -> None:
@@ -332,12 +345,27 @@ def test_the_chat_route_reads_its_options_and_names_the_rest(
     assert row["success"] is True
 
 
-@pytest.mark.parametrize("sent", [[], "400", {"answer_chars": 0}, {"answer_chars": "many"}])
+@pytest.mark.parametrize(
+    "sent",
+    [
+        [],
+        "400",
+        {"answer_chars": 0},
+        {"answer_chars": "many"},
+        # Unread keys no answer can list: a lone surrogate, which no UTF-8 encodes, and a
+        # key past the bound on listed names.
+        {"\ud800": 1},
+        {"k" * 4096: 1},
+    ],
+)
 def test_a_refused_option_is_the_callers_422_before_the_model_is_called(
     client: Any, scripted: list[list[dict[str, Any]]], sent: Any
 ) -> None:
     http, rows = client
-    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "loom": sent})
+    # Encoded as ASCII, which writes a lone surrogate as its escape.
+    body = json.dumps({"messages": QUESTION, "stream": False, "loom": sent})
+    headers = {**HEADERS, "Content-Type": "application/json"}
+    r = http.post(ROUTE, headers=headers, content=body)
     detail = r.json()["detail"]
     assert r.status_code == 422 and detail["code"] == "VALIDATION_FAILED"
     assert (detail["reason"], detail["outcome"]) == ("option_invalid", "misconfigured")

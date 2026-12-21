@@ -1,7 +1,8 @@
 """The assistant's per-answer options against a live server: the chat route reads them
 from the body's `loom` object and `assistant.ask` from its own fields, a refused value
 is the caller's 422 on both surfaces, a `loom` key the server does not read is named in
-`ignored_args`, and an answer ends with its completion.
+`ignored_args`, and an answer ends with its completion, whose prompt-cache figures the
+answer's own row of `cost.summary` by run holds.
 
 The refusals come before any model call, so they run against any server. The answer
 runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's assistant
@@ -20,7 +21,8 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import acl_change_adopted_async
+from tests.integration._cost_calls import window
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -63,43 +65,75 @@ async def test_a_refused_option_is_the_callers_422_on_both_surfaces(
     assert route.json()["detail"]["next_step"] == op.json()["detail"]["next_step"]
 
 
-async def test_an_answer_takes_its_options_and_ends_with_its_completion(
-    control_plane_url: str, mint_test_token: Callable[..., str]
-) -> None:
+def _offline_only() -> None:
     if os.environ.get(OFFLINE_SWITCH) != "1":
         pytest.skip(
             f"asks the assistant a question: set {OFFLINE_SWITCH}=1 for a server whose "
             "assistant answers with its offline provider (LOOM_ASSISTANT_PROVIDER=fake)"
         )
-    org, ns = unique_org("asst-options"), f"notes-{uuid.uuid4().hex[:6]}"
-    viewer = mint_test_token(
-        org=org, namespaces=[ns], roles=["viewer"], subject="viewer", ttl_seconds=TOKEN_TTL_S
-    )
-    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops")
-    question = [{"role": "user", "content": "What changed this week?"}]
-    options = {"answer_chars": 400, "colour": "red"}
 
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
-        # An answer reads under a token delegated from its asker's, which is capped by the
-        # asker's grant on the namespace.
+
+class _Asker:
+    """A viewer of a fresh namespace who asks the assistant, and an admin of its org."""
+
+    def __init__(self, client: httpx.AsyncClient, mint_test_token: Callable[..., str]) -> None:
+        self.client = client
+        self.org, self.ns = unique_org("asst-options"), f"notes-{uuid.uuid4().hex[:6]}"
+        self.viewer = mint_test_token(
+            org=self.org,
+            namespaces=[self.ns],
+            roles=["viewer"],
+            subject="viewer",
+            ttl_seconds=TOKEN_TTL_S,
+        )
+        self.admin = mint_test_token(
+            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops"
+        )
+
+    async def granted(self) -> None:
+        """An answer reads under a token delegated from its asker's, which is capped by the
+        asker's grant on the namespace."""
+        body = {"org": self.org, "namespace": self.ns, "subject": "viewer", "role": "viewer"}
         granted = await past_rate_limit(
-            lambda: client.post(
-                "/v1/grants.create",
-                json={"org": org, "namespace": ns, "subject": "viewer", "role": "viewer"},
-                headers={"Authorization": f"Bearer {admin}"},
+            lambda: self.client.post(
+                "/v1/grants.create", json=body, headers={"Authorization": f"Bearer {self.admin}"}
             )
         )
         assert granted.status_code == 200, granted.text
         await acl_change_adopted_async()
 
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        streamed: bool,
+        request_id: str,
+        loom: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {self.viewer}",
+            "X-Loom-Namespace": self.ns,
+            "X-Request-Id": request_id,
+        }
+        body = {"messages": messages, "stream": streamed, **({"loom": loom} if loom else {})}
+        return await past_rate_limit(lambda: self.client.post(ROUTE, json=body, headers=headers))
+
+
+async def test_an_answer_takes_its_options_and_ends_with_its_completion(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _offline_only()
+    question = [{"role": "user", "content": "What changed this week?"}]
+    options = {"answer_chars": 400, "colour": "red"}
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        asker = _Asker(client, mint_test_token)
+        await asker.granted()
+
         async def chat(streamed: bool, request_id: str) -> httpx.Response:
-            headers = {
-                "Authorization": f"Bearer {viewer}",
-                "X-Loom-Namespace": ns,
-                "X-Request-Id": request_id,
-            }
-            body = {"messages": question, "stream": streamed, "loom": options}
-            return await past_rate_limit(lambda: client.post(ROUTE, json=body, headers=headers))
+            return await asker.chat(
+                question, streamed=streamed, request_id=request_id, loom=options
+            )
 
         whole = await chat(False, "opts-whole")
         assert whole.status_code == 200, whole.text
@@ -123,3 +157,58 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert done["ignored_args"] == ["loom.colour"]
         assert done["completion"]["run_id"] == done["id"]
         assert done["completion"]["request_id"] == "opts-stream"
+
+
+async def test_an_answers_own_usage_row_holds_its_completions_cache_figures(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The second of two answers in one conversation: `cost.summary` by run, of the
+    answer's own op, holds the prompt-cache figures its completion reports. The offline
+    provider reports no prompt-cache use, so both read 0: the case covers the path from
+    the answer's ledger row to the summary."""
+    _offline_only()
+    question = [{"role": "user", "content": "What changed this week?"}]
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        asker = _Asker(client, mint_test_token)
+        await asker.granted()
+        first = await asker.chat(question, streamed=False, request_id="usage-first")
+        assert first.status_code == 200, first.text
+        said = first.json()["choices"][0]["message"]["content"]
+        follow_up = [
+            *question,
+            {"role": "assistant", "content": said},
+            {"role": "user", "content": "And the week before?"},
+        ]
+        second = await asker.chat(follow_up, streamed=False, request_id="usage-second")
+        assert second.status_code == 200, second.text
+        answered = second.json()
+        usage, run_id = answered["completion"]["usage"], answered["id"]
+        start, end = window()
+        body = {
+            "org": asker.org,
+            "namespace": asker.ns,
+            "from_date": start.isoformat(),
+            "to_date": end.isoformat(),
+            "group_by": ["run_id"],
+            # The answer's own row: the run's tool calls carry its run id too.
+            "operation": "assistant.ask",
+        }
+
+        async def row() -> dict[str, Any] | None:
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/cost.summary",
+                    json=body,
+                    headers={"Authorization": f"Bearer {asker.admin}"},
+                )
+            )
+            assert r.status_code == 200, r.text
+            return next((x for x in r.json()["rows"] if x["run_id"] == run_id), None)
+
+        got = await eventually(row, max_wait=30.0, description=f"the usage row of run {run_id}")
+    assert (got["ops"], got["cache_read_tokens"], got["cache_write_tokens"]) == (
+        1,
+        usage["cache_read"],
+        usage["cache_write"],
+    )

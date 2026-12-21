@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.assistant.domain.limits import MAX_MESSAGE_CHARS
+from server.assistant.domain.support import NONE, UNSUPPORTED
 from server.core.errors import ANSWER_BOUNDS, ErrorCategory, default_code
 
 # What a client does with an answer that ended: one supported or unchecked, one cut short
@@ -247,10 +248,10 @@ def answer_outcome(*, support: str, wrapped_up: bool, clarification: bool) -> An
     else `ok`."""
     if clarification:
         return "needs_choice"
-    if support == "none":
+    if support == NONE:
         return "no_answer"
     if wrapped_up:
         return "ok_partial"
-    if support == "unsupported":
+    if support == UNSUPPORTED:
         return "ok_unsupported"
     return "ok"

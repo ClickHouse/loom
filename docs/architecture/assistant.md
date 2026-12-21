@@ -282,9 +282,11 @@ never 0. The route and its model are fixed when the answer starts, so a live cha
 `assistant_model` or of the price reference applies from the next answer. The cost is not
 the ceiling's figure, which counts a reported send at its reservation when that is larger.
 `usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
-`out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` sums
-them as `cache_read_tokens` and `cache_write_tokens`, plus the prompt-cache tokens of the
-model calls its tool ops made, whose rows carry the same run id.
+`out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` with
+`operation: assistant.ask` reads that row alone, so its `cache_read_tokens` and
+`cache_write_tokens` are the completion's figures. Without the filter, the run's row also
+counts the model calls of the answer's tool ops, whose rows carry its run id, as its
+`cost_usd` counts their spend; the Usage page's run table shows that sum.
 
 The fields sit under `completion`, so an older SDK that folds an unknown event as a chunk
 reads no `usage` from it and keeps its token counts. Unlike the events before it,

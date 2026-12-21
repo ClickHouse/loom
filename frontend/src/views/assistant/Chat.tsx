@@ -42,7 +42,7 @@ const retryOffered = (t: Turn) =>
 
 /** What an answer cost and how long it took: "Cost $0.0123 · Took 4s", the cost marked
  *  "(estimated)" when part of it is, and "Cost unknown" when Loom could not price it. */
-export function completionLine(c: Completion): string {
+function completionLine(c: Completion): string {
   const cost =
     c.costUsd === null ? "Cost unknown" : `Cost ${usd(c.costUsd)}${c.costStatus === "estimated" ? " (estimated)" : ""}`;
   return `${cost} · Took ${fmtDuration(c.durationMs)}`;

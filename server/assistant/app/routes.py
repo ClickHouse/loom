@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
-from server.assistant.app import outcomes, runtime, service
+from server.assistant.app import outcomes, runtime
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -45,6 +45,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.listed_names import names_fit
 from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
@@ -337,23 +338,35 @@ async def _body(request: Request) -> dict[str, Any]:
     return payload
 
 
+# As the op transport refuses an unread argument name it cannot list
+# (`arg_check.unlisted_names_refusal`), before anything is spent.
+_UNLISTED_OPTIONS = (
+    "the loom options hold keys this build does not read that are not valid UTF-8 or too "
+    "long to list; nothing ran"
+)
+
+
 def ask_options(raw: Any) -> tuple[AskOptions, list[str]]:
     """The body's `loom` object as the answer's options, and the keys of it this build
-    does not read, each as `loom.<key>`. Absent: the defaults. Not an object, or a value an
-    option refuses: 422 `option_invalid`, naming the option."""
+    does not read, each as `loom.<key>`. Absent: the defaults. Not an object, a value an
+    option refuses, or unread keys that cannot all be listed (`names_fit`): 422
+    `option_invalid`."""
     if raw is None:
         return AskOptions(), []
     if not isinstance(raw, dict):
         raise ValidationError("the loom options must be a JSON object", reason="option_invalid")
+    # Every key the model does not declare, transport and identity names too: inside
+    # `loom` they are options this build does not know.
+    ignored = sorted(f"loom.{key}" for key in raw if key not in AskOptions.model_fields)
+    if not names_fit(ignored):
+        raise ValidationError(_UNLISTED_OPTIONS, reason="option_invalid")
     try:
         options = AskOptions.model_validate(raw)
     except pydantic.ValidationError as e:
         first = e.errors()[0]
         name = ".".join(str(part) for part in first["loc"])
         raise ValidationError(f"loom.{name}: {first['msg']}", reason="option_invalid") from e
-    # Every key the model does not declare, transport and identity names too: inside
-    # `loom` they are options this build does not know.
-    return options, sorted(f"loom.{key}" for key in raw if key not in AskOptions.model_fields)
+    return options, ignored
 
 
 def _charge(
@@ -503,12 +516,15 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             publication.commit()
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         _raise_failure(e, held.row.request_id)
+    done = answer.completion
+    assert done is not None, "an answer that ended passed its checks"
     return JSONResponse(
         {
             **({"mirrored": True} if answer.mirrored else {}),
             "id": answer.run_id,
             "object": "chat.completion",
-            "model": service.current_definition().model,
+            # The model the answer ran on, not the one the settings name now.
+            "model": done.model,
             "choices": [
                 {
                     "index": 0,
@@ -526,7 +542,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                 "completion_tokens": answer.completion_tokens,
                 "total_tokens": answer.prompt_tokens + answer.completion_tokens,
             },
-            "completion": answer.completion.model_dump() if answer.completion else None,
+            "completion": done.model_dump(),
             **({"ignored_args": answer.ignored_args} if answer.ignored_args else {}),
         },
         headers={"X-Request-Id": held.row.request_id},

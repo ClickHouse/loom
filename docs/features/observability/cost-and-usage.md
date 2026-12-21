@@ -275,6 +275,10 @@ read that returned items, and where its time and money went.
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
+  An assistant answer's run holds the answer's own row and the rows of its tool calls;
+  `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
+  `cache_write_tokens` are those of its completion
+  ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
 - **Session**: the `session_id` of the call's identity.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
