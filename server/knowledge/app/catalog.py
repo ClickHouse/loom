@@ -78,6 +78,7 @@ from server.knowledge.api.models_catalog import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    catalog_costs,
     catalog_page,
     catalog_probe,
     catalog_sets,
@@ -287,10 +288,6 @@ class _Mirrored:
     newest: datetime | None = None
 
 
-def _admin(viewer: Viewer) -> bool:
-    return viewer.namespace_admin or viewer.platform_admin
-
-
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
     """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
     return Viewer(
@@ -393,7 +390,7 @@ async def _mirrored(
     plan = await access.prepare(org, [namespace])
     bound = {s.source_id for s in srcs if (mirror, s.source_id) in plan.sources}
     shown = sorted(
-        s.source_id for s in srcs if _admin(_item_viewer(auth, s, viewer)) or s.source_id in bound
+        s.source_id for s in srcs if _item_viewer(auth, s, viewer).admin or s.source_id in bound
     )
     if not shown:
         return _Mirrored(unread=plan.unread or plan.failed)
@@ -863,7 +860,7 @@ async def _namespace_cards(
     listed, viewer = await asyncio.gather(
         source_store.list_sources(org, namespace), _viewer(auth, org, namespace)
     )
-    out = _Read(lint_ignored=lint and not _admin(viewer))
+    out = _Read(lint_ignored=lint and not viewer.admin)
     srcs = [
         s
         for s in listed
@@ -875,9 +872,9 @@ async def _namespace_cards(
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
 
     async def admin() -> bool:  # the grants `_viewer` read
-        return _admin(viewer)
+        return viewer.admin
 
-    summaries, details, stats, probes, rates = await asyncio.gather(
+    summaries, details, stats, probes, rates, costs = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want, pin),
@@ -887,8 +884,13 @@ async def _namespace_cards(
         sync_health.rate_views(
             org,
             [s for s in srcs if s.credential_mode != "connected"],
-            admin=want.has("rate") and _admin(viewer),
+            admin=want.has("rate") and viewer.admin,
             op=OP,
+        ),
+        # The spend, to an admin who asked for it: one ledger read for the namespace,
+        # plus one of the mirrors' rows for a platform admin.
+        catalog_costs.cost_views(
+            viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
         ),
     )
     if not summaries:  # `cards_of` answers {} for sources it could not read
@@ -908,12 +910,13 @@ async def _namespace_cards(
     for src in srcs:
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows.stats
         item_viewer = _item_viewer(auth, src, viewer)
-        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, _admin(viewer))
+        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, viewer.admin)
         summary = summaries.get(src.name) or SourceCardSummary()
         built = _card(
             src, summary, held.get(src.name), seen, probes or {}, want=want, lint=lint, now=now
         )
         built.card.rate = (rates or {}).get(src.source_id)
+        built.card.cost_30d = (costs or {}).get(src.source_id)
         out.cards.append(built.card)
         if built.line is not None:
             out.lines.append(Line(namespace, src.name, built.line))

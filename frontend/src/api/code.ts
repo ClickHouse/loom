@@ -4,6 +4,7 @@
 import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
+import type { SourceCardSummary } from "./catalog";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -352,6 +353,16 @@ export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions, CodeR
   link_template: string;
   /** The fields the server did not read: a build a release behind names the anchor options. */
   ignored_args?: string[];
+  /** The document set's card as stored, with this call's lint advice; an older server
+   *  answers none. */
+  card?: SourceCardSummary | null;
+}
+
+/** The card of the repository's document set, each sent only when changed: its description
+ *  ("" clears it) and its tags ([] clears them). An unset one keeps the stored value. */
+export interface CodeRepoCardFields {
+  description?: string;
+  tags?: string[];
 }
 
 /** Where the documents go and how `{doc_path}` and the `path:` facets read; each is sent
@@ -378,7 +389,9 @@ export interface CodeRepoAnchorOptions {
 export async function setCodeRepoDocuments(
   org: string,
   namespace: string,
-  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions & CodeRepoPlacement,
+  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions &
+    CodeRepoPlacement &
+    CodeRepoCardFields,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }

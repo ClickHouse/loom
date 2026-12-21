@@ -7347,6 +7347,7 @@ export interface CatalogCard {
   probe?: ProbeView | null;
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
+  cost_30d?: CostView | null;
   continued?: boolean;
 }
 
@@ -7433,6 +7434,13 @@ export interface KnowledgeSourceRate {
   rate_rps?: number | null;
   paused_until?: string;
   rate_limited_24h?: number;
+}
+
+export interface CostView {
+  embedding_usd: number;
+  extraction_usd: number;
+  includes_mirrors: boolean;
+  window_days?: number;
 }
 
 export interface PushedSet {
