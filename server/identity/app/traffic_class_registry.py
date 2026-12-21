@@ -100,18 +100,20 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
         return ""
 
 
-def note_registered(org: str, namespace: str, row: dict[str, Any], *, cache: bool = True) -> None:
+def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
     """A registration this process just wrote. Drop the entry, which voids a read under way
     (it may have begun before the write); under ClickHouse-only then cache the row's class,
     so the next request does not re-read a row we have in hand. Under the Postgres authority
     the drop alone: another write's notice may have arrived since, and an
-    autoregistration's row may have lost to an explicit one. `cache=False`, the drop alone
-    too: a call without a token reads only this cache and never fills it, so a class cached
-    from its own registration would hold for the cache's lifetime and then fall back."""
+    autoregistration's row may have lost to an explicit one. For a call without a token,
+    the drop alone too: such calls read only this cache and never fill it, so a class cached
+    from their registration would hold for the cache's lifetime and then fall back."""
+    from server.auth.context import current_auth
+
     if not org or not namespace:
         return
     _cache.pop((org, namespace))
-    if cache and not pg.enabled():
+    if current_auth() is not None and not pg.enabled():
         _cache.put((org, namespace), class_from_registry_row(row), _cache.before_read(org))
 
 

@@ -429,6 +429,8 @@ async def test_under_clickhouse_only_entries_live_their_ttl(
     assert await capture_consent.resolve(ORG, "ns") == "all"
     capture_consent.invalidate()
     assert not _consent_cached(ORG, "ns")
+    # A signed-in register: a call without a token never caches its class.
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: object())
     reg.note_registered(ORG, "ns", {"kind": "bench", "tags": []})
     assert reg.cached_class(ORG, "ns") == "bench"
     reg.forget_all()

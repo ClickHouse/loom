@@ -421,12 +421,14 @@ async def run_one(
     writes = 0
     if not skip_write:
         # As bench, which the namespace gc retires once idle: a bare first write without a
-        # token on a single-user server registers a memory namespace, which stays.
+        # token on a single-user server registers a memory namespace, which stays. A salted
+        # store is written for other arms to re-read (`--skip-write`), so it is kept.
         await register_bench_namespace(
             lambda p, b: _post(client, base_url + p, b, token),
             org=org,
             namespace=ns,
             description=f"time-dialog question {qid}",
+            keep=bool(namespace_salt),
         )
         sem = asyncio.Semaphore(write_concurrency)
 

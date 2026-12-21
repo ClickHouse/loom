@@ -953,7 +953,8 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         exported += done == 0
     if not names or not token:
         # Unlisted without a token: rows written before their namespace was registered, and
-        # every namespace on a server with another identity provider.
+        # a namespace written only without a token on a server with another identity
+        # provider, which registers none.
         alone = printed_command(["--namespace", "NS", "--out", str(out_dir / "NS")])
         print(
             (

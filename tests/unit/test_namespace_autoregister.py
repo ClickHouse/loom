@@ -673,7 +673,9 @@ async def test_a_registration_without_a_token_leaves_the_class_cache_to_the_call
     await _first_write(monkeypatch, None)  # type: ignore[arg-type]
     assert tcr.cached_class("o", "team") is None
     ar.forget_all()
-    await _first_write(monkeypatch, _principal("alice"))
+    alice = _principal("alice")
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: alice)  # as transports bind
+    await _first_write(monkeypatch, alice)
     assert tcr.cached_class("o", "team") is not None
     tcr.forget_all()
 
