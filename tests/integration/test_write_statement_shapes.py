@@ -22,7 +22,7 @@ neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the Click
 authority `memory.set` must show its insert fences, the control that the rules see a
 KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
 Postgres statement on one of these paths fails its request, and every request must
-answer 200.
+answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -1010,6 +1010,10 @@ async def _sent_once(
         sent = {"X-Request-Id": request_id, **(headers or {})}
         r = await http.post(f"/v1/{name}", json=body, headers=sent)
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
+        # A failed or handed-off erasure answers 200 too, and its statements stop short of
+        # the op's.
+        if name == "erasure.request":
+            assert r.json()["status"] == "completed", f"{name}: {r.text[:400]}"
         return r
 
     async def call(
