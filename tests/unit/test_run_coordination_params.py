@@ -236,6 +236,17 @@ async def test_the_check_limit_read_binds_one_calls_ids_in_one_field() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_stored_commits_read_binds_one_calls_ids_in_one_field() -> None:
+    ch = RecordingCH().on("FROM loom.run_checks", [])
+    ids = [f"{i:02d}" + "c" * (CHECK_ID_CHARS - 2) for i in range(CHECKS_PER_CALL)]
+    assert await run_checks.stored_commits(ch, "o", "n" * 64, "r" * 128, ids) == {}
+    (statement,) = ch.statements()
+    assert _fits(statement.params["ids"]) and _limit(statement.sql) >= CHECKS_PER_CALL
+    assert await run_checks.stored_commits(ch, "o", "n", "r", []) == {}
+    assert len(ch.statements()) == 1, "no ids read nothing"
+
+
+@pytest.mark.asyncio
 async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
     """run.active's widest call: 20 namespaces beside its own, 20 actors, 10 clients and
     10 repository ids, each at its longest. No list is sliced, so each binds whole."""

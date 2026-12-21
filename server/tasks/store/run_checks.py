@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
-from server.tasks.domain.run_states import OBSERVED_SOURCES
+from server.tasks.domain.run_states import CHECKS_PER_CALL, OBSERVED_SOURCES
 from server.tasks.store.rows import RunCheckRow
 
 # Every DDL column, in DDL order.
@@ -68,6 +68,28 @@ async def counts(ch: Any, org: str, ns: str, run_id: str, ids: Sequence[str]) ->
     return (int(row["n"]), int(row["present"])) if row else (0, 0)
 
 
+async def stored_commits(
+    ch: Any, org: str, ns: str, run_id: str, ids: Sequence[str]
+) -> dict[str, str]:
+    """The commit each of `ids` the run holds is stored with, its newest version's; an id
+    the run does not hold is left out. No FINAL: `argMax` over the versions picks the one
+    FINAL keeps. `ids` is one call's checks, at most 50 ids of 64 characters."""
+    if not ids:
+        return {}
+    rows = await ch.query_all(
+        f"""
+        SELECT check_id, argMax(commit_sha, version) AS commit_sha
+        FROM loom.run_checks
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{rid:String}}
+             AND check_id IN {{ids:Array(String)}}
+        GROUP BY check_id
+        LIMIT {CHECKS_PER_CALL}
+        """,
+        params={"org": org, "ns": ns, "rid": run_id, "ids": list(ids)},
+    )
+    return {str(r["check_id"]): str(r["commit_sha"]) for r in rows}
+
+
 async def insert_checks(ch: Any, rows: Sequence[RunCheckRow]) -> None:
     """Write the checks, answered once they are readable."""
     if rows:
@@ -99,11 +121,11 @@ async def summaries(
     """One row per `(namespace, run_id)` pair and check name: the newest result with who
     reported it and its commit, its streak and the failing streak over the name's
     `SUMMARY_DEPTH` newest results with `skipped` ones removed, all failures, the newest
-    run and failure, and the newest pass of each requirement the name covers (its time,
-    commit and source) and the newest a hook or CI reported. The streaks are folded here,
-    so no result array leaves ClickHouse. `maxIf` over no row answers the epoch, which
-    `check_summaries` reads as none. The pairs are bound a slice at a time; each row
-    depends on one pair."""
+    run and failure, the newest pass of each requirement the name covers (its time, commit
+    and source), and the newest a hook or CI reported (its time and commit). The streaks
+    are folded here, so no result array leaves ClickHouse. `maxIf` over no row answers the
+    epoch, which `check_summaries` reads as none. The pairs are bound a slice at a time;
+    each row depends on one pair."""
     return await query_all_sliced(
         ch,
         f"""
@@ -129,7 +151,7 @@ async def summaries(
                        result = 'pass' AND requirement != ''
                    ) AS req_pass,
                    maxMapIf(
-                       [requirement], [toUnixTimestamp64Milli(ran_at)],
+                       [requirement], [(toUnixTimestamp64Milli(ran_at), commit_sha)],
                        result = 'pass' AND requirement != ''
                        AND source IN {{observed:Array(String)}}
                    ) AS req_seen,

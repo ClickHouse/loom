@@ -152,10 +152,11 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     # The limit is read with the run, before any write: a report that would take the run
     # past it stores nothing.
     with own_write_reads():
-        resolved, stored, admitted = await asyncio.gather(
+        resolved, stored, admitted, held = await asyncio.gather(
             resolve_run(org, ns, run_id),
             state_store.fetch_state(ch, org, ns, run_id),
             admit_checks(ch, org, ns, run_id, list(drafts)),
+            checks_store.stored_commits(ch, org, ns, run_id, _uncommitted(drafts)),
             return_exceptions=True,
         )
     # Every read has ended: a run the caller cannot reach answers as missing before a
@@ -168,13 +169,15 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
         if isinstance(admitted, RunChecksLimitError):
             metrics.record_run_progress(part="check", accepted=False)
         raise admitted
+    if isinstance(held, BaseException):
+        raise held
     run = resolved.row
     out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = iso_utc_ms(stored.get("live_signal_at"))
     # A check that names no commit ran on the head this call names, else the run's.
     head = (input.head_sha or "").lower() or str((stored or {}).get("head_sha") or "")
-    checks, blacklisted = await check_rows(run, drafts, now, head=head)
+    checks, blacklisted = await check_rows(run, drafts, now, head=head, held=held)
     if checks:
         metrics.record_run_progress(part="check", accepted=True)
     row, skipped = await _state_row(input, run, stored, checked=bool(checks))
@@ -390,13 +393,25 @@ async def admit_checks(ch: Any, org: str, ns: str, run_id: str, ids: Sequence[st
         raise RunChecksLimitError(RUN_CHECKS_MAX, held)
 
 
+def _uncommitted(drafts: Mapping[str, CheckDraft]) -> list[str]:
+    """The ids of the drafts whose check names no commit."""
+    return [check_id for check_id, d in drafts.items() if not d.check.commit_sha]
+
+
 async def check_rows(
-    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime, *, head: str = ""
+    run: RunLedgerRow,
+    drafts: Mapping[str, CheckDraft],
+    now: datetime,
+    *,
+    head: str,
+    held: Mapping[str, str],
 ) -> tuple[list[RunCheckRow], list[str]]:
     """The rows the admitted `drafts` store for the run `run`, with the run's identity
-    tuple, the writer as `actor` and, for a check that names no commit, `head` as the one
-    it ran against; and each command or summary a blacklist pattern of the run's namespace
-    matches, stored empty and named as `"checks[<i>].<field>: blacklisted"`."""
+    tuple, the writer as `actor` and the commit each ran against: its own, else, for an id
+    the run holds, the commit in `held` it was stored with, so a resend at a session's
+    close never moves it to a later head, else `head`; and each command or summary a
+    blacklist pattern of the run's namespace matches, stored empty and named as
+    `"checks[<i>].<field>: blacklisted"`."""
     if not drafts:
         return [], []
     org, ns = str(run["org"]), str(run["namespace"])
@@ -433,7 +448,7 @@ async def check_rows(
                 "duration_ms": c.duration_ms,
                 "recorded_at": now,
                 "version": version,
-                "commit_sha": c.commit_sha.lower() or head,
+                "commit_sha": c.commit_sha.lower() or held.get(check_id, head),
             }
         )
     return rows, skipped
@@ -446,19 +461,21 @@ async def record_close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[Check
     status, so a close that fails after them leaves rows a retry with the same ids
     replaces. A text the blacklist empties is stored empty and not named: the close's
     answer has no `skipped`, as for its summary's texts. A check that names no commit
-    ran on the run's head, read from its live state only when one does."""
+    ran on the head the run's live state holds, read beside the limit, unless the run
+    holds its id already (`check_rows`)."""
     if not checks:
         return 0
     org, ns = str(run["org"]), str(run["namespace"])
     now, run_id = naive_utc_now_ms(), str(run["run_id"])
     drafts = check_drafts(run_id, checks, now)
-    await admit_checks(ch, org, ns, run_id, list(drafts))
-    head = ""
-    if any(not c.commit_sha for c in checks):
-        with own_write_reads():
-            stored = await state_store.fetch_state(ch, org, ns, run_id)
-        head = str((stored or {}).get("head_sha") or "")
-    rows, _ = await check_rows(run, drafts, now, head=head)
+    with own_write_reads():
+        _, stored, held = await asyncio.gather(
+            admit_checks(ch, org, ns, run_id, list(drafts)),
+            state_store.fetch_state(ch, org, ns, run_id),
+            checks_store.stored_commits(ch, org, ns, run_id, _uncommitted(drafts)),
+        )
+    head = str((stored or {}).get("head_sha") or "")
+    rows, _ = await check_rows(run, drafts, now, head=head, held=held)
     await checks_store.insert_checks(ch, rows)
     return len(rows)
 
@@ -924,12 +941,14 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     return {
         "summary": stored_summary(run.get("summary")),
         "requirements": _REQUIREMENTS.validate_python(
-            requirement_views(run.get("requirements"), found.summaries, head)
+            requirement_views(run.get("requirements"), found.summaries, head_sha=head)
         ),
         "decisions": decisions.result(),
         "state": state,
         "own": own,
-        "checks": _CHECK_SUMMARIES.validate_python(check_summary_views(found.summaries, head)),
+        "checks": _CHECK_SUMMARIES.validate_python(
+            check_summary_views(found.summaries, head_sha=head)
+        ),
         "check_runs": _check_views(found.rows),
         "intents": intents or [],
         "intents_expired": expired,

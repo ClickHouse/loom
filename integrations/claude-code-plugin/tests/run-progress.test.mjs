@@ -13,6 +13,7 @@ import {
   SIGNAL_EVENTS,
   THROTTLE_MS,
   checkoutFacts,
+  checkoutHead,
   claimSend,
   codexRunLine,
   endRunState,
@@ -278,6 +279,22 @@ test("the checkout's branch, HEAD and merge base come from git, and what git can
   g("checkout", "-q", "--detach");
   assert.deepEqual(checkoutFacts(dir), { branch: "", head_sha: head, base_commit: base });
   assert.deepEqual(checkoutFacts(path.join(dir, "missing")), {});
+});
+
+test("a check's commit is the checkout's HEAD, wherever a checkout or a reset moved it", (t) => {
+  const dir = tmpDir(t);
+  const g = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  assert.equal(checkoutHead(dir), "", "no commit yet");
+  const commit = (m) => g("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", m);
+  commit("base");
+  const base = g("rev-parse", "HEAD");
+  commit("work");
+  assert.equal(checkoutHead(dir), g("rev-parse", "HEAD"));
+  g("checkout", "-q", "--detach", base);
+  assert.equal(checkoutHead(dir), base);
+  assert.equal(checkoutHead(""), "");
+  assert.equal(checkoutHead(path.join(dir, "missing")), "");
 });
 
 test("a report names the session's run, its stamped turn and wait, and off the record nothing else", () => {

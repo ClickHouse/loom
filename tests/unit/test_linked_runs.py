@@ -157,7 +157,7 @@ class Reads:
                 "reqs": ["R1"],
                 "last_fail": datetime(1970, 1, 1),
                 "req_pass": (["R1"], [(_T0_MS, "a" * 40, "hook")]),
-                "req_seen": (["R1"], [_T0_MS]),
+                "req_seen": (["R1"], [(_T0_MS, "a" * 40)]),
                 "latest_source": "hook",
                 "latest_commit_sha": "a" * 40,
             }
@@ -165,7 +165,7 @@ class Reads:
         ]
 
     async def states_of(self, ch: Any, org: str, pairs: Any, **kw: Any) -> list[dict[str, Any]]:
-        if "checks" in self.fail:
+        if "states" in self.fail:
             raise RuntimeError("states down")
         self.state_pairs += list(pairs)
         return [
@@ -296,8 +296,8 @@ async def test_a_check_on_a_commit_before_the_runs_head_reads_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R1 passed on commit a…a and the run's live state is at b…b: a reviewer of the PR
-    sees R1 covered by the hook, and stale, beside the check that ran on a…a. The run
-    shown as presence has its state left unread and shows no staleness."""
+    sees R1 covered, stale and not observed on the head, beside the check that ran on
+    a…a. The run shown as presence has its state left unread and shows no staleness."""
     reads = Reads(
         monkeypatch,
         [_head("open", "r1"), _head("closed", "r2", minute=1)],
@@ -309,7 +309,7 @@ async def test_a_check_on_a_commit_before_the_runs_head_reads_stale(
     got = await views_for_links("o", REPO_ID, links, with_checks=True, with_summary=True)
     whole, shown = got.by_pr[8]
     r1 = whole["requirements"][0]
-    assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, True, True)
+    assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, False, True)
     assert r1["latest_check_commit_sha"] == "a" * 40
     (check,) = whole["checks"]
     assert (check["latest_source"], check["latest_commit_sha"], check["stale"]) == (
@@ -320,6 +320,22 @@ async def test_a_check_on_a_commit_before_the_runs_head_reads_stale(
     assert reads.state_pairs == [("open", "r1")]
     assert shown["requirements"][0] == {"id": "R1", "covered": True}
     assert shown["checks"] == [{"name": "pytest", "latest": "pass", "streak": 2}]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_head_read_keeps_the_checks_and_reads_nothing_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = Reads(
+        monkeypatch, [_head("ns", "r1")], fail={"states"}, head_shas={("ns", "r1"): "b" * 40}
+    )
+    got = await views_for_links(
+        "o", REPO_ID, [_link(9, "ns", "r1")], with_checks=True, with_summary=True
+    )
+    (view,) = got.by_pr[9]
+    assert got.causes == () and reads.state_pairs == []
+    assert view["requirements"][0]["covered"] is True and view["requirements"][0]["stale"] is False
+    assert view["checks"][0]["stale"] is False
 
 
 @pytest.mark.asyncio

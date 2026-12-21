@@ -227,7 +227,7 @@ async def _coverage(
     ch: KeptCH, run_id: str, ids: list[str], head: str = ""
 ) -> dict[str, RequirementCoverage]:
     found = check_summaries(await store.summaries(ch, ORG, [(NS, run_id)]))
-    return coverage(ids, found.get((NS, run_id), []), head)
+    return coverage(ids, found.get((NS, run_id), []), head_sha=head)
 
 
 async def _covered(ch: KeptCH, run_id: str, ids: list[str]) -> dict[str, bool]:
@@ -277,7 +277,7 @@ async def test_a_requirement_passed_on_an_older_commit_reads_stale_until_checked
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
     assert (r1.covered, r1.stale, r1.newest) == (True, True, CheckPass(at[0], A, "agent"))
     (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
-    (view,) = check_summary_views([summary], C)
+    (view,) = check_summary_views([summary], head_sha=C)
     assert (view["latest_source"], view["latest_commit_sha"], view["stale"]) == ("agent", A, True)
     await _insert(ch, [_row("r1", "b", "pass", at[2], requirement="R1", commit_sha=C)])
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
@@ -323,13 +323,13 @@ async def test_a_row_stored_before_the_commit_column_reads_covered_and_never_sta
     """A row an older build wrote has no `commit_sha`: it reads '' and stays covered,
     neither stale nor named by a commit."""
     ch = _kept(tmp_path)
-    old = {k: v for k, v in _row("r1", "a", "pass", START, requirement="R1").items()}
+    old = _row("r1", "a", "pass", START, requirement="R1")
     del old["commit_sha"]
     await _insert(ch, [old])
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
     assert (r1.covered, r1.stale, r1.newest) == (True, False, CheckPass(START, "", "agent"))
     (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
-    assert (summary.latest_commit_sha, check_summary_views([summary], C)[0]["stale"]) == (
+    assert (summary.latest_commit_sha, check_summary_views([summary], head_sha=C)[0]["stale"]) == (
         "",
         False,
     )
@@ -352,3 +352,14 @@ async def test_the_latest_results_source_and_commit_skip_a_skipped_result(
     (r1,), (r2,) = got[(NS, "r1")], got[(NS, "r2")]
     assert (r1.latest, r1.latest_source, r1.latest_commit_sha) == ("fail", "ci", A)
     assert (r2.latest, r2.latest_source, r2.latest_commit_sha) == ("skipped", "", "")
+
+
+@pytest.mark.asyncio
+async def test_stored_commits_answer_each_held_ids_newest_version(tmp_path: Path) -> None:
+    ch = _kept(tmp_path)
+    first = _row("r1", "c1", "pass", START, commit_sha=A)
+    await store.insert_checks(ch, [first, _row("r1", "c2", "pass", START)])
+    await store.insert_checks(ch, [{**first, "commit_sha": B, "version": 2}])
+    got = await store.stored_commits(ch, ORG, NS, "r1", ["c1", "c2", "c3"])
+    assert got == {"c1": B, "c2": ""}
+    assert await store.stored_commits(ch, ORG, NS, "other", ["c1"]) == {}

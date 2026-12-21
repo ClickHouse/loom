@@ -111,10 +111,16 @@ async def views_for_links(
     checks: dict[Pair, list[CheckSummary]] | None = {}
     head_shas: dict[Pair, str] = {}
     if with_checks or with_summary:
-        found = await _optional(
-            "checks_unread", causes, _checks_and_heads(ch, org, pairs, full_pairs), None
+        found, head_shas = await asyncio.gather(
+            _optional(
+                "checks_unread",
+                causes,
+                checks_store.summaries(ch, org, pairs, concurrency=_CONCURRENCY),
+                None,
+            ),
+            _head_shas(ch, org, full_pairs),
         )
-        checks, head_shas = (None, {}) if found is None else found
+        checks = None if found is None else check_summaries(found)
     decisions: dict[Pair, list[Any]] = {}
     if decisions_per_run > 0 and full_pairs:
         decisions = await _decisions(org, full_pairs, decisions_per_run, decision_runs, causes)
@@ -175,18 +181,19 @@ async def link_tiers(
     return out
 
 
-async def _checks_and_heads(
-    ch: Any, org: str, pairs: Sequence[Pair], full_pairs: Sequence[Pair]
-) -> tuple[dict[Pair, list[CheckSummary]], dict[Pair, str]]:
-    """The check summaries of the runs `pairs`, and the head each run listed whole
-    (`full_pairs`) has in its live state, read at once: a check is stale against its
-    run's head, and a run shown as presence shows no staleness."""
-    found, states = await asyncio.gather(
-        checks_store.summaries(ch, org, pairs, concurrency=_CONCURRENCY),
-        state_store.states_of(ch, org, full_pairs),
-    )
-    heads = {(str(s["namespace"]), str(s["run_id"])): str(s.get("head_sha") or "") for s in states}
-    return check_summaries(found), heads
+async def _head_shas(ch: Any, org: str, full_pairs: Sequence[Pair]) -> dict[Pair, str]:
+    """The head each run listed whole (`full_pairs`) has in its live state, which its
+    checks and requirements are stale against; none for a run shown as presence, which
+    shows no staleness. A failed read is noted and answers none, and a head not known is
+    never stale, so the runs keep their checks and coverage."""
+    if not full_pairs:
+        return {}
+    try:
+        states = await state_store.states_of(ch, org, full_pairs)
+    except Exception as e:  # noqa: BLE001 — the runs serve without staleness
+        degradations.partial("code_runs", "heads_unread", e)
+        return {}
+    return {(str(s["namespace"]), str(s["run_id"])): str(s.get("head_sha") or "") for s in states}
 
 
 async def _heads(
@@ -290,7 +297,7 @@ def _view(
         view["summary"] = stored_summary(head.get("summary"))
         view["requirements"] = _requirements(head, tier, checks or [], head_sha)
     if with_checks and checks is not None:
-        view["checks"] = check_summary_views(checks, head_sha)
+        view["checks"] = check_summary_views(checks, head_sha=head_sha)
     if decisions is not None:
         view["decisions"] = decisions
     return view
@@ -303,9 +310,9 @@ def _requirements(
     with its text from the requirements a FULL run's row stores, or from the ids alone
     that the presence read takes (`requirement_ids`)."""
     if tier is Tier.FULL:
-        return requirement_views(head.get("requirements"), checks, head_sha)
+        return requirement_views(head.get("requirements"), checks, head_sha=head_sha)
     ids = [str(rid) for rid in head["requirement_ids"]]
-    covered = coverage(ids, checks, head_sha)
+    covered = coverage(ids, checks, head_sha=head_sha)
     return [requirement_view(rid, covered[rid]) for rid in ids]
 
 

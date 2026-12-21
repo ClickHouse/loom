@@ -133,6 +133,9 @@ async def test_a_requirement_checked_on_an_older_commit_reads_stale(agent: Any) 
     (r1,) = got["requirements"]
     assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, False, True)
     assert (r1["latest_check_commit_sha"], r1["latest_check_source"]) == (A, "agent")
+    active = await agent.run.active()
+    (listed,) = [r for r in active["runs"] if r["run_id"] == run_id]
+    assert (listed["head_sha"], listed["checks"][0]["stale"]) == (C, True)
     (row,) = got["check_runs"]
     assert row["commit_sha"] == A, "a check that names no commit ran on the run's head"
     assert got["checks"][0]["stale"] is True
@@ -145,7 +148,23 @@ async def test_a_requirement_checked_on_an_older_commit_reads_stale(agent: Any) 
 
 
 @pytest.mark.asyncio
-async def test_a_closes_checks_ran_on_the_runs_head(agent: Any) -> None:
+async def test_a_resent_check_keeps_the_commit_it_was_stored_with(agent: Any) -> None:
+    """A plugin's close sends the session's checks again with no commit, after the run
+    moved on: each keeps the commit it was first stored with, so R1 stays stale."""
+    run_id = await _begun(agent, requirements=[{"id": "R1", "text": "it ships"}], head_sha=A)
+    check = {"check_id": "hook-1:0", "name": "pytest", "result": "pass", "requirement": "R1"}
+    await agent.run.progress(run_id, checks=[{**check, "source": "hook"}])
+    await agent.run.progress(run_id, head_sha=C)
+    await agent.run.complete(run_id, status="completed", checks=[{**check, "source": "hook"}])
+    got = await _got(agent, run_id)
+    (row,) = got["check_runs"]
+    assert row["commit_sha"] == A
+    (r1,) = got["requirements"]
+    assert (r1["covered"], r1["stale"], r1["latest_check_commit_sha"]) == (True, True, A)
+
+
+@pytest.mark.asyncio
+async def test_a_close_stores_its_checks_on_the_runs_head(agent: Any) -> None:
     run_id = await _begun(agent, head_sha=B)
     await agent.run.complete(
         run_id, status="completed", checks=[{"name": "ruff", "result": "pass"}]

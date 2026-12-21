@@ -41,7 +41,7 @@ import {
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
-import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
+import { appendChecks, checksOf, ranCheck, ranOn, withoutRefusedChecks } from "./run-checks.mjs";
 import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedOperands, movedPaths, onRecordSince } from "./run-code.mjs";
 import { readRunFlags } from "./run-flags.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
@@ -299,6 +299,14 @@ export function checkoutFacts(cwd, { timeoutMs = GIT_MS } = {}) {
   return COMMIT_ID.test(base) ? { ...facts, base_commit: base } : facts;
 }
 
+/** HEAD of the checkout at `cwd`, the commit a shell call's checks ran
+ *  against, from one bounded git call: a checkout, a pull or a rebase since the
+ *  run last reported its head moves it too. "" when git cannot name it. */
+export function checkoutHead(cwd, { timeoutMs = GIT_MS } = {}) {
+  const sha = cwd ? git(["rev-parse", "--verify", "-q", "HEAD"], cwd, { timeoutMs }) : "";
+  return COMMIT_ID.test(sha) ? sha : "";
+}
+
 /** A run.progress body: the session's run, the turn and wait of the stamped
  *  `marker` (none without one; `turn_open` only on a host that reports
  *  turns), then `fields`, which an off session never sends. */
@@ -380,7 +388,8 @@ export async function afterToolProgress(
   let decisions = [];
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
-    const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
+    const found = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
+    const checks = found.length ? ranOn(found, checkoutHead(root)) : found;
     if (checks.length) {
       appendChecks(sid, checks);
       fields.checks = checks;

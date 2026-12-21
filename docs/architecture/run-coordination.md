@@ -362,9 +362,14 @@ namespace matches them (`run_text.blacklisted`), each so emptied named in `run.p
 `skipped` as `checks[<i>].<field>: blacklisted`. `run.complete` has no `skipped` and
 names none, as for its summary's texts. Every row of a call takes one nanosecond
 version. `commit_sha` is the commit the check ran against, lower-cased: the one the check
-names, else the `head_sha` its `run.progress` call names, else the head the run's live
-state holds, which `run.complete` reads only when one of its checks names none; '' when
-none is known, as on every row stored before the column.
+names; else, for an id the run holds, the one its stored row has (`stored_commits`, an
+`argMax` over the id's versions, read beside the limit for the ids that name none), so
+a plugin's close, which sends a session's checks again after the head moved, keeps
+each where it ran; else the `head_sha` its `run.progress` call names, or the head the
+run's live state holds, which `run.complete` reads beside the limit. '' when none is
+known, as on every row stored before the column. The plugins send the checkout's
+`HEAD` with each check, so a checkout, pull or rebase since the run last reported its
+head moves the check's commit too.
 
 `source` picks the class as a memory write's `source_trace` does: the request names the
 path a check came through, and the server maps the path to a class, so `hook` stores
@@ -421,15 +426,19 @@ to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
 
 `coverage` marks a requirement covered when some check name's newest pass naming it is
 later than that name's newest failure: a check naming it passed and no later check of
-the same name failed or errored. It is `observed_covered` when such a pass was a hook's or
-CI's, so an agent's own `pass` alone covers a requirement but never observes it. It is
-`stale` when the newest such pass ran on a commit other than the run's head: the head
-`run.get` reads from the run's live state, and that a linked run reads beside its checks
-(`state_store.states_of`, for the runs listed whole, under the read's `checks_unread`).
-Two shas name one commit when the shorter is a prefix of the longer, as an abbreviated
-sha is; a commit or head that is not known is never stale, and a pass on the head clears
-it. Each check summary is stale by the same rule against its `latest` result's commit.
-`covered` keeps its meaning, so a client that reads only it sees no change. `recent`
+the same name failed or errored. Every other field is judged against the run's head: the
+head `run.get` and `run.active` read from the run's live state, and that a linked run
+reads beside its checks (`state_store.states_of`, for the runs listed whole; a failed
+read is noted as `heads_unread` and leaves the head unknown). A pass is on the head
+(`on_head`) when its commit is the head, or either is not known; two shas name one
+commit when equal, or when the shorter, of at least 7 digits, is a prefix of the longer.
+A covered requirement is `stale` when none of its standing passes is on the head, so a
+pass on the head clears it whatever reported later; `observed_covered` when a standing
+pass that a hook or CI reported is on the head, so an agent's own `pass`, or CI's on an
+older commit, never observes it. The answer names the pass it rests on, the newest on
+the head, else the newest. Each check summary is stale when its `latest` result's
+commit is known and not the head. `covered` keeps its meaning, so a client that reads
+only it sees no change. `recent`
 reads the run's newest 200 checks for `run.get`'s `check_runs`, each with its commit.
 
 ## The fleet read

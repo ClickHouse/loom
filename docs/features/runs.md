@@ -184,7 +184,9 @@ stored empty, and a `dropped` item so emptied is left out.
 
 **Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
 the order given, each with `covered`: true when a check naming it passed and no later
-check of the same name failed or errored ([checks](#checks)), and `decisions`: the
+check of the same name failed or errored, and whether such a check was a hook's or CI's
+on the run's head and ran on it at all ([coverage on the head](#coverage-on-the-head)),
+and `decisions`: the
 decisions recorded with the run's `run_id`, newest first, at most 50. A run's decisions
 are found through the run-id field of their records, without reading the text of the
 namespace's other decision records; a decision read that fails leaves `decisions` empty
@@ -392,6 +394,7 @@ id under the run's identity:
 | `ran_at`      | when it ran; omitted, or more than 30 days before or 5 minutes after the server receives it, it takes the receive time                                               |
 | `duration_ms` | how long it ran, 0 to 86,400,000                                                                                                                                     |
 | `subagent`    | the subagent that ran it, at most 128 characters; `""` for the run's own agent                                                                                       |
+| `commit_sha`  | the commit it ran against, hex, stored lower-cased; `""` takes the `head_sha` the same `run.progress` call sends, else the run's head ([live state](#live-state))    |
 
 - **One row a check id.** A report sent again with the same `check_id` stores one
   check, hours later too, and so does an id repeated in one call (its last copy
@@ -420,10 +423,14 @@ id under the run's identity:
   summary's texts. `name` and `subagent` are cleaned the same way and never emptied.
 - **Provenance.** A check reported by a plugin's hook is stored as observed, by the
   agent as asserted, and by CI as external.
+- **Its commit.** A check id the run holds keeps the commit it was stored with when it
+  is sent again without one, so a close that resends a session's checks after the head
+  moved stamps none of them with the later head. A check stored before the column, or
+  with no head known, has `commit_sha` `""`.
 
 The Claude Code and Codex plugins report the checks a session's shell calls ran, with
-`source` `hook`, as each call ends, and again with `run.complete` at the session's end
-under the same ids, so the close adds no row. A check is either a summary line printed
+`source` `hook` and the checkout's `HEAD` as `commit_sha`, as each call ends, and again
+with `run.complete` at the session's end under the same ids, so the close adds no row. A check is either a summary line printed
 at the end of the call's output by pytest (`1 failed, 12 passed in 0.52s`), unittest,
 vitest, ruff or mypy, named after that tool, or a command whose exit status is its
 result: `go test`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test`,
@@ -457,18 +464,40 @@ still land. What the plugins send of a check is listed in
 `run.get` answers the run's checks twice. `checks` holds one entry a check name, by
 name: `latest` (its newest result other than `skipped`, or `skipped` when every result
 was), `streak` (how many results in a row, from the newest, equal `latest`),
-`failures` (every `fail` and `error` of the name), `last_ran_at` and `requirements`
-(the ids its checks named). `latest` and `streak` count the name's 50 newest results
-with `skipped` ones left out, so ten failures and then a pass read `latest` `pass`,
-`streak` 1 and `failures` 10. `check_runs` lists the newest 200 checks, newest first,
-with every field above and `actor`. A check read that fails leaves both empty and lists
-`run_get: checks_failed` in `degraded`.
+`failures` (every `fail` and `error` of the name), `last_ran_at`, `requirements`
+(the ids its checks named), `latest_source` and `latest_commit_sha` (who reported
+`latest` and the commit it ran against, each left out when not known) and `stale` (true
+when that commit is not the run's head). `latest` and `streak` count the name's 50
+newest results with `skipped` ones left out, so ten failures and then a pass read
+`latest` `pass`, `streak` 1 and `failures` 10. `check_runs` lists the newest 200
+checks, newest first, with every field above and `actor`. A check read that fails
+leaves both empty and lists `run_get: checks_failed` in `degraded`. `run.active` answers
+each run's `checks` the same way.
 
 A requirement is **covered** when a check naming it passed and no later check of the
 same name failed or errored; a failure under another name leaves it covered. A run with
 no requirements answers `requirements: []`. A name whose last
 `LOOM_RUN_STUCK_FAIL_STREAK` results failed or errored makes an active run read `stuck`
 ([states](#states)).
+
+### Coverage on the head
+
+A run that commits after its checks can read covered on code no check has seen. Each
+requirement of `run.get`, and of a run linked to a pull request that the caller reads,
+carries beside `covered`:
+
+| Field                     | Holds                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `stale`                   | true when it is covered and none of its covering checks ran on the run's head: checked on an older commit and not since               |
+| `observed_covered`        | true when a covering check that a hook or CI reported (`source` `hook` or `ci`) ran on the head; never for the agent's own word alone |
+| `latest_check_commit_sha` | the commit of the covering check the answer rests on: the newest that ran on the head, else the newest; left out when not known       |
+| `latest_check_source`     | who reported that check: `hook`, `agent` or `ci`; left out while no check covers it                                                   |
+
+A check ran on the head when its commit is the head, or an abbreviated sha of it of at
+least 7 hex digits. A check or a head whose commit is not known counts as on the head,
+so a run that reports no head never reads stale, and a pass on the head clears `stale`
+whatever ran after it. `covered` keeps its meaning. A run shown as presence keeps only
+`id` and `covered`.
 
 ## Active runs
 

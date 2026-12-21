@@ -646,7 +646,7 @@ def _view(
         "last_activity_at": iso_utc_ms(facts.last_activity_at),
         "started_at": iso_utc_ms(facts.started_at),
         "closed_at": iso_utc_ms(facts.closed_at) if closed else "",
-        "checks": check_summary_views(run.summaries),
+        "checks": check_summary_views(run.summaries, head_sha=stored.get("head_sha") or ""),
         "presence_only": False,
         "intents": intents,
         "open_questions": run.waits.open_questions,
