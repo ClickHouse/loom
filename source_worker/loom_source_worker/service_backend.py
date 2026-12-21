@@ -65,9 +65,10 @@ class Upstream:
     ) -> None:
         self.origin = origin
         self._credential_file = credential_file
-        self._client = httpx.AsyncClient(
-            base_url=origin, transport=transport, follow_redirects=False, trust_env=False
-        )
+        self._transport = transport
+        # Built on the first request: a profile `--check` or `spec-check` only parses
+        # opens nothing and leaves nothing to close.
+        self._client: httpx.AsyncClient | None = None
 
     @property
     def sends_credential(self) -> bool:
@@ -80,7 +81,18 @@ class Upstream:
         return Upstream(self.origin, self._credential_file, transport=transport)
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._client is not None:
+            await self._client.aclose()
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self.origin,
+                transport=self._transport,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        return self._client
 
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
@@ -98,7 +110,8 @@ class Upstream:
         if left <= 0:
             raise ReaderError("timeout")
         try:
-            request = self._client.build_request("GET", path, headers=headers, timeout=left)
+            client = self._http()
+            request = client.build_request("GET", path, headers=headers, timeout=left)
         except (httpx.InvalidURL, UnicodeError):
             # `InvalidURL`: a control character, or a path over the client's bound.
             # `UnicodeError`: a lone surrogate, which has no UTF-8 form.
@@ -109,7 +122,7 @@ class Upstream:
             # The request's timeout bounds each read; the deadline bounds the call, so an
             # upstream that sends its answer a few bytes at a time does not hold the turn.
             async with asyncio.timeout_at(deadline):
-                return await self._client.send(request)
+                return await client.send(request)
         except (TimeoutError, httpx.TimeoutException):
             raise ReaderError("timeout") from None
         except httpx.HTTPError:
@@ -170,8 +183,8 @@ class ProfileRefused(ValueError):
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
-    """The profile `raw` holds; `ValueError` for bytes that are no profile, and
-    `ProfileRefused` for a JSON object that is not."""
+    """The profile `raw` holds; `ValueError` for bytes that are no JSON or that write a
+    key twice, and `ProfileRefused`, naming the key, for JSON that is no profile."""
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
     if not isinstance(document, dict):
         raise ProfileRefused("a profile is a JSON object", "$")

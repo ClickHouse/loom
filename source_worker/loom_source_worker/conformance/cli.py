@@ -32,10 +32,10 @@ from typing import NamedTuple, NoReturn
 
 from .. import spec_check
 from ..host_backend import READER, HostBackend
-from ..mapping import digest, load
+from ..mapping import digest
 from ..mapping_budget import MAX_SPEC_BYTES
 from ..mapping_read import unsupported
-from ..service_backend import PROFILE_BYTES, ServiceBackend, parse_profile
+from ..service_backend import PROFILE_BYTES, ServiceBackend
 from ..spec_check import Finding
 from ..sync_binding import SyncBinding
 from ..sync_types import ReaderError
@@ -82,8 +82,9 @@ class _Unclaimed(NamedTuple):
     spec_digest: str
 
 
-def _usage(message: str) -> int:
-    print(f"{PROG}: error: {message}", file=sys.stderr)
+def _usage(*messages: str) -> int:
+    for message in messages:
+        print(f"{PROG}: error: {message}", file=sys.stderr)
     return 2
 
 
@@ -130,9 +131,9 @@ async def _profile_report(
         raw = spec_check.read(args.profile, PROFILE_BYTES)
     except OSError:
         return "the profile cannot be read"
-    if findings := spec_check.profile_findings(raw):
+    profile, findings = spec_check.check_profile(raw)
+    if profile is None:
         return findings
-    profile = parse_profile(raw)
     backend = ServiceBackend([profile])
     try:
         subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
@@ -159,9 +160,9 @@ async def _mapping_report(
         raw = spec_check.read(args.mapping, MAX_SPEC_BYTES)
     except OSError:
         return "the mapping cannot be read"
-    if findings := spec_check.mapping_findings(raw):
+    mapping, findings = spec_check.check_mapping(raw)
+    if mapping is None:
         return findings
-    mapping = load(raw)
     if missing := unsupported(mapping):
         return f"this worker does not run {', '.join(missing)}"
     spec_digest = digest(mapping)
@@ -197,9 +198,7 @@ def run(args: argparse.Namespace) -> int:
     if isinstance(result, str):
         return _usage(result)
     if isinstance(result, list):
-        for finding in result:
-            _usage(f"{spec}: {finding.line()}")
-        return 2
+        return _usage(*(f"{spec}: {finding.line()}" for finding in result))
     if isinstance(result, _Unclaimed):
         if args.json:
             print(json.dumps({"conformance": None, "spec_digest": result.spec_digest}))

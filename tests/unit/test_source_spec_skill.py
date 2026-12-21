@@ -40,7 +40,7 @@ def test_the_reference_example_passes_the_offline_checks(
     """Fails when the example a draft follows is one `spec-check` refuses."""
     spec_check, _ = worker
     (example,) = re.findall(r"```json\n(.*?)```", (SKILL / "reference.md").read_text(), re.DOTALL)
-    assert spec_check.mapping_findings(example.encode()) == []
+    assert spec_check.check_mapping(example.encode())[1] == []
 
 
 def test_every_command_the_skill_names_parses(worker: tuple[ModuleType, ModuleType]) -> None:
@@ -51,7 +51,7 @@ def test_every_command_the_skill_names_parses(worker: tuple[ModuleType, ModuleTy
     (subcommands,) = (a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     text = "".join((SKILL / name).read_text() for name in ("SKILL.md", "reference.md"))
     commands = [shlex.split(span or line)[1:] for span, line in _COMMAND.findall(text)]
-    assert ["spec-check", "mapping.json", "--profile", "profile.json"] in commands
+    assert ["spec-check", "mapping.json"] in commands
     for words in commands:
         if words and not words[0].startswith("-"):
             assert words[0] in subcommands.choices, words

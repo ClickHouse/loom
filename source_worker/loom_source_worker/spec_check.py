@@ -27,10 +27,18 @@ from pydantic import ValidationError
 
 from . import service_backend
 from ._startup import read_file
-from .mapping import digest, load
-from .mapping_budget import MAX_FOLLOW_UPS, MAX_LISTING_LEVELS, MAX_SPEC_BYTES, MappingRefused
+from ._syntax import canonical
+from .conformance.spec import Conformance
+from .mapping import Mapping, digest, load
+from .mapping_budget import (
+    MAX_FOLLOW_UPS,
+    MAX_LISTING_LEVELS,
+    MAX_SPEC_BYTES,
+    MappingRefused,
+    key_path,
+)
 from .mapping_budget import Rule as BudgetRule
-from .service_backend import PROFILE_BYTES, ProfileRefused, parse_profile
+from .service_backend import PROFILE_BYTES, Profile, ProfileRefused, parse_profile
 
 PROG: Final = "loom-source-sync spec-check"
 _DESCRIPTION: Final = (
@@ -54,14 +62,27 @@ BUDGET: Final[dict[BudgetRule, str]] = {
     "listing_levels": f"at most {MAX_LISTING_LEVELS} listing levels: the listing and its levels",
 }
 # A key that holds a credential: its name, lowercased with `-` and `_` dropped, is one of
-# these or ends with one (`client_secret`, `X-Api-Key`, `refresh_token`). Only a value
-# written in the file counts, so a placeholder such as `{"$value": "cursor"}` and a path
-# under another name (`credential_file`, `password_file`) do not.
-_SECRET_NAMES: Final = ("secret", "password", "token", "privatekey", "apikey")
-# The start of a value that is a credential under any key.
-_SECRET_VALUES: Final = ("Bearer ", "-----BEGIN")
+# these or ends with one (`client_secret`, `X-Api-Key`, `secret_key`, `credentials`).
+# Only a value written in the file counts, so a placeholder such as
+# `{"$value": "cursor"}` and a path under another name (`credential_file`,
+# `password_file`) do not.
+_SECRET_NAMES: Final = (
+    "secret",
+    "secretkey",
+    "password",
+    "passwd",
+    "token",
+    "privatekey",
+    "apikey",
+    "accesskey",
+    "authorization",
+    "credential",
+    "credentials",
+)
+# The start of a value that is a credential under any key, in any case: an HTTP
+# authorization scheme and its token, or a PEM block.
+_SECRET_VALUE: Final = re.compile(r"(?:bearer|basic)\s+\S|-----begin", re.IGNORECASE)
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
-_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 class Finding(NamedTuple):
@@ -76,10 +97,6 @@ class Finding(NamedTuple):
         return f"{self.path}: {self.message} ({self.code})"
 
 
-def _step(path: str, key: str) -> str:
-    return f"{path}.{key}" if _NAME.fullmatch(key) else f"{path}[{key!r}]"
-
-
 def _written(value: Any) -> bool:
     """Whether a value is written in the file: a string or a number, and no object."""
     if isinstance(value, str):
@@ -91,7 +108,7 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
     """Each key or value of a document that holds a credential written in it."""
     if isinstance(value, dict):
         for key, inner in value.items():
-            at = _step(path, key)
+            at = key_path(path, key)
             name = key.lower().replace("-", "").replace("_", "")
             if name.endswith(_SECRET_NAMES) and _written(inner):
                 yield Finding(at, _INLINE, "credential_inline")
@@ -100,7 +117,7 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
     elif isinstance(value, list):
         for n, inner in enumerate(value):
             yield from _inline_credentials(inner, f"{path}[{n}]")
-    elif isinstance(value, str) and value.startswith(_SECRET_VALUES):
+    elif isinstance(value, str) and _SECRET_VALUE.match(value):
         yield Finding(path, _INLINE, "credential_inline")
 
 
@@ -119,32 +136,33 @@ def _document(raw: bytes) -> tuple[Any, list[Finding]]:
 
 
 def _located(
-    loc: Sequence[int | str], document: Any, missing: bool
+    loc: Sequence[int | str], document: Any, missing: bool, at: str
 ) -> tuple[str, tuple[str, str] | None]:
-    """The JSON path a validation error's location names in `document`, and the first
-    union member it names on the way, as (the union's path, the member). A member is a
-    part of the location that is no key and no index of the document; the last part of
-    a `missing` error is the key the document lacks."""
-    path, node, member = "$", document, None
+    """The JSON path a validation error's location names in `document`, whose own path
+    is `at`, and the first union member it names on the way, as (the union's path, the
+    member). A member is a part of the location that is no key and no index of the
+    document; the last part of a `missing` error is the key the document lacks."""
+    path, node, member = at, document, None
     for n, part in enumerate(loc):
         if isinstance(part, int):
             path = f"{path}[{part}]"
             node = node[part] if isinstance(node, list) and part < len(node) else None
         elif isinstance(node, dict) and (part in node or (missing and n == len(loc) - 1)):
-            path, node = _step(path, part), node.get(part)
+            path, node = key_path(path, part), node.get(part)
         elif member is None:
             member = (path, part)
     return path, member
 
 
-def _validation_findings(error: ValidationError, document: Any) -> list[Finding]:
-    """One finding an error. Where every member of a union fails, pydantic reports each
-    member's errors: only those of the member with the fewest are kept, so a call that
-    is nearly an HTTP request is not also told everything a tool call lacks."""
+def _validation_findings(error: ValidationError, document: Any, at: str = "$") -> list[Finding]:
+    """One finding an error in `document`, whose own path is `at`. Where every member
+    of a union fails, pydantic reports each member's errors: only those of the member
+    with the fewest are kept, so a call that is nearly an HTTP request is not also told
+    everything a tool call lacks."""
     located = []
     for e in error.errors(include_url=False, include_input=False):
         missing = e["type"] == "missing"
-        path, member = _located(e["loc"], document, missing)
+        path, member = _located(e["loc"], document, missing, at)
         message = e["msg"].removeprefix("Value error, ")
         located.append((Finding(path, message, "missing" if missing else "invalid"), member))
     errors_of = Counter(member for _, member in located if member is not None)
@@ -158,18 +176,21 @@ def _validation_findings(error: ValidationError, document: Any) -> list[Finding]
     ]
 
 
-def mapping_findings(raw: bytes) -> list[Finding]:
-    """Every key of the read mapping `raw` that the format, the complexity budget or the
-    credential rule refuses, by path; none for a mapping the worker loads. A file over
-    the budget's size is refused before any of it is parsed."""
+def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
+    """The read mapping `raw` holds and every key of it that the format, the complexity
+    budget or the credential rule refuses, by path: the mapping when there is none,
+    None when there is one. A file over the budget's size is refused before any of it
+    is parsed."""
     if len(raw) > MAX_SPEC_BYTES:
-        return [Finding("$", BUDGET["size"], "too_large")]
+        return None, [Finding("$", BUDGET["size"], "too_large")]
     document, findings = _document(raw)
     if document is None:
-        return findings
+        return None, findings
+    mapping = None
     try:
-        load(raw)
+        mapping = load(raw)
     except MappingRefused as e:
+        # A budget's key path starts at a top-level key the format names.
         where = "$" if e.where == "$" else f"$.{e.where}"
         findings.append(Finding(where, BUDGET[e.rule], f"budget:{e.rule}"))
     except ValidationError as e:
@@ -177,19 +198,33 @@ def mapping_findings(raw: bytes) -> list[Finding]:
     except ValueError as e:
         # A key written twice, named by its key path, or a document nested too deep.
         findings.append(Finding("$", str(e), "invalid"))
-    return sorted(set(findings))
+    return (None, sorted(set(findings))) if findings else (mapping, [])
 
 
-def profile_findings(raw: bytes) -> list[Finding]:
-    """Every key of the service profile `raw` that the profile format, its reader or the
-    credential rule refuses, by path; none for a profile this worker runs. The profile
-    is read as `--check` reads it, and no file it names is opened."""
+def _conformance_findings(block: Any) -> list[Finding]:
+    """Each key of a profile's `conformance` block that its format refuses, by path."""
+    try:
+        Conformance.model_validate_json(canonical(block))
+    except ValidationError as e:
+        return _validation_findings(e, block, "$.conformance")
+    except ValueError:
+        # A number JSON has no spelling for: the profile's own refusal names the block.
+        pass
+    return []
+
+
+def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
+    """The service profile `raw` holds and every key of it that the profile format, its
+    reader or the credential rule refuses, by path: the profile when there is none,
+    None when there is one. The profile is read as `--check` reads it, and no file it
+    names is opened."""
     if len(raw) > PROFILE_BYTES:
-        return [Finding("$", f"a profile holds at most {PROFILE_BYTES:,} bytes", "too_large")]
+        return None, [Finding("$", f"a profile holds at most {PROFILE_BYTES:,} bytes", "too_large")]
     document, findings = _document(raw)
     if document is None:
-        return findings
+        return None, findings
     readers = service_backend.READERS
+    profile = None
     try:
         profile = parse_profile(raw)
         if profile.reader not in readers:
@@ -199,14 +234,15 @@ def profile_findings(raw: bytes) -> list[Finding]:
             # A reader class checks its own keys when it is built, and opens nothing.
             readers[profile.reader](profile)
     except ProfileRefused as e:
-        findings.append(Finding(e.where, str(e), "invalid"))
+        block = _conformance_findings(document["conformance"]) if e.where == "$.conformance" else []
+        findings += block or [Finding(e.where, str(e), "invalid")]
     except ValidationError as e:
         # The reader's keys sit at the profile's top level.
         findings += _validation_findings(e, document)
     except ValueError as e:
         # A key written twice, or a rule of the reader over more than one key.
         findings.append(Finding("$", str(e), "invalid"))
-    return sorted(set(findings))
+    return (None, sorted(set(findings))) if findings else (profile, [])
 
 
 def read(path: Path, maximum: int) -> bytes:
@@ -233,40 +269,42 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     parser.set_defaults(run=run)
 
 
-def _mapping_digest(raw: bytes) -> str:
-    return digest(load(raw))
+def _mapping_digest(raw: bytes) -> tuple[str | None, list[Finding]]:
+    mapping, findings = check_mapping(raw)
+    return (None if mapping is None else digest(mapping)), findings
 
 
-def _profile_digest(raw: bytes) -> str:
-    return parse_profile(raw).digest
+def _profile_digest(raw: bytes) -> tuple[str | None, list[Finding]]:
+    profile, findings = check_profile(raw)
+    return (None if profile is None else profile.digest), findings
 
 
-# Each file the command checks: its argument, its size bound, its check and its digest.
-_Check = tuple[Path, int, Callable[[bytes], list[Finding]], Callable[[bytes], str]]
+# Each file the command checks: its argument, its size bound, and its check, which
+# answers the file's digest, or None and its findings.
+_Check = tuple[Path, int, Callable[[bytes], tuple[str | None, list[Finding]]]]
 
 
 def run(args: argparse.Namespace) -> int:
     checks: list[_Check] = []
     if args.mapping is not None:
-        checks.append((args.mapping, MAX_SPEC_BYTES, mapping_findings, _mapping_digest))
+        checks.append((args.mapping, MAX_SPEC_BYTES, _mapping_digest))
     if args.profile is not None:
-        checks.append((args.profile, PROFILE_BYTES, profile_findings, _profile_digest))
+        checks.append((args.profile, PROFILE_BYTES, _profile_digest))
     if not checks:
         print(f"{PROG}: error: name a MAPPING, a --profile FILE or both", file=sys.stderr)
         return 2
-    files: list[tuple[Path, bytes, Callable[[bytes], str]]] = []
+    passed: list[str] = []
     found: list[str] = []
-    for path, maximum, findings_of, digest_of in checks:
+    for path, maximum, check in checks:
         try:
             raw = read(path, maximum)
         except OSError:
             print(f"{PROG}: error: {path} cannot be read", file=sys.stderr)
             return 2
-        files.append((path, raw, digest_of))
-        found += [f"{path}: {finding.line()}" for finding in findings_of(raw)]
-    if found:
-        print("\n".join(found))
-        return 1
-    for path, raw, digest_of in files:
-        print(f"ok {digest_of(raw)}  {path}")
-    return 0
+        spec_digest, findings = check(raw)
+        if spec_digest is not None:
+            passed.append(f"ok {spec_digest}  {path}")
+        found += [f"{path}: {finding.line()}" for finding in findings]
+    # A digest is printed only when every file passes.
+    print("\n".join(found or passed))
+    return 1 if found else 0

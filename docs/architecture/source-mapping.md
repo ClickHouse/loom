@@ -22,8 +22,8 @@ mapping and no tool channel.
   `fill` (an argument template with its values).
 - `source_worker/loom_source_worker/mapping_budget.py` (`check`, `MappingRefused`): the
   [complexity budget](#the-complexity-budget) `load` holds a mapping to first.
-- `source_worker/loom_source_worker/spec_check.py` (`mapping_findings`,
-  `profile_findings`): the offline checks of `loom-source-sync spec-check` and
+- `source_worker/loom_source_worker/spec_check.py` (`check_mapping`,
+  `check_profile`): the offline checks of `loom-source-sync spec-check` and
   `qualify`, which name each key the format, the budget or the credential rule refuses
   by its JSON path.
 - `source_worker/loom_source_worker/jsonpath.py` (`parse`, `select`): the JSON paths of

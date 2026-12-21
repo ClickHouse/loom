@@ -13,12 +13,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, get_args
 
+import httpx
 import pytest
 from loom_source_worker import spec_check, sync_main
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.mapping_budget import Rule
 from loom_source_worker.service_backend import parse_profile
-from loom_source_worker.spec_check import BUDGET, mapping_findings, profile_findings
+from loom_source_worker.spec_check import BUDGET, Finding, check_mapping, check_profile
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _V1_MAPPINGS = (
@@ -89,6 +90,18 @@ def _file(tmp_path: Path, name: str, document: Any) -> Path:
     return path
 
 
+def _mapping_findings(document: Any) -> list[Finding]:
+    mapping, findings = check_mapping(json.dumps(document).encode())
+    assert (mapping is None) == bool(findings)
+    return findings
+
+
+def _profile_findings(document: Any) -> list[Finding]:
+    profile, findings = check_profile(json.dumps(document).encode())
+    assert (profile is None) == bool(findings)
+    return findings
+
+
 def _spec_check(monkeypatch: pytest.MonkeyPatch, *arguments: str) -> int:
     monkeypatch.setattr(sys, "argv", ["loom-source-sync", "spec-check", *arguments])
     with pytest.raises(SystemExit) as exited:
@@ -109,7 +122,7 @@ def test_a_mapping_the_worker_loads_prints_its_digest(
     assert _spec_check(monkeypatch, str(path)) == 0
     assert capsys.readouterr() == (f"ok {digest(load(path.read_bytes()))}  {path}\n", "")
     for v1 in _V1_MAPPINGS:
-        assert mapping_findings(v1.read_bytes()) == []
+        assert check_mapping(v1.read_bytes())[1] == []
 
     profile = _file(tmp_path, "profile.json", _SITEMAP)
     assert _spec_check(monkeypatch, str(path), "--profile", str(profile)) == 0
@@ -153,8 +166,8 @@ def test_a_mapping_over_the_complexity_budget_names_the_rule() -> None:
     }
     hops = _mapping()
     hops["fetch"]["follow_ups"] = [comments, authors]
-    assert mapping_findings(json.dumps(hops).encode()) == [
-        spec_check.Finding(
+    assert _mapping_findings(hops) == [
+        Finding(
             "$.fetch.follow_ups[1].call.query.id",
             BUDGET["follow_up_hops"],
             "budget:follow_up_hops",
@@ -169,7 +182,7 @@ def test_a_mapping_over_the_complexity_budget_names_the_rule() -> None:
         "graphql": True,
         "body": {"query": "mutation { delete(id: 1) { ok } }"},
     }
-    (finding,) = mapping_findings(json.dumps(mutation).encode())
+    (finding,) = _mapping_findings(mutation)
     assert finding.line() == f"$.list.http.body.query: {BUDGET['read_only']} (budget:read_only)"
 
 
@@ -196,24 +209,40 @@ def test_a_mapping_over_the_size_bound_is_refused_unparsed(
 def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a secret written under a credential's name, a bearer value or a key
-    under any name is not refused `credential_inline`, or when the output holds it."""
+    """Fails when a secret written under a credential's name, an authorization scheme's
+    value in any case or a key under any name is not refused `credential_inline`, or
+    when the output holds it."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
-    mapping["fetch"]["http"]["headers"] = {"X-Api-Key": _CANARY, "Accept": f"Bearer {_CANARY}"}
+    mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY}
+    mapping["fetch"]["http"]["headers"] = {
+        "X-Api-Key": _CANARY,
+        "Accept": f"bearer {_CANARY}",
+        "X-Note": f"Basic {_CANARY}",
+    }
+    lookup = {"tool": "lookup", "definition_sha256": "0" * 64}
+    mapping["fetch"]["follow_ups"] = [
+        {"name": "meta", "call": {**lookup, "arguments": {"authorization": f"Basic {_CANARY}"}}}
+    ]
     path = _file(tmp_path, "mapping.json", mapping)
     profile = _file(tmp_path, "profile.json", {**_SITEMAP, "token": _CANARY})
     assert _spec_check(monkeypatch, str(path), "--profile", str(profile)) == 1
     out, err = capsys.readouterr()
     inline = "a credential's value: name a file the operator mounts instead (credential_inline)"
-    assert f"{path}: $.fetch.client_secret: {inline}" in out
-    assert f"{path}: $.fetch.http.headers.X-Api-Key: {inline}" in out
-    assert f"{path}: $.fetch.http.headers.Accept: {inline}" in out
+    for at in (
+        "$.fetch.client_secret",
+        "$.fetch.http.query.secret_key",
+        "$.fetch.http.headers.X-Api-Key",
+        "$.fetch.http.headers.Accept",
+        "$.fetch.http.headers.X-Note",
+        "$.fetch.follow_ups[0].call.arguments.authorization",
+    ):
+        assert f"{path}: {at}: {inline}" in out
     assert f"{profile}: $.token: {inline}" in out
     assert _CANARY not in out + err
 
     pem = {**_SITEMAP, "note": f"-----BEGIN EXAMPLE KEY-----{_CANARY}"}
-    found = {(f.path, f.code) for f in profile_findings(json.dumps(pem).encode())}
+    found = {(f.path, f.code) for f in _profile_findings(pem)}
     assert ("$.note", "credential_inline") in found
 
 
@@ -221,31 +250,77 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
     """Fails when a relative credential path, a table profile's relative password file,
     a reader this worker does not run or a reader key it does not take passes."""
     relative = {**_SITEMAP, "credential_file": "secrets/docs-token"}
-    assert profile_findings(json.dumps(relative).encode()) == [
-        spec_check.Finding(
+    assert _profile_findings(relative) == [
+        Finding(
             "$.credential_file",
             "a credential file is an absolute path beside an https origin",
             "invalid",
         )
     ]
     table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
-    assert profile_findings(json.dumps(table["profile"]).encode()) == []
+    assert _profile_findings(table["profile"]) == []
     table["profile"]["password_file"] = "table-password"
-    (finding,) = profile_findings(json.dumps(table["profile"]).encode())
+    (finding,) = _profile_findings(table["profile"])
     assert (finding.path, finding.code) == ("$", "invalid")
     assert "absolute password file" in finding.message
 
     unknown = {**_SITEMAP, "reader": "pages"}
-    (finding,) = profile_findings(json.dumps(unknown).encode())
-    assert finding == spec_check.Finding(
-        "$.reader", "this worker runs the readers sitemap, table", "invalid"
-    )
+    (finding,) = _profile_findings(unknown)
+    assert finding == Finding("$.reader", "this worker runs the readers sitemap, table", "invalid")
     extra = {**_SITEMAP, "sitemap_paths": ["/sitemap.xml"]}
     del extra["max_pages"]
-    assert [f.line() for f in profile_findings(json.dumps(extra).encode())] == [
+    assert [f.line() for f in _profile_findings(extra)] == [
         "$.max_pages: Field required (missing)",
         "$.sitemap_paths: Extra inputs are not permitted (invalid)",
     ]
+
+
+def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:
+    """Fails when a malformed `conformance` block is one finding with no key path, as
+    against a finding for each key the block's format refuses."""
+    claimed = {**_SITEMAP, "conformance": {"words": [], "fixture": "/var/fixtures"}}
+    assert [f.line() for f in _profile_findings(claimed)] == [
+        "$.conformance.fixture: Extra inputs are not permitted (invalid)",
+        "$.conformance.words: Tuple should have at least 1 item after validation, not 0 (invalid)",
+    ]
+
+
+def test_every_check_names_a_key_in_one_form() -> None:
+    """Fails when the budget writes the path of a key that holds a space otherwise than
+    the format and the credential rule write it."""
+    mapping = _mapping()
+    mapping["fetch"]["http"]["query"] = {"page size": "{{size}}", "api token": _CANARY}
+    mapping["fetch"]["page size"] = 2
+    assert [(f.path, f.code) for f in _mapping_findings(mapping)] == [
+        ("$.fetch.http.query['api token']", "credential_inline"),
+        ("$.fetch.http.query['page size']", "budget:expressions"),
+    ]
+    del mapping["fetch"]["http"]["query"]
+    assert [(f.path, f.code) for f in _mapping_findings(mapping)] == [
+        ("$.fetch['page size']", "invalid")
+    ]
+
+
+def test_each_file_is_parsed_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the digest a check prints is taken by parsing its file again."""
+    calls: list[str] = []
+
+    def counted(name: str, parse: Any) -> Any:
+        def call(raw: bytes) -> Any:
+            calls.append(name)
+            return parse(raw)
+
+        return call
+
+    monkeypatch.setattr(spec_check, "load", counted("mapping", load))
+    monkeypatch.setattr(spec_check, "parse_profile", counted("profile", parse_profile))
+    mapping = _file(tmp_path, "mapping.json", _MAPPING)
+    profile = _file(tmp_path, "profile.json", _SITEMAP)
+    assert _spec_check(monkeypatch, str(mapping), "--profile", str(profile)) == 0
+    assert calls == ["mapping", "profile"]
+    assert len(capsys.readouterr().out.splitlines()) == 2
 
 
 def test_a_union_names_only_the_closest_member() -> None:
@@ -255,10 +330,8 @@ def test_a_union_names_only_the_closest_member() -> None:
     mapping["fetch"]["follow_ups"] = [
         {"name": "comments", "call": {"path": ["v1", "comments"], "retry": 2}}
     ]
-    assert mapping_findings(json.dumps(mapping).encode()) == [
-        spec_check.Finding(
-            "$.fetch.follow_ups[0].call.retry", "Extra inputs are not permitted", "invalid"
-        )
+    assert _mapping_findings(mapping) == [
+        Finding("$.fetch.follow_ups[0].call.retry", "Extra inputs are not permitted", "invalid")
     ]
 
 
@@ -278,13 +351,18 @@ def test_a_file_that_is_no_json_or_cannot_be_read(
 def test_the_check_reads_no_settings_file_and_opens_no_socket(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the check needs the settings file, opens a connection, or opens the
-    credential file a profile names, which an operator's laptop does not have."""
+    """Fails when the check needs the settings file, opens a connection, builds an
+    HTTP client, or opens the credential file a profile names, which an operator's
+    laptop does not have."""
 
     def no_socket(*_: object, **__: object) -> None:
         raise AssertionError("a socket was opened")
 
+    def no_client(*_: object, **__: object) -> None:
+        raise AssertionError("an HTTP client was built")
+
     monkeypatch.setattr(socket, "socket", no_socket)
+    monkeypatch.setattr(httpx, "AsyncClient", no_client)
     monkeypatch.setattr(socket, "create_connection", no_socket)
     table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
     assert not Path(table["profile"]["password_file"]).exists()

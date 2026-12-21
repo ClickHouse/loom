@@ -66,21 +66,23 @@ Leave out what the reference does not document. Never guess a path, and never
 invent a `definition_sha256`: compute it as `reference.md` says, or ask for the
 `tools/list` answer.
 
-## 4. `profile.json`, for a worker run as a service
+## 4. No profile, unless the user names its reader
 
-A mapping run beside an account host needs no profile: the host's connection
-adds the credential to each call. When the worker reads the upstream itself as
-a service, its profile names the `reader`, the upstream `origin`
-(`https://host[:port]`) and the credential only by an absolute path:
+A mapping runs beside an account host, whose connection adds the credential to
+each call, and needs no profile. A worker run as a service reads through the
+readers it ships, and none of them runs a mapping. Write `profile.json` only
+when the user names a reader their worker runs: its `reader`, the upstream
+`origin` (`https://host[:port]`) and that reader's own keys. A reader that
+sends a credential names it only by an absolute path,
 `"credential_file": "/run/secrets/<name>"`. Write the path, never the secret.
 
 ## 5. Check
 
 ```bash
-loom-source-sync spec-check mapping.json --profile profile.json
+loom-source-sync spec-check mapping.json
 ```
 
-Leave out `--profile` when you wrote no profile.
+Add `--profile profile.json` when you wrote a profile.
 
 - `ok <digest>  <file>` for each file: the checks pass.
 - Otherwise the command exits 1 and each line is
@@ -92,6 +94,8 @@ Leave out `--profile` when you wrote no profile.
   - `credential_inline`: remove the value and name a file instead. The line
     never shows the value; do not show it either.
   - `budget:<rule>` or `too_large`: the complexity budget in `reference.md`.
+  - any finding at `$.reader`: their worker runs no such reader. Tell the user,
+    and do not run another round.
 - Fix and run it again, three rounds at most; then list the paths that still
   fail and stop.
 - `command not found`: the user installs the `loom-source-worker` package, which
@@ -115,6 +119,7 @@ stays with the person.
 2. Beside an account host: put `mapping.json` in the job's mappings directory
    and assign the source with the digest the `ok` line printed
    (`docs/guides/document-worker-beside-a-host.md`).
-3. As a service: mount `profile.json` and the secret file, and assign the
-   source with the digest the profile's `ok` line printed
+3. Only with a profile for a reader their worker runs: mount `profile.json`,
+   and the secret file if it names one, and assign the source with the digest
+   the profile's `ok` line printed
    (`docs/guides/document-worker-as-a-service.md`).
