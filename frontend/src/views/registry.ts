@@ -38,11 +38,8 @@ export const VIEW_LOADERS = {
 } satisfies Record<View, () => Promise<ComponentType>>;
 
 /** Start loading a view's chunk; failures are the lazy boundary's to report. */
-export function preloadView(view: View | null | undefined): void {
-  if (!view) return;
-  const load = VIEW_LOADERS[view];
-  if (load)
-    void load().catch(() => {
-      /* the Suspense boundary surfaces a failed chunk */
-    });
+export function preloadView(view: View): void {
+  void VIEW_LOADERS[view]().catch(() => {
+    /* the Suspense boundary surfaces a failed chunk */
+  });
 }
