@@ -2095,6 +2095,46 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## Definition prints
+
+A link or anchor that follows a definition compares prints of it taken at two commits.
+`code.domain.definitions` gives each definition of a file these prints, from its
+tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
+TypeScript, JavaScript, Go, Java, Rust, C and C++):
+
+| Print            | What it covers                                             | What leaves it                                       |
+| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
+| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
+| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
+| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
+| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
+| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+
+`member_lines` keeps the line each of those members is named on, for a reviewer. A Go
+struct's fields and an interface's methods are its members' heads, though its type has
+no body and no own print.
+
+Memory links and document anchors store and compare `body_hash`, `sig_hash`,
+`doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
+names. They do not read `members_sig` or `member_lines`, so those change no stored link or
+anchor. `members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
+
+A language without a grammar has no parse to print from, so a definition there stands
+for itself by its whole text, and any edit, a comment included, changes its body, head
+and docstring-blind prints. `code.domain.symbol_prints` prints such a definition from its
+lines instead, under `PRINTS_VERSION`. One scan per language blanks its comments
+(`COMMENT_SYNTAX`: `--` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
+for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
+text, the text without comments and with its whitespace folded, the first line with the
+name written `_`, the text with each direct child definition written as its name and
+head line, and those children alone. A proto or Prisma field, a C# property and a
+GraphQL field other than a root operation type's are not definitions in the index, so
+they stay in the container's own text. A language with no comment syntax there
+(Markdown, plain text) only has its whitespace folded.
+
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs` (under OpenCode,
@@ -2501,6 +2541,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
 | `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 | `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
+| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                          | Definition prints.                                                                            |
 
 ## Related
 

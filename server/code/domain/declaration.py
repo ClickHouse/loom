@@ -297,8 +297,9 @@ class Member(NamedTuple):
     judge reads, the first and last under its conditions. `signature` is its head (the
     tokens before its body, the declared name written `_`), `doc_blind` what it hashes
     with a docstring's text left empty, `own` its tokens with each member declaration it
-    nests as one placeholder ('' when it nests none), and `members` each nested member's
-    name and fingerprint in source order."""
+    nests as one placeholder ('' when it nests none), `members` each nested member's
+    name and fingerprint in source order, and `member_heads` each nested declaration's
+    spelling, head and the line its name is on, stripped, in source order."""
 
     hashed: str
     shape: Shape
@@ -307,6 +308,7 @@ class Member(NamedTuple):
     doc_blind: str = ""
     own: str = ""
     members: tuple[tuple[str, str], ...] = ()
+    member_heads: tuple[tuple[str, str, str], ...] = ()
 
     @classmethod
     def unparsed(cls, hashed: str, shown: str) -> Member:
@@ -320,7 +322,8 @@ class Prints(NamedTuple):
     """A definition's fingerprints, and the text the judge reads of it. `signature`,
     `doc_blind` and `own` print its declarations' heads, its text but docstrings, and its
     own statements with each member as a placeholder ('' for a leaf); `members` holds a
-    container's (member name, member fingerprint), source order, overloads joined."""
+    container's (member name, member fingerprint), source order, overloads joined;
+    `member_heads` its declarations' `Member.member_heads`, one after another."""
 
     body: str
     shape: Shape
@@ -329,6 +332,7 @@ class Prints(NamedTuple):
     doc_blind: str = ""
     own: str = ""
     members: tuple[tuple[str, str], ...] = ()
+    member_heads: tuple[tuple[str, str, str], ...] = ()
 
     @classmethod
     def over(cls, members: Sequence[Member]) -> Prints:
@@ -342,6 +346,7 @@ class Prints(NamedTuple):
             fingerprint([m.doc_blind for m in members]),
             fingerprint(own) if any(own) else "",
             _joined_members([m.members for m in members]),
+            tuple(head for m in members for head in m.member_heads),
         )
 
 
@@ -378,6 +383,13 @@ def grammar_for(path: str) -> str | None:
     for one without."""
     grammar = _GRAMMARS.get(language(path))
     return "tsx" if grammar == "typescript" and extension(path) == ".tsx" else grammar
+
+
+def has_grammar(path: str) -> bool:
+    """`path`'s definitions are printed from its tree-sitter parse (`Definition.sig_hash`,
+    `members_sig`, …); those of a path without a grammar here are printed from their
+    lines (`symbol_prints`)."""
+    return language(path) in _GRAMMARS
 
 
 def edit_pattern(name: str, path: str) -> str | None:
@@ -597,8 +609,8 @@ class Declarations:
         """Its own bytes (not the lines it shares with others) under the conditions that
         select it, as its fingerprint covers them and as the judge reads them: one
         `(selected when: ...)` line a condition, then the code as written, from the
-        indent of its first line. Its head, docstring-blind, own and member prints only
-        with `nested` (a member's own print is read without them)."""
+        indent of its first line. Its head always; its docstring-blind, own and member
+        prints and its members' heads only with `nested` (a member is read without them)."""
         found = self._declared(at[1], name)
         guard, own = self._guard(at[1]), self._own_text(at, found)
         conditions = "".join(f"(selected when: {g})\n" for g in guard.splitlines())
@@ -610,17 +622,22 @@ class Declarations:
         tokens = self._tokens(at, found[0])
         hashed = _guarded(guard, _hashed(tokens))
         shape = self._shape(found, name, guard, tokens) if shapes else NO_SHAPE
+        signature = _guarded(guard, _signature(found, tokens))
         if not nested:
-            return Member(hashed, shape, shown)
+            return Member(hashed, shape, shown, signature)
         spans = self._nested(found[2]) if _is_container(found[0]) else []
+        # a Go struct's fields and an interface's methods give their heads only: its own
+        # and member prints stay as stored memory links and document anchors hold them
+        members, heads = self._member_prints(spans or self._nested(_go_members(found[0])))
         return Member(
             hashed,
             shape,
             shown,
-            _guarded(guard, _signature(found, tokens)),
+            signature,
             _guarded(guard, _hashed(tokens._replace(texts=_doc_blind(tokens)))),
             _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
-            self._member_prints(spans),
+            members if spans else (),
+            heads,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -637,15 +654,24 @@ class Declarations:
 
     def _member_prints(
         self, spans: Sequence[tuple[tuple[int, int], str, tuple[Any, Any]]]
-    ) -> tuple[tuple[str, str], ...]:
+    ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]:
         """(name, fingerprint) of each nested member name, first declared first, its
-        declarations joined in source order."""
+        declarations joined in source order; and (spelling, head, the line its name is on)
+        of each nested declaration, in source order."""
         prints: dict[str, list[str]] = {}
+        heads: list[tuple[str, str, str]] = []
         for _, spelling, at in spans:
-            prints.setdefault(spelling, []).append(
-                self._member(at, spelling, False, nested=False).hashed
-            )
-        return tuple((n, fingerprint(h)) for n, h in prints.items())
+            m = self._member(at, spelling, False, nested=False)
+            prints.setdefault(spelling, []).append(m.hashed)
+            heads.append((spelling, m.signature, self._name_line(at, spelling)))
+        return tuple((n, fingerprint(h)) for n, h in prints.items()), tuple(heads)
+
+    def _name_line(self, at: tuple[Any, Any], name: str) -> str:
+        """The line the declaration at `at` writes `name` on, stripped: what a reader
+        recognises a member by; its first line when it cannot be singled out."""
+        found = self._declared(at[1], name)
+        row: int = (at[1] if found is None else found[1]).start_point[0]
+        return self.lines[row].decode("utf-8", "replace").strip()
 
     def _tokens(self, at: tuple[Any, Any], decl: Any) -> _Tokens:
         fields = _Fields()
@@ -883,6 +909,17 @@ def _is_container(decl: Any) -> bool:
     (`class_definition`, `impl_item`, `mod_item`, `abstract_class_declaration`), so a
     `constructor_declaration` is not one."""
     return not _CONTAINER_WORDS.isdisjoint(decl.type.split("_"))
+
+
+def _go_members(decl: Any) -> Any:
+    """Where a Go struct's fields or an interface's methods are declared: a `type_spec`
+    holds them in its type, not in a body; None for any other declaration."""
+    typ = decl.child_by_field_name("type") if decl.type == "type_spec" else None
+    if typ is None or typ.type == "interface_type":
+        return typ
+    if typ.type != "struct_type":
+        return None
+    return next((c for c in typ.named_children if c.type == "field_declaration_list"), None)
 
 
 def _guarded(guard: str, text: str) -> str:

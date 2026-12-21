@@ -81,6 +81,13 @@ class Definition:
     own_hash: str = ""
     # a container's (member name, member fingerprint), source order (`Prints.members`)
     member_prints: tuple[tuple[str, str], ...] = ()
+    # the print of a container's direct members, each its name and head, in source order
+    # ('' for a leaf): a member renamed, a parameter added or a field retyped moves it,
+    # where the own print's placeholders do not (`Prints.member_heads`). Memory links and
+    # document anchors do not read it, so it changes none of their stored prints.
+    members_sig: str = ""
+    # the line naming each of those members, stripped: what a reviewer reads of them
+    member_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.code.domain.anchor import NO_SHAPE, Shape
+from server.code.domain.anchor import NO_SHAPE, Definition, Shape
 from server.code.domain.declaration import Declarations
 from tests.unit.step_count import steps
 
@@ -681,3 +681,162 @@ def test_a_grammar_follows_the_language_the_index_parses_a_path_as(
     from server.code.domain.declaration import grammar_for
 
     assert grammar_for(path) == grammar
+
+
+# A container's members by name and head (`Definition.members_sig`): what a vocabulary ref
+# reads when a member is renamed, takes other parameters or is retyped, which the head and
+# own prints do not see (the own print writes every member as one placeholder).
+_ACCOUNT_PY = (
+    "from dataclasses import dataclass\n\n\n@dataclass\nclass Account:\n    id: int\n"
+    '    owner: str = ""\n\n    def close(self, reason: str) -> None:\n'
+    "        self.closed = reason\n"
+)
+_ACCOUNT_TS = (
+    "export class Account {\n  id: number;\n  close(reason: string): void {\n"
+    "    this.closed = reason;\n  }\n}\n"
+)
+_ACCOUNT_GO = "package a\n\ntype Account struct {\n\tID    int\n\tOwner string\n}\n"
+_ACCOUNT_JAVA = (
+    "class Account {\n  int id;\n  void close(String reason) {\n    closed = reason;\n  }\n}\n"
+)
+_ACCOUNT_RS = "struct Account {\n    id: u32,\n    owner: String,\n}\n"
+_ACCOUNT_CPP = (
+    "class Account {\n public:\n  int total() const;\n  void close() { closed = true; }\n};\n"
+)
+# path -> (the container's qualified name, its file)
+_CONTAINERS = {
+    "a.py": ("a::Account", _ACCOUNT_PY),
+    "a.ts": ("a::Account", _ACCOUNT_TS),
+    "a.go": ("root.a::Account", _ACCOUNT_GO),
+    "A.java": ("A::Account", _ACCOUNT_JAVA),
+    "a.rs": ("crate::a::Account", _ACCOUNT_RS),
+    "a.cpp": ("Account", _ACCOUNT_CPP),
+}
+# (path, text replaced, its replacement, the prints the edit leaves)
+_MEMBER_CHANGES = [
+    ("a.py", "id: int", "id: str", ("sig_hash", "own_hash")),  # a field retyped
+    ("a.ts", "close(", "closeAccount(", ("sig_hash", "own_hash")),  # a method renamed
+    # a struct's fields are part of its head on this grammar, which gives it no own print
+    ("a.go", "Owner string", "Owner []byte", ("own_hash",)),
+    ("A.java", "String reason)", "String reason, int code)", ("sig_hash", "own_hash")),
+    # a member added also moves the own print's placeholders
+    ("a.rs", "    owner: String,\n", "    owner: String,\n    open: bool,\n", ("sig_hash",)),
+    ("a.cpp", "int total()", "long total()", ("sig_hash", "own_hash")),  # a return type
+]
+# (path, text replaced, its replacement): a member's body, a comment, a reformat
+_QUIET_EDITS = [
+    ("a.py", "self.closed = reason", "self.closed = reason.strip()"),
+    ("a.py", '    owner: str = ""\n', '    # who holds it\n    owner: str = ""  # login\n'),
+    ("a.py", "close(self, reason: str)", "close(\n        self, reason: str\n    )"),
+    ("a.ts", "this.closed = reason;", "this.closed = reason.trim();"),
+    ("a.ts", "  id: number;\n", "  /** the key */\n  id:   number;\n"),
+    ("a.go", "\tOwner string\n", "\t// the login\n\tOwner string // who holds it\n"),
+    ("a.go", "\tID    int\n", "\tID int\n"),
+    ("A.java", "closed = reason;", "closed = reason.trim();"),
+    ("A.java", "void close(String reason) {", "// shuts it\n  void close( String reason )\n  {"),
+    ("a.rs", "    id: u32,\n", "    /// the key\n    id : u32,\n"),
+    ("a.cpp", "closed = true;", "closed = false;"),
+    ("a.cpp", "  int total() const;\n", "  // the sum\n  int  total()  const;\n"),
+]
+
+
+def _container(path: str, old: str = "", new: str = "") -> Definition:
+    from server.code.app.memory_links import file_definitions
+
+    name, src = _CONTAINERS[path]
+    assert old in src
+    edited = src.replace(old, new) if old else src
+    (d,) = [d for d in file_definitions(path, edited.encode()) if d.qualified_name == name]
+    return d
+
+
+@pytest.mark.parametrize(("path", "old", "new", "kept"), _MEMBER_CHANGES)
+def test_a_member_renamed_retyped_or_given_parameters_moves_members_sig(
+    path: str, old: str, new: str, kept: tuple[str, ...]
+) -> None:
+    was, now = _container(path), _container(path, old, new)
+    assert was.members_sig and was.members_sig != now.members_sig
+    assert [getattr(was, f) for f in kept] == [getattr(now, f) for f in kept]
+
+
+@pytest.mark.parametrize(("path", "old", "new"), _QUIET_EDITS)
+def test_a_body_edit_a_comment_or_a_reformat_keeps_members_sig(
+    path: str, old: str, new: str
+) -> None:
+    was, now = _container(path), _container(path, old, new)
+    assert was.members_sig and was.members_sig == now.members_sig
+
+
+@pytest.mark.parametrize(
+    ("path", "lines"),
+    [
+        ("a.py", ("id: int", 'owner: str = ""', "def close(self, reason: str) -> None:")),
+        ("a.go", ("ID    int", "Owner string")),
+        ("a.cpp", ("int total() const;", "void close() { closed = true; }")),
+    ],
+)
+def test_member_lines_are_the_line_each_member_is_named_on(
+    path: str, lines: tuple[str, ...]
+) -> None:
+    assert _container(path).member_lines == lines
+
+
+def test_a_leaf_has_no_members_print() -> None:
+    from server.code.app.memory_links import file_definitions
+
+    (d,) = file_definitions("a.py", b"def charge(card):\n    return card.pay()\n")
+    assert (d.members_sig, d.member_lines) == ("", ())
+
+
+def test_a_container_in_two_branches_lists_the_members_of_both() -> None:
+    from server.code.app.memory_links import file_definitions
+
+    src = (
+        "#ifdef WIDE\nstruct Sum {\n  long total;\n};\n"
+        "#else\nstruct Sum {\n  int total;\n};\n#endif\n"
+    )
+    first, second = file_definitions("a.h", src.encode())
+    assert first.member_lines == second.member_lines == ("long total;", "int total;")
+    assert first.members_sig and first.members_sig == second.members_sig
+
+
+# Every print a memory link or a document anchor stores, over the files above and each of
+# their edits, as it was before `members_sig` existed: a print that moves here ships with
+# a `_RULES` bump, which re-hashes every stored link and anchor.
+_STORED_PRINTS = {
+    "a.py": "b50b31a5ca8d414a",
+    "a.ts": "b9057169a2e87f2d",
+    "a.go": "c9e383dc3d04b861",
+    "A.java": "5dc7af0fed4a6a32",
+    "a.rs": "76873a648b5fdf2e",
+    "a.cpp": "5bad58c9a96f6e5d",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_STORED_PRINTS))
+def test_members_sig_leaves_every_stored_print_as_it_was(path: str) -> None:
+    from server.code.app.memory_links import file_definitions
+    from server.code.domain.anchor_state import fingerprint
+
+    src = _CONTAINERS[path][1]
+    edits = [(o, n) for p, o, n, *_ in [*_MEMBER_CHANGES, *_QUIET_EDITS] if p == path]
+    stored = [
+        [d.path, d.qualified_name, d.name, d.symbol_id, str(d.start_line), str(d.end_line)]
+        + [d.kind, d.shown, d.body_hash, *d.shape, d.sig_hash, d.doc_blind_hash, d.own_hash]
+        + [f"{n}={h}" for n, h in d.member_prints]
+        for text in [src, *(src.replace(o, n) for o, n in edits)]
+        for d in file_definitions(path, text.encode())
+    ]
+    assert fingerprint([t for d in stored for t in d])[:16] == _STORED_PRINTS[path]
+
+
+def test_members_sig_changes_only_with_the_rules() -> None:
+    """A members print stored under one `fingerprint_version` is compared with one taken
+    under the same rules: a change to how a member's head prints ships with a `_RULES`
+    bump, so what was stored is printed again."""
+    from server.code.domain.declaration import fingerprint_version
+
+    assert (fingerprint_version().split("-")[0], _container("a.py").members_sig[:16]) == (
+        "9",
+        "acf53926a3b5149a",
+    ), "members_sig changed: bump _RULES in server/code/domain/declaration.py and re-pin"
