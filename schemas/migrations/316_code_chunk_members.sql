@@ -1,0 +1,31 @@
+-- The chunks a branch of a repository holds when its chunk content lives once in the
+-- repository's store (loom.code_repos.content_store names the store namespace).
+-- One row per (branch, chunk): the branch's own lines, kind, doc rows and indexed commit
+-- of a chunk whose content, vector and description are the store's row of the same
+-- (embedding_model, path, chunk_id). A chunk the branch no longer holds is a newer row
+-- with tombstoned_at set. A branch with rows of its own has no row here.
+CREATE TABLE IF NOT EXISTS loom.code_chunk_members
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `path` String,
+    `chunk_id` UUID,
+    `kind` Enum8('function' = 1, 'class_skeleton' = 2, 'comment_block' = 3, 'file_header' = 4, 'other' = 5) DEFAULT 'other',
+    `start_line` UInt32 DEFAULT 0,
+    `end_line` UInt32 DEFAULT 0,
+    `doc_lines` Array(UInt32) DEFAULT [],
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `created_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, embedding_model, path, chunk_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- The store a branch reads its chunk content from; '' for a branch with rows of its own.
+-- Additive: a pod of the previous build reads the table by column name and copies a row
+-- whole, so it keeps a value a newer pod wrote.
+ALTER TABLE loom.code_repos
+    ADD COLUMN IF NOT EXISTS `content_store` LowCardinality(String) DEFAULT '';

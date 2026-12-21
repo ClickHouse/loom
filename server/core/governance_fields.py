@@ -684,6 +684,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "scip_producer",
         "git_proxy_identity",
         "base_namespace",
+        "content_store",
         "embed_exclude",
         "forge",
         "depends_on",
