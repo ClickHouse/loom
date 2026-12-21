@@ -73,37 +73,46 @@ async def sealed_rows(
 
 class Stored(NamedTuple):
     """A table of the `loom` schema that holds memory rows: its name, its primary key's
-    columns and their types, its stored row, and how an update writes the sealed row
+    columns, each with its type, its stored row, and how an update writes the sealed row
     `s.row` back."""
 
     table: str
-    key: tuple[str, ...]
-    types: tuple[str, ...]
+    key: tuple[tuple[str, str], ...]
     row: str = "row"
     write: str = "row = s.row"
 
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The primary key's columns."""
+        return tuple(c for c, _ in self.key)
 
-_HEAD_KEY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+
+def _text(*names: str) -> tuple[tuple[str, str], ...]:
+    return tuple((c, "text") for c in names)
+
+
 # Every table a sealed memory row lives in: the heads, the journal, the revisions an older
 # build left and the shared heads.
 STORED = (
-    Stored("memory_current", _HEAD_KEY, ("text",) * 6),
+    Stored(
+        "memory_current",
+        _text("org", "namespace", "agent", "user_id", "session_id", "memory_key"),
+    ),
     Stored(
         "memory_journal",
-        ("org", "namespace", "seq", "committed_at"),
-        ("text", "text", "bigint", "timestamptz"),
+        (*_text("org", "namespace"), ("seq", "bigint"), ("committed_at", "timestamptz")),
         row="payload->'row'",
         write="payload = jsonb_set(t.payload, '{row}', s.row)",
     ),
-    Stored("memory_revisions", ("org", "namespace", "seq"), ("text", "text", "bigint")),
-    Stored("shared_current", ("org", "namespace", "memory_key"), ("text",) * 3),
+    Stored("memory_revisions", (*_text("org", "namespace"), ("seq", "bigint"))),
+    Stored("shared_current", _text("org", "namespace", "memory_key")),
 )
 
 
 def _plain(t: Stored, after: tuple[Any, ...] | None) -> str:
     """The plain rows of `t` after `after` on its primary key (None: from its start), at
     most the last parameter many, locked in key order, as a commit locks heads."""
-    names = ", ".join(t.key)
+    names = ", ".join(t.names)
     places = ", ".join(f"${i + 1}" for i in range(len(t.key)))
     cursor = f"({names}) > ({places}) AND " if after is not None else ""
     limit = len(t.key) + 1 if after is not None else 1
@@ -117,12 +126,13 @@ def _plain(t: Stored, after: tuple[Any, ...] | None) -> str:
 def _write_sealed(t: Stored) -> str:
     """The update of `t`'s rows to the sealed ones, bound as one array a key column and
     the rows last."""
-    table, names = t.table, ", ".join(t.key)
-    arrays = ", ".join(f"${i + 1}::{kind}[]" for i, kind in enumerate(t.types))
+    table, names = t.table, ", ".join(t.names)
+    arrays = ", ".join(f"${i + 1}::{kind}[]" for i, (_, kind) in enumerate(t.key))
     return (
         f"UPDATE loom.{table} t SET {t.write} "
         f"FROM unnest({arrays}, ${len(t.key) + 1}::jsonb[]) AS s({names}, row) "
-        f"WHERE ({', '.join(f't.{c}' for c in t.key)}) = ({', '.join(f's.{c}' for c in t.key)})"
+        f"WHERE ({', '.join(f't.{c}' for c in t.names)}) = "
+        f"({', '.join(f's.{c}' for c in t.names)})"
     )
 
 
@@ -136,5 +146,5 @@ async def seal_plain_rows(
     if not rows:
         return 0, None
     sealed = await sealed_rows(conn, rows, [dict(r["row"]) for r in rows])
-    await conn.execute(_write_sealed(t), *[[r[c] for r in rows] for c in t.key], sealed)
-    return len(rows), tuple(rows[-1][c] for c in t.key)
+    await conn.execute(_write_sealed(t), *[[r[c] for r in rows] for c in t.names], sealed)
+    return len(rows), tuple(rows[-1][c] for c in t.names)

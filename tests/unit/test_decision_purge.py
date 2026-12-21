@@ -61,6 +61,10 @@ class _World:
         self.waits: list[float] = []
         self.focused: list[tuple[str, str, list[str]]] = []  # focus_resting calls
         self.focus_fails = False
+        # The ids whose content key a Postgres delete took, and whether one went since the
+        # partition's last rewrite began.
+        self.keys_gone: set[tuple[str, str]] = set()
+        self.purged = False
 
 
 @pytest.fixture
@@ -192,6 +196,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.pg_pairs.append(list(pairs))
         gone = set(pairs)
         w.heads = {k: h for k, h in w.heads.items() if (k[1], h.memory_id) not in gone}
+        if gone - w.keys_gone:
+            w.keys_gone |= gone
+            w.purged = True
         return len(pairs)
 
     async def pg_heads(keys: list, **kw: Any) -> dict:
@@ -221,8 +228,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("pg_record_heads")
         return {k for k in keys if k in w.record_heads}
 
+    async def purged_since_rewrite(org: str) -> bool:
+        note("key_rewrite_owed")
+        return w.purged
+
     async def rewrite(org: str) -> None:
         note("key_rewrite")
+        w.purged = False
 
     monkeypatch.setattr(app, "memory_rows_by_identity_keys", heads)
     for name, fn in {
@@ -254,6 +266,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_records, "decision_record_ids", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_decision_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "decision_heads", pg_record_heads)
+    monkeypatch.setattr(app.key_rewrite, "purged_since_rewrite", purged_since_rewrite)
     monkeypatch.setattr(app.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
@@ -358,6 +371,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "residue",
         "pg_heads",
         "pg_record_heads",
+        "key_rewrite_owed",
         "key_rewrite",
         "edges",
         "set_edge_state",
@@ -762,9 +776,10 @@ async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
 async def test_no_edge_reads_deleted_before_the_key_partition_is_rewritten(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The Postgres delete took the keys' content keys with their rows: a group with no
-    key confirmed rewrites nothing, and a rewrite that fails writes no edge, so the
-    caller's next call purges the keys again."""
+    """The Postgres delete took the keys' content keys with their rows: a call with no key
+    confirmed rewrites nothing, and a rewrite that fails writes no edge, so the caller's
+    next call, which deletes no key, rewrites."""
+    world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m1")}
     world.versions_left = {"decision:a"}
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 0
@@ -778,3 +793,23 @@ async def test_no_edge_reads_deleted_before_the_key_partition_is_rewritten(
     with pytest.raises(RuntimeError, match="not rewritten"):
         await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now")
     assert world.edge_writes == []
+
+
+async def test_a_call_rewrites_once_for_all_its_groups_and_a_covered_call_not_at_all(
+    world: _World,
+) -> None:
+    """One rewrite, after every group's Postgres delete and before any group's edges; a
+    second call whose keys' content keys a rewrite already covered runs none."""
+    names = ("team", "ops", "eng")
+    world.heads = {
+        (ORG, ns, EXTRACTOR_AGENT, "-", "-", "decision:a"): _head(f"m-{ns}") for ns in names
+    }
+    keys = [_key(ns, "decision:a") for ns in names]
+    assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 3
+    assert world.log.count("key_rewrite") == 1
+    rewrite = world.log.index("key_rewrite")
+    assert max(n for n, step in enumerate(world.log) if step == "pg@fence") < rewrite
+    assert rewrite < world.log.index("set_edge_state")
+    world.log.clear()
+    assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 3
+    assert "key_rewrite_owed" in world.log and "key_rewrite" not in world.log

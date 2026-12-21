@@ -6,11 +6,14 @@ none of it runs."""
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import inspect
 import itertools
 import os
 import re
 import stat
+import textwrap
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +29,7 @@ from server.memory import store
 from server.memory.app import content_seal
 from server.memory.domain.content_keys import SEALED, open_row
 from server.memory.store import pg_content_keys, pg_memory
+from tests.unit.lifespan_calls import lifespan_calls
 from tests.unit.test_memory_verify import _row
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,7 +173,7 @@ class _SealSession:
         (table,) = [t for t in pg_content_keys.STORED if f" FROM loom.{t.table} " in sql]
         if len(args) > 1:  # past the first page
             return []
-        key = {c: f"{c}-1" for c in table.key} | {"org": "o", "namespace": "ns"}
+        key = {c: f"{c}-1" for c in table.names} | {"org": "o", "namespace": "ns"}
         return [key | {"memory_id": UUID(int=1), "row": {"value": "plain", "version": 1}}]
 
     def transaction(self) -> Any:
@@ -262,6 +266,12 @@ class _Session:
         assert sql == key_rewrite._FILENODE and args == ("loom.content_keys_7",)
         return self.files.pop(0)
 
+    async def fetchrow(self, sql: str, *args: Any) -> tuple[datetime, str]:
+        """A run's start: the clock and the snapshot's xmin."""
+        self.statements.append(sql)
+        assert "pg_snapshot_xmin(pg_current_snapshot())" in sql
+        return next(self.clock), "1000"
+
     async def execute(self, sql: str, *args: Any) -> None:
         import asyncpg
 
@@ -327,7 +337,7 @@ async def test_a_rewrite_runs_pg_repack_and_records_when_it_started(
     _on(monkeypatch, session)
     await key_rewrite.rewrite("o")
     assert rewriting == ["loom.content_keys_7"]
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5))]
+    assert session.recorded == [(7, session.asked + timedelta(seconds=5), "1000")]
     # Nothing was left on the partition: no exclusive lock, nothing dropped.
     assert not any("LOCK TABLE" in s or "DROP" in s for s in session.statements)
 
@@ -425,7 +435,7 @@ async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
     assert ran == ["loom.content_keys_7"] * 3
     assert session.dropped() == 1
     # The clock read at the ask, then at each run's start: the third's is recorded.
-    assert session.recorded == [(7, session.asked + timedelta(seconds=15))]
+    assert session.recorded == [(7, session.asked + timedelta(seconds=15), "1000")]
 
 
 async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
@@ -477,7 +487,7 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
     assert ran == ["loom.content_keys_7"]
     assert not any(s.startswith(("LOCK TABLE", "DROP TRIGGER")) for s in session.statements)
     assert session.dropped() == 1 and session.left == []
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5))]
+    assert session.recorded == [(7, session.asked + timedelta(seconds=5), "1000")]
 
 
 async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewrite(
@@ -801,38 +811,29 @@ async def test_check_pg_repack_names_a_client_that_cannot_run_without_refusing_t
     assert f"{tmp_path}/pg_repack: libpq.so.5: cannot open" in caplog.text
 
 
-async def test_the_boot_seals_after_every_copy_of_plain_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The boot's one-time copies store rows plain (the journal's copy of an older build's
-    revisions, the shared heads copied from ClickHouse): the seal runs after all of them."""
+def test_the_boot_seals_after_every_copy_of_plain_rows() -> None:
+    """The boot's one-time copies store rows plain: the journal's copy of an older build's
+    revisions in `start_postgres`, and the steps of `carry_clickhouse_only_rows`, the shared
+    heads copied from ClickHouse among them. Fails when a copy runs after the seal, which is
+    that function's last statement, run after `start_postgres`."""
     from server import boot
-    from server.identity.app import transfers_boot
-    from server.knowledge.app import (
-        latch_boot,
-        saved_boot,
-        source_states_boot,
-        suites_boot,
-        threads_boot,
-    )
-    from server.memory.app import offloads_boot
 
-    ran: list[str] = []
+    wanted = ["boot.start_postgres", "boot.carry_clickhouse_only_rows"]
+    assert [c for c in lifespan_calls() if c in wanted] == wanted
+    (carry,) = ast.parse(textwrap.dedent(inspect.getsource(boot.carry_clickhouse_only_rows))).body
+    assert isinstance(carry, ast.AsyncFunctionDef)
+    assert ast.unparse(carry.body[-1]) == "await content_seal.seal_at_boot()"
 
-    def step(name: str) -> Any:
-        async def run(*_args: Any) -> None:
-            ran.append(name)
 
-        return run
+def test_an_org_deletion_deletes_its_keys_after_every_table_a_sealed_row_lives_in() -> None:
+    """Fails when a sealed table's batch comes after the keys': a deletion cancelled
+    between the two would leave its rows sealed under keys that are gone."""
+    from server.erasure.store import org_scope
 
-    for module in (suites_boot, threads_boot, saved_boot, offloads_boot, source_states_boot):
-        monkeypatch.setattr(module, "copy_at_boot", step(module.__name__))
-    monkeypatch.setattr(latch_boot, "copy_at_boot", step("latch"))
-    monkeypatch.setattr(transfers_boot, "carry_at_boot", step("transfers"))
-    monkeypatch.setattr(boot, "carry_moved_queues", step("one-time steps"))
-    monkeypatch.setattr(content_seal, "seal_at_boot", step("seal"))
-    await boot.carry_clickhouse_only_rows(None)
-    assert len(ran) == 9 and ran.index("one-time steps") < ran.index("seal") == 8
+    order = [b.table for b in org_scope.PG_ORG_BATCHES]
+    keys = order.index("loom.content_keys")
+    for t in pg_content_keys.STORED:
+        assert order.index(f"loom.{t.table}") < keys, t.table
 
 
 async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

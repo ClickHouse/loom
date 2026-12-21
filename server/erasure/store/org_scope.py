@@ -247,8 +247,6 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         ),
     ),
     Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
-    # After every table a sealed row lives in.
-    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
@@ -364,6 +362,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
+    # After every table a sealed row lives in (`pg_content_keys.STORED`): a deletion
+    # cancelled before this batch leaves no sealed row without its key.
+    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     # The document-source registry, its retirement queue and exclusion lists, with no
     # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),

@@ -4,13 +4,18 @@
 -- extension: the role that owns the database creates it.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- The last rewrite of each key partition (`content_keys_<part>`): `started_at` is when
--- the rewrite began, recorded once it finished. An erasure that deleted keys asks for a
--- rewrite after its delete committed, and one that began later serves it, so erasures
--- waiting on one partition share a rewrite. No content.
+-- The last rewrite of each key partition (`content_keys_<part>`): `started_at` is when the
+-- rewrite began and `covers` its snapshot's xmin then, recorded once it finished (both NULL
+-- before the first). An erasure that deleted keys asks for a rewrite after its delete
+-- committed, and one that began later serves it, so erasures waiting on one partition share
+-- a rewrite. `purged_by` is the newest transaction of a decision purge that deleted keys in
+-- the partition: one below `covers` had ended when the rewrite began, so the purge's next
+-- call needs no rewrite. No content.
 CREATE TABLE IF NOT EXISTS loom.content_key_rewrites (
     part integer PRIMARY KEY CHECK (part >= 0 AND part < 64),
-    started_at timestamptz NOT NULL
+    started_at timestamptz,
+    covers xid8,
+    purged_by xid8
 );
 
 -- Set once a boot has sealed every memory row stored plain and rewritten the tables

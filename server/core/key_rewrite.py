@@ -7,7 +7,9 @@ backups. `rewrite` runs `pg_repack` on the partition, which copies the live rows
 file while writes go on, then swaps it in and drops the old file. Only a copy that
 starts after the delete committed leaves the key behind, so a caller waits for one:
 the erasures waiting on one partition share the first rewrite that starts after them all
-(`loom.content_key_rewrites`).
+(`loom.content_key_rewrites`). A decision purge marks the partition in the transaction
+that deletes its keys (`mark_purged`), and a call of it rewrites only while no rewrite has
+begun since that transaction ended (`purged_since_rewrite`).
 
 `pg_repack` takes the partition's exclusive lock three times: at its start, at its swap,
 and after the swap commits, to drop its log table and the old file. It gives up a lock it
@@ -61,6 +63,21 @@ _PARTITION = (
     "WHERE satisfies_hash_partition('loom.content_keys'::regclass, 64, r, $1::text)"
 )
 
+# The newest transaction of a decision purge that deleted keys of org $1's partition, raised
+# in that transaction (`mark_purged`).
+_MARK_PURGED = (
+    "INSERT INTO loom.content_key_rewrites AS w (part, purged_by) "
+    f"SELECT r, pg_current_xact_id() FROM ({_PARTITION}) AS p "
+    "ON CONFLICT (part) DO UPDATE SET purged_by = greatest(w.purged_by, EXCLUDED.purged_by)"
+)
+
+# A transaction below a snapshot's xmin had ended when the snapshot was taken, so a purge
+# below the `covers` of the last finished rewrite committed before that rewrite began.
+_PURGED_SINCE = (
+    "SELECT EXISTS (SELECT 1 FROM loom.content_key_rewrites "
+    f"WHERE part = ({_PARTITION}) AND purged_by >= coalesce(covers, '0'::xid8))"
+)
+
 # pg_repack's own session lock on a table it repacks, (16185446, the table's oid - 2^31):
 # taken, no pg_repack runs on the table.
 _TRY_REPACK_LOCK = "SELECT pg_try_advisory_lock(16185446, ($1::bigint - 2147483648)::int)"
@@ -108,7 +125,9 @@ async def rewrite(org: str) -> None:
         oid = await conn.fetchval("SELECT $1::regclass::oid", table)
         for attempt in range(1, _REPACK_RUNS + 1):
             await _drop_left_behind(conn, table, oid)
-            started = await conn.fetchval("SELECT clock_timestamp()")
+            started, covers = await conn.fetchrow(
+                "SELECT clock_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text"
+            )
             before = await conn.fetchval(_FILENODE, table)
             failure = await _pg_repack(table)
             if await conn.fetchval(_FILENODE, table) != before:
@@ -129,12 +148,26 @@ async def rewrite(org: str) -> None:
                 raise failed
             await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
         await conn.execute(
-            "INSERT INTO loom.content_key_rewrites (part, started_at) VALUES ($1, $2) "
-            "ON CONFLICT (part) DO UPDATE SET started_at = EXCLUDED.started_at",
+            "INSERT INTO loom.content_key_rewrites (part, started_at, covers) "
+            "VALUES ($1, $2, $3::text::xid8) ON CONFLICT (part) DO UPDATE "
+            "SET started_at = EXCLUDED.started_at, covers = EXCLUDED.covers",
             part,
             started,
+            covers,
         )
     log.info("content keys: %s rewritten for an erasure of org %s", table, org)
+
+
+async def mark_purged(conn: Any, org: str) -> None:
+    """Record on `conn`, in the transaction of a decision purge that deleted keys of
+    `org`, that their partition owes a rewrite (`purged_since_rewrite`)."""
+    await conn.execute(_MARK_PURGED, org)
+
+
+async def purged_since_rewrite(org: str) -> bool:
+    """Whether a decision purge deleted a key of `org`'s partition that the last finished
+    rewrite of it may hold: one whose transaction had not ended when that rewrite began."""
+    return bool(await pg.fetchval(_PURGED_SINCE, org))
 
 
 async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:

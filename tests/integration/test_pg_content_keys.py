@@ -641,6 +641,48 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
 
 
+async def test_a_decision_purge_owes_a_rewrite_until_one_begins_after_its_delete(
+    conn: Any, dsn: str, repacking: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision purge's delete of a key marks the key's partition in its transaction; a
+    rewrite that began after that transaction ended covers it, and a purge that deleted no
+    key marks nothing."""
+    import asyncpg
+
+    from server.core import key_rewrite
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_kw: Any) -> AsyncIterator[Any]:
+        session = await asyncpg.connect(dsn)
+        try:
+            await pg.init_connection(session)
+            yield session
+        finally:
+            await session.close()
+
+    async def no_wait(_leases: list[float]) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "fetchval", conn.fetchval)
+    monkeypatch.setattr(pg, "wait_out", no_wait)
+    await _seal(conn)
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    rows = [dict(zip(identity, OTHER, strict=True))]
+
+    async def purge() -> None:
+        await pg_memory.delete_pg_memory_keys("o", [("n", str(OTHER_ID))], rows=rows)
+
+    assert not await key_rewrite.purged_since_rewrite("o")
+    await purge()
+    assert ("n", OTHER_ID) not in await _keys(conn)
+    assert await key_rewrite.purged_since_rewrite("o")
+    await key_rewrite.rewrite("o")
+    assert not await key_rewrite.purged_since_rewrite("o")
+    await purge()
+    assert not await key_rewrite.purged_since_rewrite("o")
+
+
 async def _activity(admin: Any, where: str) -> bool:
     """Whether a session matches `where` now: pg_stat_activity is read once a transaction
     unless its snapshot is cleared."""

@@ -44,6 +44,7 @@ from server.core import (
     election_fence,
     governance_journal,
     jobs,
+    key_rewrite,
     org_quota,
     org_registry,
     pg,
@@ -5338,9 +5339,12 @@ async def delete_pg_memory_keys(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
-        await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
+        keys = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
         # A transfer job's payload carrying a memory's content loses it, as at a redaction.
         job_leases = await jobs.scrub_memories(conn, org, wanted)
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
+        if keys != "DELETE 0":
+            # Last, so the partition's row is held only to the commit.
+            await key_rewrite.mark_purged(conn, org)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
     return int(heads["n"]) + int(follow or 0)
