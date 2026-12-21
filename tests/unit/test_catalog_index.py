@@ -1,15 +1,17 @@
 """`catalog_section.refresh_index` over a recorded ClickHouse that keeps the index's rows
 and a counting embedder: it embeds a line only when its text, model or emitted width
 changed, reuses a vector of the same text, tombstones a card no longer listed and purges
-old tombstones by key and time, writes nothing for a line it could not embed, and reads
-nothing while the lease is held or the fleet is behind."""
+old tombstones by key and time, writes nothing for a line it could not embed, writes the
+namespace's marker at each refresh, which orders the governance pass's index lane, and
+reads nothing while the lease is held or the fleet is behind."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,15 +19,19 @@ import pytest
 from server.core import governance_journal, leases
 from server.core.datetimes import utc_now
 from server.embedding import embedder as embedder_mod
-from server.knowledge.app import catalog, catalog_section
+from server.knowledge.app import catalog, catalog_leg, catalog_section
 from server.knowledge.app.catalog import IndexLine
+from server.knowledge.app.source_governance import PassReads
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.schema_ddl import column_names
 
 ORG, NS = "acme", "support"
 TABLE = "loom.knowledge_catalog_index"
+NOW = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 
 
 @dataclass
@@ -38,11 +44,14 @@ class _IndexCH(RecordingCH):
     def __post_init__(self) -> None:
         self.on("length(embedding) AS dim", self._final)
         self.on("GROUP BY line_sha256", self._vectors)
+        self.on("GROUP BY org, namespace", self._namespaces)
 
     def _final(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         newest: dict[tuple[str, str], dict[str, Any]] = {}
         for r in self.stored:
-            if (r["org"], r["namespace"]) == (params["org"], params["ns"]):
+            if (r["org"], r["namespace"]) == (params["org"], params["ns"]) and (
+                r["card_type"] != params["marker"]
+            ):
                 newest[(r["card_type"], r["card_key"])] = r
         return [r | {"dim": len(r["embedding"])} for r in newest.values()]
 
@@ -74,8 +83,21 @@ class _IndexCH(RecordingCH):
                 )
             ]
 
+    def _namespaces(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in self.stored:
+            got = out.setdefault((r["org"], r["namespace"]), {"marked": False, "refreshed": None})
+            if r["card_type"] == params["marker"]:
+                got["marked"] = True
+                got["refreshed"] = max(filter(None, (got["refreshed"], r["written_at"])))
+        return [{"org": o, "namespace": n} | got for (o, n), got in out.items()]
+
     def rows(self) -> list[dict[str, Any]]:
-        return self.inserted(TABLE)
+        """The lines and tombstones inserted, the namespace's marker aside (`markers`)."""
+        return [r for r in self.inserted(TABLE) if r["card_type"] != catalog_store.MARKER_TYPE]
+
+    def markers(self) -> list[dict[str, Any]]:
+        return [r for r in self.inserted(TABLE) if r["card_type"] == catalog_store.MARKER_TYPE]
 
 
 @dataclass
@@ -272,11 +294,13 @@ async def test_past_the_namespace_bound_only_the_first_lines_are_indexed(
     assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
 
 
-async def test_a_failed_embed_writes_nothing(world: _World) -> None:
+async def test_a_failed_embed_writes_no_line_and_the_marker(world: _World) -> None:
+    """Fails when a line is written without its vector, or when a namespace whose embed
+    fails keeps its place at the front of the next pass's lane."""
     world.embedder.fails = True
     with pytest.raises(RuntimeError):
         await _refresh()
-    assert world.ch.rows() == []
+    assert world.ch.rows() == [] and len(world.ch.markers()) == 1
 
 
 async def test_a_held_lease_returns_with_nothing_read(world: _World) -> None:
@@ -374,3 +398,92 @@ async def test_a_namespace_active_again_under_the_lease_is_refreshed_as_active(
     assert await catalog_section.refresh_index(ORG, NS, retired=True)
     assert world.directory_reads == 1 and world.reads == 1
     assert [(r["card_key"], r["removed"]) for r in world.ch.rows()] == [("wiki", False)]
+
+
+async def test_each_refresh_writes_the_namespaces_marker_and_no_read_takes_it_as_a_card(
+    world: _World,
+) -> None:
+    """Fails when a refresh that changes no line writes no marker, which leaves the
+    namespace first in every pass's lane, when the marker holds a line or a vector, or
+    when the index read takes it as a card to tombstone."""
+    await _refresh()
+    world.ch.calls.clear()
+    await _refresh()
+    [marker] = world.ch.markers()
+    assert world.ch.rows() == []  # nothing changed but the marker
+    assert (marker["card_key"], marker["removed"], marker["line"], marker["embedding"]) == (
+        "",
+        True,
+        "",
+        [],
+    )
+    [read] = world.ch.statements("length(embedding) AS dim")
+    assert "card_type != {marker:String}" in read.sql
+    assert read.params["marker"] == catalog_store.MARKER_TYPE
+
+
+async def test_a_namespace_whose_index_holds_no_row_loses_its_marker(world: _World) -> None:
+    """Fails when the marker of a retired namespace stays after its last tombstone is
+    purged: the lane would visit a namespace with nothing to refresh on every pass."""
+    world.ch.stored = [_tombstone("chat", 29)]
+    world.inactive = True
+    assert await catalog_section.refresh_index(ORG, NS, retired=True)
+    assert [(r["org"], r["namespace"]) for r in world.ch.markers()] == [(ORG, NS)]
+    world.ch.stored = [_tombstone("chat", 31), *world.ch.markers()]  # past its keep now
+    world.ch.calls.clear()
+    assert await catalog_section.refresh_index(ORG, NS, retired=True)
+    tombstones, marker = world.ch.statements("DELETE FROM")
+    assert tombstones.params["keys"] == [("source", "chat")]
+    assert marker.params["keys"] == [(catalog_store.MARKER_TYPE, "")]
+    assert world.ch.markers() == [] and world.ch.stored == []
+    assert await catalog_store.indexed_namespaces() == {}
+
+
+async def test_every_namespace_is_refreshed_within_its_share_of_passes(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when passes with time for CATALOG_CONCURRENCY refreshes each take the same
+    namespaces: if the refresh of a namespace whose lines did not change wrote no row, or a
+    retired namespace's tombstones kept it first, the namespaces behind them would never
+    be refreshed. Each refresh here takes a second, and n namespaces are each refreshed
+    within ceil(n / CATALOG_CONCURRENCY) passes."""
+    k = catalog_leg.CATALOG_CONCURRENCY
+    names = [f"ns-{i}" for i in range(2 * k + 1)]
+    clock = [0.0]
+    ticking = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(catalog_leg, "time", ticking)
+    monkeypatch.setattr(catalog_section, "time", ticking)
+    monkeypatch.setattr(catalog_store, "utc_now", lambda: NOW + timedelta(seconds=clock[0]))
+    read_index, visits = catalog_store.read_index, []
+
+    async def a_second_each(org: str, namespace: str) -> Any:
+        clock[0] += 1
+        visits.append(namespace)
+        return await read_index(org, namespace)
+
+    async def all_active_sources() -> list[KnowledgeSource]:
+        return [
+            KnowledgeSource(org=ORG, namespace=ns, name="handbook", kind="gdrive", source_id=ns)
+            for ns in names
+        ]
+
+    async def inactive_namespaces(pairs: Any) -> set[tuple[str, str]]:
+        return {p for p in pairs if p == (ORG, "retired")}
+
+    monkeypatch.setattr(catalog_store, "read_index", a_second_each)
+    monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
+    monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
+    world.ch.stored = [_tombstone("chat", 1) | {"namespace": "retired"}]
+
+    async def one_pass() -> set[str]:
+        visits.clear()
+        tally = catalog_leg.Tally()
+        await catalog_leg.index_lane(PassReads(), [], stop_at=clock[0] + k - 0.5, tally=tally)
+        assert tally.behind and len(visits) == k
+        return set(visits)
+
+    places = {*names, "retired"}
+    share = -(-len(places) // k)
+    passes = [await one_pass() for _ in range(3 * share)]
+    for i in range(len(passes) - share + 1):
+        assert set().union(*passes[i : i + share]) == places

@@ -1046,13 +1046,13 @@ async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
 async def index_lines(org: str, namespace: str) -> list[IndexLine]:
     """The namespace's index lines, with no visibility applied, every card's own line
     before any item's: a line of each active source's card, of at most
-    INDEX_ITEMS_PER_SOURCE listed items of each source shown to every reader of the
-    namespace, and each provider's lines. A mirrored source's items get none: their names
-    come from its mirror and stay there (docs/architecture/document-sources.md), and its
-    card's line holds the configured name and description alone. Nor do the channels of
-    a Slack source that reads private channels, which list and inspect show to the
-    namespace's admins alone. A read that fails raises, so the caller keeps the lines it
-    has."""
+    INDEX_ITEMS_PER_SOURCE items of each source shown to every reader of the namespace,
+    those a listing of several sources lists (`_indexed_items`), and each provider's
+    lines. A mirrored source's items get none: their names come from its mirror and stay
+    there (docs/architecture/document-sources.md), and its card's line holds the
+    configured name and description alone. Nor do the channels of a Slack source that
+    reads private channels, which list and inspect show to the namespace's admins alone.
+    A read that fails raises, so the caller keeps the lines it has."""
     srcs = await source_store.list_sources(org, namespace)
     lines = await _source_lines(org, namespace, srcs) if srcs else []
     for provider in _providers:
@@ -1087,7 +1087,7 @@ async def _source_lines(
         lines.append(IndexLine("source", src.name, src.name, line, src.source_id))
         held = stats.get(src.source_id)
         said = card.item_descriptions or {}
-        for row in _indexed_items(held.items if held is not None else [], said):
+        for row in _indexed_items(held.items if held is not None else [], said, _followed(src)):
             key, name = row["item_key"], _item_name(row)
             item = index_item_line(src.name, name, src.kind, said.get(key))
             lines.append(
@@ -1096,12 +1096,25 @@ async def _source_lines(
     return lines
 
 
-def _indexed_items(rows: Sequence[ShownStat], described: Mapping[str, str]) -> list[ShownStat]:
-    """The items of one source that get an index line, at most INDEX_ITEMS_PER_SOURCE:
-    the described ones first, then by name, so the same listing keeps the same lines."""
+def _indexed_items(
+    rows: Sequence[ShownStat],
+    described: Mapping[str, str],
+    followed: Callable[[str], bool] | None,
+) -> list[ShownStat]:
+    """The items of one source that get an index line, at most INDEX_ITEMS_PER_SOURCE, of
+    those a listing of several sources lists (`_items`): no channel waiting for its notice,
+    and no channel the source follows (`followed`) that no description names, so whether
+    a followed channel is a hit does not depend on the other cards a search reads. The
+    described ones first, then by name, so the same listing keeps the same lines."""
+    listed = [
+        r
+        for r in rows
+        if r["confirmation"] != PENDING_NOTICE
+        and (followed is None or described.get(r["item_key"]) or not followed(r["item_key"]))
+    ]
     return heapq.nsmallest(
         INDEX_ITEMS_PER_SOURCE,
-        rows,
+        listed,
         key=lambda r: (r["item_key"] not in described, _item_name(r), r["item_key"]),
     )
 

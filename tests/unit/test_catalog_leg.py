@@ -171,8 +171,8 @@ class _Leg:
         self.tags: list[str] = []
         self.running = 0
         self.most = 0  # owners retagging at once, at most
-        # namespaces holding index rows: when the newest row of each was written
-        self.indexed: dict[tuple[str, str], datetime] = {}
+        # namespaces holding index rows: the time of each one's marker row, None for none
+        self.indexed: dict[tuple[str, str], datetime | None] = {}
         self.index_refreshed: list[tuple[str, str]] = []
         self.index_retired: list[tuple[str, str]] = []  # refreshed as an inactive namespace
 
@@ -205,7 +205,7 @@ class _Leg:
             self.card_reads.append([o.card_key for o in owners])
             return [_with_repo(wanted.get(o.card_key, W), o) for o in owners]
 
-        async def indexed_namespaces() -> dict[tuple[str, str], datetime]:
+        async def indexed_namespaces() -> dict[tuple[str, str], datetime | None]:
             return dict(self.indexed)
 
         async def refresh_index(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
@@ -443,9 +443,10 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     leg: _Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass that runs out of time leaves the same namespaces behind on every
-    pass: the lane takes a namespace with no index row first, then the one whose newest
-    row is the oldest, by name among equals, and a refresh's write moves its namespace
-    behind the others."""
+    pass: the lane takes a namespace with no marker row first (no index row, or rows and
+    no marker), then the one whose marker is the oldest, by name among equals, and the
+    marker each refresh writes (as `_refresh` does, its only write when no line changed)
+    moves its namespace behind the others."""
     clock, writes = [0.0], [0]
     monkeypatch.setattr(catalog_leg, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     stub = catalog_section.refresh_index
@@ -461,6 +462,7 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     hour = timedelta(hours=1)
     leg.indexed = {(ORG, "a"): NOW, (ORG, "c"): NOW - hour, (ORG, "b"): NOW - hour}
     leg.indexed[(ORG, "gone")] = NOW - 2 * hour  # index rows, no source
+    leg.indexed[(ORG, "bare")] = None  # index rows, no marker
 
     def lane(seconds: float) -> list[str]:
         """The namespaces one pass's lane refreshed with time for `seconds` refreshes."""
@@ -468,12 +470,12 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
         clock[0] = 0.0
         tally = catalog_leg.Tally()
         asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=seconds, tally=tally))
-        assert tally.behind == (seconds < 6)
+        assert tally.behind == (seconds < 7)
         return [ns for _, ns in leg.index_refreshed]
 
-    assert lane(2.5) == ["d", "e", "gone"]
-    assert lane(2.5) == ["b", "c", "a"]
-    assert lane(10) == ["d", "e", "gone", "b", "c", "a"]
+    assert lane(2.5) == ["bare", "d", "e"]
+    assert lane(2.5) == ["gone", "b", "c"]
+    assert lane(10) == ["a", "bare", "d", "e", "gone", "b", "c"]
 
 
 def test_a_busy_source_or_a_failed_one_leaves_the_rest_and_marks_the_pass_behind(

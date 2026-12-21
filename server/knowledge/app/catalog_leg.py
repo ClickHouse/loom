@@ -34,10 +34,12 @@ Beside them an index lane refreshes the catalogue index (`catalog_section.refres
 of each active namespace that holds an active source or index rows, of an org that takes
 work, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and each embeds until then
 at most, leaving the rest for the next pass. The lane takes the namespaces oldest
-refreshed first (`oldest_refreshed`): one with no index row, then by when the index last
-had a row of it written, read from the index itself, so a pass that runs out of time
-leaves behind the namespaces a pass reached last, and the order keeps nothing in the
-worker's cursor. An inactive namespace that holds index rows, such as one a build without
+refreshed first (`oldest_refreshed`): one never refreshed, then by the time of its marker
+row, which every refresh writes again (`catalog_store.index_marker`), so a pass that runs
+out of time leaves behind the namespaces a pass reached last, and n namespaces are each
+refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
+CATALOG_CONCURRENCY. The order is read from the index and keeps nothing in the worker's
+cursor. An inactive namespace that holds index rows, such as one a build without
 the index erased, is refreshed as retired: its lines become tombstones, purged after their
 keep.
 
@@ -99,7 +101,7 @@ TURN_SECONDS = 5.0  # not a setting: what the retag adds to its turn at most
 TURN_BATCHES = 5  # not a setting: batches the retag writes at most, within TURN_SECONDS
 
 StateKey = tuple[str, str, str]  # (org, namespace, state key)
-_NEVER = datetime.min.replace(tzinfo=UTC)  # the write time of a namespace with no index row
+_NEVER = datetime.min.replace(tzinfo=UTC)  # the last refresh of a namespace never refreshed
 
 
 @dataclass(slots=True)
@@ -443,16 +445,16 @@ async def index_lane(
 
     try:
         srcs = await probe_sources(reads, refused)
-        written = dict(
+        refreshed = dict(
             org_registry.taken(
                 (await catalog_store.indexed_namespaces()).items(), refused, lambda p: p[0][0]
             )
         )
-        inactive = await reads.inactive_namespaces(written.keys())
+        inactive = await reads.inactive_namespaces(refreshed.keys())
     except Exception as e:  # noqa: BLE001 — a failed index read must not stop the retags
         pass_context.note_failure(e, "catalog index")
         return
-    places = oldest_refreshed({(s.org, s.namespace) for s in srcs} | written.keys(), written)
+    places = oldest_refreshed({(s.org, s.namespace) for s in srcs} | refreshed.keys(), refreshed)
 
     async def refresh(org: str, namespace: str) -> None:
         if time.monotonic() >= stop_at:
@@ -467,10 +469,12 @@ async def index_lane(
     await bounded_gather(CATALOG_CONCURRENCY, [refresh(*p) for p in places])
 
 
-def oldest_refreshed(places: Collection[Place], written: Mapping[Place, datetime]) -> list[Place]:
-    """`places`, those with no index row first, then by when the index last had a row of
-    each written (`written`), the oldest first, and by name among equals."""
-    return sorted(places, key=lambda p: (p in written, written.get(p, _NEVER), p))
+def oldest_refreshed(
+    places: Collection[Place], refreshed: Mapping[Place, datetime | None]
+) -> list[Place]:
+    """`places`, those never refreshed first (no marker row, or no index row at all), then
+    by their last refresh (`refreshed`), the oldest first, and by name among equals."""
+    return sorted(places, key=lambda p: ((t := refreshed.get(p)) is not None, t or _NEVER, p))
 
 
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:

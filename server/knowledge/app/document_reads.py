@@ -1019,6 +1019,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     from server.knowledge.app import catalog_fetch, past_time, source_access
 
     name = catalog_fetch.card_of(input)
+    # The card is read before its refused fields are checked: an address that names no
+    # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, name) if name is not None else None
     if card is not None:
         catalog_fetch.check(input)

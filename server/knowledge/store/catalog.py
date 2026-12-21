@@ -31,7 +31,11 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
 from server.knowledge.domain import card_tags
-from server.knowledge.domain.catalog_card import CHANNEL_ITEM, COST_WINDOW_DAYS
+from server.knowledge.domain.catalog_card import (
+    CHANNEL_ITEM,
+    COST_WINDOW_DAYS,
+    INDEX_MARKER_TYPE,
+)
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
     AUTHOR_KEY,
@@ -1039,8 +1043,9 @@ async def mirror_costs_of(
 
 
 TABLE_INDEX = "loom.knowledge_catalog_index"
-INDEX_MIGRATION = 324  # the migration that creates the catalogue index
+INDEX_MIGRATION = 325  # the migration that creates the catalogue index
 INDEX_READ_MAX = 100_000  # not a setting: index rows of one namespace one read returns
+MARKER_TYPE = INDEX_MARKER_TYPE  # a namespace's marker row (`index_marker`)
 
 
 class IndexRow(TypedDict):
@@ -1105,6 +1110,11 @@ def index_row(
     }
 
 
+def index_marker(org: str, namespace: str) -> IndexRow:
+    """The namespace's marker row, as a refresh writes it: its time is the refresh's."""
+    return index_row(org, namespace, card_type=MARKER_TYPE, card_key="", name="", removed=True)
+
+
 @dataclass(frozen=True, slots=True)
 class IndexEntry:
     """What a refresh reads of a stored index row: no line text and no vector."""
@@ -1125,12 +1135,13 @@ async def read_index(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], IndexEntry]:
     """{(card_type, card_key): its newest row} of the namespace's index, tombstones
-    included, at most INDEX_READ_MAX rows."""
+    included and its marker row left out, at most INDEX_READ_MAX rows."""
     rows = await (ch or _default_client()).query_all(
         "SELECT card_type, card_key, name, source_id, item_key, line_sha256, model,"
         f" length(embedding) AS dim, removed, written_at FROM {TABLE_INDEX} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "n": INDEX_READ_MAX},
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND card_type != {marker:String} LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "marker": MARKER_TYPE, "n": INDEX_READ_MAX},
     )
     return {
         (str(r["card_type"]), str(r["card_key"])): IndexEntry(
@@ -1149,16 +1160,25 @@ async def read_index(
     }
 
 
-async def indexed_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], datetime]:
-    """{(org, namespace): when its newest row was written} of every namespace the index
-    holds a row of, tombstones included, at most INDEX_READ_MAX: those a refresh still has
-    to purge once their sources went, and how long ago a refresh last wrote each."""
+async def indexed_namespaces(
+    *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], datetime | None]:
+    """{(org, namespace): its last refresh} of every namespace the index holds a row of,
+    tombstones and markers included, at most INDEX_READ_MAX: those a refresh still has to
+    purge once their sources went. The last refresh is its marker row's newest time, None
+    for a namespace with no marker."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, max(written_at) AS written_at FROM {TABLE_INDEX}"
-        " GROUP BY org, namespace LIMIT {n:UInt32}",
-        params={"n": INDEX_READ_MAX},
+        "SELECT org, namespace, countIf(card_type = {marker:String}) > 0 AS marked,"
+        " maxIf(written_at, card_type = {marker:String}) AS refreshed"
+        f" FROM {TABLE_INDEX} GROUP BY org, namespace LIMIT {{n:UInt32}}",
+        params={"marker": MARKER_TYPE, "n": INDEX_READ_MAX},
     )
-    return {(str(r["org"]), str(r["namespace"])): as_aware_utc(r["written_at"]) for r in rows}
+    return {
+        (str(r["org"]), str(r["namespace"])): (
+            as_aware_utc(r["refreshed"]) if r["marked"] else None
+        )
+        for r in rows
+    }
 
 
 async def write_index(rows: Sequence[IndexRow], *, ch: _CHClient | None = None) -> None:
@@ -1200,7 +1220,6 @@ async def vectors_by_line(
 
 # The columns the section ranks, of every candidate row.
 _CANDIDATE = "namespace, card_type, card_key, name, source_id, item_key"
-# A row named exactly: its display name or its key is one of the query's names.
 # A line named exactly: the whole query is its name or key, or one of the query's words is
 # a source card's. An item's name, such as a channel's, is often a plain word ("general"),
 # so a word of a longer query names no item.

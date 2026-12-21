@@ -716,6 +716,37 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
     assert not finish_coverage(cov, empty=True, view="summary").complete
 
 
+async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its_gap_recorded(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a knowledge fan-out past the catalogue's namespace bound leaves its leg
+    partial: every search over that many namespaces would answer incomplete and record no
+    gap when nothing answers it. The leg names the namespaces it left out."""
+    from server.knowledge.app import gaps as gaps_app
+    from server.memory.app.loom_search import handler
+    from server.settings import settings
+
+    fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
+
+    async def forty(org: str, namespace: str, scope: str, **_kinds: Any) -> Any:
+        return fanned, []
+
+    misses: list[dict[str, Any]] = []
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
+    monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
+    monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    [leg] = [leg for leg in cov.legs if leg.leg == "catalog"]
+    assert (leg.state, leg.reason) == ("searched", "namespace_bound")
+    assert leg.namespaces == fanned[catalog_section.SCOPE_MAX :]
+    done = finish_coverage(cov, empty=True, view="summary")
+    assert done.complete
+    handler._record_gap_miss(plan, payload, done)
+    assert [m["op"] for m in misses] == ["search.query"]
+
+
 async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_trim(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:

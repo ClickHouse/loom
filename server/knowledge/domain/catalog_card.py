@@ -626,6 +626,11 @@ CARD_URI_SCHEME = "catalog://"
 # type adds its value with it.
 IndexCardType = Literal["source", "item", "registration", "operation"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
+# The card type of a namespace's marker row in the index, one a namespace under the key
+# '': each refresh writes it again with its time, so the governance pass refreshes the
+# namespace refreshed longest ago first. Written removed, with no line, so no search reads
+# it, and no read takes it as a card; a namespace erasure deletes it with the lines.
+INDEX_MARKER_TYPE = "refresh"
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 

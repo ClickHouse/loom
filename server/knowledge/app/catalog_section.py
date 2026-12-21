@@ -11,10 +11,11 @@ every card keeping its own. A refresh writes what changed: a line stored
 with the same text, model and width is not embedded again, a text another card of the
 namespace already embedded reuses that vector, and a card no longer listed gets a
 tombstone, purged TOMBSTONE_KEEP_DAYS later. It runs under the namespace's
-index lease, after a card's text changes and a source is added or removed, and once per
-namespace in each governance pass, which turns every line of an inactive namespace into a
-tombstone; one that fails or runs out of time keeps the lines it has, and the next goes
-on. Nothing is written until every live replica runs the index table's migration, so
+index lease, after a card's text changes and a source is added or removed, and in the
+governance passes, which take the namespace refreshed longest ago first by the marker row
+each refresh writes (`catalog_store.index_marker`) and turn every line of an inactive
+namespace into a tombstone; one that fails or runs out of time keeps the lines it has, and
+the next goes on. Nothing is written until every live replica runs the index table's migration, so
 every build that erases a namespace deletes its lines.
 
 The section admits a line whose card the query names exactly (its name or key is the
@@ -82,7 +83,7 @@ SECTION = "catalog"
 FETCH_OP = "knowledge.get"
 CANDIDATE_MAX = 200  # not a setting: index rows one section read ranks
 # not a setting: namespaces of the knowledge fan-out one section read compares, the
-# addressed one first; the rest are named in the leg
+# addressed one first; the leg names the rest as a trim (`namespace_bound`)
 SCOPE_MAX = 32
 CARDS_PER_HIT = 3  # not a setting: ranked rows read as cards per hit asked, for those not shown
 NAMES_MAX = 32  # not a setting: the query's words matched as source names, and as shared words
@@ -209,17 +210,29 @@ class CatalogSection:
         return filter_skip(self.name, plan)
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        namespaces, skipped = await scope(plan)
-        hits, failed = await search(plan.org, namespaces, plan.query, top_k=plan.top_k)
-        leg = fanout_leg(self.name, skipped)
-        if failed:  # the exact names alone; the namespaces the scope left unread stay named
+        read = await scope(plan)
+        hits, failed = await search(plan.org, read.namespaces, plan.query, top_k=plan.top_k)
+        if read.unread:  # the knowledge fan-out's own limit, which its leg names too
+            leg = fanout_leg(self.name, [*read.trimmed, *read.unread])
+        else:  # a bound of this section's, which leaves the answer complete
+            leg = LegCoverage(leg=self.name, state="searched")
+            if read.trimmed:
+                leg.reason, leg.namespaces = "namespace_bound", read.trimmed
+        if failed:  # the exact names alone; the namespaces left out stay named
             leg.state, leg.reason = "partial", failed
         return SectionResult(self.name, {"results": hits}, leg)
 
 
-async def scope(plan: SearchPlan) -> tuple[list[str], list[str]]:
-    """The namespaces the section reads and those it leaves unread: the knowledge
-    section's scope (`knowledge_search.resolve_search`: the fan-out of
+@dataclass(frozen=True, slots=True)
+class Scope:
+    namespaces: list[str]  # those the section reads
+    trimmed: list[str]  # those of the fan-out past SCOPE_MAX
+    unread: list[str]  # those the knowledge fan-out's limit left out
+
+
+async def scope(plan: SearchPlan) -> Scope:
+    """The namespaces the section reads and those it leaves out: the knowledge section's
+    scope (`knowledge_search.resolve_search`: the fan-out of
     `knowledge_search_fanout_kinds`, which reaches the collections a source may be kept
     in, or a collection and the collections inside it under `this`), at most SCOPE_MAX
     of it in its order."""
@@ -232,7 +245,7 @@ async def scope(plan: SearchPlan) -> tuple[list[str], list[str]]:
         )
     )
     read = list(request.namespaces)
-    return read[:SCOPE_MAX], [*read[SCOPE_MAX:], *request.skipped]
+    return Scope(read[:SCOPE_MAX], read[SCOPE_MAX:], list(request.skipped))
 
 
 async def search(
@@ -396,25 +409,60 @@ def _stored(entry: IndexEntry | None, line: catalog.IndexLine, model: str, dim: 
 
 
 async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -> None:
-    """Tombstones first, then the purge of old ones, then each changed line: those whose
-    text has a stored vector, then the rest, one embed call and one write per
-    INDEX_EMBED_BATCH texts, none started past `stop_at`."""
-    lines = [] if retired else (await catalog.index_lines(org, namespace))[:INDEX_LINES_MAX]
-    want = {(line.card_type, line.card_key): line for line in lines}
+    """Tombstones first, then the purge of old ones, then each changed line (`_embed`),
+    then the namespace's marker (`_mark`): written again whether the lines changed, the
+    embedding ran out of time or a read or an embed failed, so the next pass takes the
+    namespaces refreshed longest ago first and one that keeps failing waits its turn."""
     have = await catalog_store.read_index(org, namespace)
-    gone = [k for k, entry in have.items() if k not in want and not entry.removed]
-    await catalog_store.write_index(
-        [
-            catalog_store.index_row(org, namespace, card_type=t, card_key=k, name="", removed=True)
-            for t, k in gone
-        ]
-    )
-    cutoff = utc_now() - timedelta(days=TOMBSTONE_KEEP_DAYS)
-    old = [k for k, e in have.items() if e.removed and k not in want and e.written_at < cutoff]
+    # Whether the index keeps a row of the namespace besides its marker: until the lines
+    # are read, whether it had one.
+    held = bool(have)
+    try:
+        lines = [] if retired else (await catalog.index_lines(org, namespace))[:INDEX_LINES_MAX]
+        want = {(line.card_type, line.card_key): line for line in lines}
+        gone = [k for k, entry in have.items() if k not in want and not entry.removed]
+        await catalog_store.write_index(
+            [
+                catalog_store.index_row(
+                    org, namespace, card_type=t, card_key=k, name="", removed=True
+                )
+                for t, k in gone
+            ]
+        )
+        cutoff = utc_now() - timedelta(days=TOMBSTONE_KEEP_DAYS)
+        old = [k for k, e in have.items() if e.removed and k not in want and e.written_at < cutoff]
+        purged = old[:PURGE_KEYS_MAX]
+        with governance_journal.not_journalled("knowledge.catalog_index_purge"):
+            await catalog_store.purge_index_tombstones(org, namespace, purged, cutoff=cutoff)
+        held = bool(want) or bool(have.keys() - set(purged))
+        await _embed(org, namespace, want, have, stop_at)
+    finally:
+        await _mark(org, namespace, held=held)
+
+
+async def _mark(org: str, namespace: str, *, held: bool) -> None:
+    """The namespace's marker written with the refresh's time while its index `held` a
+    line or a tombstone, else purged: a namespace whose index holds no row leaves the
+    lane, unless an active source of it lists it there."""
+    if held:
+        await catalog_store.write_index([catalog_store.index_marker(org, namespace)])
+        return
     with governance_journal.not_journalled("knowledge.catalog_index_purge"):
         await catalog_store.purge_index_tombstones(
-            org, namespace, old[:PURGE_KEYS_MAX], cutoff=cutoff
+            org, namespace, [(catalog_store.MARKER_TYPE, "")], cutoff=utc_now()
         )
+
+
+async def _embed(
+    org: str,
+    namespace: str,
+    want: Mapping[tuple[IndexCardType, str], catalog.IndexLine],
+    have: Mapping[tuple[str, str], IndexEntry],
+    stop_at: float,
+) -> None:
+    """Each changed line of `want`: those whose text has a stored vector, then the rest,
+    one embed call and one write per INDEX_EMBED_BATCH texts, none started past
+    `stop_at`."""
     if not want:
         return
     embedder = get_embedder()

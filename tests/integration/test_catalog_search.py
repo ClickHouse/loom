@@ -246,7 +246,7 @@ def test_a_namespace_erasure_deletes_its_index_lines(
     out = r.json()
     assert out["status"] == "completed", out
     [step] = [s for s in out["steps"] if s["step"] == "knowledge_catalog_index.delete"]
-    assert int(step["rows_affected"]) == len(SOURCES)
+    assert int(step["rows_affected"]) == len(SOURCES) + 1  # the lines and the marker
     assert out["census"]["loom.knowledge_catalog_index"] == 0
     count = ch_client.query(
         "SELECT count() FROM loom.knowledge_catalog_index"

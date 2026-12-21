@@ -2,7 +2,8 @@
 the address round-trips any name, only Loom's own spelling parses, the address of a card
 the reader is not shown answers as a missing document, any other address of the scheme
 reads the document stored there, a field of a document's past, drafts, turns or hidden
-text is refused, and no document write takes an address of the scheme."""
+text is refused, a writer stores no new document at an address of the scheme, and a
+document stored at one is still rewritten."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pydantic
 import pytest
 
 from server.core.errors import ValidationError
@@ -25,12 +25,14 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
     KnowledgeGetInput,
-    KnowledgeIngestInput,
+    KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import catalog, catalog_fetch, document_reads, source_access
+from server.knowledge.app import writes as kh
 from server.knowledge.domain.catalog_card import card_uri, parse_card_uri
 from server.knowledge.store import documents
+from tests.unit.test_knowledge_write_claims import _Claimed
 
 ORG, NS = "acme", "support"
 
@@ -221,20 +223,55 @@ async def test_a_long_card_pages_by_chars(cards: list[Any]) -> None:
     assert not out.complete
 
 
-@pytest.mark.parametrize(
-    "write",
-    [
-        lambda uri: KnowledgeAddInput(org=ORG, namespace=NS, source_uri=uri, content="x"),
-        lambda uri: KnowledgeUpsertInput(org=ORG, namespace=NS, source_uri=uri, content="x"),
-        lambda uri: KnowledgeIngestInput(org=ORG, namespace=NS, source_uri=uri, upload_id="u"),
-        lambda uri: KnowledgeBulkAddInput(
-            org=ORG, namespace=NS, entries=[{"source_uri": uri, "content": "x"}]
-        ),
-    ],
-)
-def test_no_document_write_takes_a_card_address(write: Any) -> None:
-    """Fails when a document can be stored at an address `knowledge.get` reads as a card's,
-    where no read would find it again."""
-    with pytest.raises(pydantic.ValidationError, match="catalog:// address names a catalogue card"):
-        write(card_uri(NS, "handbook"))
-    write("doc://handbook/catalog://")  # the scheme elsewhere in an address is plain text
+CARD = card_uri("n", "handbook")  # in `_Claimed`'s namespace
+
+
+def _body(content: str, uri: str = CARD) -> dict[str, Any]:
+    return {"org": "o", "namespace": "n", "source_uri": uri, "content": content, "title": "T"}
+
+
+async def _write(op: str, uri: str) -> Any:
+    if op == "add":
+        return await kh.handle_knowledge_add(KnowledgeAddInput(**_body("x", uri)))
+    if op == "upsert":
+        return await kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body("x", uri)))
+    entry = {"source_uri": uri, "content": "x", "title": "T"}
+    body = {"org": "o", "namespace": "n", "entries": [entry]}
+    return await kh.handle_knowledge_bulk_add(KnowledgeBulkAddInput.model_validate(body))
+
+
+@pytest.mark.parametrize("op", ["add", "upsert", "bulk_add"])
+async def test_a_new_document_at_a_card_address_is_refused(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a writer stores a new document at an address `knowledge.get` reads as a
+    card's, where no read finds it again, or when the scheme elsewhere in an address is
+    refused."""
+    store = _Claimed(monkeypatch)
+    with pytest.raises(ValidationError) as refused:
+        await _write(op, CARD)
+    assert (refused.value.status_code, refused.value.extra["reason"]) == (422, "card_address")
+    assert CARD not in store.documents and store.at_embed == []
+    await _write(op, "doc://handbook/catalog://")  # plain text past the start
+    assert "doc://handbook/catalog://" in store.documents
+
+
+async def test_a_document_stored_at_a_card_address_is_rewritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a live document at a `catalog://` address, which an earlier
+    release or an instance import stored, is refused: a speaker erasure's rewrite, the
+    reindex `knowledge.update_metadata` runs, and its writer's own upsert."""
+    store = _Claimed(monkeypatch)
+    imported = KnowledgeUpsertInput(**_body("first text"))
+    await kh.handle_knowledge_upsert(imported, review_route="instance.import", rewrite=True)
+    rewrite = KnowledgeUpsertInput(**_body("second text"))
+    version = store.documents[CARD].version
+    await kh.handle_knowledge_upsert(
+        rewrite, read_version=version, review_route="internal:erasure", rewrite=True
+    )
+    edit = KnowledgeUpdateMetadataInput(org="o", namespace="n", source_uri=CARD, reindex=True)
+    assert (await kh.handle_knowledge_update_metadata(edit)).outcome == "updated"
+    await kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body("third text")))
+    assert store.documents[CARD].revision == 4
+    assert store.documents[CARD].content == "third text"

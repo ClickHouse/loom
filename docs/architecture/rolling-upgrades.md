@@ -13053,6 +13053,7 @@ in ClickHouse as before.
      stored, so a rollback leaves only the handles rule 591 covers.
      `tests/unit/test_live_query_reduce.py` checks N's answer while the fleet is behind;
      the mixed-version gate does not check this rule.
+
 598. **A bot's flags are stored, copied into its tokens and refused where they are not
      enforced** (`321_bot_flags.sql` and `pg_migrations/142_bot_flags.sql`): the
      migrations add the flag columns of `loom.machine_identities` in ClickHouse and
@@ -13234,12 +13235,12 @@ in ClickHouse as before.
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
 
-601. **Catalogue hits** (`324_knowledge_catalog_index.sql`, a new table;
+604. **Catalogue hits** (`325_knowledge_catalog_index.sql`, a new table;
      `catalog.INDEX_MIGRATION`): N keeps one line per catalogue card in
      `loom.knowledge_catalog_index`, with its embedding, and answers `search.query`
      with a `catalog` section ranked from it
      ([catalogue hits](../features/knowledge.md#catalogue-hits)). N writes no line until
-     `machines.fleet_at` says every live process runs migration 324, since N-1's
+     `machines.fleet_at` says every live process runs migration 325, since N-1's
      namespace erasure does not delete the table; until then N's `catalog` section
      answers no hit. N-1 answers `search.query` without a `catalog` section, and a
      client reads its absence as no catalogue hit; N-1 refuses a `sections` list that
@@ -13248,15 +13249,15 @@ in ClickHouse as before.
      namespace with the card when the reader is shown a card of that name, and reads any
      other address as a document; N-1 looks the address up as a document and answers
      `found: false`, so a hit's `next` that N-1 serves finds nothing, and the caller
-     reads the card with `knowledge.catalog`. N refuses a document write at a
-     `catalog://` address (422); N-1 stores one, which N lists, searches and reads as a
-     document, as it does one any earlier build stored there, unless its address names a
-     card of its namespace the reader is shown, which N reads as the card
-     (`knowledge.list` with `uri_prefix` `catalog://` finds them, and `knowledge.delete`
-     removes them). A rollback leaves
+     reads the card with `knowledge.catalog`. N refuses a writer's new document at a
+     `catalog://` address (422 `card_address`) and writes over a live one there; N-1
+     stores either, and N lists, searches, writes and reads such a document as it does one
+     any earlier build stored there, unless its address names a card of its namespace the
+     reader is shown, which N reads as the card (`knowledge.list` with `uri_prefix`
+     `catalog://` finds them, and `knowledge.delete` removes them). A rollback leaves
      the table, which N-1 neither reads nor erases: a namespace N-1 erases keeps its
      lines, which no reader is shown since their cards are gone, until every live
-     process runs migration 324 again. N's governance pass then also visits each
+     process runs migration 325 again. N's governance pass then also visits each
      inactive namespace that holds index rows, turns each of its lines into a tombstone
      with nothing embedded, and purges the tombstones 30 days later.
      `tests/unit/test_catalog_index.py` checks the gate and the tombstones of an
@@ -13294,7 +13295,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   unknown tool unless it lists it (`fetch_tool_rename_across`, rule 457);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
-  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 601);
+  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 603);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

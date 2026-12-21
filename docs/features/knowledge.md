@@ -2349,6 +2349,9 @@ card has an index line of at most 300 characters: its name, kind, mode, quality 
 the first sentence of its description. Up to 200 items of each source shown to every
 reader of its namespace have one too, the described items first and then by name: the
 source's and the item's names, the kind and the first sentence of the item's description.
+A channel waiting for its notice has none, nor has a channel a source follows that no
+description names, which a `knowledge.catalog` listing of several sources counts in the
+source's summary line: such a channel is no hit, whatever other cards a search reads.
 A namespace indexes at most 2,000 lines, every card's own line before any item's. An item
 of a mirrored source has no line, since its name comes from the mirror, nor has a channel
 of a Slack source that reads private channels, which `knowledge.source.list` and
@@ -2381,20 +2384,23 @@ leaves it as it is.
   `VALIDATION_FAILED`. An address that names no card the reader is shown (none of that
   name, or one the reader may not see) is read as a document's, and answers
   `found: false` when no document is stored there. `knowledge.add`, `.upsert`,
-  `.bulk_add` and `.ingest` refuse a `source_uri` that starts with `catalog://` (422
-  `VALIDATION_FAILED`). A document an earlier release stored at such an address is still
-  listed and searched, and `knowledge.get` reads it as a document unless its address
-  names a card of `namespace` that the reader is shown, as `next` spells it, which reads
-  the card: `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and
-  once one is written again at another address, `knowledge.delete` removes the old one.
+  `.bulk_add` and `.ingest` store no new document at a `source_uri` that starts with
+  `catalog://`: where no live document is, they answer 422 `VALIDATION_FAILED` with
+  `detail.reason` `card_address`. A document an earlier release stored at such an address
+  is still listed, searched and written (a new revision, a metadata edit, an erasure's
+  rewrite), and `knowledge.get` reads it as a document unless its address names a card of
+  `namespace` that the reader is shown, as `next` spells it, which reads the card:
+  `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
+  written again at another address, `knowledge.delete` removes the old one.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
   default), so a source kept in a collection is a hit of a search addressed to a memory
   namespace; under `this`, the addressed namespace, and for a collection the collections
   inside it the caller reads. It compares the lines of 32 of them at most, the addressed
-  one first, and its leg names the rest (`fanout_limit`) with those the fan-out left
-  unread.
+  one first: a trim, so its leg stays `searched` and names the rest (`namespace_bound`),
+  and the answer stays complete. When the fan-out itself left namespaces unread, the leg
+  is `partial` (`fanout_limit`), as the knowledge leg is, and names those too.
 - The section runs on the first page of a search that names no `sections`, or names
   `catalog` among them, and not on a later page or at another time (`known_as_of`,
   `as_of`). It runs beside the other sections, so it adds time to an answer only when it
@@ -2407,7 +2413,8 @@ leaves it as it is.
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
 - The lines and their vectors are refreshed when a card's text changes, when a source is
-  added or removed, and once per namespace in each pass of the governance worker (its
+  added or removed, and by the governance worker's passes, which take the namespaces
+  refreshed longest ago first (its
   [index lane](../architecture/source-governance.md#card-tags)). A line is embedded again
   only when its text, the embedding model or the width the model emits changed, and a
   refresh that fails keeps the lines it had. A removed card's line is hidden at once and

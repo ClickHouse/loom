@@ -604,14 +604,18 @@ once, each under its index lease, in no retag slot. A refresh embeds the lines w
 model or emitted width changed, inside the pass, in batches of 64; it starts no batch once
 20 seconds have passed since it began or past 95% of the pass's deadline, so a batch
 started before then can run past it, and the next pass embeds the rest. A namespace not
-started by then marks the pass behind. The lane takes a namespace with no index row first,
-then the others by when the index last had a row of each written, the oldest first and by
-name among equals, so a pass that runs out of time does not leave the same namespaces
-behind each time. The order is read from the index table, so the lane keeps nothing in the
-worker's cursor, which the release leg's walk uses. Nothing is read or written until every
-live replica runs the index table's migration. A refresh
-that fails is noted on the pass and keeps the lines it had; it marks no owner's tags
-pending and does not mark the pass behind, and the other namespaces go on. A retag that
+started by then marks the pass behind. Each refresh writes the namespace's marker row
+(card type `refresh`, no line and no vector, written as removed so no search reads it)
+with its time, whether a line changed or not and whether its embedding finished or
+failed; the table's key keeps one marker a namespace, and a namespace whose index holds no
+other row loses its marker. The lane takes a namespace with no marker first, then the
+others by their marker's time, the oldest first and by name among equals, so a pass with
+time for four refreshes takes the four namespaces refreshed longest ago, and n namespaces
+are each refreshed within ceil(n / 4) such passes. The order is read from the index table,
+so the lane keeps nothing in the worker's cursor, which the release leg's walk uses.
+Nothing is read or written until every live replica runs the index table's migration. A
+refresh that fails is noted on the pass and keeps the lines it had; it marks no owner's
+tags pending and does not mark the pass behind, and the other namespaces go on. A retag that
 raises stops this lane too.
 
 ### Attribution opt-out leg

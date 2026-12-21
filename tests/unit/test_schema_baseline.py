@@ -393,7 +393,7 @@ def test_the_journal_files() -> None:
         "322_egress_implicit_gate.sql",
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
-        "324_knowledge_catalog_index.sql",
+        "325_knowledge_catalog_index.sql",
     ]
 
 

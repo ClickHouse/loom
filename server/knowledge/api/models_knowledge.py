@@ -12,7 +12,6 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
-    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -84,7 +83,6 @@ from server.knowledge.api.models_query import (
 )
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
-from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
@@ -146,23 +144,12 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
-def _document_address(uri: str) -> str:
-    if uri.startswith(CARD_URI_SCHEME):
-        raise ValueError(f"a {CARD_URI_SCHEME} address names a catalogue card, not a document")
-    return uri
-
-
-# The address a write stores a document at: any but a catalogue card's, which
-# `knowledge.get` reads as the card.
-DocumentAddress = Annotated[str, AfterValidator(_document_address)]
-
-
 class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
-    # The document's stable identifier in the namespace, any but a `catalog://` address
-    # (a catalogue card's); `get`, `upsert` and `delete` name it.
-    source_uri: DocumentAddress
+    # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
+    # it. A new document is not stored at a `catalog://` address, a catalogue card's.
+    source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
     content: str
     # Document title, stored on the document and in each chunk's context, which heads
@@ -927,8 +914,7 @@ class KnowledgeSearchOutput(BaseModel):
 
 class _KnowledgeBulkEntry(BaseModel):
     content: str
-    # As `knowledge.add`'s: the document's address, never a `catalog://` one.
-    source_uri: DocumentAddress
+    source_uri: str
     title: str = ""
     description: str = ""
     tags: list[str] = Field(default_factory=list, fail_fast=True)
@@ -2322,10 +2308,10 @@ class KnowledgeIngestInput(BaseModel):
     # The `upload_id` POST /v1/knowledge.upload returned for the file; '' with
     # `recheck_hidden`.
     upload_id: str = ""
-    # The document's stable identifier in the namespace, any but a `catalog://` address
-    # (a catalogue card's); a later ingest of the same source_uri publishes its next
-    # revision.
-    source_uri: DocumentAddress
+    # The document's stable identifier in the namespace; a later ingest of the same
+    # source_uri publishes its next revision. A new document is not stored at a
+    # `catalog://` address, a catalogue card's.
+    source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one.
     title: str = ""

@@ -10,6 +10,7 @@ import random
 import string
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -29,12 +30,15 @@ from tests.unit._search_plan import plan_of
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_catalog_cards import (
     FOLDERS,
+    FOLLOWING,
     M_LIST,
+    NOW,
     NS,
     ORG,
     PRIVATE,
     SHARED,
     _row,
+    _waiting,
     _World,
 )
 from tests.unit.test_catalog_cards import world as world  # the fixture
@@ -191,6 +195,29 @@ def test_the_channels_of_a_source_that_reads_private_channels_get_no_line(
     assert lines[0].line.endswith("— Support chat.")
 
 
+def test_a_waiting_channel_and_a_followed_one_no_description_names_get_no_line(
+    world: _World,
+) -> None:
+    """Fails when a channel waiting for its notice gets a line, which no listing shows as
+    an item, or when a channel a source follows gets one while no description names it:
+    a listing of several sources counts that channel in a summary line, so whether it is a
+    hit would depend on the other cards a search reads."""
+    world.stats.append(_waiting(SHARED, NS, "channel:w", NOW - timedelta(hours=1)))
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert [line.card_key for line in lines if line.card_type == "item"] == [
+        "chat/channel:a",
+        "chat/channel:b",
+        "chat/channel:c",
+    ]
+    world.sources[NS] = [FOLLOWING, PRIVATE]
+    world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert [line.card_key for line in lines if line.card_type == "item"] == [
+        "chat/channel:c",  # followed and described
+        "chat/channel:a",  # the source's own channel item
+    ]
+
+
 def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,8 +363,8 @@ async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
 ) -> None:
     """Fails when the section reads the memory fan-out: a source kept in a collection,
     which the knowledge section reads from a memory namespace, would never be a hit. Past
-    SCOPE_MAX namespaces the rest are named in the leg, with those the fan-out left
-    unread."""
+    SCOPE_MAX namespaces the rest are named in the leg, which stays searched
+    (`namespace_bound`) unless the fan-out left namespaces unread, which it names too."""
 
     async def embedded(*_args: Any) -> list[float]:
         return [1.0, 0.0]
@@ -355,11 +382,15 @@ async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
     assert [(h.namespace, h.name) for h in result.value["results"]] == [(kept, "handbook")]
     assert (result.leg.state, result.leg.namespaces) == ("searched", None)
     many = [f"col-{n:02}" for n in range(catalog_section.SCOPE_MAX)]
-    _knowledge_fanout(monkeypatch, many, ["far"])
+    _knowledge_fanout(monkeypatch, many)
     result = await catalog_section.CatalogSection().run(plan)
     read = index.statements("knowledge_catalog_index")[-1].params["ns"]
     assert read == sorted([NS, *many[:-1]])
-    assert result.leg.namespaces == [many[-1], "far"]
+    leg = result.leg
+    assert (leg.state, leg.reason, leg.namespaces) == ("searched", "namespace_bound", many[-1:])
+    _knowledge_fanout(monkeypatch, many, ["far"])
+    leg = (await catalog_section.CatalogSection().run(plan)).leg
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "fanout_limit", [many[-1], "far"])
 
 
 async def test_the_similarity_floor_is_the_live_setting(
