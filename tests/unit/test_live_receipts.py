@@ -277,7 +277,7 @@ def test_search_query_answers_the_served_legs_off_the_wire(
 
     leg = _leg()
 
-    async def build_plan(_input: Any) -> Any:
+    async def build_plan(_input: Any, **_: Any) -> Any:
         return SimpleNamespace(repo_namespace="", live_applied=None, view=None)
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Any]:

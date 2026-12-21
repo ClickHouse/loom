@@ -172,13 +172,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out.
+    # behind leaves no tag out. One a release behind answers past `reply_chars`.
     "knowledge.search": {
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "reply_chars": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
@@ -238,7 +239,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`.
     "search.query": {
         "contains": "",
         "contains_whole": "",
@@ -247,6 +248,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "reply_chars": "",
         "since": "",
         "tags_every": "",
         "until": "",

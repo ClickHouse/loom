@@ -6277,7 +6277,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get`.
     pub fn profile_schema_get(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
     ) -> Result<crate::ProfileSchemaOutput, crate::Error> {
         self.profile_schema_get_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -6286,7 +6286,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get` with per-request options and metadata.
     pub fn profile_schema_get_with_options(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::ProfileSchemaOutput>, crate::CallFailure> {
         self.call("profile_schema.get", &request, options)

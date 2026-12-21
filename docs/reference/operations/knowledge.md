@@ -133,6 +133,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to read. |
 | `namespaces` | `list[str]` | *(computed)* | More namespaces to read, at most 20; one you cannot read is left out. |
@@ -161,6 +162,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
 | `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
@@ -320,6 +322,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The session namespace; the transport checks it as a read. |
 | `path` | `str` | `''` | The file's path from the repository root, as the code index names it. |
@@ -365,6 +368,7 @@ The typed datasets an ingested file's tables became: their schemas, what needs a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The ingested source whose datasets are read. |
@@ -475,6 +479,7 @@ The document formats this deployment reads, as `knowledge.ingest` sends them to 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -528,6 +533,7 @@ Fetch a single document by source_uri.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to fetch. |
@@ -602,6 +608,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `pattern` | `str` | required | The text to find in a line: a literal string, or an RE2 regular expression with `mode: "regex"`; a line never holds its line break. |
@@ -680,6 +687,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `ingestion_id` | `str` | required | The `ingestion_id` knowledge.ingest returned. |
@@ -714,6 +722,7 @@ Report a namespace's documents, read-only.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
@@ -867,6 +876,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
@@ -932,6 +942,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to outline. |
@@ -966,6 +977,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `datasets` | `list[QueryDataset]` | required | The datasets the plan reads, each under its alias. |
@@ -1063,6 +1075,7 @@ How often agents opened each document over the last `days` (`knowledge.get` ledg
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `days` | `int` | `7` | Look-back window in days (1-30). |
@@ -1100,6 +1113,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `report_id` | `str` | required |  |
@@ -1117,6 +1131,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
@@ -1250,6 +1265,7 @@ The schema check attached to a shared memory or a document, with its state.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
@@ -1273,6 +1289,7 @@ Every schema check attached in the namespace, ordered by target, each with its s
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `state` | `list[Literal['missing', 'out_of_date', 'never_run', 'passed', 'drift', 'unable']]` | *(computed)* | Only checks in one of these states; empty lists every state. |
@@ -1331,6 +1348,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
@@ -1346,6 +1364,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
+| `page` | `str` | `''` | The handle a cut reply's continuation names for the rest of its hits. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
@@ -1386,6 +1405,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 | `applied` | `list[Applied]` | Each request option served otherwise than sent, such as the factor a `lifecycle: down_rank` used; absent when there is none. |
+| `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown or expired, with no hits; absent otherwise. |
 
 ## `knowledge.source.add`
 
@@ -1553,6 +1573,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
@@ -1637,6 +1658,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 
@@ -1656,6 +1678,7 @@ Read one selected resource through the caller's current worker connection.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection that owns the source. |
 | `name` | `str` | required | Name of the registered source in the collection. |
@@ -1674,6 +1697,7 @@ Read pasted links as a source's items, with no request to any store and nothing 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source would live in. |
 | `links` | `list[str]` | required | 1-300 links. |
@@ -2110,6 +2134,7 @@ List the worker profiles the collection approves, with the caller's own account.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection whose approved profiles are read. |
 | `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
@@ -2229,6 +2254,7 @@ Read what the server behind the caller's own worker account supports; nothing is
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection the account is linked in. |
 | `worker_id` | `UUID` | required | Worker of the approved profile. |
@@ -2785,6 +2811,7 @@ Read a namespace's document vector search method and the status of its index.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 

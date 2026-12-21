@@ -23,6 +23,7 @@ from server.memory.api.models_trust import DecisionTrustOptional, without_unset_
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.promote / memory.demote — shared memory plane
@@ -142,7 +143,7 @@ class MemoryDefinitionsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryDefinitionsDisputesInput(BaseModel):
+class MemoryDefinitionsDisputesInput(ReplyChars):
     """Names whose current definitions differ; none is preferred, so show both or ask which applies.
 
     Each name comes with the definitions that disagree. Only live definitions saved for
@@ -427,7 +428,7 @@ class MemoryCopyToOutput(BaseModel):
 # ============================================================
 
 
-class MemoryEvidenceInput(_Identity):
+class MemoryEvidenceInput(_Identity, ReplyChars):
     """List the source turns a memory was extracted from, with the supporting
     span and whether each link was cited by the extractor, matched lexically,
     or fell back to the whole window."""
@@ -490,7 +491,7 @@ class MemoryEvidenceOutput(DecisionTrustOptional):
     derived: int = 0
 
 
-class MemoryProvenanceInput(_Identity):
+class MemoryProvenanceInput(_Identity, ReplyChars):
     """Resolve a memory's origin for user-facing provenance."""
 
     memory_key: str = Field(..., description="The memory to trace.")
@@ -561,7 +562,7 @@ class MemoryProvenanceOutput(BaseModel):
 # ============================================================
 
 
-class MemoryStackInput(_Identity):
+class MemoryStackInput(_Identity, ReplyChars):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
     Returns profile (profile.render), top pinned memories, recent-recall

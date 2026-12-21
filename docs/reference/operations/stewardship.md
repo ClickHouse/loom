@@ -37,6 +37,7 @@ One target's assignment, state and newest reviews.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
@@ -57,6 +58,7 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `state` | `list[Literal['missing', 'never_reviewed', 'out_of_date', 'correction_requested', 'needs_evidence', 'overdue', 'due', 'current']]` | *(computed)* | Only items in one of these states; empty lists every state. |

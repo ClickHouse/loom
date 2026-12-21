@@ -170,6 +170,9 @@ class Tools:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
             )
+        if op.read_only and "reply_chars" in op.input_model.model_fields:
+            # A long answer comes back cut to the result bound, with the call that reads on.
+            args.setdefault("reply_chars", settings.assistant_max_tool_result_chars)
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {
@@ -249,6 +252,8 @@ class Tools:
         try:
             envelope = response.json()
             result = envelope["result"]
+            if result.get("isError") and (answered := _answered_refusal(result)) is not None:
+                return answered
             if result.get("isError") or envelope.get("error"):
                 raise AssistantUpstreamError(
                     "an assistant tool failed or was refused", reason="tool_failed"
@@ -268,3 +273,16 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
             ) from e
+
+
+def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:
+    """An `isError` result the model acts on as the tool's answer, as its text and reason:
+    a reply past its budget, which names how to narrow the call. None for any other, which
+    ends the answer. An expired page is an answer, not an error, and needs nothing here."""
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or structured.get("reason") != "reply_budget_too_small":
+        return None
+    text = " ".join(
+        str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)
+    )
+    return {"tool_error": text, "reason": "reply_budget_too_small"}

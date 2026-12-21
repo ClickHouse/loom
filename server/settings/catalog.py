@@ -3739,6 +3739,11 @@ class McpSettings(BaseModel):
     # Seconds loom_search's tracker leg (similar issues and PRs) may take before
     # the answer goes without it.
     mcp_loom_search_tracker_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
+    # Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only
+    # lowers it. Common MCP clients move a text over 50,000 characters to a file, and the
+    # Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts
+    # a reply past about 100,000 characters.
+    mcp_reply_max_chars: Annotated[int, LIVE] = Field(default=48_000, ge=8_000, le=1_000_000)
 
     # Sub-floor rows in loom_search: "drop" serves only what clears the floor;
     # "readmit" (the memory.search default) pads top_k with below-threshold

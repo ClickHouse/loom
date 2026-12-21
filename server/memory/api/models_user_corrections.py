@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.memory.api.models_common import _Identity
+from server.operations.reply_shape import ReplyChars
 
 
 class UserCorrectionEvent(BaseModel):
@@ -81,7 +82,7 @@ class UserCorrectionOffer(BaseModel):
     reopened_at: datetime | None = None
 
 
-class UserCorrectionsListInput(BaseModel):
+class UserCorrectionsListInput(ReplyChars):
     """List the user corrections session captures recorded in a namespace, with the
     namespace's totals. A reader sees their own; an admin may ask for every author's; a
     token narrowed below the namespace reads the totals only."""

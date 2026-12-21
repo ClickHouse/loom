@@ -1532,8 +1532,8 @@ nothing but its cache rows; the agent applies the diff.
   Pages hold whole files in path order and are rendered from the old blobs read by blob
   id; a rendered file whose blob id is not the plan's answers 503. Every page of one plan
   carries the same `plan_id`, a digest of its commit, target, edits and unresolved sites,
-  so a client never joins the pages of two plans. Every page's reply stays within
-  `MCP_REPLY_MAX_CHARS`.
+  so a client never joins the pages of two plans. Every page's reply stays within the
+  request's reply budget, or `mcp_reply_max_chars` when the request sets none.
 
 ## Query patterns
 

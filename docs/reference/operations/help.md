@@ -16,6 +16,7 @@ Read one page of this build's documentation, or one section of it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `path` | `str` | required | The page, as help.search returns it (`features/knowledge.md`). |
 | `section` | `str` | `''` | The section's headings, `Title > A > B`, as help.search returns it; empty for the whole page. |
@@ -44,6 +45,7 @@ Search this build's documentation.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `query` | `str` | required | What to find, in words: a question, a feature, an op or setting name. |
 | `limit` | `int` | `5` | How many sections to return, best first. |

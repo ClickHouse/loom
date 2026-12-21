@@ -4433,7 +4433,7 @@ class ProfileSchemaOps:
         self._agent = agent
 
     async def clear(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaClearBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.clear`."""
         return cast(
@@ -4442,7 +4442,7 @@ class ProfileSchemaOps:
         )
 
     async def get(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaGetBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.get`."""
         return cast(

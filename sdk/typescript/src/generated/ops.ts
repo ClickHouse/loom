@@ -42,6 +42,7 @@ export interface AdminUsersOutput {
 }
 
 export interface AgentsConnectedInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   window_hours?: number;
@@ -135,6 +136,7 @@ export interface AssistantAskOutput {
 }
 
 export interface AuditListInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   event_type?: string | null;
@@ -189,6 +191,7 @@ export interface BlacklistAddOutput {
 }
 
 export interface BlacklistListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   scope?: "namespace" | "org" | "global" | null;
@@ -240,6 +243,7 @@ export interface BlacklistSweepOutput {
 }
 
 export interface CalibrationGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -268,6 +272,7 @@ export interface CalibrationGetOutput {
 }
 
 export interface CodeAgentSessionsInput {
+  reply_chars?: number | null;
   org?: string;
   /** Any branch namespace of the repository; lists sessions on every indexed branch of it. */
   namespace?: string;
@@ -324,6 +329,7 @@ export interface CodeAgentSessionsOutput {
 }
 
 export interface CodeAgentUseInput {
+  reply_chars?: number | null;
   org?: string;
   /** Any branch namespace of the repository; the report covers every indexed branch of it. */
   namespace?: string;
@@ -442,6 +448,7 @@ export interface CodeAgentUseOutput {
 }
 
 export interface CodeAskInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -476,6 +483,7 @@ export interface CodeAskOutput {
 }
 
 export interface CodeBackportGapInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -509,6 +517,7 @@ export interface CodeBackportGapOutput {
 }
 
 export interface CodeBackportGapsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -537,6 +546,7 @@ export interface CodeBackportGapsOutput {
 }
 
 export interface CodeBisectCandidatesInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -601,6 +611,7 @@ export interface CodeBisectCandidatesOutput {
 }
 
 export interface CodeBlameRangeInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -646,6 +657,7 @@ export interface CodeBlameRangeOutput {
 }
 
 export interface CodeBranchDiffInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -740,6 +752,7 @@ export interface CodeCalibrateOutput {
 }
 
 export interface CodeCallersInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   pr_files?: Record<string, string>;
@@ -917,6 +930,7 @@ export interface CodeCallersOutput {
 }
 
 export interface CodeCatchUpInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1134,6 +1148,7 @@ export interface CodeCatchUpOutput {
 }
 
 export interface CodeChangedPathsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1156,6 +1171,7 @@ export interface CodeChangedPathsOutput {
 }
 
 export interface CodeContextPackInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -1181,6 +1197,7 @@ export interface CodeContextPackOutput {
 }
 
 export interface CodeContextPacksInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1207,6 +1224,7 @@ export interface CodeContextPacksOutput {
 }
 
 export interface CodeConventionsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1241,6 +1259,7 @@ export interface CodeConventionsOutput {
 }
 
 export interface CodeCoverageInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1372,6 +1391,7 @@ export interface CodeCoverageWatchOutput {
 }
 
 export interface CodeCoverageClaimInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1400,6 +1420,7 @@ export interface CodeCoverageClaimOutput {
 }
 
 export interface CodeDiagramInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1514,6 +1535,7 @@ export interface CodeDraftDocOutput {
 }
 
 export interface CodeDraftTargetsInput {
+  reply_chars?: number | null;
   /** Your org; '' takes the deployment's code org (LOOM_CODE_ORG). */
   org?: string;
   /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. */
@@ -1542,6 +1564,7 @@ export interface CodeDraftTargetsOutput {
 }
 
 export interface CodeEditContextInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -1656,6 +1679,7 @@ export interface CodeSymbolOutput {
 }
 
 export interface CodeEnclosingInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -1694,6 +1718,7 @@ export interface CodeEnclosingOutput {
 }
 
 export interface CodeExamplesInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1710,6 +1735,7 @@ export interface CodeExamplesOutput {
 }
 
 export interface CodeFilesInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1732,6 +1758,7 @@ export interface CodeFilesOutput {
 }
 
 export interface CodeFirstBuildInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1768,6 +1795,7 @@ export interface CodeFirstBuildOutput {
 }
 
 export interface CodeGrepInput {
+  reply_chars?: number | null;
   /** Include linked lessons (default true) or set false when you already have the relevant notes. */
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -1872,6 +1900,7 @@ export interface CodeGrepOutput {
 }
 
 export interface CodeHistoryInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -1921,6 +1950,7 @@ export interface CodeHookEventsOutput {
 }
 
 export interface CodeImpactInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   pr_files?: Record<string, string>;
@@ -1978,6 +2008,7 @@ export interface CodeImpactOutput {
 }
 
 export interface CodeIndexErrorsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2000,6 +2031,7 @@ export interface CodeIndexErrorsOutput {
 }
 
 export interface CodeIndexStatusInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2110,6 +2142,7 @@ export interface CodeIndexStatusOutput {
 }
 
 export interface CodeMapInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2146,6 +2179,7 @@ export interface CodeOutcomeOutput {
 }
 
 export interface CodeOutlineInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -2178,6 +2212,7 @@ export interface CodeOutlineOutput {
 }
 
 export interface CodePathGuardsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2201,6 +2236,7 @@ export interface CodePathGuardsOutput {
 }
 
 export interface CodePrCheckInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2233,6 +2269,7 @@ export interface CodeReadRangeInput {
 }
 
 export interface CodeReadInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -2246,7 +2283,7 @@ export interface CodeReadInput {
   end_line?: number | null;
   /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
   prefix?: string | null;
-  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. */
+  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
   /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
@@ -2319,6 +2356,7 @@ export interface CodeReadOutput {
 }
 
 export interface CodeRecentCommitsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2373,6 +2411,7 @@ export interface CodeReindexOutput {
 }
 
 export interface CodeRenamePlanInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2490,6 +2529,7 @@ export interface CodeRepoAddBranchInput {
 }
 
 export interface CodeRepoRemoteBranchesInput {
+  reply_chars?: number | null;
   /** The org adding the repository. */
   org: string;
   /** GitHub owner/name or an HTTPS/SSH Git URL. */
@@ -2718,6 +2758,7 @@ export interface CodeRepoGroupDeleteOutput {
 }
 
 export interface CodeRepoGroupListInput {
+  reply_chars?: number | null;
   org?: string;
   member?: string;
 }
@@ -2755,6 +2796,7 @@ export interface CodeRepoGroupSetOutput {
 }
 
 export interface CodeReposInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2851,6 +2893,7 @@ export interface CodeReposOutput {
 }
 
 export interface CodeReviewBriefInput {
+  reply_chars?: number | null;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -2922,6 +2965,7 @@ export interface CodeScipIngestOutput {
 }
 
 export interface CodeScipStatusInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2941,6 +2985,7 @@ export interface CodeScipStatusOutput {
 }
 
 export interface CodeSearchInput {
+  reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -3019,6 +3064,7 @@ export interface CodeSearchOutput {
 }
 
 export interface CodeSessionTimelineInput {
+  reply_chars?: number | null;
   org?: string;
   /** The session to show; give exactly one of session_id and run_id. */
   session_id?: string;
@@ -3137,6 +3183,7 @@ export interface CodeSessionTimelineOutput {
 }
 
 export interface CodeSettingFactsInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3160,6 +3207,7 @@ export interface CodeSettingFactsOutput {
 }
 
 export interface CodeSymbolInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3198,6 +3246,7 @@ export interface CodeSymbolInput {
 }
 
 export interface CodeSymbolHistoryInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3228,6 +3277,7 @@ export interface CodeSymbolHistoryOutput {
 }
 
 export interface CodeTestGateInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3264,6 +3314,7 @@ export interface CodeTestGateOutput {
 }
 
 export interface CodeTestHomeInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3288,6 +3339,7 @@ export interface CodeTestHomeOutput {
 }
 
 export interface CodeTestsForInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3315,6 +3367,7 @@ export interface CodeTestsForOutput {
 }
 
 export interface CodeTraceInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3333,6 +3386,7 @@ export interface CodeTraceOutput {
 }
 
 export interface CodeVerifyInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3355,6 +3409,7 @@ export interface CodeVerifyOutput {
 }
 
 export interface CodeVerifyCitationsInput {
+  reply_chars?: number | null;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -3388,6 +3443,7 @@ export interface CodeVerifyCitationsOutput {
 }
 
 export interface CodeWhyInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3528,6 +3584,7 @@ export interface CollectionDocumentRulesSetOutput {
 }
 
 export interface CollectionListInput {
+  reply_chars?: number | null;
   org: string;
   /** Collections per page. */
   limit?: number;
@@ -3632,6 +3689,7 @@ export interface CollectionSettingsSetOutput {
 }
 
 export interface ConflictsAllowlistListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   limit?: number;
@@ -3692,6 +3750,7 @@ export interface ConflictsBulkAcceptOutput {
 }
 
 export interface ConflictsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   limit?: number;
@@ -3744,6 +3803,7 @@ export interface ConflictsListOutput {
 }
 
 export interface ConflictsProposeRevisionInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   memory_id: string;
@@ -3808,6 +3868,7 @@ export interface ConnectionDisconnectOutput {
 }
 
 export interface ConnectionListInput {
+  reply_chars?: number | null;
   /** The caller's organization. */
   org: string;
 }
@@ -3829,6 +3890,7 @@ export interface ConnectionListOutput {
 }
 
 export interface ConsolidationsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -3862,6 +3924,7 @@ export interface ConsolidationsListOutput {
 }
 
 export interface ContextFetchInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -3914,6 +3977,7 @@ export interface ContextOffloadOutput {
 }
 
 export interface ContextPackInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4314,6 +4378,7 @@ export interface ConversationDeleteOutput {
 }
 
 export interface ConversationGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4387,6 +4452,7 @@ export interface ConversationImportInput {
 }
 
 export interface ConversationListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4402,6 +4468,7 @@ export interface ConversationListOutput {
 }
 
 export interface ConversationListSavedMessagesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4445,6 +4512,7 @@ export interface ConversationSaveMessageOutput {
 }
 
 export interface ConversationSavedStatusInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4458,6 +4526,7 @@ export interface ConversationSavedStatusOutput {
 }
 
 export interface ConversationSearchInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4501,6 +4570,7 @@ export interface ConversationSearchOutput {
 }
 
 export interface ConversationSearchSavedMessagesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -4530,6 +4600,7 @@ export interface ConversationSetLoggingOutput {
 }
 
 export interface ConversationThreadsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -4602,6 +4673,7 @@ export interface ConversationUpdateOutput {
 }
 
 export interface CostAgentSummaryInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   from_date: string; // date
@@ -4641,6 +4713,7 @@ export interface CostAgentSummaryOutput {
 }
 
 export interface CostBudgetStatusInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   user_id?: string | null;
@@ -4693,6 +4766,7 @@ export interface CostRecordTurnsOutput {
 }
 
 export interface CostSummaryInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   from_date: string; // date
@@ -5087,6 +5161,7 @@ export interface DecisionOutcomeOutput {
 }
 
 export interface DecisionPrBlockInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   repo?: string;
@@ -5161,6 +5236,7 @@ export interface DecisionPrBlockOutput {
 }
 
 export interface DecisionPrecedentsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -5286,6 +5362,7 @@ export interface DecisionReviewOutput {
 }
 
 export interface DecisionReviewQueueInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | null;
@@ -5449,6 +5526,7 @@ export interface EntityDecideOutput {
 }
 
 export interface EntityHistoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   entity?: string | null;
@@ -5560,6 +5638,7 @@ export interface ErasureExportOutput {
 }
 
 export interface ErasureListInput {
+  reply_chars?: number | null;
   org: string;
   limit?: number;
   status?: "in_progress" | "completed" | "failed" | null;
@@ -5662,6 +5741,7 @@ export interface SpeakerIdentifiersInput {
 }
 
 export interface ErasureSpeakerPreviewInput {
+  reply_chars?: number | null;
   org: string;
   /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. */
   namespaces: string[];
@@ -5774,6 +5854,7 @@ export interface ErasureSpeakerPreviewOutput {
 }
 
 export interface ErasureStatusInput {
+  reply_chars?: number | null;
   erasure_id: string;
 }
 
@@ -5950,6 +6031,7 @@ export interface ExtractionPolicyOutput {
 }
 
 export interface ExtractionPolicyGetInput {
+  reply_chars?: number | null;
   org: string;
   scope: "org" | "namespace";
   namespace?: string;
@@ -5975,6 +6057,7 @@ export interface FactsExpireByAdapterOutput {
 }
 
 export interface FactsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   subject?: string | null;
@@ -6036,6 +6119,7 @@ export interface FactsListOutput {
 }
 
 export interface FactsPathInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   entity_a: string;
@@ -6071,6 +6155,7 @@ export interface FactsPathOutput {
 }
 
 export interface FactsRelatedInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   entity: string;
@@ -6093,6 +6178,7 @@ export interface FactsRelatedOutput {
 }
 
 export interface FactsTraverseInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   seed_entity: string;
@@ -6209,6 +6295,7 @@ export interface GrantsInviteOutput {
 }
 
 export interface GrantsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   limit?: number;
@@ -6257,6 +6344,7 @@ export interface GrantsListInvitesOutput {
 }
 
 export interface GrantsPendingForMeInput {
+  reply_chars?: number | null;
   org: string;
   limit?: number;
 }
@@ -6312,6 +6400,7 @@ export interface GrantsUnshareAgentOutput {
 }
 
 export interface HelpGetInput {
+  reply_chars?: number | null;
   org?: string;
   path: string;
   section?: string;
@@ -6340,6 +6429,7 @@ export interface HelpGetOutput {
 }
 
 export interface HelpSearchInput {
+  reply_chars?: number | null;
   org?: string;
   query: string;
   limit?: number;
@@ -6396,6 +6486,7 @@ export interface HypothesisRecordOutput {
 }
 
 export interface InboxListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -6428,6 +6519,7 @@ export interface InboxListOutput {
 }
 
 export interface InboxPolicyListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -6516,6 +6608,7 @@ export interface InboxRegisterOutput {
 }
 
 export interface InsightsCatalogInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -6541,6 +6634,7 @@ export interface InsightsCatalogOutput {
 }
 
 export interface InsightsQueryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   /** One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. A trailing FORMAT is a syntax error, and SETTINGS cann */
@@ -6563,6 +6657,7 @@ export interface InsightsQueryOutput {
 }
 
 export interface InsightsSqlAccessInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -6926,6 +7021,7 @@ export interface KnowledgeBulkDeleteOutput {
 }
 
 export interface KnowledgeCatalogInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   namespaces?: string[];
@@ -7096,6 +7192,7 @@ export interface CitationRef {
 }
 
 export interface KnowledgeCitationsCheckInput {
+  reply_chars?: number | null;
   org: string;
   /** The request's namespace; it holds a reference that names none. */
   namespace: string;
@@ -7569,6 +7666,7 @@ export interface KnowledgeCorrectionsOpenOutput {
 }
 
 export interface KnowledgeCoveringInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   path?: string;
@@ -7801,6 +7899,7 @@ export interface KnowledgeDatasetApproveOutput {
 }
 
 export interface KnowledgeDatasetGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   source_uri: string;
@@ -7958,6 +8057,7 @@ export interface KnowledgeDraftDecideOutput {
 }
 
 export interface KnowledgeFormatsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -8018,6 +8118,7 @@ export interface LineRange {
 }
 
 export interface KnowledgeGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   source_uri: string;
@@ -8157,6 +8258,7 @@ export interface KnowledgeGetOutput {
 }
 
 export interface KnowledgeGrepInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   pattern: string;
@@ -8233,6 +8335,7 @@ export interface KnowledgeIngestCancelOutput {
 }
 
 export interface KnowledgeIngestStatusInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   ingestion_id: string;
@@ -8267,6 +8370,7 @@ export interface CheckTextIn {
 }
 
 export interface KnowledgeInspectInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   sample_limit?: number;
@@ -8879,6 +8983,7 @@ export interface KnowledgeLegalHoldUpdateOutput {
 }
 
 export interface KnowledgeListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   namespaces?: string[];
@@ -8995,6 +9100,7 @@ export interface KnowledgeMoveOutput {
 }
 
 export interface KnowledgeOutlineInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   source_uri: string;
@@ -9083,6 +9189,7 @@ export interface QueryOrder {
 }
 
 export interface KnowledgeQueryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   datasets: QueryDataset[];
@@ -9185,6 +9292,7 @@ export interface KnowledgeQueryHistoryRemoveOutput {
 }
 
 export interface KnowledgeReadsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   days?: number;
@@ -9211,6 +9319,7 @@ export interface KnowledgeReportsEvidenceOutput {
 }
 
 export interface KnowledgeReportsGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   report_id: string;
@@ -9302,6 +9411,7 @@ export interface KnowledgeReportsGetOutput {
 }
 
 export interface KnowledgeReportsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   states?: Array<"open" | "taken" | "needs_evidence" | "resolved" | "dismissed">;
@@ -9505,6 +9615,7 @@ export interface KnowledgeRestoreOutput {
 }
 
 export interface KnowledgeSchemaChecksGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   target_kind: "memory" | "document";
@@ -9578,6 +9689,7 @@ export interface KnowledgeSchemaChecksGetOutput {
 }
 
 export interface KnowledgeSchemaChecksListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   state?: Array<"missing" | "out_of_date" | "never_run" | "passed" | "drift" | "unable">;
@@ -9640,6 +9752,7 @@ export interface LiveSourceRef {
 }
 
 export interface KnowledgeSearchInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   query: string;
@@ -9655,6 +9768,7 @@ export interface KnowledgeSearchInput {
   search_mode?: "hybrid" | "semantic" | "lexical";
   order?: "relevance" | "recent";
   cursor?: string | null;
+  page?: string;
   match?: "any" | "all";
   contains?: string | null;
   /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
@@ -9836,6 +9950,7 @@ export interface KnowledgeSearchOutput {
   code_note?: string;
   glossary?: GlossaryResult | null;
   applied?: Applied[];
+  abstain_code?: string | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -10229,6 +10344,7 @@ export interface KnowledgeSourceImportArchiveOutput {
 }
 
 export interface KnowledgeSourceInspectInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** The namespace the source's documents live in. */
@@ -10582,6 +10698,7 @@ export interface KnowledgeSourceInspectOutput {
 }
 
 export interface KnowledgeSourceListInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** The namespace the sources live in. */
@@ -10699,6 +10816,7 @@ export interface KnowledgeSourceListOutput {
 }
 
 export interface KnowledgeSourceLiveInput {
+  reply_chars?: number | null;
   /** Organization that owns the collection. */
   org: string;
   /** Collection that owns the source. */
@@ -10736,6 +10854,7 @@ export interface KnowledgeSourceLiveOutput {
 }
 
 export interface KnowledgeSourceParseLinksInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** The namespace the source would live in. */
@@ -11442,6 +11561,7 @@ export interface WorkerProfileCursor {
 }
 
 export interface KnowledgeSourceWorkerAccountsInput {
+  reply_chars?: number | null;
   /** Organization that owns the collection. */
   org: string;
   /** Collection whose approved profiles are read. */
@@ -11620,6 +11740,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
+  reply_chars?: number | null;
   /** Organization that owns the collection. */
   org: string;
   /** Collection the account is linked in. */
@@ -12335,6 +12456,7 @@ export interface KnowledgeVectorSearchSetOutput {
 }
 
 export interface KnowledgeVectorSearchStatusInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -12366,6 +12488,7 @@ export interface KnowledgeVectorSearchStatusOutput {
 }
 
 export interface LearningsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   status?: "pending" | "promoted" | "rejected" | null;
@@ -12403,6 +12526,7 @@ export interface LearningsListOutput {
 }
 
 export interface LearningsQualityInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   source_kind?: string | null;
@@ -12587,6 +12711,7 @@ export interface LiveSourceCheckInput {
 }
 
 export interface LiveSourceListInput {
+  reply_chars?: number | null;
   fields?: string[] | null;
   org: string;
   namespace: string;
@@ -12662,6 +12787,7 @@ export interface LiveSourceSetSpecOutput {
 }
 
 export interface MemoryAgentsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -12675,6 +12801,7 @@ export interface MemoryAgentsListOutput {
 }
 
 export interface MemoryAggregateInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -12943,6 +13070,7 @@ export interface RecentMessage {
 }
 
 export interface MemoryAskInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -13170,6 +13298,7 @@ export interface MemoryAssignCategoryOutput {
 }
 
 export interface MemoryAutoRetirementsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   since?: string | null;
@@ -13204,6 +13333,7 @@ export interface MemoryAutoRetirementsOutput {
 }
 
 export interface MemoryBacklinksInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -13251,6 +13381,7 @@ export interface MemoryBacklinksOutput {
 }
 
 export interface MemoryBriefInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -13285,6 +13416,7 @@ export interface MemoryBriefOutput {
 }
 
 export interface MemoryBulkGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -13526,6 +13658,7 @@ export interface MemoryBulkSetInput {
 }
 
 export interface MemoryChainInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   memory_key: string;
@@ -13596,6 +13729,7 @@ export interface MemoryChainOutput {
 }
 
 export interface MemoryChangesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   since: string; // date-time
@@ -13749,6 +13883,7 @@ export interface MemoryCopyRuleDeleteOutput {
 }
 
 export interface MemoryCopyRuleListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   rule_id?: string | null;
@@ -13993,6 +14128,7 @@ export interface MemoryDedupResolveOutput {
 }
 
 export interface MemoryDefinitionsDisputesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   term?: string | null;
@@ -14126,6 +14262,7 @@ export interface MemoryDeleteVersionOutput {
 }
 
 export interface MemoryDemonstrateInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -14172,6 +14309,7 @@ export interface MemoryDemoteOutput {
 }
 
 export interface MemoryDigestsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -14197,6 +14335,7 @@ export interface MemoryDigestsOutput {
 }
 
 export interface MemoryEvidenceInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -14240,6 +14379,7 @@ export interface MemoryEvidenceOutput {
 }
 
 export interface MemoryExportEvidenceInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   kind?: string;
@@ -14330,6 +14470,7 @@ export interface MemoryExtractionRetryMineOutput {
 }
 
 export interface MemoryExtractionStatusInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -14363,6 +14504,7 @@ export interface MemoryExtractionStatusOutput {
 }
 
 export interface MemoryExtractionStatusMineInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   queue_ids: string[];
@@ -14376,6 +14518,7 @@ export interface MemoryExtractionStatusMineOutput {
 }
 
 export interface MemoryForFileInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   path: string;
@@ -14540,6 +14683,7 @@ export interface MemoryForFileOutput {
 }
 
 export interface MemoryGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -14562,6 +14706,7 @@ export interface MemoryGetInput {
 }
 
 export interface MemoryGetByIdInput {
+  reply_chars?: number | null;
   org: string;
   memory_id: string;
   /** Record time: answer as a read at that instant would have. */
@@ -14634,6 +14779,7 @@ export interface MemoryGetByIdOutput {
 }
 
 export interface MemoryHealthInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -14751,6 +14897,7 @@ export interface MemoryHealthOutput {
 }
 
 export interface MemoryHistoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -14902,6 +15049,7 @@ export interface MemoryImportEvidenceOutput {
 }
 
 export interface MemoryInspectInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   subject: "user" | "agent" | "session";
@@ -14994,6 +15142,7 @@ export interface InstructionFile {
 }
 
 export interface MemoryInstructionsPlanInput {
+  reply_chars?: number | null;
   org: string;
   namespaces?: string[];
   optional_namespaces?: string[];
@@ -15110,6 +15259,7 @@ export interface MemoryInstructionsSyncOutput {
 }
 
 export interface MemoryKeysInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   limit?: number;
@@ -15128,6 +15278,7 @@ export interface MemoryKeysOutput {
 }
 
 export interface MemoryLineageInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -15224,6 +15375,7 @@ export interface MemoryLinkOutput {
 }
 
 export interface MemoryListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -15448,6 +15600,7 @@ export interface MemoryOutcomeRunOutput {
 }
 
 export interface MemoryOutlineInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -15489,6 +15642,7 @@ export interface MemoryOutlineOutput {
 }
 
 export interface MemoryOwnerReportInput {
+  reply_chars?: number | null;
   org: string;
   user_id?: string | null;
   namespace?: string | null;
@@ -15653,6 +15807,7 @@ export interface MemoryProposalDecideOutput {
 }
 
 export interface MemoryProposalsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   prefix?: string;
@@ -15757,6 +15912,7 @@ export interface MemoryProposalsOutput {
 }
 
 export interface MemoryProvenanceInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -15801,6 +15957,7 @@ export interface MemoryProvenanceOutput {
 }
 
 export interface MemoryRecallInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -15845,6 +16002,7 @@ export interface MemoryRecallOutput {
 }
 
 export interface MemoryRecordConflictsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   schema_name?: string;
@@ -15873,6 +16031,7 @@ export interface MemoryRecordConflictsOutput {
 }
 
 export interface MemoryRecordHistoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   record_id: string;
@@ -15909,6 +16068,7 @@ export interface RecordPredicate {
 }
 
 export interface MemoryRecordQueryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   schema_name: string;
@@ -16006,6 +16166,7 @@ export interface MemoryRejectOutput {
 }
 
 export interface MemoryRelatedInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -16071,6 +16232,7 @@ export interface MemoryRestoreOutput {
 }
 
 export interface MemorySearchInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -16215,6 +16377,7 @@ export interface MemorySearchOutput {
 }
 
 export interface MemorySearchTraceInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -16330,6 +16493,7 @@ export interface MemorySearchTraceOutput {
 }
 
 export interface MemorySearchTraceLogInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   since_hours?: number;
@@ -16476,6 +16640,7 @@ export interface MemorySetFromMessagesOutput {
 }
 
 export interface MemoryStackInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -16520,6 +16685,7 @@ export interface MemoryStackOutput {
 }
 
 export interface MemoryStatusesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   memory_ids: string[];
@@ -16565,6 +16731,7 @@ export interface MemorySuggestionDecideOutput {
 }
 
 export interface MemorySuggestionsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   mine?: boolean;
@@ -16632,6 +16799,7 @@ export interface MemorySweepExpiredOutput {
 }
 
 export interface MemoryTimelineInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -16841,6 +17009,7 @@ export interface MemoryUserCorrectionsDismissOutput {
 }
 
 export interface MemoryUserCorrectionsListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   scope?: "mine" | "all";
@@ -16944,6 +17113,7 @@ export interface MemorySchemaApproveOutput {
 }
 
 export interface MemorySchemaListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   include_proposed?: boolean;
@@ -17004,6 +17174,7 @@ export interface MemorySchemaRegisterOutput {
 }
 
 export interface MentorBriefInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -17062,6 +17233,7 @@ export interface MentorBriefOutput {
 }
 
 export interface MentorGuideInput {
+  reply_chars?: number | null;
   org?: string;
   part?: "skill" | "reference" | "all";
 }
@@ -17073,6 +17245,7 @@ export interface MentorGuideOutput {
 }
 
 export interface NamespaceAuditInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   window_seconds?: number;
@@ -17133,6 +17306,7 @@ export interface NamespaceAuditOutput {
 }
 
 export interface NamespaceBrowseInput {
+  reply_chars?: number | null;
   org: string;
   query?: string;
   limit?: number;
@@ -17188,6 +17362,7 @@ export interface NamespaceDeleteOutput {
 }
 
 export interface NamespaceFindingsHistoryInput {
+  reply_chars?: number | null;
   /** The organization that holds the namespace. */
   org: string;
   /** The namespace whose stored finding counts are read. */
@@ -17250,6 +17425,7 @@ export interface NamespaceFindingsHistoryOutput {
 }
 
 export interface NamespaceGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -17311,6 +17487,7 @@ export interface NamespaceGetOutput {
 }
 
 export interface NamespaceGuideGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   revision?: number;
@@ -17331,6 +17508,7 @@ export interface NamespaceGuideGetOutput {
 }
 
 export interface NamespaceGuideHistoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   limit?: number;
@@ -17366,6 +17544,7 @@ export interface NamespaceGuideSetOutput {
 }
 
 export interface NamespaceHistoryCoverageInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   known_as_of?: string | null;
@@ -17381,6 +17560,7 @@ export interface NamespaceHistoryCoverageOutput {
 }
 
 export interface NamespaceInventoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   read_scope?: "namespace" | "own_user" | "own_session";
@@ -17500,6 +17680,7 @@ export interface NamespaceListOutput {
 }
 
 export interface NamespaceListCategoriesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
 }
@@ -17516,6 +17697,7 @@ export interface NamespaceListCategoriesOutput {
 }
 
 export interface NamespaceListMineInput {
+  reply_chars?: number | null;
   org: string;
   subject?: string | null;
   include_review_counts?: boolean;
@@ -17556,6 +17738,7 @@ export interface NamespaceListMineOutput {
 }
 
 export interface NamespaceListOntologyInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   kind?: "entity_type" | "relation_verb" | "attribute" | null;
@@ -17890,6 +18073,7 @@ export interface NamespaceRollbackOutput {
 }
 
 export interface NamespaceSearchCategoriesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   query: string;
@@ -17917,6 +18101,7 @@ export interface NamespaceSnapshotInput {
 }
 
 export interface NamespaceSummaryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   top_entities_limit?: number;
@@ -17947,6 +18132,7 @@ export interface NamespaceSummaryOutput {
 }
 
 export interface NamespaceTaxonomyInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   top_n_tags?: number;
@@ -17976,6 +18162,7 @@ export interface NamespaceTaxonomyOutput {
 }
 
 export interface NamespaceTuneInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   window_seconds?: number;
@@ -18102,6 +18289,7 @@ export interface NamespaceTuneApplyOutput {
 }
 
 export interface NamespaceValidateInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   sample_limit?: number;
@@ -18146,6 +18334,7 @@ export interface NamespaceValidateOutput {
 }
 
 export interface NamespaceWorklistInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   window_days?: number;
@@ -18300,6 +18489,7 @@ export interface ObserveRecordOutput {
 }
 
 export interface OpsCapabilitiesInput {
+  reply_chars?: number | null;
   org?: string;
   consumer?: string;
 }
@@ -18359,6 +18549,7 @@ export interface OpsHealthOutput {
 }
 
 export interface OpsIncidentsInput {
+  reply_chars?: number | null;
   org?: string;
 }
 
@@ -18895,6 +19086,7 @@ export interface OrgUpdateInput {
 }
 
 export interface PolicyCheckInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   /** the operation the call would invoke */
@@ -18922,6 +19114,7 @@ export interface PolicyCheckOutput {
 }
 
 export interface PolicyDecisionsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   decision?: "allow" | "deny" | null;
@@ -18960,6 +19153,7 @@ export interface PolicyDeleteOutput {
 }
 
 export interface PolicyListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   include_disabled?: boolean;
@@ -19092,6 +19286,7 @@ export interface ProcedureForkOutput {
 }
 
 export interface ProcedureListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -19115,6 +19310,7 @@ export interface ProcedureListOutput {
 }
 
 export interface ProcedureLocateInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -19147,6 +19343,7 @@ export interface ProcedureLocateOutput {
 }
 
 export interface ProcedureMatchInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -19244,6 +19441,7 @@ export interface ProcedureReviseOutput {
 }
 
 export interface ProfileActivityInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -19287,6 +19485,7 @@ export interface ProfileMutationOutput {
 }
 
 export interface ProfileRenderInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -19333,6 +19532,7 @@ export interface ProfileSetInput {
 }
 
 export interface ProfileStructuredInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -19352,7 +19552,7 @@ export interface ProfileStructuredOutput {
   schema_sha256?: string;
 }
 
-export interface ProfileSchemaInput {
+export interface ProfileSchemaClearInput {
   org: string;
   namespace: string;
 }
@@ -19363,6 +19563,12 @@ export interface ProfileSchemaOutput {
   schema_sha256?: string;
   updated_by?: string;
   updated_at?: string | null;
+}
+
+export interface ProfileSchemaGetInput {
+  reply_chars?: number | null;
+  org: string;
+  namespace: string;
 }
 
 export interface ProfileSchemaSetInput {
@@ -19499,6 +19705,7 @@ export interface RequirementRecordOutput {
 }
 
 export interface RunActiveInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   namespaces?: string[];
@@ -19647,6 +19854,7 @@ export interface RunCompareRevisionsTaskSet {
 }
 
 export interface RunCompareRevisionsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   kind?: "memory" | "document" | "skill";
@@ -19823,6 +20031,7 @@ export interface RunCompleteOutput {
 }
 
 export interface RunGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   run_id: string;
@@ -20042,6 +20251,7 @@ export interface RunIntentOutput {
 }
 
 export interface RunListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -20095,6 +20305,7 @@ export interface RunProgressOutput {
 }
 
 export interface RunRelianceInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   run_id?: string;
@@ -20181,6 +20392,7 @@ export interface RunRetractCreditOutput {
 }
 
 export interface RunRevisionRunsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   kind?: "memory" | "document" | "skill";
@@ -20264,6 +20476,7 @@ export interface RunRevisionRunsOutput {
 }
 
 export interface SearchQueryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -20386,6 +20599,7 @@ export interface SessionBriefDeleteOutput {
 }
 
 export interface SessionBriefGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -20466,6 +20680,7 @@ export interface SessionBriefGetOutput {
 }
 
 export interface SessionBriefListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -20579,6 +20794,7 @@ export interface SkillMemoryRef {
 }
 
 export interface SkillCheckInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   files: SkillFile[];
@@ -20705,6 +20921,7 @@ export interface SkillForkOutput {
 }
 
 export interface SkillGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   name: string;
@@ -20805,6 +21022,7 @@ export interface SkillGetOutput {
 }
 
 export interface SkillListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   namespace_scope?: "this" | "all_mine";
@@ -20875,6 +21093,7 @@ export interface SkillSaveOutput {
 }
 
 export interface SkillUsageInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   name?: string;
@@ -20960,6 +21179,7 @@ export interface StewardshipAssignOutput {
 }
 
 export interface StewardshipGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   target_kind: "memory" | "document" | "namespace";
@@ -20984,6 +21204,7 @@ export interface StewardshipGetOutput {
 }
 
 export interface StewardshipListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   state?: Array<"missing" | "never_reviewed" | "out_of_date" | "correction_requested" | "needs_evidence" | "overdue" | "due" | "current">;
@@ -21107,6 +21328,7 @@ export interface TaskCompleteInput {
 }
 
 export interface TaskCountsInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -21183,6 +21405,7 @@ export interface TaskFailInput {
 }
 
 export interface TaskGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -21204,6 +21427,7 @@ export interface TaskHeartbeatInput {
 }
 
 export interface TaskHistoryInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -21234,6 +21458,7 @@ export interface TaskHistoryOutput {
 }
 
 export interface TaskListInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -21335,6 +21560,7 @@ export interface TaskUpdateOutput {
 }
 
 export interface TaskUpdatesInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent?: string;
@@ -21352,6 +21578,7 @@ export interface TaskUpdatesOutput {
 }
 
 export interface TrackerAnswerInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   question?: string;
@@ -21371,6 +21598,7 @@ export interface TrackerAnswerOutput {
 }
 
 export interface TrackerBindingInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
 }
@@ -21385,6 +21613,7 @@ export interface TrackerBindingOutput {
 }
 
 export interface TrackerComponentInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   component: string;
@@ -21400,6 +21629,7 @@ export interface TrackerComponentOutput {
 }
 
 export interface TrackerContractInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** The database the templates name (default a placeholder). */
@@ -21443,6 +21673,7 @@ export interface TrackerContractOutput {
 }
 
 export interface TrackerDuplicateCheckInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   title?: string;
@@ -21498,6 +21729,7 @@ export interface TrackerDuplicateCheckOutput {
 }
 
 export interface TrackerFlakyInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   test_name: string;
@@ -21517,6 +21749,7 @@ export interface TrackerFlakyOutput {
 }
 
 export interface TrackerItemInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   numbers: number[];
@@ -21529,6 +21762,7 @@ export interface TrackerItemOutput {
 }
 
 export interface TrackerLinksInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   issue_number?: number;
@@ -21548,6 +21782,7 @@ export interface TrackerLinksOutput {
 }
 
 export interface TrackerReleaseInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   version: string;
@@ -21562,6 +21797,7 @@ export interface TrackerReleaseOutput {
 }
 
 export interface TrackerSimilarInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   text?: string;
@@ -21654,6 +21890,7 @@ export interface TrackerSourceAddOutput {
 }
 
 export interface TrackerSourceCheckInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** The source name. */
@@ -21681,6 +21918,7 @@ export interface TrackerSourceCheckOutput {
 }
 
 export interface TrackerSourceInspectInput {
+  reply_chars?: number | null;
   /** The org. */
   org: string;
   /** A registered tracker to inspect with its own credential. */
@@ -21708,6 +21946,7 @@ export interface TrackerSourceInspectOutput {
 }
 
 export interface TrackerSourceListInput {
+  reply_chars?: number | null;
   /** The org whose tracker sources to list. */
   org: string;
   /** Re-read the registry now (after your own add). */
@@ -21793,6 +22032,7 @@ export interface TrackerSourceSetMappingOutput {
 }
 
 export interface TrackerTestSignalInput {
+  reply_chars?: number | null;
   org?: string;
   namespace: string;
   test_name: string;
@@ -22023,6 +22263,7 @@ export interface WorkingMemoryDeleteOutput {
 }
 
 export interface WorkingMemoryGetInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -22043,6 +22284,7 @@ export interface WorkingMemoryGetOutput {
 }
 
 export interface WorkingMemoryRenderInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   agent: string;
@@ -23161,8 +23403,8 @@ export interface OpMap {
   "profile.replace": { input: ProfileReplaceInput; output: ProfileMutationOutput };
   "profile.set": { input: ProfileSetInput; output: ProfileMutationOutput };
   "profile.structured": { input: ProfileStructuredInput; output: ProfileStructuredOutput };
-  "profile_schema.clear": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
-  "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
+  "profile_schema.clear": { input: ProfileSchemaClearInput; output: ProfileSchemaOutput };
+  "profile_schema.get": { input: ProfileSchemaGetInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
   "question.answer": { input: QuestionAnswerInput; output: QuestionAnswerOutput };
   "question.ask": { input: QuestionAskInput; output: QuestionAskOutput };
@@ -23482,7 +23724,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "reply_chars": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -23746,7 +23988,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "reply_chars": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

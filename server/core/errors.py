@@ -10,13 +10,15 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import quoted_name
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+    from server.core.read_envelope import BoundBy
 
 
 class LoomServerError(Exception):
@@ -124,7 +126,11 @@ class ValidationError(LoomServerError):
     no spec. Nothing was stored. `knowledge.source.held` answers it with `reason`
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
-    nothing was written."""
+    nothing was written.
+    Every read op, and `erasure.speaker_preview`, answers it with `reason`
+    `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
+    reply budget with one item kept, clipped where it can be, or one character of its
+    text, or an answer that is never cut does not fit whole."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -267,6 +273,60 @@ class OrderRecentNeedsAWordError(ValidationError):
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+
+class ReplyBudgetTooSmallError(ValidationError):
+    """422 `VALIDATION_FAILED`, `reason` `reply_budget_too_small` — the reply does not fit
+    its budget with one item kept, clipped where it can be, or one character of its text,
+    or, for an answer that is never cut (a person preview, a memory chain), whole.
+    `min_reply_chars` is the least budget that serves it, `bound_by` what set the budget
+    (`call`, `connection` or `transport_ceiling`), `narrow` the input fields that make the
+    reply smaller and `next_step` the action: a retry at `min_reply_chars` only when the
+    call's own `reply_chars` set the budget, since a larger one is clamped back to the
+    connection's value or the ceiling."""
+
+    def __init__(
+        self,
+        *,
+        min_reply_chars: int,
+        bound_by: BoundBy,
+        chars: int,
+        narrow: Sequence[str],
+        hints: Mapping[str, str] | None = None,
+    ) -> None:
+        options = " or ".join((hints or {}).get(name, name) for name in narrow)
+        fact, step = _REPLY_BUDGET_WORDS[bound_by]
+        next_step = step.format(min=min_reply_chars, narrow=f" with {options}" if options else "")
+        super().__init__(
+            f"{fact.format(chars=chars, min=min_reply_chars)} {next_step}",
+            reason="reply_budget_too_small",
+            min_reply_chars=min_reply_chars,
+            bound_by=bound_by,
+            narrow=list(narrow),
+            next_step=next_step,
+        )
+
+
+# Per bound: the fact, then the step, whose `{narrow}` is " with <the fields>" or nothing.
+# Only the call's own value is worth raising: a larger `reply_chars` is clamped back to the
+# connection's value or the transport ceiling.
+_REPLY_BUDGET_WORDS: Final[dict[str, tuple[str, str]]] = {
+    "call": (
+        "reply_chars {chars} is below the {min} characters this reply needs.",
+        "Retry with reply_chars of at least {min}, or narrow the call{narrow}.",
+    ),
+    "connection": (
+        "The connection's reply_chars {chars} is below the {min} characters this reply needs.",
+        "Narrow the call{narrow}; the connection's reply_chars caps this call, so a larger "
+        "reply_chars cannot help.",
+    ),
+    "transport_ceiling": (
+        "The transport ceiling mcp_reply_max_chars ({chars}) is below the {min} characters "
+        "this reply needs.",
+        "Narrow the call{narrow}; the transport ceiling caps this call, so a larger "
+        "reply_chars cannot help.",
+    ),
+}
 
 
 class GlossaryNeedsLexicalError(ValidationError):

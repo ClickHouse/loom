@@ -4515,6 +4515,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.search:applied"
     );
+    assert_eq!(
+        encoded["abstain_code"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:abstain_code"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -12714,7 +12719,7 @@ fn profile_schema_set() {
 }
 #[test]
 fn profile_schema_get() {
-    let value: clickhouse_loom::ProfileSchemaInput =
+    let value: clickhouse_loom::ProfileSchemaGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());

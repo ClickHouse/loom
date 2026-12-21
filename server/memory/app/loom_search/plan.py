@@ -31,6 +31,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.memory.app.search_pages import ParkedPage
 
 log = logging.getLogger(__name__)
 
@@ -38,8 +39,9 @@ log = logging.getLogger(__name__)
 SECTION_NAMES: Final[tuple[str, ...]] = get_args(SectionName)
 
 
-async def build_plan(input: SearchInput) -> SearchPlan:
-    """The plan of `input`, addressed to the namespace the transport authorized. An
+async def build_plan(input: SearchInput, *, parked: ParkedPage | None = None) -> SearchPlan:
+    """The plan of `input`, addressed to the namespace the transport authorized, with the
+    page its `page` names as the handler read it (`parked`). An
     `all_mine` search also reads the caller's memory-kind namespaces; when they cannot
     be resolved it narrows to `namespace`, never widens.
 
@@ -124,6 +126,7 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         filters=filters,
         live_deadline_s=live_deadline_s,
         live_applied=live_applied,
+        parked=parked,
     )
 
 

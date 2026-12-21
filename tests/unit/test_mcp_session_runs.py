@@ -554,7 +554,10 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     slot_at = call.index("_hold_tenant_slot(call, slots)")
     admitted_at = call.index("await _admission_refusal(call)")
     begin_at = call.index("input_obj = await _input_with_session_run(call, defaults, run_caller)")
-    handler_at = call.index("result = await gates.handled(op, auth, target, input_obj")
+    handler_at = call.index("await _handled_within_budget(call, name, input_obj")
+    assert "await gates.handled(op, auth, call.target, input_obj" in inspect.getsource(
+        mcp_call._handled_within_budget
+    )
     # Stamped before validation; a call whose token names no org takes its org's slot once
     # authorized and before admission; begun only once the call is admitted, and before
     # the handler.
