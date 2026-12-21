@@ -780,6 +780,40 @@ describe("TermDialog", () => {
       expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
     });
 
+    // Fails if a new relation is not compared with the spellings of a seed relation the
+    // namespace never stored, which the register's `relation_alias_conflict` refuses, or if
+    // that comparison refuses an entity type, or a relation with no relation field, which
+    // registers as a memory verb.
+    it("refuses a new relation's name that a listed relation spells, once a relation field is set", async () => {
+      const seedReferences = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        aliases: ["related_to"],
+      });
+      const { onOpenOther } = open(null, [seedReferences, seedFixes]);
+      const name = screen.getByLabelText("Name");
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      await userEvent.type(name, "related_to");
+      expect(name).toHaveAccessibleDescription("");
+      await choose("Kind", "Relation");
+      expect(name).toHaveAccessibleDescription("");
+      expect(saveButton).not.toHaveAttribute("aria-disabled");
+      await userEvent.type(screen.getByLabelText("Inverse"), "relates_from");
+      expect(name).toHaveAccessibleDescription("related_to is an alias of relation references (Accepted).");
+      expect(saveButton).toHaveAttribute("aria-disabled", "true");
+      expect(saveButton).toHaveAccessibleDescription("Change the name, or open references.");
+      await userEvent.click(screen.getByRole("button", { name: "Open references" }));
+      expect(onOpenOther).toHaveBeenCalledWith(seedReferences);
+      await userEvent.clear(name);
+      await userEvent.type(name, "fixed_by");
+      expect(name).toHaveAccessibleDescription("fixed_by is the inverse of relation fixes (Accepted).");
+      await userEvent.clear(name);
+      await userEvent.type(name, "depends_on");
+      expect(name).toHaveAccessibleDescription("");
+      expect(saveButton).not.toHaveAttribute("aria-disabled");
+    });
+
     it("shows the server's refusal of the name on the name", async () => {
       vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
         refused({ reason: "name_taken", field: "name", other: "customer", other_kind: "entity_type" }),

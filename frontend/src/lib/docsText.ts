@@ -633,6 +633,7 @@ export const DOCS_TEXT = {
   "ui.structure.taken": "{name} is already {kind} ({status}).",
   "ui.structure.taken_fold": "{name} matches the same words as {kind} {other} ({status}).",
   "ui.structure.taken_alias": "{name} is an alias of {kind} {other} ({status}).",
+  "ui.structure.taken_inverse": "{name} is the inverse of {kind} {other} ({status}).",
   "ui.structure.taken_open": "Open {other}",
   "ui.structure.taken_reason": "Change the name, or open {other}.",
   "ui.structure.agents_see": "What agents see",

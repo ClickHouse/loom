@@ -212,13 +212,14 @@ describe("structure client", () => {
   });
 
   // Fails if the symbol step leaves the kinds to code.outline's default, which lists no
-  // interface, enum, type alias, trait or record: the types a term most often names.
+  // interface, enum, type alias, trait or record: the types a term most often names. Fails
+  // too if it drops the data-access code a term names, such as a sqlc named query.
   it("asks the outline for the type kinds a code ref names, within the op's 16", async () => {
     post.mockResolvedValueOnce({ entries: [] });
     await refSymbols("acme", "code-ns", "src/billing.ts");
     const kinds: string[] = post.mock.calls[0][1].kinds;
     expect(kinds).toEqual(expect.arrayContaining(["class", "struct", "interface", "enum", "type", "trait", "record"]));
-    expect(kinds).toEqual(expect.arrayContaining(["function", "method", "table", "view", "model"]));
+    expect(kinds).toEqual(expect.arrayContaining(["function", "method", "table", "view", "query", "model"]));
     expect(kinds.length).toBeLessThanOrEqual(16);
     expect(new Set(kinds).size).toBe(kinds.length);
   });
