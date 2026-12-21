@@ -43,7 +43,6 @@ from server.knowledge.app import (
     discussion_reads,
     legal_holds,
     mirrors,
-    removal_audit,
     screening,
     source_access,
     source_documents,
@@ -56,8 +55,8 @@ from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import document_purge, held_items
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import held_items
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, metrics
@@ -67,7 +66,6 @@ AUDIT_EVENT: Final = "knowledge.source.held"
 REWRITE_ACTOR: Final = "process:held-values"
 RELEASE_ROUTE: Final = "internal:held-release"
 PURGE_ROUTE: Final = "internal:held-purge"
-PURGE_CAUSE: Final = "held_purge"
 # A list reads one row past a page, so it knows whether another follows.
 _PAGE: Final = HELD_LIST_MAX + 1
 # not a setting: the most pages of rows one list reads, each with its heads and on a mirror
@@ -326,7 +324,7 @@ async def _purge(
 ) -> KnowledgeSourceHeldOutput:
     """Store `purged` with no sealed value or preview, rewrite the head with the value's
     mask, then delete the document's versions below that rewrite, which keeps every
-    decision (`document_purge.purge_documents`), and the versions of the value's row
+    decision (`speaker_documents.purge_older_versions`), and the versions of the value's row
     older than its decision, a removal the governance journal records first. A repeat
     finishes what an interrupted purge left. The handler has refused a document a legal
     hold covers."""
@@ -359,14 +357,13 @@ async def _purge(
         actor=actor,
     ):
         if revision:
-            done = await document_purge.purge_documents(
-                org, ns, [uri], below_revision={uri: revision}, vectors="now"
-            )
-            await removal_audit.audit_removed(
-                [_removed(org, ns, u, src.name) for u in done.done],
-                event_type=removal_audit.PURGED,
-                pass_id=str(row["item_id"]),
+            await speaker_documents.purge_older_versions(
+                org,
+                ns,
+                {uri: revision},
+                erasure_id=str(row["item_id"]),
                 actor=actor,
+                cause="held_purge",
             )
         await held_items.drop_superseded(org, ns, uri, str(row["match_hmac"]), decision)
     metrics.record_secrets("purged")
@@ -402,20 +399,6 @@ def _sealing_unavailable() -> BackendUnavailableError:
     )
     err.extra.pop("retry_after_s", None)
     return err
-
-
-def _removed(org: str, ns: str, uri: str, source_name: str) -> removal_audit.RemovedRow:
-    return removal_audit.RemovedRow(
-        org=org,
-        namespace=ns,
-        source_uri=uri,
-        item_type="",
-        item_time=None,
-        cause=PURGE_CAUSE,
-        source_name=source_name,
-        mechanism=PURGE_CAUSE,
-        older_versions=True,
-    )
 
 
 async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:

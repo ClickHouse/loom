@@ -19,10 +19,10 @@ from loom import cli_docs, cli_output
 from loom.cli_curator import _line
 from loom.cli_docs import CLI_TEXT, docs_session
 from loom.cli_output import utc_minute
+from loom.cli_source_rules import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, _say
 from loom.errors import LoomError, NotFound
 
 HELD: Final = "knowledge.source.held"
-EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 HELD_HELP: Final = """\
 The values a source's documents hold aside under the `hold` secret policy
@@ -123,11 +123,6 @@ def _refused(args: argparse.Namespace, e: LoomError, lines: Sequence[str], out: 
         print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
     _say(out, lines)
     return EXIT_REFUSED
-
-
-def _say(out: TextIO, lines: Sequence[str]) -> None:
-    if lines:
-        print("\n".join(lines), file=out)
 
 
 def _asked(prompt: str) -> bool:

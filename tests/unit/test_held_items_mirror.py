@@ -25,19 +25,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World().install(monkeypatch)
     w.src = mirrored()
     w.mirror = MIRROR
-    w.plan = ReadPlan("acme")  # type: ignore[attr-defined]
-    w.readable = {URI}  # type: ignore[attr-defined]
+    w.readable = {URI}
 
     async def prepare(org: str, namespaces: list[str], **_: Any) -> ReadPlan:
         w.log.append(("prepare", namespaces))
-        return w.plan  # type: ignore[attr-defined]
+        return w.plan
 
     async def admitted(plan: ReadPlan, namespace: str, copies: list[tuple[str, str]]) -> Any:
         w.log.append(("admitted", (namespace, copies)))
         return [
             SimpleNamespace(candidate={"namespace": m, "source_uri": u})
             for m, u in copies
-            if u in w.readable  # type: ignore[attr-defined]
+            if u in w.readable
         ]
 
     monkeypatch.setattr(app.source_access, "prepare", prepare)
@@ -73,7 +72,7 @@ async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:
 
 
 async def test_a_check_that_cannot_run_lists_nothing(world: World) -> None:
-    world.plan.failed = True  # type: ignore[attr-defined]
+    world.plan.failed = True
     world.pages = [[row(1)]]
     world.labels = {URI: {"revision": 2}}
     with pytest.raises(OverloadedError) as caught:
@@ -102,7 +101,7 @@ async def test_a_failed_check_on_a_release_or_purge_refuses_and_writes_nothing(
 ) -> None:
     held = row(1)
     world.rows = {held["item_id"]: held}
-    world.plan.unread = True  # type: ignore[attr-defined]
+    world.plan.unread = True
     with pytest.raises(OverloadedError):
         await call(action=action, item_id=held["item_id"], confirm=held["item_id"])
     assert world.events("insert") == world.events("audit") == []

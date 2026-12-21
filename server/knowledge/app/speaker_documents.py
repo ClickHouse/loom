@@ -77,6 +77,9 @@ SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
 # Why a document was rewritten: a person's erasure, its source's retention, or its
 # namespace's attribution opt-out list.
 RewriteCause = Literal["erasure", "retention", "attribution_opt_out"]
+# Why a document's older versions were purged: its rewrite's cause, or the purge of a value
+# its source held aside (`held_items`), whose rewrite no rewritten row records.
+PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 _EMAIL_SCOPE = "users:read.email"
@@ -791,7 +794,7 @@ async def purge_older_versions(
     *,
     erasure_id: str,
     actor: str,
-    cause: RewriteCause = "erasure",
+    cause: PurgeCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
     a `knowledge.document.purged` row naming `cause` and `older_versions` for each address
@@ -818,7 +821,7 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
 
 
 def _removed_row(
-    org: str, ns: str, uri: str, cause: RewriteCause = "erasure", *, older_versions: bool = False
+    org: str, ns: str, uri: str, cause: PurgeCause = "erasure", *, older_versions: bool = False
 ) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
         org=org,

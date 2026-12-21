@@ -15,8 +15,10 @@ import pytest
 
 from server.core.errors import LegalHoldError
 from server.knowledge.app import held_items as app
-from server.knowledge.app import writes
+from server.knowledge.app import removal_audit, writes
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import document_purge
 from server.knowledge.store import held_items as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
@@ -101,6 +103,8 @@ class World:
         self.labels: dict[str, dict[str, Any]] = {}
         self.heads: dict[str, DocumentRow] = {}
         self.mirror = ""  # the namespace's live mirror
+        self.plan = ReadPlan("acme")  # a mirrored source's admission check
+        self.readable: set[str] = set()  # the addresses that check admits
         self.fleet_behind: set[int] = set()  # migrations a live replica has not reached
         self.on_hold = False  # a legal hold covers every document
         self.version = 100
@@ -201,8 +205,8 @@ class World:
         m(app.documents_repo, "get_many_by_uris", get_many)
         m(app.discussion_reads, "turn_maps", turn_maps)
         m(writes, "handle_knowledge_upsert", upsert)
-        m(app.document_purge, "purge_documents", purge)
-        m(app.removal_audit, "audit_removed", audit_removed)
+        m(document_purge, "purge_documents", purge)
+        m(removal_audit, "audit_removed", audit_removed)
         m(app.governance_journal, "removal", removal)
         m(app.audit, "emit", emit)
         m(app, "unseal", unseal)
