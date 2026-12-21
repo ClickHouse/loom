@@ -385,8 +385,8 @@ def _no_longer_served(snapshot_id: str) -> PreconditionFailedError:
 
 async def _forget_quietly(catalog: dict[str, Any]) -> None:
     try:
-        # A replace, not a removal: the approved snapshot serves in the replaced one's
-        # place, and a snapshot the approval never switched to served no reader.
+        # A replace (knowledge.reingest): the approved snapshot serves in the replaced one's
+        # place, or the approval takes back rows it wrote and never switched to.
         with governance_journal.not_journalled("knowledge.reingest"):
             await datasets_repo.forget_snapshot(catalog)
     except Exception as e:  # noqa: BLE001 — the approval's own outcome must reach the caller
