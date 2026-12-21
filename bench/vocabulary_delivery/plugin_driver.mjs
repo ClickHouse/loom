@@ -10,8 +10,9 @@
 //
 // Events:
 //   {"op": "start", "key", "scope", "vocabulary"}  the session start's pack, kept under `key`
-//   {"op": "prompt", "session", "start", "scope", "prompt", "outcome", "budget", "max_chars",
-//    "top_k_extra"}  top_k_extra: records added to the hook's top_k (the matched arm)
+//   {"op": "prompt", "session", "start", "scope", "prompt", "outcome", "extra", "top_k_extra"}
+//    extra: tokens added to the hook's recall budget, and four characters each to its
+//    character cap; top_k_extra: records added to its top_k (both for the matched arm)
 //   {"op": "file", "session", "start", "path", "repo_ids"}
 //   {"op": "cost", "match_bytes", "paths_bytes", "prompt_chars", "runs"}
 // A session's files are written from its `start` answer at its first event.
@@ -30,7 +31,8 @@ const start = await lib("session-start.mjs");
 const client = await lib("loom-client.mjs");
 const state = await lib("tmp-state.mjs");
 
-const { minConf: MIN_CONF, topK: TOP_K } = recall.recallSettings({});
+// The hook's defaults: the driver's environment sets none of its LOOM_PROMPT_RECALL_* knobs.
+const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recall.recallSettings({});
 const AGENT = "main";
 // context.pack's top_k bound (server/memory/api/models_context.py).
 const PACK_TOP_K_MAX = 20;
@@ -106,8 +108,9 @@ async function promptRecall(ev, match, seen) {
   const cueQuery = pack.historyCue(prompt) ? pack.historyQuery(prompt) : "";
   const historyPass = cueQuery !== "";
   const query = historyPass ? cueQuery : prompt;
+  const extra = ev.extra || 0;
   const body = recall.recallBody(ev.scope, { session_id: ev.session }, prompt, {
-    budget: ev.budget,
+    budget: BUDGET + extra,
     topK: Math.min(PACK_TOP_K_MAX, TOP_K + (ev.top_k_extra || 0)),
     deadlineMs: recall.recallBoundMs(),
     sections: historyPass ? recall.RECALL_SECTIONS : recall.MEMORY_SECTIONS,
@@ -121,7 +124,7 @@ async function promptRecall(ev, match, seen) {
   const fields = VOCABULARY_FIELDS.filter((f) => f in body);
   const accepted = recall.acceptedSections(res, MIN_CONF);
   if (!accepted.size) return { res, held: new Set(), text: "", fields };
-  const { text, whole } = recall.renderRecall(res, [], { maxChars: ev.max_chars, accepted });
+  const { text, whole } = recall.renderRecall(res, [], { maxChars: MAX_CHARS + 4 * extra, accepted });
   return { res, held: new Set(whole), text, fields };
 }
 

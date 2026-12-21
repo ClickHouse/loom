@@ -92,7 +92,7 @@ def parser() -> argparse.ArgumentParser:
         "--out",
         type=Path,
         default=Path(tempfile.gettempdir()) / "vocabulary_delivery.json",
-        help="the run's report (JSON); a run's output is not committed",
+        help="the run's report (JSON); a published run's is committed under bench/results/",
     )
     p.add_argument("--org", default="bench")
     p.add_argument("--repo", default="vocab-bench/orders", help="the repository's name")

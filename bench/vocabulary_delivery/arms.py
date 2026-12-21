@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from bench.vocabulary_delivery.scoring import (
+    COST_MATCH_BYTES,
+    COST_PATHS_BYTES,
     DriftStep,
     Entry,
     Event,
@@ -65,9 +67,6 @@ ENTRY_FIELDS = {
     "transitive",
     "status",
 }
-# The prompt hook's recall settings (lib/prompt-recall.mjs recallSettings).
-RECALL_BUDGET = 600
-RECALL_MAX_CHARS = 1600
 # Namespaces a run starts, by role, each named by a suffix of three letters: the arms'
 # three, the references the `off` packs are compared with, and the drift lane's. A pack's
 # counts include its namespace's name, so names of one length keep them comparable.
@@ -375,7 +374,8 @@ def serve(
     that arm's requests; `errors`: where the calls record their failures, read here to
     mark an event; `dump_lines`: every entry's line, from the `on` namespace's manifest;
     `repo_ids`: the repository ids the file hook reads paths under; `complete`: the `on`
-    manifest is within its caps."""
+    manifest is within its caps. A session start that failed marks every event of its
+    sessions: they ran without the manifest the arm is measured with."""
     out = Served()
     per_memory = memory_tokens(fixture.memories)
     for repeat in range(repeats):
@@ -386,8 +386,10 @@ def serve(
             key = f"{name}-{repeat}"
             scope = scopes[arm.namespace]
             print(f"serving {name}, repeat {repeat + 1} of {repeats}", file=sys.stderr)
+            before = len(errors)
             answer = driver.start(key, scope=scope, vocabulary=arm.vocabulary, call=call)
-            out.sessions.append(Session(name, repeat, vocabulary_section(answer)))
+            start_error = _first_new(errors, before)
+            out.sessions.append(Session(name, repeat, vocabulary_section(answer), start_error))
             for q in fixture.questions:
                 for outcome in question_runs(q):
                     qkey = f"{q.id}@{outcome}" if outcome else q.id
@@ -406,16 +408,21 @@ def serve(
                         top_k_extra=math.ceil(extra / per_memory),
                         dump=dump_block(dump_lines) if arm.dump else "",
                         repo_ids=repo_ids,
-                        complete=complete if name == "on" else True,
+                        complete=(complete and not start_error) if name == "on" else True,
                     )
-                    if len(errors) > before:
-                        event = replace(event, error=errors[before])
+                    if error := _first_new(errors, before) or start_error:
+                        event = replace(event, error=error)
                     out.events.append(event)
                     if name == "on":
                         on_tokens[qkey] = shown_tokens(event.vocabulary) + shown_tokens(
                             event.file_vocabulary
                         )
     return out
+
+
+def _first_new(errors: Sequence[str], before: int) -> str:
+    """The first error recorded since `errors` held `before`, or ''."""
+    return errors[before] if len(errors) > before else ""
 
 
 def _serve_one(
@@ -442,8 +449,7 @@ def _serve_one(
             "scope": scope,
             "prompt": q.prompt,
             "outcome": outcome,
-            "budget": RECALL_BUDGET + extra,
-            "max_chars": RECALL_MAX_CHARS + 4 * extra,
+            "extra": extra,
             "top_k_extra": top_k_extra,
         },
         call,
@@ -483,7 +489,8 @@ def synthetic_line(e: Mapping[str, Any], *, code: bool = True) -> str:
 def dry(fixture: Fixture, repeats: int) -> tuple[Served, list[PackPair], HookCost, list[DriftStep]]:
     """Synthetic results that pass every gate: `on` is told each question's terms and
     each file's, `dump` every line, `off` and `matched` nothing; every reference pack
-    equals its `off` pack; the drift lane reads each expected state."""
+    equals its `off` pack; the drift lane reads each expected state, a flagged one on
+    the worklist."""
     by_id = {entry_id(e): e for e in fixture.entries}
     lines = [synthetic_line(e) for e in fixture.entries]
     out = Served()
@@ -516,7 +523,7 @@ def dry(fixture: Fixture, repeats: int) -> tuple[Served, list[PackPair], HookCos
         for r in range(repeats)
         for ref in ("none", "bare")
     ]
-    cost = HookCost(4.0, 0.3, 1.5, 384 * 1024, 128 * 1024)
+    cost = HookCost(4.0, 0.3, 1.5, COST_MATCH_BYTES, COST_PATHS_BYTES)
     steps = [
         DriftStep(
             s.case,
@@ -524,6 +531,7 @@ def dry(fixture: Fixture, repeats: int) -> tuple[Served, list[PackPair], HookCos
             s.expect,
             "current" if s.expect == "quiet" else s.expect,
             after_confirm=s.after_confirm,
+            worklisted=s.expect != "quiet",
         )
         for s in planned_steps(fixture.drift)
     ]

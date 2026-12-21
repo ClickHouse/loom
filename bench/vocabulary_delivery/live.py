@@ -5,8 +5,10 @@ comparison of each `off` pack with the same request on the reference namespaces.
 The reference namespaces hold the same memories as `off`: `none` is sent each `off`
 request without its vocabulary fields (a plugin without the feature), `bare` holds the
 fixture's entries without notes or refs, each registered with its notes first, so an
-older version of it had them (the presence read's superset, §6.3 of the design). Each
-receives exactly the `off` arm's requests, in order, so their packs stay comparable.
+older version of it had them: the presence read may answer yes for such a namespace
+(docs/architecture/team-vocabulary.md#the-vocabulary-cache), and its packs must still
+match. Each receives exactly the `off` arm's requests, in order, so their packs stay
+comparable.
 """
 
 from __future__ import annotations
@@ -34,7 +36,12 @@ from bench.vocabulary_delivery.arms import (
     ontology_bodies,
     strip_vocabulary_fields,
 )
-from bench.vocabulary_delivery.scoring import HookCost, PackPair
+from bench.vocabulary_delivery.scoring import (
+    COST_MATCH_BYTES,
+    COST_PATHS_BYTES,
+    HookCost,
+    PackPair,
+)
 
 DRIVER = Path(__file__).resolve().parent / "plugin_driver.mjs"
 PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
@@ -51,9 +58,7 @@ GIT_ENV = {
 FIXTURE_COMMIT = "vocabulary delivery fixture"
 # The namespaces each `off` pack is compared on (the module's docstring).
 REFERENCES = ("none", "bare")
-# The hook cost check's manifest: the plugin's two files at their caps (§5.7 of the design).
-COST_MATCH_BYTES = 384 * 1024
-COST_PATHS_BYTES = 128 * 1024
+# The hook cost check's prompt; its manifest's sizes are the gate's (`scoring`).
 COST_PROMPT_CHARS = 2000
 COST_RUNS = 51
 
@@ -262,7 +267,8 @@ class Loom:
     def comparing(self, names: Mapping[str, str], label: Callable[[dict[str, Any]], str]) -> Call:
         """The `off` arm's call: each pack is sent again to `none`, without its
         vocabulary fields, and to `bare`, and each answer kept beside the `off` one. A
-        pack either side failed is kept as a pair with its error, which fails the gate."""
+        pack either side failed is kept as a pair with its error, which fails the gate;
+        only an `off` request's failure is a request error of the `off` event."""
 
         def call(op: str, body: dict[str, Any]) -> Any:
             if op != "context.pack":
@@ -290,7 +296,7 @@ class Loom:
         try:
             other = self.response("context.pack", body)
         except Exception as e:  # noqa: BLE001 — a failed request is counted, not fatal
-            self.errors.append(f"context.pack on {ref}: {e}")
+            # Not in `errors`: the `off` event's own requests answered.
             self.pairs.append(PackPair(label, ref, error=f"{ref}: {e}"))
             return
         self.pairs.append(

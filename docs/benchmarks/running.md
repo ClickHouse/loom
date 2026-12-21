@@ -216,7 +216,7 @@ notes or refs, and the answers must match byte for byte. The run exits 1 when a 
 and prints the gate's receipts. The gates cover zero overhead, the index, prompt and file
 budgets, reached share on ambiguous terms, requests under the manifest caps and hook
 parse cost. `--drift` adds the ref drift lane: precision in each lane, recall of removals
-and renames.
+and renames, and each flagged term on the namespace's worklist.
 
 The live run makes no model call and needs no provider key. It needs a loopback server
 started for the run, with the fake LLM, the local embedder and the fixture repository in

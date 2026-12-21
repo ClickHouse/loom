@@ -9,8 +9,10 @@ text changes in an answer, and counting tool calls would need an agent loop over
 code plane, which this harness does not run. Every request is priced before it is sent
 and refused past `--max-usd`; a run whose planned worst case the cap does not cover is
 refused before it starts, and one the cap or a provider error stops keeps the labels it
-has, which the gate withholds as unfinished. `--dry-run` prints the calls and the
-worst-case spend and sends none. Run it only on the owner's request (`loom-bench`).
+has, which the gate withholds as unfinished. A question whose free-tier request failed
+in every repeat of an arm is a broken run of that arm, which `--gate-failure-limit`
+governs. `--dry-run` prints the calls and the worst-case spend and sends none. Run it
+only on the owner's request (`loom-bench`).
 """
 
 from __future__ import annotations
@@ -72,8 +74,16 @@ def reference(q: Question, entries: Mapping[str, Mapping[str, Any]]) -> str:
     return "\n".join(out)
 
 
-def asked(events: Sequence[Event], questions: Mapping[str, Question]) -> list[Event]:
-    return [e for e in events if e.arm in ARMS and not e.error and questions[e.question].gold]
+def planned(events: Sequence[Event], questions: Mapping[str, Question]) -> list[Event]:
+    """The `off` and `on` events of the questions with a term, failed ones included."""
+    return [e for e in events if e.arm in ARMS and questions[e.question].gold]
+
+
+def request_errors(events: Sequence[Event], arm: str) -> dict[str, str]:
+    """The items whose request failed in every repeat of `arm`: never answered, so
+    broken runs of that arm, not unfinished ones."""
+    answered = {e.key for e in events if e.arm == arm and not e.error}
+    return {e.key: "request_error" for e in events if e.arm == arm and e.key not in answered}
 
 
 def plan(questions: Sequence[Question], repeats: int) -> dict[str, Any]:
@@ -128,7 +138,8 @@ def run(
     judge = Model(JUDGE, ProviderComplete(JUDGE, ledger), ledger)
     labels: dict[str, dict[str, list[str]]] = {arm: defaultdict(list) for arm in ARMS}
     tokens = {arm: {"in": 0, "out": 0} for arm in ARMS}  # the reader's, per arm
-    to_answer = asked(events, questions)
+    items = planned(events, questions)
+    to_answer = [e for e in items if not e.error]
     stopped = ""
     try:
         for e in to_answer:
@@ -154,9 +165,17 @@ def run(
     except (CapReached, httpx.HTTPError) as e:
         stopped = str(e)
     # Every planned item, so one the loop never reached reads as unfinished.
-    keys = sorted({e.key for e in to_answer})
+    keys = sorted({e.key for e in items})
     clusters = {key: questions[key.split("@")[0]].gold[0] for key in keys}
-    result = gate_from_args(args, labels["off"], labels["on"], clusters=clusters, expected=keys)
+    result = gate_from_args(
+        args,
+        labels["off"],
+        labels["on"],
+        clusters=clusters,
+        expected=keys,
+        broken_a=request_errors(items, "off"),
+        broken_b=request_errors(items, "on"),
+    )
     summary = {
         "reader": READER,
         "judge": JUDGE,

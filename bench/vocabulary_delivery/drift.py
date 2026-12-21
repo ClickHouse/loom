@@ -3,22 +3,24 @@
 Each case of `fixture/drift.jsonl` registers an entry of its own on the drift namespace,
 whose one ref is checked at the head the index holds then, so an earlier case's edit to
 the same file never colours it. Its edit is committed to the fixture repository, the
-head indexed, and the state read once the refs worker has checked that head. A confirm
-case runs its steps on one entry: `namespace.confirm_ontology` with the commit of each
-stale ref, then the next edit, each step scored as a case of its own. The server needs
+head indexed, and the state read once the refs worker has checked that head, with
+whether the namespace's worklist lists the entry as a `stale_term`. A confirm case runs
+its steps on one entry: `namespace.confirm_ontology` with the commit of each stale ref,
+then the next edit, each step scored as a case of its own. The server needs
 LOOM_BACKGROUND_WORKERS on (and LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS low, so a pass
 follows each commit soon).
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from bench.vocabulary_delivery.arms import PlannedStep, planned_steps
+from bench.vocabulary_delivery.arms import FixtureError, PlannedStep, planned_steps
 from bench.vocabulary_delivery.live import Loom, backfill, git, wait_checked
 from bench.vocabulary_delivery.scoring import DriftStep
 
@@ -36,7 +38,7 @@ def apply_edit(repo: Path, edit: Mapping[str, Any]) -> None:
         path = repo / edit["path"]
         text = path.read_text(encoding="utf-8")
         if text.count(edit["find"]) != 1:
-            raise SystemExit(f"{edit['path']}: {edit['find']!r} is not there exactly once")
+            raise FixtureError(f"{edit['path']}: {edit['find']!r} is not there exactly once")
         path.write_text(text.replace(edit["find"], edit["replace"]), encoding="utf-8")
 
 
@@ -58,11 +60,26 @@ def ref_of(loom: Loom, namespace: str, name: str) -> dict[str, Any]:
     return {}
 
 
+# The most entries of a kind the worklist lists (its `limit` bound): the lane registers
+# fewer entries, so a stale one is never cut from the list.
+WORKLIST_LIMIT = 100
+
+
+def worklisted(loom: Loom, namespace: str, name: str) -> bool:
+    """Whether the namespace's worklist lists the entry as a possibly stale term."""
+    answer = loom.post(
+        "namespace.worklist",
+        {"org": loom.org, "namespace": namespace, "kinds": ["stale_term"], "limit": WORKLIST_LIMIT},
+    )
+    key = f"entity_type/{name}"
+    return any(e.get("target_key") == key for e in answer.get("entries", []))
+
+
 def members_missing(ref: Mapping[str, Any], names: Sequence[str]) -> tuple[str, ...]:
-    """The names of `names` not in the members the stale ref lists at its confirmed
-    commit."""
+    """The names of `names` that no member line the stale ref lists at its confirmed
+    commit holds as a whole identifier: `renew` is not in `def renew_term(self)`."""
     before = "\n".join(str(m) for m in ref.get("members_before") or [])
-    return tuple(n for n in names if n not in before)
+    return tuple(n for n in names if not re.search(rf"(?<!\w){re.escape(n)}(?!\w)", before))
 
 
 def run(
@@ -76,8 +93,9 @@ def run(
     index: Callable[[], None] | None = None,
 ) -> list[DriftStep]:
     """Every case's steps, each read after the worker's pass over its commit. A step that
-    fails, a wait that times out included, is recorded with its error; a fixture edit
-    that does not apply (SystemExit) ends the lane."""
+    fails, a wait that times out included, is recorded with its error. A fixture edit
+    that does not apply is recorded the same way and ends the lane: the edits after it
+    were written against the tree it makes."""
     index = index or (lambda: backfill(loom.org, code_namespace))
     out = []
     registered = ""
@@ -93,8 +111,9 @@ def run(
                 confirm(loom, namespace, name)
             out.append(_step(loom, step, repo, namespace, code_namespace, index))
             print(f"drift {step.case}: {out[-1].state} ({step.expect} expected)", file=sys.stderr)
-        except SystemExit:
-            raise
+        except FixtureError as e:
+            out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))
+            break
         except Exception as e:  # noqa: BLE001 — a step that fails is counted, not fatal
             out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))
     return out
@@ -139,6 +158,13 @@ def confirm(loom: Loom, namespace: str, name: str) -> None:
     )
 
 
+def commit_edit(repo: Path, step: PlannedStep) -> str:
+    """The step's edit, applied and committed; the new head."""
+    apply_edit(repo, step.edit)
+    git(repo, "commit", "-q", "-am", f"drift {step.case}")
+    return git(repo, "rev-parse", "HEAD")
+
+
 def _step(
     loom: Loom,
     step: PlannedStep,
@@ -147,12 +173,11 @@ def _step(
     code_namespace: str,
     index: Callable[[], None],
 ) -> DriftStep:
-    apply_edit(repo, step.edit)
-    git(repo, "commit", "-q", "-am", f"drift {step.case}")
-    head = git(repo, "rev-parse", "HEAD")
+    head = commit_edit(repo, step)
     index()
     wait_checked(loom, code_namespace, head)
-    ref = ref_of(loom, namespace, entry_name(step.case))
+    name = entry_name(step.case)
+    ref = ref_of(loom, namespace, name)
     return DriftStep(
         case=step.case,
         lane=step.lane,
@@ -161,4 +186,5 @@ def _step(
         members_missing=members_missing(ref, step.members_before),
         listed=tuple(str(m) for m in ref.get("members_before") or ()),
         after_confirm=step.after_confirm,
+        worklisted=worklisted(loom, namespace, name),
     )

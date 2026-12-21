@@ -34,9 +34,17 @@ MEDIAN_LINE_TOKENS = 80
 # `on` must reach this share of the ambiguous questions' terms, `off` at most the second.
 REACHED_ON = 0.9
 REACHED_OFF = 0.05
-# Twice the per-hook CPU the plugin is designed to (milliseconds): parsing the match file
-# at its cap, matching a 2,000-character prompt, and parsing the paths file at its cap
-# with one file's block.
+# The hook cost check's manifest: the plugin's two session files at their caps. The match
+# file holds the manifest's keys and lines (256 and 128 KiB) and the paths file its paths
+# (128 KiB), as docs/architecture/team-vocabulary.md#the-manifest bounds them. A file the
+# driver wrote more than 5% under its cap fails the gate: the CPU read on it is not the
+# hooks' worst case.
+COST_MATCH_BYTES = (256 + 128) * 1024
+COST_PATHS_BYTES = 128 * 1024
+COST_BYTES_SHARE = 0.95
+# The hooks' CPU per call (milliseconds) is targeted at 10 to parse the match file at its
+# cap, 1 to match a 2,000-character prompt, and 4 to parse the paths file at its cap and
+# render one file's block. The gate allows twice each, for a shared machine's noise.
 PROMPT_PARSE_MS = 20.0
 MATCH_MS = 2.0
 FILE_MS = 8.0
@@ -82,7 +90,7 @@ class Event:
     file_vocabulary: str = ""  # the file hook's block for the question's file
     requests: int = 0  # namespace.try_ontology calls the plugin would have made
     body_fields: tuple[str, ...] = ()  # vocabulary fields the recall body carried
-    complete: bool = True  # the session's manifest was within its caps
+    complete: bool = True  # the session started and its manifest was within its caps
     error: str = ""  # a request that failed: counted apart from misses
 
     @property
@@ -101,11 +109,13 @@ class Event:
 
 @dataclass(frozen=True)
 class Session:
-    """A session start: the startup pack's vocabulary index."""
+    """A session start: the startup pack's vocabulary index, or the request error that
+    left the session without it."""
 
     arm: str
     repeat: int
     index: str
+    error: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,6 +154,7 @@ class DriftStep:
     members_missing: tuple[str, ...] = ()  # names of its `members_before` the ref did not list
     listed: tuple[str, ...] = ()  # the members the ref listed at its confirmed commit
     after_confirm: bool = False  # a step of a confirm case after its confirm
+    worklisted: bool = False  # the namespace's worklist listed the entry as a `stale_term`
     error: str = ""
 
     @property
@@ -509,6 +520,14 @@ def gate_cost(cost: HookCost | None) -> Gate:
         )
         if ms > limit
     ]
+    receipts += [
+        f"{what} file: {size} bytes, under {COST_BYTES_SHARE:.0%} of its {cap}-byte cap"
+        for what, size, cap in (
+            ("match", cost.match_bytes, COST_MATCH_BYTES),
+            ("paths", cost.paths_bytes, COST_PATHS_BYTES),
+        )
+        if size < COST_BYTES_SHARE * cap
+    ]
     return Gate(
         "hook cost",
         not receipts,
@@ -521,7 +540,8 @@ def gate_cost(cost: HookCost | None) -> Gate:
 def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
     """Per lane: precision (flagged steps that expected a flag, over flagged steps), recall
     per expected state, false positives (flagged quiet steps), flagged steps whose ref
-    did not list their `members_before`, and errors."""
+    did not list their `members_before`, flagged steps the worklist did not list, and
+    errors."""
     lanes: dict[str, list[DriftStep]] = defaultdict(list)
     for s in steps:
         lanes[s.lane].append(s)
@@ -543,6 +563,7 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
             "members_missing": {
                 s.case: list(s.members_missing) for s in flagged if s.members_missing
             },
+            "not_worklisted": [s.case for s in flagged if not s.worklisted],
             "missed": [
                 f"{s.case} ({s.state})" for s in scored if s.expect in FLAGGED and not s.hit
             ],
@@ -552,7 +573,8 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
 
 def gate_drift(steps: Sequence[DriftStep]) -> Gate:
     """Precision in every lane, recall over every lane's removals and renames, no re-flag
-    of a body edit after a confirm, and each flagged step's `members_before` listed."""
+    of a body edit after a confirm, and each flagged step's `members_before` listed and
+    its entry on the worklist."""
     lanes = drift_scores(steps)
     receipts = []
     for lane, s in lanes.items():
@@ -578,6 +600,11 @@ def gate_drift(steps: Sequence[DriftStep]) -> Gate:
         f"{s.case}: members_before missing {list(s.members_missing)}, listed {list(s.listed)}"
         for s in scored
         if s.flagged and s.members_missing
+    ]
+    receipts += [
+        f"{s.case}: reads {s.state}, not on the worklist as a stale_term"
+        for s in scored
+        if s.flagged and not s.worklisted
     ]
     precisions = {lane: s["precision"] for lane, s in lanes.items()}
     return Gate(

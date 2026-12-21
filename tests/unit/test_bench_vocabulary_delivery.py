@@ -174,12 +174,12 @@ def test_serve_runs_every_arm_and_gives_matched_the_tokens_on_spent() -> None:
     per_memory = arms.memory_tokens(FIXTURE.memories)
     for p in matched:
         extra = on[_key(p["session"])]
-        assert p["budget"] == arms.RECALL_BUDGET + extra
-        assert p["max_chars"] == arms.RECALL_MAX_CHARS + 4 * extra
+        assert p["extra"] == extra
         # The memories the added tokens fit, so top_k does not stop the recall first.
         assert p["top_k_extra"] == math.ceil(extra / per_memory)
     assert any(p["top_k_extra"] for p in matched)
-    assert not any(p["top_k_extra"] for p in driver.prompts if not p["start"].startswith("matched"))
+    others = [p for p in driver.prompts if not p["start"].startswith("matched")]
+    assert not any(p["extra"] or p["top_k_extra"] for p in others)
     dump = [e for e in served.events if e.arm == "dump"]
     assert all(e.vocabulary.endswith("- a line\n- another line") for e in dump)
     assert [s.index for s in served.sessions if s.arm == "on"] == ["Team vocabulary\ncustomer"] * 2
@@ -201,6 +201,27 @@ def test_a_failed_request_marks_its_event_apart_from_misses() -> None:
     summary = scoring.summary(served.events, FIXTURE.by_question, FIXTURE.by_id)
     assert summary["off"]["errors"] == 1
     assert summary["off"]["events"] == len([e for e in served.events if e.arm == "off"])
+
+
+def test_a_failed_session_start_marks_its_session_and_every_event_of_it() -> None:
+    errors: list[str] = []
+
+    def call(op: str, body: dict[str, Any]) -> Any:
+        if body["mode"] == "startup" and body["namespace"].endswith("voc") and not errors:
+            errors.append("context.pack: 503")
+            return None
+        return {"blocks": []}
+
+    served, _ = _serve(call, errors)
+    assert [(s.arm, s.repeat, s.error) for s in served.sessions if s.error] == [
+        ("on", 0, "context.pack: 503")
+    ]
+    failed = [e for e in served.events if e.error]
+    assert failed == [e for e in served.events if e.arm == "on" and e.repeat == 0]
+    assert all(e.error == "context.pack: 503" for e in failed)
+    # Its events held no manifest, so the plugin's requests to the server are not oversized.
+    assert not any(e.complete for e in failed)
+    assert all(e.complete for e in served.events if not e.error)
 
 
 # --- metrics -------------------------------------------------------------------------------
@@ -387,6 +408,12 @@ def _fail_cost(r: Results) -> Results:
     return served, pairs, replace(cost, match_ms=scoring.MATCH_MS * 2), steps
 
 
+def _fail_cost_size(r: Results) -> Results:
+    """A paths file the driver wrote under its cap: its CPU is not the worst case."""
+    served, pairs, cost, steps = r
+    return served, pairs, replace(cost, paths_bytes=scoring.COST_PATHS_BYTES // 2), steps
+
+
 def _fail_drift_lane(r: Results) -> Results:
     served, pairs, cost, steps = r
     flipped = [
@@ -406,6 +433,17 @@ def _fail_drift_members(r: Results) -> Results:
     at = next(i for i, s in enumerate(steps) if s.flagged)
     wrong = replace(steps[at], members_missing=("RenewsAt",))
     return served, pairs, cost, [*steps[:at], wrong, *steps[at + 1 :]]
+
+
+def _fail_drift_worklist(r: Results) -> Results:
+    served, pairs, cost, steps = r
+    at = next(i for i, s in enumerate(steps) if s.flagged)
+    return (
+        served,
+        pairs,
+        cost,
+        [*steps[:at], replace(steps[at], worklisted=False), *steps[at + 1 :]],
+    )
 
 
 def _fail_confirm(r: Results) -> Results:
@@ -430,9 +468,11 @@ def _fail_confirm(r: Results) -> Results:
         (_fail_reached_off, "reached"),
         (_fail_oversized, "oversized requests"),
         (_fail_cost, "hook cost"),
+        (_fail_cost_size, "hook cost"),
         (_fail_drift_lane, "drift"),
         (_fail_drift_recall, "drift"),
         (_fail_drift_members, "drift"),
+        (_fail_drift_worklist, "drift"),
         (_fail_confirm, "drift"),
     ],
 )
@@ -455,8 +495,10 @@ def test_each_gate_exits_1_on_its_failing_case(
 
 
 def test_a_confirm_case_reflagged_fails_even_within_the_lane_precision() -> None:
-    steps = [DriftStep(f"c{i}", "go", "changed", "changed") for i in range(9)]
-    steps.append(DriftStep("go-confirm#3", "go", "quiet", "changed", after_confirm=True))
+    steps = [DriftStep(f"c{i}", "go", "changed", "changed", worklisted=True) for i in range(9)]
+    steps.append(
+        DriftStep("go-confirm#3", "go", "quiet", "changed", after_confirm=True, worklisted=True)
+    )
     assert scoring.drift_scores(steps)["go"]["precision"] == 0.9
     gate = scoring.gate_drift(steps)
     assert not gate.passed
@@ -465,18 +507,48 @@ def test_a_confirm_case_reflagged_fails_even_within_the_lane_precision() -> None
 
 def test_a_flag_whose_members_are_wrong_scores_as_a_flag_and_fails_on_its_own_receipt() -> None:
     steps = [
-        DriftStep("a#4", "python", "changed", "changed", members_missing=("RenewsAt",)),
+        DriftStep(
+            "a#4", "python", "changed", "changed", members_missing=("RenewsAt",), worklisted=True
+        ),
         DriftStep("b", "python", "missing", "missing"),
     ]
     scores = scoring.drift_scores(steps)["python"]
-    # Precision and recall read whether a step was flagged, not the members it listed.
+    # Precision and recall read whether a step was flagged, not the members it listed or
+    # whether the worklist named it.
     assert scores["precision"] == 1.0
     assert scores["recall"] == {"changed": 1.0, "missing": 1.0}
     assert scores["false_positives"] == []
     assert scores["members_missing"] == {"a#4": ["RenewsAt"]}
+    assert scores["not_worklisted"] == ["b"]
     gate = scoring.gate_drift(steps)
     assert not gate.passed
-    assert gate.receipts == ("a#4: members_before missing ['RenewsAt'], listed []",)
+    assert gate.receipts == (
+        "a#4: members_before missing ['RenewsAt'], listed []",
+        "b: reads missing, not on the worklist as a stale_term",
+    )
+
+
+def test_members_before_names_a_member_by_its_whole_identifier() -> None:
+    # The members at the confirmed commit hold `renew`; the current ones, `renew_term`.
+    confirmed = {"members_before": ["def pause_billing(self) -> None:", "def renew(self) -> int:"]}
+    current = {
+        "members_before": ["def pause_billing(self) -> None:", "def renew_term(self) -> int:"]
+    }
+    assert drift.members_missing(confirmed, ["pause_billing", "renew"]) == ()
+    assert drift.members_missing(current, ["pause_billing", "renew"]) == ("renew",)
+    assert drift.members_missing({"members_before": ["RenewsAt int64"]}, ["Renews"]) == ("Renews",)
+
+
+def test_every_drift_edit_applies_in_order_to_the_fixture_repository(tmp_path: Path) -> None:
+    """Each `find` is in the tree its earlier edits leave exactly once, and each edit
+    changes it, so a live `--drift` run never stops on the fixture."""
+    repo = tmp_path / "repo"
+    live.prepare_repo(FIXTURE.repo, repo)
+    steps = arms.planned_steps(FIXTURE.drift)
+    heads = [drift.commit_edit(repo, step) for step in steps]
+    assert len(set(heads)) == len(steps)
+    # Every entry the lane registers fits one worklist read.
+    assert len(FIXTURE.drift) <= drift.WORKLIST_LIMIT
 
 
 def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
@@ -601,7 +673,8 @@ def test_a_pack_that_differs_or_was_not_compared_fails_the_gate(
     assert not gate.passed
     assert len(gate.receipts) == (4 if failing == "off" else 2)
     assert all(re.search(receipt, r) for r in gate.receipts), gate.receipts
-    assert len(loom.errors) == (2 if failing else 0)
+    # A reference's failure fails its pair, not the `off` event, whose requests answered.
+    assert len(loom.errors) == (2 if failing == "off" else 0)
 
 
 def test_bare_registers_each_entry_with_its_notes_and_refs_before_clearing_them() -> None:
@@ -664,15 +737,19 @@ def test_the_fixture_repository_ignores_the_users_git_config(
 
 class DriftLoom:
     """The drift lane's server: a ref reads the state `states` names for the head commit's
-    case, and the refs worker never checks a commit named in `stale`. `log` keeps each
-    registration and confirm with the head commit's subject at the time."""
+    case, the refs worker never checks a commit named in `stale`, and the worklist lists
+    the entries `worklist` names. `log` keeps each registration and confirm with the head
+    commit's subject at the time."""
 
     org = "o"
 
-    def __init__(self, repo: Path, states: dict[str, str], stale: set[str]) -> None:
+    def __init__(
+        self, repo: Path, states: dict[str, str], stale: set[str], worklist: set[str]
+    ) -> None:
         self.repo = repo
         self.states = states
         self.stale = stale
+        self.worklist = worklist
         self.log: list[tuple[str, str, str]] = []
 
     def subject(self) -> str:
@@ -689,6 +766,14 @@ class DriftLoom:
         if op == "namespace.confirm_ontology":
             self.log.append(("confirm", body["name"], subject))
             return {}
+        if op == "namespace.worklist":
+            assert body["kinds"] == ["stale_term"]
+            listed = sorted(self.worklist)
+            return {
+                "entries": [
+                    {"kind": "stale_term", "target_key": f"entity_type/{n}"} for n in listed
+                ]
+            }
         assert op == "namespace.list_ontology"
         name = body["names"][0]
         state = self.states.get(subject.removeprefix("drift "), "current")
@@ -720,6 +805,15 @@ DRIFT_CASES: list[dict[str, Any]] = [
         "ref": "e.py#f",
         "steps": [{"confirm": True}, {"edit": _edit("e.py"), "expect": "changed"}],
     },
+    # A fixture edit that does not apply ends the lane: the case after it never runs.
+    {
+        "id": "unapplied",
+        "lane": "python",
+        "ref": "a.py#f",
+        "edit": _edit("a.py", "return 9"),
+        "expect": "changed",
+    },
+    {"id": "after", "lane": "python", "ref": "a.py#f", "edit": _edit("a.py"), "expect": "changed"},
 ]
 
 
@@ -736,6 +830,7 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         repo,
         states={"plain": "changed", "confirm#1": "changed", "confirm-first#2": "changed"},
         stale={"drift slow"},
+        worklist={"plain", "confirm"},
     )
 
     def index() -> None:
@@ -756,7 +851,7 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
     slow = next(s for s in steps if s.case == "slow")
     assert slow.error.startswith("the refs worker did not check ")
     assert steps == [
-        DriftStep("plain", "python", "changed", "changed", listed=("renew",)),
+        DriftStep("plain", "python", "changed", "changed", listed=("renew",), worklisted=True),
         DriftStep(
             "confirm#1",
             "python",
@@ -764,14 +859,26 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
             "changed",
             members_missing=("pause",),
             listed=("renew",),
+            worklisted=True,
         ),
-        DriftStep("confirm#3", "python", "quiet", "current", listed=("renew",), after_confirm=True),
+        DriftStep(
+            "confirm#3",
+            "python",
+            "quiet",
+            "current",
+            listed=("renew",),
+            after_confirm=True,
+            worklisted=True,
+        ),
         DriftStep("slow", "python", "changed", "", error=slow.error),
         DriftStep(
             "broken", "python", "missing", "", error="loom code backfill exited 1: no repository"
         ),
         DriftStep(
             "confirm-first#2", "python", "changed", "changed", listed=("renew",), after_confirm=True
+        ),
+        DriftStep(
+            "unapplied", "python", "changed", "", error="a.py: 'return 9' is not there exactly once"
         ),
     ]
     # Each case's entry is registered once, at the head before its first edit, and a
@@ -784,6 +891,7 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         ("register", "broken", "drift slow"),
         ("register", "confirm-first", "drift broken"),
         ("confirm", "confirm-first", "drift broken"),
+        ("register", "unapplied", "drift confirm-first#2"),
     ]
 
 
@@ -810,15 +918,22 @@ class FakeComplete:
 
 
 def _paid(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, max_usd: float, fail_at: int = 0
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    max_usd: float,
+    fail_at: int = 0,
+    failed: Callable[[Event], bool] = lambda _e: False,
 ) -> tuple[dict[str, Any], list[str]]:
+    """The paid arm over one dry repeat; `failed` picks the events whose free-tier
+    request failed."""
     FakeComplete.calls = 0
     monkeypatch.setattr(agent, "ProviderComplete", functools.partial(FakeComplete, fail_at=fail_at))
     out = tmp_path / "paid.json"
     args = cli.parser().parse_args(["--agent", "--max-usd", str(max_usd), "--out", str(out)])
     served, *_ = arms.dry(FIXTURE, 1)
+    events = [replace(e, error="context.pack: 503") if failed(e) else e for e in served.events]
     raw = {arms.entry_id(e): e for e in FIXTURE.entries}
-    return agent.run(args, served.events, FIXTURE.by_question, raw, out)
+    return agent.run(args, events, FIXTURE.by_question, raw, out)
 
 
 def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
@@ -847,6 +962,25 @@ def test_a_paid_arm_the_cap_or_the_provider_stops_keeps_its_labels_and_is_withhe
     assert summary["stopped"].startswith(why)
     assert lines[0] == f"paid arm stopped: {summary['stopped']}"
     assert any("VERDICT WITHHELD — an arm has unfinished items" in line for line in lines)
+
+
+@pytest.mark.parametrize("failed_arms", [("off",), ("off", "on")])
+def test_a_question_whose_request_failed_in_every_repeat_is_a_broken_run_of_that_arm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failed_arms: tuple[str, ...]
+) -> None:
+    key = next(q.id for q in FIXTURE.questions if q.gold and q.stratum != "governed")
+    _summary, lines = _paid(
+        monkeypatch, tmp_path, max_usd=5, failed=lambda e: e.arm in failed_arms and e.key == key
+    )
+    items = sum(len(list(arms.question_runs(q))) for q in FIXTURE.questions if q.gold)
+    # The question stays in the inventory, a broken run within the failure limit, so the
+    # paid comparison is not withheld as unfinished.
+    assert not any("WITHHELD" in line for line in lines)
+    for side, arm in (("A", "off"), ("B", "on")):
+        broken = int(arm in failed_arms)
+        health = next(line for line in lines if line.startswith(f"  {side}: "))
+        assert f"expected={items} unfinished=0 broken={broken} " in health
+        assert ("request_error" in health) == bool(broken)
 
 
 def test_the_paid_arm_runs_after_the_free_report_is_written(
@@ -1014,12 +1148,7 @@ def test_the_driver_replays_the_hooks_over_a_fake_server() -> None:
             }
         return {"blocks": [], "section_meta": {}}
 
-    prompt = {
-        "prompt": "Why is the customer count off in the weekly report?",
-        "outcome": "",
-        "budget": 600,
-        "max_chars": 1600,
-    }
+    prompt = {"prompt": "Why is the customer count off in the weekly report?", "outcome": ""}
     with PluginDriver() as driver:
         for ns in ("on", "off"):
             driver.start(
@@ -1060,13 +1189,27 @@ def test_the_driver_replays_the_hooks_over_a_fake_server() -> None:
                     "start": "off",
                     "scope": {"org": "o", "namespace": "off", "agent": "a"},
                     **prompt,
+                    "extra": 50,
                     "top_k_extra": extra,
                 },
                 call,
             )
-    top_k = {b["session_id"]: b["top_k"] for _, b in asked if b.get("mode") == "task"}
+        cost = driver.cost()
+    tasks = {b["session_id"]: b for _, b in asked if b.get("mode") == "task"}
     # The hook's top_k, raised for the matched arm up to context.pack's bound.
-    assert top_k == {"s-on": 3, "s-off": 3, "s-matched": 5, "s-matched-max": 20}
+    assert {s: b["top_k"] for s, b in tasks.items()} == {
+        "s-on": 3,
+        "s-off": 3,
+        "s-matched": 5,
+        "s-matched-max": 20,
+    }
+    # The hook's own recall budget, raised by the tokens the matched arm is given.
+    assert tasks["s-on"]["token_budget"] == tasks["s-off"]["token_budget"] > 0
+    assert tasks["s-matched"]["token_budget"] == tasks["s-off"]["token_budget"] + 50
+    # The cost check's session files reach the manifest caps it is gated at.
+    assert cost.match_bytes == pytest.approx(scoring.COST_MATCH_BYTES, rel=0.05)
+    assert cost.paths_bytes == pytest.approx(scoring.COST_PATHS_BYTES, rel=0.05)
+    assert scoring.gate_cost(replace(cost, prompt_parse_ms=0, match_ms=0, file_ms=0)).passed
     startups = [b for op, b in asked if b.get("mode") == "startup"]
     assert all(b.get("vocabulary_manifest") is True for b in startups)
     assert ON_LINE in on["vocabulary"] and on["requests"] == 0
