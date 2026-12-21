@@ -160,7 +160,8 @@ export function stopFoundPublished(r: IngestCancelResult): boolean {
 }
 
 /** What a machine transcript does not carry (the server's `coverage.lost` of an audio or
- *  video job), in words. */
+ *  video job), in words: one entry for each of the server's `MEDIA_LOST`
+ *  (tests/unit/test_dashboard_media_codes.py). */
 export const LOST_LABEL: Readonly<Record<string, string>> = {
   visual: "the video's picture (audio only)",
   speakers: "speakers",
@@ -174,7 +175,8 @@ export function lostLabels(lost: readonly string[]): string {
 }
 
 /** The codes of an audio or video job that waits: pending until `next_attempt_at`, none an
- *  end, so a dialog goes on following the job. */
+ *  end, so a dialog goes on following the job. The server's `media.Waits`
+ *  (tests/unit/test_dashboard_media_codes.py). */
 export const WAIT_CODES: ReadonlySet<string> = new Set([
   "over_quota",
   "over_budget",

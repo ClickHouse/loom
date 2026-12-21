@@ -43,12 +43,11 @@ _purge_lag: list[tuple[float, float]] = []
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
 # By format (audio, video): the age of the oldest open job of the format waiting for its
-# transcript, whether a route declared the format, and when they were read (Unix seconds),
-# set by the knowledge_transcribe pass (`server/knowledge/workers/transcribe.py`).
-_stt_queue_age: dict[str, tuple[float, bool, float]] = {}
-# A process reports the age for this long after its pass read it: one whose worker stopped
-# or moved to another process stops reporting a stale age.
-_STT_QUEUE_AGE_FRESH_S = 600.0  # not a setting: ten of the pass's readings
+# transcript, whether a route declared the format, when they were read (Unix seconds) and
+# for how long after that the process reports them, set by the knowledge_transcribe pass
+# (`server/knowledge/workers/transcribe.py`): one whose worker stopped or moved to another
+# process stops reporting a stale age.
+_stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
 # The card owners the catalogue leg left with copies not yet given their card's tags, and
 # when its pass counted them (Unix seconds), set at each pass of
 # `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
@@ -1175,7 +1174,8 @@ def _register_worker_gauges(meter: Any) -> None:
         "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
         "since, by format (audio, video) and route: up when a route the format can go to "
         "declared it at that reading, down when none did or none could be read. 0 with none; "
-        "mirrors left out. Reported for ten minutes after that reading, by its process.",
+        "mirrors left out. Reported by its process until two of the pass's longest gaps "
+        "between readings have passed, ten minutes at least.",
         unit="s",
     )
 
@@ -1780,12 +1780,13 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
-def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool) -> None:
+def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float) -> None:
     """Publish the age of the oldest open job of `fmt` (audio or video) waiting for its
-    transcript, with whether a route declared the format. Never raises."""
+    transcript, with whether a route declared the format, reported for `fresh_s` after now.
+    Never raises."""
     try:
         with _worker_failure_lock:
-            _stt_queue_age[str(fmt)] = (float(age_s), bool(route_up), time.time())
+            _stt_queue_age[str(fmt)] = (float(age_s), bool(route_up), time.time(), float(fresh_s))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1856,8 +1857,8 @@ def _stt_queue_age_reading(_options: Any) -> Any:
             age + max(0.0, now - at) if age > 0 else 0.0,
             attributes={"format": fmt, "route": "up" if up else "down"},
         )
-        for fmt, (age, up, at) in items
-        if now - at <= _STT_QUEUE_AGE_FRESH_S
+        for fmt, (age, up, at, fresh_s) in items
+        if now - at <= fresh_s
     ]
 
 

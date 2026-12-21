@@ -236,11 +236,20 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     mint_test_token: Any,
     transcriber: Stub,
     ch: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.knowledge.app import ingest_jobs
     from server.knowledge.app import media as app_media
-    from server.knowledge.store import ingestions
+    from server.knowledge.store import blobs, ingestions
 
+    stored: list[str] = []  # the namespaces the run stored a transcript in
+    put = blobs.put
+
+    async def recorded_put(org: str, namespace: str, data: bytes, **kw: Any) -> str:
+        stored.append(namespace)
+        return await put(org, namespace, data, **kw)
+
+    monkeypatch.setattr(blobs, "put", recorded_put)
     org, ns = unique_org("media-erase"), "calls"
     token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
@@ -275,6 +284,7 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     # The call answered nothing: no booking, and no transcript stored.
     used, oldest = await app_media.audio_seconds_today(org, ns)
     assert (used, oldest) == (0.0, None)
+    assert stored == []
 
 
 @pytest.mark.asyncio

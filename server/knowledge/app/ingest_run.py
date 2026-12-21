@@ -1756,15 +1756,11 @@ async def _media_call(
                     timeout_s=media.call_deadline_s(max_s, factor),
                 )
                 artifact, job = await _watched(job, call)
-        except ExtractionFailed as e:
+        except Exception as e:
             if span is not None:
-                span.set_attribute("outcome", e.code)
-            if e.answered:
+                span.set_attribute("outcome", _call_outcome(e))
+            if isinstance(e, ExtractionFailed) and e.answered:
                 await app_media.ledger_row(job, route, float(max_s), started, outcome=e.code)
-            raise
-        except (JobGone, JobFailed) as e:
-            if span is not None and _cut(e):
-                span.set_attribute("outcome", "cut")
             raise
         seconds = float(artifact.coverage.total)
         if span is not None:
@@ -1821,9 +1817,27 @@ async def _hand_on(
 _STT_FAILED = {"pending": "retried", "cancelled": "cut"}
 
 
-def _cut(e: Exception) -> bool:
-    """Whether `e` ended a call cut by an erasure that deleted its job, or by a cancel."""
-    return isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled")
+def _call_outcome(e: Exception) -> str:
+    """How a transcription call that raised `e` ended, as its span names it: the contract's
+    code of a refusal; `cut` by an erasure that deleted its job or by a cancel; `busy`, every
+    slot taken; `no_extractor`, the route no longer declares the format; `unavailable`, any
+    other outage; `source_read`, the store's read of the media; `lease_lost`, another run
+    took the job; a failure's own code; else `error`."""
+    if isinstance(e, ExtractionFailed):
+        return e.code
+    if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
+        return "cut"
+    if isinstance(e, ExtractorBusy):
+        return "busy"
+    if isinstance(e, FormatUnavailable):
+        return "no_extractor"
+    if isinstance(e, ExtractorUnavailable):
+        return "unavailable"
+    if isinstance(e, (SourceReadFailed, SourceSizeMismatch)):
+        return "source_read"
+    if isinstance(e, LeaseLost):
+        return "lease_lost"
+    return e.code if isinstance(e, JobFailed) else "error"
 
 
 @dataclass

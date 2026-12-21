@@ -39,6 +39,10 @@ from server.workers.status import record_pass
 # Due jobs one fill reads.
 _CANDIDATES = 8  # not a setting: only jobs another process holds are passed over
 AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
+# How long the gauge reports a reading: two of the longest gaps between two readings (the
+# pass's longest wait past AGE_EVERY_S), so it stays up between them and the alert's `for`
+# completes, and ten minutes at least.
+_AGE_FRESH_MIN_S = 600.0  # not a setting: ten readings at the default intervals
 # When this process last read the queue's age (monotonic): idle passes run more often.
 _aged_at: float | None = None
 
@@ -102,9 +106,14 @@ async def _read_queue_age() -> None:
         pass_context.note_failure(e, "transcribe.queue_age")
         return
     at = naive_utc_now()
+    longest_wait = max(
+        settings.knowledge_transcribe_interval_seconds,
+        settings.knowledge_transcribe_idle_interval_seconds,
+    )
+    fresh_s = max(_AGE_FRESH_MIN_S, 2 * (AGE_EVERY_S + longest_wait))
     for fmt in MEDIA_FORMATS:
         age = max(0.0, (at - oldest[fmt]).total_seconds()) if fmt in oldest else 0.0
-        metrics_gauges.set_stt_queue_age(fmt, age, route_up=fmt in declared)
+        metrics_gauges.set_stt_queue_age(fmt, age, route_up=fmt in declared, fresh_s=fresh_s)
 
 
 async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:

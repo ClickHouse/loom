@@ -1076,13 +1076,15 @@ authority), which runs the deleting step again.
 The stage reports itself without a file's name or text. `loom.knowledge.stt.jobs` counts each run's end by `state`
 (`transcribed`, `waiting`, `retried`, `failed` or `cut`) and the route's `backend`, and
 `loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers the
-call, with its backend, model, seconds and outcome (`cut` for a call an erasure or a cancel stopped). Every minute,
-behind the rollout gate and with no audio or video route set too, the pass reads for audio and video each the age of
-the oldest open job of the format waiting for its transcript and whether a route the format can go to declares it: its
-own route, else each media type's route that names it, each read within 5 s and, once unread, not read again for a
-minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or down). `LoomTranscriberQueueOld` fires
-when a format's age passes an hour with its route down. A job in a mirror records none of them, and the age leaves
-mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+call, with its backend, model, seconds and outcome: `answered`, the transcriber's code of a refusal, `cut` for a call an
+erasure or a cancel stopped, `busy`, `unavailable`, `no_extractor`, `source_read` for the store's read of the media,
+`lease_lost`, else `error`. At most once a minute, at its next turn, behind the rollout gate and with no audio or video
+route set too, the pass reads for audio and video each the age of the oldest open job of the format waiting for its
+transcript and whether a route the format can go to declares it: its own route, else each media type's route that names
+it, each read within 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by
+`format` and `route` up or down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route
+down. A job in a mirror records none of them, and the age leaves mirrors out
+([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 

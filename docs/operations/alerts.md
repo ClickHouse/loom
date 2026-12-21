@@ -320,9 +320,12 @@ Causes and remedies:
 The oldest job of an audio or video format waiting for its transcript was queued more than
 an hour ago, and no route the format can go to declares it, for 10 minutes (gauge
 `loom.knowledge.stt.queue_age_seconds`, `route="down"`; the alert's `format` label names
-the format). The `knowledge_transcribe` pass reads both every minute for each format,
-behind the rollout gate too, and also when no audio or video route is set, so jobs queued
-before their route was removed page. Jobs in a mirror are left out. A job that waits is
+the format). The `knowledge_transcribe` pass reads both for each format at most once a
+minute, at its next turn (`knowledge_transcribe_idle_interval_seconds` apart while it is
+idle), behind the rollout gate too, and also when no audio or video route is set, so jobs
+queued before their route was removed page. A reading is reported until two of the pass's
+longest gaps between readings have passed, ten minutes at least, so the series stays up
+between readings. Jobs in a mirror are left out. A job that waits is
 never dropped: it runs once a transcriber answers. A namespace past its daily audio quota
 or its spend share waits on purpose, with the route up, and pages no one.
 

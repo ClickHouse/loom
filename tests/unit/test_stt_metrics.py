@@ -17,8 +17,18 @@ import pytest
 
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
+from server.core.leases import LeaseLost
 from server.knowledge.app import extractors, ingest_jobs, ingest_run, private_sync
+from server.knowledge.app.extractors import (
+    ExtractionFailed,
+    ExtractorBusy,
+    ExtractorUnavailable,
+    FormatUnavailable,
+    SourceReadFailed,
+    SourceSizeMismatch,
+)
 from server.knowledge.domain import media
+from server.knowledge.domain.ingest_states import JobFailed
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
 from server.observability import metrics, metrics_gauges
@@ -133,23 +143,68 @@ class _Span:
         self.attributes[key] = value
 
 
-def test_an_erased_or_cancelled_run_counts_cut(
-    world: World,  # noqa: F811
-    stt: Transcriber,  # noqa: F811
-    counted: Counted,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a call an erasure or a cancel stopped leaves its span without an
-    outcome, or counts as another end."""
-    spans: list[_Span] = []
+@pytest.fixture
+def spans(monkeypatch: pytest.MonkeyPatch) -> list[_Span]:
+    """The `knowledge.transcribe` spans the stage opened, in order."""
+    opened: list[_Span] = []
 
     @contextlib.contextmanager
     def traced(name: str, **attributes: Any) -> Iterator[_Span]:
         assert name == "knowledge.transcribe"
-        spans.append(_Span(attributes))
-        yield spans[-1]
+        opened.append(_Span(attributes))
+        yield opened[-1]
 
     monkeypatch.setattr(ingest_run, "traced", traced)
+    return opened
+
+
+def test_an_answered_or_a_busy_call_names_its_outcome_on_its_span(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    spans: list[_Span],
+) -> None:
+    """Fails when a call's span carries a file's name, or ends without an outcome."""
+    from starlette.responses import Response
+
+    assert _transcribe(world, _queued(world)) == "pending"
+    stt.answer = lambda: Response(b"", status_code=429, headers={"Retry-After": "45"})
+    assert _transcribe(world, _queued(world)) == "pending"
+    route = {"backend": "local", "model": "transducer-0.6b-int8"}
+    assert [s.attributes for s in spans] == [
+        {**route, "seconds": 95.0, "outcome": "answered"},
+        {**route, "outcome": "busy"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        (ExtractionFailed("no_speech", "m"), "no_speech"),
+        (ingest_run.JobGone(), "cut"),
+        (JobFailed("cancelled", "m"), "cut"),
+        (ExtractorBusy("m", 45.0), "busy"),
+        (FormatUnavailable("m"), "no_extractor"),
+        (ExtractorUnavailable("m"), "unavailable"),
+        (SourceReadFailed("m"), "source_read"),
+        (SourceSizeMismatch("m"), "source_read"),
+        (LeaseLost(), "lease_lost"),
+        (JobFailed("too_large", "m"), "too_large"),
+        (RuntimeError("defect"), "error"),
+    ],
+)
+def test_every_way_a_call_ends_has_its_span_outcome(error: Exception, outcome: str) -> None:
+    assert ingest_run._call_outcome(error) == outcome
+
+
+def test_an_erased_or_cancelled_run_counts_cut(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    counted: Counted,
+    spans: list[_Span],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call an erasure or a cancel stopped leaves its span without an
+    outcome, or counts as another end."""
     monkeypatch.setattr(ingest_run, "WATCH_S", 0.01)
     erased_id = _queued(world)
 
@@ -241,21 +296,42 @@ def _read(callback: Any) -> list[tuple[float, dict[str, str]]]:
     return [(o.value, dict(o.attributes)) for o in callback(None)]
 
 
-def test_the_age_ages_since_its_reading_and_goes_stale_after_ten_minutes(
+def test_the_age_ages_since_its_reading_and_goes_stale_after_its_freshness(
     age_gauge: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [1_000_000.0]
     monkeypatch.setattr(metrics_gauges.time, "time", lambda: now[0])
-    metrics_gauges.set_stt_queue_age("audio", 3_700.0, route_up=False)
+    metrics_gauges.set_stt_queue_age("audio", 3_700.0, route_up=False, fresh_s=600.0)
     assert _read(age_gauge) == [(3_700.0, {"format": "audio", "route": "down"})]
     now[0] += 60
     assert _read(age_gauge) == [(3_760.0, {"format": "audio", "route": "down"})]
     now[0] += 541
     assert _read(age_gauge) == []
     # An empty queue stays at 0, whatever time passes.
-    metrics_gauges.set_stt_queue_age("video", 0.0, route_up=True)
+    metrics_gauges.set_stt_queue_age("video", 0.0, route_up=True, fresh_s=600.0)
     now[0] += 300
     assert _read(age_gauge) == [(0.0, {"format": "video", "route": "up"})]
+
+
+@pytest.mark.parametrize(("idle_s", "fresh_s"), [(30, 600.0), (1_800, 3_720.0)])
+def test_a_reading_stands_past_two_of_the_longest_gaps_between_readings(
+    age_gauge: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+    idle_s: int,
+    fresh_s: float,
+) -> None:
+    """Fails when an idle interval longer than the freshness drops the series between two
+    readings, so the alert's `for` never completes while nothing runs."""
+    settings_override(knowledge_transcribe_idle_interval_seconds=idle_s)
+    now = [1_000_000.0]
+    monkeypatch.setattr(metrics_gauges.time, "time", lambda: now[0])
+    _stub_reading(monkeypatch, {"audio": naive_utc_now() - timedelta(hours=2)}, {})
+    asyncio.run(transcribe._read_queue_age())
+    now[0] += fresh_s
+    assert {a["format"] for _, a in _read(age_gauge)} == {"audio", "video"}
+    now[0] += 1
+    assert _read(age_gauge) == []
 
 
 def _stub_reading(

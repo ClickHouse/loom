@@ -136,7 +136,7 @@ class Fleet:
         monkeypatch.setattr(
             metrics_gauges,
             "set_stt_queue_age",
-            lambda fmt, age, *, route_up: self.aged.append((fmt, age)),
+            lambda fmt, age, *, route_up, fresh_s: self.aged.append((fmt, age)),
         )
         monkeypatch.setattr(transcribe, "_aged_at", None)
 
