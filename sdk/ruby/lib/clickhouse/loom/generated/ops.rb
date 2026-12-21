@@ -247,6 +247,7 @@ module ClickHouse
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions repo kind_options members_notified backfill_days retention rules recording_links description tags item_descriptions item_tags authority archived_on preferred_sources rate_budget discover_org_wide dry_run].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove mode reason requester].freeze, %w[org namespace name].freeze),
+        "knowledge.source.held" => OpSpec.new("knowledge.source.held", "knowledge", "source_held", false, false, "admin", "experimental", %w[org namespace name action item_id confirm cursor].freeze, %w[org namespace name].freeze),
         "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run cancel_job].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
@@ -2314,6 +2315,13 @@ module ClickHouse
         # Required: org, namespace, name.
         def source_exclude(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.exclude", body, fields, request_options)
+        end
+
+        # `knowledge.source.held` (admin, experimental).
+        # List the values a source's documents hold aside (`hold` secret policy), or release
+        # Required: org, namespace, name.
+        def source_held(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.held", body, fields, request_options)
         end
 
         # `knowledge.source.import_archive` (admin, experimental).

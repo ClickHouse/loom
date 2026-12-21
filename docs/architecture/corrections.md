@@ -942,11 +942,13 @@ the ClickHouse step, a page per transaction that holds the org's corrections loc
 (`pg.CORRECTIONS_LOCK_KEY`) alone; a caller of the table's writes
 (`server/knowledge/store/pg_corrections.py`) must hold it shared. A page stops at
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, plans
-included, so such a writer waits for one bounded page. A user's pages read only the
-corrections that name the user, through the GIN index on `person_keys`: `<org>/<name>` for
-each person in `people`, the user id and `decided_by`, lower-cased, which every write of a
-row sets. The Postgres row is the newest version alone, and a stage only adds to `people`,
-so the row names everyone a correction rests on. A cleared correction keeps its version.
+included, so such a writer waits for one bounded page. A user's pages, and the residue
+census and `loom reconcile` when they count a user's corrections, read only the corrections
+that name the user, through the GIN index on `person_keys`: `<org>/<name>` for each person
+in `people`, the user id and `decided_by`, lower-cased, which every write of a row sets. The
+read stays on that index whatever share of the table names the user. The Postgres row is the
+newest version alone, and a stage only adds to `people`, so the row names everyone a
+correction rests on. A cleared correction keeps its version.
 
 ## Rolling upgrades
 

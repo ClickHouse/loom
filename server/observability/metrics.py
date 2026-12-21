@@ -602,7 +602,8 @@ def _init_screen_instruments(meter: Any) -> None:
         name="loom.knowledge.secrets",
         description="Credential-shaped values document writes screened, by action: masked, "
         "held, refused (a document or a bulk call not stored) or detector_error (a text "
-        "held, or refused before every replica screens, because the detector failed)",
+        "held, or refused before every replica screens, because the detector failed); and "
+        "held values a namespace admin released or purged",
         unit="1",
     )
 
@@ -1983,7 +1984,8 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
 
 
 def record_secrets(action: str, n: int = 1) -> None:
-    """Count `n` values the document screen took `action` on; nothing for 0."""
+    """Count `n` values the document screen took `action` on, or a namespace admin
+    released or purged (`released`, `purged`); nothing for 0."""
     if _secrets is None or n <= 0:
         return
     try:

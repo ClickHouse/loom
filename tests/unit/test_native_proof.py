@@ -1,9 +1,11 @@
 """The words a native kind's release proves: a subset of what the kind declares, each
-kind proven by a CI adapter, and nothing a missing proof would lift."""
+kind proven by a CI adapter, and nothing a missing proof would lift. The adapters'
+recordings hold invented people only."""
 
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from types import MappingProxyType
 
@@ -15,7 +17,14 @@ from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.source_contract import NATIVE_WORDS, DataSet
 from server.knowledge.domain.sources import KnowledgeSource
 
-_ADAPTERS = Path(__file__).resolve().parents[1] / "integration" / "native_conformance.py"
+_TESTS = Path(__file__).resolve().parents[1]
+_ADAPTERS = _TESTS / "integration" / "native_conformance.py"
+_RECORDINGS = _TESTS / "fixtures" / "native_conformance"
+_ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# The names reserved for examples and tests, which no person's address can use.
+_RESERVED = re.compile(
+    r"(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|localhost)$", re.I
+)
 
 
 def _adapter_kinds() -> set[str]:
@@ -54,3 +63,11 @@ def test_the_native_digest_moves_with_the_release_proof(monkeypatch: pytest.Monk
     proven = {**NATIVE_PROVEN, "linear": NATIVE_PROVEN["linear"] | {"list_changes"}}
     monkeypatch.setattr(native_proof, "NATIVE_PROVEN", MappingProxyType(proven))
     assert native_digest("linear") != before
+
+
+def test_the_recordings_address_reserved_domains_only() -> None:
+    files = sorted(_RECORDINGS.rglob("*.json"))
+    assert files
+    for path in files:
+        for domain in _ADDRESS.findall(path.read_text()):
+            assert _RESERVED.search(domain), (path.relative_to(_TESTS), domain)

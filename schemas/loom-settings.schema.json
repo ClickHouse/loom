@@ -4303,7 +4303,7 @@
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all."
+          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). A list or fold at an address named without its kind reads up to this many of each kind, then keeps this many. ClickHouse-only reads all."
         },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,

@@ -37,6 +37,7 @@ from server.core.ch_errors import (
     TIMEOUT_EXCEEDED_CODE,
     TOO_MANY_BYTES_CODE,
     TOO_MANY_ROWS_CODE,
+    UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
@@ -513,7 +514,6 @@ QUORUM_RETRY_CODES: Final = frozenset({285, 319, 159})
 # A mutation sent with `mutations_sync = 2` (or `lightweight_deletes_sync = 2`) raises
 # UNFINISHED with this text only once every active replica applied it; the replicated log
 # carries it to the inactive one when it returns. Inside the scope that answers as done.
-UNFINISHED_CODE: Final = 341
 INACTIVE_REPLICAS_TEXT: Final = "some replicas are inactive"
 quorum_writes_var: ContextVar[bool] = ContextVar("ch_quorum_writes", default=False)
 _MUTATION_RE = re.compile(
@@ -1898,8 +1898,9 @@ class CHClient:
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]
         """`_attempts`, with a 241 against the server's or the user's memory (shared by
-        every query) answered as a retryable 503, whichever attempt met it. A statement's
-        own cap is the caller's (`_raise_if_caller_cap`)."""
+        every query), or an awaited mutation's 341 quoting one, answered as a retryable
+        503, whichever attempt met it. A statement's own cap is the caller's
+        (`_raise_if_caller_cap`)."""
         try:
             return await self._attempts(op_name, fn, cls=cls)
         except Exception as e:

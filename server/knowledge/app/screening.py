@@ -201,7 +201,8 @@ async def screen_open() -> bool:
 
 
 async def require_open() -> None:
-    """Refuse a write of the screen's settings until every live replica screens."""
+    """Refuse a write of the screen's settings, and a list of held values, until every
+    live replica screens."""
     if not await screen_open():
         raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 

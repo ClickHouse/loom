@@ -291,6 +291,18 @@ async def _refusal(cfg: Any, head: str, tree: Mapping[str, str]) -> Callable[[st
     return (await load_denylist(cfg, head, show)).reason
 
 
+async def _selection(
+    cfg: Any, head: str, paths: Sequence[str], bound: int
+) -> tuple[dict[str, str], int]:
+    """The files at `head` that the entry's deny rules take and `paths` select, at most
+    `bound` (path -> blob id), and how many past `bound` were left out."""
+    tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
+    refused = await _refusal(cfg, head, tree)
+    return docs.selected(
+        {path: blob for path, blob in tree.items() if not refused(path)}, paths, bound
+    )
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Comparison:
     """What one comparison reads and writes under: the entry, its repository id, the
@@ -581,13 +593,7 @@ async def _bring_over(
             # compares again.
             keeps.result.cut(f"{cfg.namespace}:documents@fleet unread", cfg=cfg)
             return None
-        tree = await gitrepo.ls_tree_blobs(cfg.git_dir, comparison.head)
-        refused = await _refusal(cfg, comparison.head, tree)
-        wanted, left_out = docs.selected(
-            {path: blob for path, blob in tree.items() if not refused(path)},
-            comparison.options.paths,
-            bound,
-        )
+        wanted, left_out = await _selection(cfg, comparison.head, comparison.options.paths, bound)
     # An entry with no id has no prefix of its own to compare.
     compared = await _compare(comparison, wanted, budget) if rid else (0, {}, [], {})
     if compared is None:

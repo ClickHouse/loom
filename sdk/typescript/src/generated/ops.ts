@@ -10068,6 +10068,57 @@ export interface KnowledgeSourceExcludeOutput {
   retired?: string[];
 }
 
+export interface KnowledgeSourceHeldInput {
+  /** The org. */
+  org: string;
+  /** The namespace the source is registered in. */
+  namespace: string;
+  /** The source name. */
+  name: string;
+  /** `list` the held items, or `release` or `purge` the one `item_id` names. */
+  action?: "list" | "release" | "purge";
+  /** The held item to release or purge, from a list answer. */
+  item_id?: string;
+  /** The item id again, to confirm a release or a purge; without it the answer describes the item and changes nothing. */
+  confirm?: string;
+  /** `next_cursor` of the previous list answer. */
+  cursor?: string;
+}
+
+export interface HeldItemOut {
+  /** The held item's id. */
+  item_id: string;
+  /** The document that holds the value. */
+  source_uri: string;
+  /** The document's title. */
+  title?: string;
+  /** The kind of credential the value reads as. */
+  kind: string;
+  /** The document revision the item describes. */
+  revision: number;
+  /** The chunk that holds the placeholder. */
+  chunk_idx?: number;
+  /** The text around the value: its placeholder, with every other credential-shaped value masked. */
+  preview?: string;
+  /** When the value was first held. */
+  held_at: string; // date-time
+}
+
+export interface KnowledgeSourceHeldOutput {
+  /** A list's held items of the documents' live revisions, at most 200. A page that read its share of rows may hold fewer, or none, with a `next_cursor`. */
+  items?: HeldItemOut[];
+  /** Send as `cursor` for the next page; '' on the last. */
+  next_cursor?: string;
+  /** The item a release or a purge acted on. */
+  item_id?: string;
+  /** The item's state after a release or a purge; '' for a list. */
+  state?: "" | "released" | "purged";
+  /** True when the document was rewritten now; false: its next write applies the decision. */
+  rewritten?: boolean;
+  /** The document revision the decision stands in: the rewrite's, or for a purge the revision below which every version was deleted; 0 when none was. */
+  revision?: number;
+}
+
 export interface KnowledgeSourceImportArchiveInput {
   /** The org. */
   org: string;
@@ -10251,6 +10302,8 @@ export interface KnowledgeSourceSync {
   checks_held?: DocumentChecksHeld[];
   /** How many files a required regression suite holds, the ones `checks_held` does not list included. 0 when none is held, and for a source whose copies are in a mir */
   checks_held_total?: number;
+  /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
+  held_now?: number | null;
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
@@ -22299,6 +22352,7 @@ export type OpName =
   | "knowledge.source.add"
   | "knowledge.source.check"
   | "knowledge.source.exclude"
+  | "knowledge.source.held"
   | "knowledge.source.import_archive"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
@@ -22865,6 +22919,7 @@ export interface OpMap {
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.exclude": { input: KnowledgeSourceExcludeInput; output: KnowledgeSourceExcludeOutput };
+  "knowledge.source.held": { input: KnowledgeSourceHeldInput; output: KnowledgeSourceHeldOutput };
   "knowledge.source.import_archive": { input: KnowledgeSourceImportArchiveInput; output: KnowledgeSourceImportArchiveOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
@@ -23431,6 +23486,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false },
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },

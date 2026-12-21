@@ -961,6 +961,14 @@ class KnowledgeSourceSync(BaseModel):
         "`checks_held` does not list included. 0 when none is held, and for a source "
         "whose copies are in a mirror.",
     )
+    held_now: int | None = Field(
+        default=None,
+        description="How many credential-shaped values the source's documents hold aside "
+        "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
+        "`knowledge.source.list` fills it; null there for a source whose copies are in a "
+        "mirror, whose list leaves out the documents a reader may not read, and when the "
+        "count could not be read (noted in `degraded`); null on every other read.",
+    )
     cut_reason: str = Field(
         default="",
         description="Which bound cut the last sync pass short: documents (the worker "

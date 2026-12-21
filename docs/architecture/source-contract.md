@@ -103,7 +103,9 @@ only what was recorded: a request the fixtures do not hold fails the word
 A transient failure is never evidence of a removal: `removal_evidence` injects a server
 error, a rate limit, a timeout and a refusal on the fetch, on the lookup and on a
 listing's second call, and any of them read as `gone` fails the word
-`transient_gone:<fault>`. Live, a lookup the reader raises on, such as a rate limit,
+`transient_gone:<fault>`. A fault on the fetch or the lookup fails each call that names
+the document: in a segment of its path, a query value or its body over HTTP, or in a
+tool call's arguments. Live, a lookup the reader raises on, such as a rate limit,
 proves nothing either: the word fails `live:reader:<code>`. A claimed word with no
 criterion (`search`, `subscriptions`, `relations`, `facets`) fails `no_criterion`, so no
 claim lifts a mode unchecked. A criterion that raises fails its own word alone
@@ -150,7 +152,7 @@ words: CI runs the same harness over each kind's recorded client fixtures
 (`tests/integration/native_conformance.py`), and `NATIVE_PROVEN`
 (`server/knowledge/domain/native_proof.py`) lists the words that run proves. The card
 shows them proven with no run time, and every other declared word unproven,
-`no_release_proof`. `linear` proves `listing`, `revisions` and `removal_evidence`. A
+`no_release_proof`. [Release proof](#release-proof) lists what each kind proves. A
 kind's spec digest is the SHA-256 of its declared and proven words, so a release that
 changes either is another spec.
 
@@ -323,6 +325,46 @@ from the content clock's bound.
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.
+
+### Release proof
+
+Each adapter in `tests/integration/native_conformance.py` reads through the calls its
+kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
+sync reads its whole listing in one call is listed in pages of two. The `repository`
+adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
+`show_file`) as calls by those names. A word no adapter proves stays unproven on every
+card:
+
+- `identities` and `live_ops`: no adapter records an identity reader or a live
+  operation.
+- `service_auth`: no recording holds the granted scopes, from which the criterion reads
+  a read-only credential.
+- `subscriptions`: the word has no criterion.
+
+| Kind         | Proven                                                                             | Also unproven                                                               |
+| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+
+Why each of those stays unproven:
+
+- `complete_enumeration`: the `gdrive`, `linear` and `notion` syncs retire a document
+  that a whole listing misses only when its lookup reads it gone, so their adapters end
+  no listing complete. The `slack` history may end above the channel's older messages.
+- `list_changes`: every `linear` turn reads each project's whole list, and the
+  `repository` leg compares the head's whole tree with the stored documents. The
+  `slack` history lists a thread by its first message, so the sync finds a reply to an
+  older thread by reading that thread again.
+- `removal_evidence` (`repository`): the leg looks up no single path. It retires a path
+  that the head's tree no longer selects.
+- `revisions` (`slack`): a thread's revision is its newest reply's time, so an edit
+  keeps it. The sync reads an edited thread again by the edit's time.
+- `document_permissions`: the `linear` adapter reads no permission list. The `slack`
+  sync removes the copies of a channel that turns private, so no `slack` copy carries
+  an access list.
 
 ## Person listing
 

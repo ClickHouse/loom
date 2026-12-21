@@ -121,7 +121,10 @@ class ValidationError(LoomServerError):
     no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
     and `check_failed` with `checks` for an operation whose golden parameters do not
     return its declared columns; both with `engine_unavailable` for an engine that serves
-    no spec. Nothing was stored."""
+    no spec. Nothing was stored. `knowledge.source.held` answers it with `reason`
+    `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
+    release of a purged item and `held_item_released` for a purge of a released one;
+    nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1252,8 +1255,9 @@ class ErasureRunningError(LoomServerError):
 class LegalHoldError(LoomServerError):
     """423 — a legal hold preserves a document the call would delete, move or strip of its
     source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
-    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, and a
-    knowledge.move whose copy would replace a deleted document at its destination).
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, a
+    knowledge.move whose copy would replace a deleted document at its destination, and a
+    knowledge.source.held purge, which deletes the document's earlier versions).
     Nothing was written, for any document of the call, unless a move met a hold placed
     while it ran, under one document's claims: that document stays, and every other
     document the call moved stays moved (`moved` names them). It names every held
@@ -1379,12 +1383,17 @@ class OverloadedError(LoomServerError):
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
-    `knowledge.source.update` with `secret_policy` or `secret_allow_patterns` while a live
-    replica runs a build that does not screen documents (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written); a
-    `knowledge.source.add`, `.update` or `.worker_assign` turning `discover_org_wide` on
-    while a live replica runs a build that does not read it (`reason:
-    "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
+    `knowledge.source.held` list, while a live replica runs a build that does not screen
+    documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
+    or purge while a live replica runs a build whose purge of a document's older versions
+    deletes the decision (the same reason, retry and text; nothing was written); a
+    `knowledge.source.held` call on a mirrored source whose readers could not be checked
+    (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
+    `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
+    a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+    nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -1548,6 +1557,10 @@ class BackendUnavailableError(LoomServerError):
     while its process has not read the approved live source hosts: nothing was checked.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
+    `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
+    false` and no retry hint when a held value cannot be opened, because the secret it
+    was sealed under is not set on this server: an operator fixes the deployment's
+    settings, and nothing was written.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

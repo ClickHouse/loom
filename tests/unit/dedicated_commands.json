@@ -38,6 +38,31 @@
   },
   {
     "cli": "sdk",
+    "words": ["sources", "held"],
+    "ops": ["knowledge.source.held"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["sources", "held", "--namespace", "eng", "--name", "wiki", "--json"],
+    "answers": {
+      "knowledge.source.held": {
+        "items": [
+          {
+            "item_id": "0123456789abcdef01234567",
+            "source_uri": "kb://acme/runbook.md",
+            "title": "Runbook",
+            "kind": "api_key",
+            "revision": 2,
+            "chunk_idx": 0,
+            "preview": "deploy with [secret held: api_key 0a1b2c3d]",
+            "held_at": "2026-11-02T10:00:00Z"
+          }
+        ],
+        "next_cursor": ""
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["sources", "retention"],
     "ops": ["knowledge.source.set_retention", "knowledge.source.inspect"],
     "json": true,
