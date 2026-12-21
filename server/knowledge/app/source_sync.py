@@ -732,7 +732,8 @@ async def run_sync(
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
     embedder, extractor or store outage holds this process (`dependency_holds`), no turn,
     mirrored leg or mining starts (`_held`); a source whose upstream its last turn held
-    waits out the hold unless a sync request was recorded since (`_upstream_held`)."""
+    waits out the hold unless a sync request was recorded after it was last set
+    (`_upstream_held`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     found = await store.all_active_sources()
@@ -805,19 +806,19 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now: datetime) -> bool:
     """Whether the source's last turn held its upstream past `now` and no sync request was
-    recorded since the hold began: a request recorded since ends an upstream hold. The
-    hold is never longer than `failures.HOLD_MAX_S`, so the source turns again within a
-    pass or two. Read from the namespace row, which a mirrored source's turn writes the
-    hold to as well (`_write_mirrored_state`)."""
+    recorded since that hold was set: a request recorded since ends it. A held turn keeps
+    the request it read, and a renewal keeps the outage's start, so the request is
+    compared with when the hold was last set (`Hold.set_at`): one the held turn already
+    tried does not turn the source at every pass of the outage. The hold is never longer
+    than `failures.HOLD_MAX_S`, so the source turns again within a pass or two. Read from
+    the namespace row, which a mirrored source's turn writes the hold to as well
+    (`_write_mirrored_state`)."""
     detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
-    held = detail.get("dependency_hold")
-    if not isinstance(held, dict) or held.get("dependency") != "upstream":
+    hold = _stored_hold(detail)
+    if hold is None or hold.until <= now:
         return False
-    until = parse_iso_aware(held.get("until"))
-    if until is None or until <= now:
-        return False
-    since, asked = parse_iso_aware(held.get("since")), parse_iso_aware(detail.get("requested_at"))
-    return not (since is not None and asked is not None and asked > since)
+    asked = parse_iso_aware(detail.get("requested_at"))
+    return asked is None or asked <= hold.set_at
 
 
 async def _sync_order(

@@ -659,12 +659,39 @@ def test_a_request_made_after_an_upstream_hold_began_ends_it(
     assert renewed["backoff_s"] == 60.0 and renewed["since"] == detail["dependency_hold"]["since"]
 
 
+def test_a_request_the_held_turn_tried_does_not_end_the_renewed_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The held turn keeps the request it read, and the renewal keeps the outage's start:
+    the request is weighed against when the hold was last set, so the next pass skips the
+    source, and a request recorded after the renewal ends the hold."""
+    asked = _down(monkeypatch, "upstream")
+    world.files = [_file("bad1", DOCS, "2026-01-01T00:00:00.000Z")]
+    world.file_answers["bad1"] = httpx.Response(503)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    detail.update(source_ops._asked(full=False))
+    world.states["decks"]["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync())
+    renewed = _detail(world)
+    hold = renewed["dependency_hold"]
+    assert renewed["requested_at"] == detail["requested_at"], "the held turn keeps it"
+    request_at = datetime.fromisoformat(renewed["requested_at"])
+    assert datetime.fromisoformat(hold["since"]) < request_at, "made after the outage began"
+    asyncio.run(source_sync.run_sync())
+    assert _fetched(world, "bad1") == 2 and len(asked) == 2, "the renewed hold skips it"
+    renewed.update(source_ops._asked(full=False))
+    world.states["decks"]["detail"] = json.dumps(renewed)
+    asyncio.run(source_sync.run_sync())
+    assert _fetched(world, "bad1") == 3 and len(asked) == 3
+    assert _detail(world)["dependency_hold"]["backoff_s"] == 120.0
+
+
 def _upstream_hold_record() -> dict[str, Any]:
-    """An upstream hold that began 10 s ago and lasts another minute."""
-    now = datetime.now(UTC)
-    return dependency_holds.Hold(
-        "upstream", now - timedelta(seconds=10), now + timedelta(seconds=60), failures.HOLD_FIRST_S
-    ).record()
+    """An upstream hold set 10 s ago for its first backoff."""
+    set_at = datetime.now(UTC) - timedelta(seconds=10)
+    until = set_at + timedelta(seconds=failures.HOLD_FIRST_S)
+    return dependency_holds.Hold("upstream", set_at, until, failures.HOLD_FIRST_S).record()
 
 
 def test_a_mirrored_source_s_upstream_hold_skips_it_until_a_request(

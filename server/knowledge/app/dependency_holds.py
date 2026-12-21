@@ -36,6 +36,11 @@ class Hold:
     until: datetime
     backoff_s: float
 
+    @property
+    def set_at(self) -> datetime:
+        """When this hold was set or last renewed: its backoff before its end."""
+        return self.until - timedelta(seconds=self.backoff_s)
+
     def record(self) -> dict[str, str | float]:
         """The hold as a sync state stores it and the surfaces show it."""
         return {
