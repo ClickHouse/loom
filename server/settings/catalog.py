@@ -8977,6 +8977,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
+    # A synced page: one range read of the registry, one of its sync states, one of its
+    # budgets and one admin check a namespace of the page, at once. A live page: the org's
+    # leg audit reads and one scope check. Not measured.
+    "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

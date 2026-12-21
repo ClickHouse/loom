@@ -291,6 +291,7 @@ OpName = Literal[
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.list_org",
     "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
@@ -867,6 +868,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.list_org",
     "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
@@ -4095,6 +4097,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "knowledge.source.list_org": OpSpec(
+        "knowledge.source.list_org",
+        "KnowledgeSourceListOrgInput",
+        "KnowledgeSourceListOrgBody",
+        "KnowledgeSourceListOrgOutput",
+        True,
+        "org_admin",
+        "experimental",
+        800,
+        False,
+        False,
     ),
     "knowledge.source.live": OpSpec(
         "knowledge.source.live",
@@ -23077,6 +23091,59 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
     expired_sources_week: NotRequired[int]
     silent_sources: NotRequired[int]
     withheld_sources: NotRequired[int]
+
+
+class KnowledgeSourceListOrgInput(TypedDict, total=False):
+    "Every source of the org in the namespaces you read, a page at a time, for an org"
+
+    org: Required[str]
+    rows: NotRequired[Literal["synced", "live"]]
+    page_size: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceListOrgBody(TypedDict, total=False):
+    "Every source of the org in the namespaces you read, a page at a time, for an org"
+
+    org: NotRequired[str]
+    rows: NotRequired[Literal["synced", "live"]]
+    page_size: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceListOrgOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    sources: NotRequired[list["OrgSourceRow"]]
+    live: NotRequired[list["OrgLiveRow"]]
+    next: NotRequired[Optional["NextCall"]]
+
+
+class OrgSourceRow(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    state: NotRequired[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
+    detail: NotRequired[str]
+    rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    can_retry: NotRequired[bool]
+
+
+class OrgLiveRow(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    engine: Required[str]
+    breaker: Required[Literal["closed", "open", "half_open"]]
+    opened_at: NotRequired[Optional[str]]
+    outcomes_24h: NotRequired[dict[str, int]]
+    org_cap: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):

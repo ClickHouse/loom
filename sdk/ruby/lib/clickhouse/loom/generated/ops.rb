@@ -253,6 +253,7 @@ module ClickHouse
         "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run cancel_job].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[reply_chars org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[reply_chars org namespace].freeze, %w[org namespace].freeze),
+        "knowledge.source.list_org" => OpSpec.new("knowledge.source.list_org", "knowledge", "source_list_org", true, false, "org_admin", "experimental", %w[org rows page_size cursor].freeze, %w[org].freeze),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[reply_chars org namespace name resource_id].freeze, %w[org namespace name resource_id].freeze),
         "knowledge.source.parse_links" => OpSpec.new("knowledge.source.parse_links", "knowledge", "source_parse_links", true, true, "viewer", "experimental", %w[reply_chars org namespace links].freeze, %w[org namespace links].freeze),
         "knowledge.source.push_configure" => OpSpec.new("knowledge.source.push_configure", "knowledge", "source_push_configure", false, false, "admin", "experimental", %w[org namespace name enabled agent user_id session_id].freeze, %w[org namespace name].freeze, false),
@@ -2369,6 +2370,13 @@ module ClickHouse
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)
+        end
+
+        # `knowledge.source.list_org` (org_admin, Idempotency-Key, experimental).
+        # Every source of the org in the namespaces you read, a page at a time, for an org
+        # Required: org.
+        def source_list_org(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.list_org", body, fields, request_options)
         end
 
         # `knowledge.source.live` (viewer, read-only, experimental).

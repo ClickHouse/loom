@@ -387,6 +387,10 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)).
+- `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
+  in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
+  MCP: an agent reads one namespace's sources with `knowledge.source.list`
+  ([every source's health](#every-sources-health)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -3326,6 +3330,49 @@ The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) fol
 same count: where the sync interval is longer than that setting, a pass that counted no
 failure waits the whole interval, so the worker tries a failing source that is not part
 of an outage again at its next pass on the interval.
+
+### Every source's health
+
+An org or platform admin reads the state of every source of the org in one place:
+`knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
+of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
+the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
+mirror, and no namespace that is retired or being erased. A token scoped to namespaces, a
+delegated token or one of `*` is refused with `AUTH_INSUFFICIENT`, as is a namespace
+admin, who reads their own namespaces' sources with `knowledge.source.list`.
+
+A document source's row holds:
+
+- `kind`, `mcp` for a source worker's registration.
+- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, the state a read's
+  coverage and the source's card show, with `last_synced_at`, when its last sync turn
+  ended, and `lag_bound_s`, the age its copies may reach before the source reads as behind.
+- `detail`: its last turn's error as the namespace's readers are shown it, empty for a
+  source whose details they are not shown.
+- `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
+  describes it. A connected source's budget belongs to its owner's account, so its `rate`
+  is null.
+- `can_retry`: whether the caller administers the row's namespace.
+
+A live row holds the registration's `engine`, its breaker (`closed`, `open` or
+`half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
+`<state>:<reason>`) and `org_cap`, the live legs one process runs at once for the org. A
+registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
+last 7 days; `live.source.list` lists every registration of a namespace. No row counts the
+legs in flight, since each process holds its own count.
+
+A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
+Its cursor reads back only for the same org and `rows`: another org's or the other table's
+answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets or
+the live rows cannot be read, the page answers without them and `degraded` names
+`rate_unread` or `live_unread`; a failed read of the sync states fails the call.
+
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
+page at a time, and reads the page shown again every 30 seconds. Each row shows its last
+error under its state, the first 120 characters with the rest behind **Show all**, and an
+open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
+reads the namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, and refreshes the first five.
 
 ### A recording source
 

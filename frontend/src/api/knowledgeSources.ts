@@ -17,6 +17,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
   RemovalAsk,
@@ -153,6 +154,77 @@ export function pauseSource(id: Ns, name: string, paused: boolean): Promise<Know
 
 export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
   return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
+}
+
+/** One document source of an org as Health → Sources lists it (`knowledge.source.list_org`). */
+export interface OrgSourceRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  /** current · behind · not_syncing · paused · unknown: the state a read's coverage and the
+   *  catalogue card show; a later server may send another. */
+  state: string;
+  /** When its last sync turn ended; null before the first. */
+  last_synced_at: string | null;
+  /** The age its copies may reach before it reads as behind; null with none. */
+  lag_bound_s: number | null;
+  /** Seconds since its last successful turn, where the server answers it. */
+  last_success_age_s?: number | null;
+  /** The last turn's error as the namespace's readers are shown it; "" for none. */
+  detail: string;
+  /** Its upstream budget; null when unread, and for a connected source. */
+  rate: KnowledgeSourceRate | null;
+  /** Whether the caller administers the row's namespace. */
+  can_retry: boolean;
+}
+
+/** One live registration with a leg in the last 24 hours or a breaker change in the last 7
+ *  days, as Health → Sources lists it. */
+export interface OrgLiveRow {
+  namespace: string;
+  name: string;
+  engine: string;
+  /** closed · open · half_open. */
+  breaker: string;
+  opened_at: string | null;
+  /** Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>". */
+  outcomes_24h: Record<string, number>;
+  /** Live legs one process runs at once for the org. */
+  org_cap: number;
+}
+
+export interface OrgSourcePage {
+  sources: OrgSourceRow[];
+  live: OrgLiveRow[];
+  /** The call that reads the next page; null on the last. */
+  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
+  degraded?: string[];
+}
+
+/** A page of the org's document sources (`rows: "synced"`) or live registrations
+ *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
+export function listOrgSources(
+  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<OrgSourcePage> {
+  return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
+}
+
+/** A namespace's live registration, the fields Health → Sources reads: the breaker and the
+ *  outcomes where the server answers them. */
+export interface LiveSourceEntry {
+  name: string;
+  engine: string;
+  breaker?: string;
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number>;
+  org_cap?: number;
+}
+
+/** A namespace's live registrations. */
+export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
+  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(

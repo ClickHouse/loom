@@ -11032,6 +11032,48 @@ export interface KnowledgeSourceListOutput {
   self_service?: boolean;
 }
 
+export interface KnowledgeSourceListOrgInput {
+  org: string;
+  rows?: "synced" | "live";
+  page_size?: number;
+  cursor?: string | null;
+}
+
+export interface OrgSourceRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  state?: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  last_synced_at?: string | null;
+  lag_bound_s?: number | null;
+  detail?: string;
+  rate?: KnowledgeSourceRate | null;
+  can_retry?: boolean;
+}
+
+export interface OrgLiveRow {
+  namespace: string;
+  name: string;
+  engine: string;
+  breaker: "closed" | "open" | "half_open";
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number>;
+  org_cap?: number;
+}
+
+export interface KnowledgeSourceListOrgOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  sources?: OrgSourceRow[];
+  live?: OrgLiveRow[];
+  next?: NextCall | null;
+}
+
 export interface KnowledgeSourceLiveInput {
   reply_chars?: number | null;
   /** Organization that owns the collection. */
@@ -23150,6 +23192,7 @@ export type OpName =
   | "knowledge.source.import_archive"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.list_org"
   | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
@@ -23726,6 +23769,7 @@ export interface OpMap {
   "knowledge.source.import_archive": { input: KnowledgeSourceImportArchiveInput; output: KnowledgeSourceImportArchiveOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.list_org": { input: KnowledgeSourceListOrgInput; output: KnowledgeSourceListOrgOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
@@ -24302,6 +24346,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },

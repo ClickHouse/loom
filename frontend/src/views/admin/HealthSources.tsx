@@ -1,0 +1,586 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
+import { Table } from "@clickhouse/click-ui/Table";
+import {
+  listKnowledgeSources,
+  listLiveSources,
+  listOrgSources,
+  type LiveSourceEntry,
+  type OrgSourcePage,
+} from "../../api/knowledgeSources";
+import { RateText } from "../../components/RateText";
+import { TableSkeleton } from "../../components/Skeleton";
+import { ListState } from "../../components/ui/ListState";
+import { ListTime } from "../../components/ui/ListTime";
+import { SectionHeading } from "../../components/ui/SectionHeading";
+import { ApiError, errorRequestId } from "../../lib/errors";
+import { humanizeError } from "../../lib/errorWords";
+import { useVisiblePoll } from "../../lib/hooks";
+import { kindLabel, type KnowledgeSourceRate, type KnowledgeSourceSync } from "../../lib/knowledgeSources";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import {
+  breakerCell,
+  DETAIL_CUT,
+  freshnessCell,
+  LIVE_COLUMNS,
+  outcomeSummary,
+  stateWords,
+  SYNCED_COLUMNS,
+} from "../../lib/sourceHealthWords";
+import { useIdentity, useStore } from "../../lib/state";
+import { administered } from "./administered";
+
+// Rows a page of the org-wide list holds.
+const PAGE_SIZE = 50;
+// How often a shown tab reads its rows again.
+const POLL_MS = 30_000;
+// Namespaces a namespace admin's tab reads at a time, and refreshes on each poll.
+export const NS_PAGE = 5;
+
+const NOT_SERVED = "This server does not serve the org-wide source list yet.";
+const LIVE_NOT_SERVED = "This server does not list live sources yet.";
+const LIVE_WINDOW = "Sources with a live read in the last 24 hours or a breaker change in the last 7 days.";
+const LIVE_EMPTY = "No live source ran in the last 24 hours or changed its breaker in the last 7 days.";
+const LIVE_UNREAD = "Live sources could not be read; this table may be missing rows.";
+const RATE_UNREAD = "Upstream rates could not be read; the Rate column shows none.";
+const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
+
+/** A synced row as the table draws it, from either path. A cell the answer lacks is null. */
+interface SyncedRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  state: string | null;
+  detail: string;
+  lastSynced: string | null;
+  ageS: number | null | undefined;
+  boundS: number | null | undefined;
+  rate: KnowledgeSourceRate | null | undefined;
+}
+
+/** A live row as the table draws it, from either path. A cell the answer lacks is null. */
+interface LiveRow {
+  namespace: string;
+  name: string;
+  engine: string;
+  breaker: { words: string; since: string | null } | null;
+  outcomes: string | null;
+  orgCap: number | null;
+}
+
+/** A `knowledge.source.list` entry's sync block with the health a server that judges it
+ *  answers. */
+type JudgedSync = KnowledgeSourceSync & {
+  health?: string;
+  last_success_age_s?: number | null;
+  lag_bound_s?: number | null;
+};
+
+/**
+ * Health → Sources: every source's state, last sync, bound and rate, and each live source's
+ * breaker and outcomes. An org or platform admin reads the org's pages
+ * (`knowledge.source.list_org`); a namespace admin, or an org admin the server refuses, reads
+ * each namespace they administer. Both refresh every 30 s while the tab is shown.
+ */
+export function HealthSources() {
+  const whoami = useStore((s) => s.whoami);
+  const { org } = useIdentity();
+  const [refused, setRefused] = useState(false);
+  const orgWide = (hasOrgAdminClaim(whoami) || hasPlatformAdminClaim(whoami)) && !refused;
+  const onRefused = useCallback(() => setRefused(true), []);
+  return orgWide ? <OrgSources org={org} onRefused={onRefused} /> : <NamespaceSources org={org} />;
+}
+
+interface Pages {
+  answer: OrgSourcePage | null;
+  /** A failed first read or page change: the table shows the error state. */
+  error: unknown;
+  /** A failed refresh of shown rows: they stay, with a line. */
+  stale: unknown;
+  /** When the shown rows were read. */
+  readAt: string;
+  absent: boolean;
+  page: number;
+  read: (refresh: boolean) => void;
+  next: (() => void) | null;
+  previous: (() => void) | null;
+}
+
+/** One org-wide table's pages: the cursors read so far walk Previous and Next. */
+function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void): Pages {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [answer, setAnswer] = useState<OrgSourcePage | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [stale, setStale] = useState<unknown>(null);
+  const [readAt, setReadAt] = useState("");
+  const [absent, setAbsent] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
+  const refusedRef = useRef(onRefused);
+  refusedRef.current = onRefused;
+  const cursor = cursors.at(-1);
+
+  const read = useCallback(
+    (refresh: boolean) => {
+      inFlight.current?.abort();
+      const ctl = new AbortController();
+      inFlight.current = ctl;
+      if (!refresh) {
+        setAnswer(null);
+        setError(null);
+      }
+      listOrgSources({ org, rows, page_size: PAGE_SIZE, ...(cursor ? { cursor } : {}) }, { signal: ctl.signal })
+        .then((a) => {
+          if (ctl.signal.aborted) return;
+          setAnswer(a);
+          setError(null);
+          setStale(null);
+          setReadAt(new Date().toISOString());
+        })
+        .catch((e: unknown) => {
+          if (ctl.signal.aborted) return;
+          if (e instanceof ApiError && e.status === 403) refusedRef.current();
+          else if (isOpAbsent(e)) setAbsent(true);
+          else if (refresh) setStale(e);
+          else setError(e);
+        });
+    },
+    [org, rows, cursor],
+  );
+  useEffect(() => {
+    read(false);
+    return () => inFlight.current?.abort();
+  }, [read]);
+
+  const after = answer?.next?.arguments.cursor;
+  return {
+    answer,
+    error,
+    stale,
+    readAt,
+    absent,
+    page: cursors.length + 1,
+    read,
+    next: typeof after === "string" ? () => setCursors((c) => [...c, after]) : null,
+    previous: cursors.length ? () => setCursors((c) => c.slice(0, -1)) : null,
+  };
+}
+
+function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) {
+  const synced = useOrgPages(org, "synced", onRefused);
+  const live = useOrgPages(org, "live", onRefused);
+  // A refresh reads the page shown again; a table still on its first read waits for it.
+  useVisiblePoll(() => {
+    if (synced.answer) synced.read(true);
+    if (live.answer) live.read(true);
+  }, POLL_MS);
+  if (synced.absent || live.absent) return <p className="m-0 text-sm text-text-muted">{NOT_SERVED}</p>;
+  const unread = (effect: string, page: Pages) =>
+    !!page.answer?.degraded?.some((note) => note.startsWith(`knowledge.source.list_org: ${effect}`));
+  const liveRows = live.answer?.live ?? [];
+  return (
+    <div className="space-y-8">
+      <TableSection title="Synced sources">
+        {unread("rate_unread", synced) && <Warning text={RATE_UNREAD} />}
+        <StaleLine page={synced} what="the sources" />
+        <SyncedTable
+          rows={synced.answer?.sources.map(fromOrgRow) ?? null}
+          error={synced.error}
+          onRetry={() => synced.read(false)}
+          empty="No document sources in this org."
+        />
+        <Pager page={synced} label="synced sources" />
+      </TableSection>
+      <TableSection title="Live sources" caption={LIVE_WINDOW}>
+        {liveRows.length > 0 && (
+          <p className="m-0 mb-2 text-sm">{`Each replica runs at most ${liveRows[0].org_cap} of this org's live legs at once.`}</p>
+        )}
+        <StaleLine page={live} what="the live sources" />
+        <LiveTable
+          rows={live.answer ? liveRows.map(fromOrgLive) : null}
+          error={live.error}
+          onRetry={() => live.read(false)}
+          empty={unread("live_unread", live) ? null : LIVE_EMPTY}
+          warning={unread("live_unread", live) ? LIVE_UNREAD : null}
+        />
+        <Pager page={live} label="live sources" />
+      </TableSection>
+    </div>
+  );
+}
+
+const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
+  namespace: r.namespace,
+  name: r.name,
+  kind: r.kind,
+  state: r.state,
+  detail: r.detail,
+  lastSynced: r.last_synced_at,
+  ageS: r.last_success_age_s,
+  boundS: r.lag_bound_s,
+  rate: r.rate,
+});
+
+const fromOrgLive = (r: OrgSourcePage["live"][number]): LiveRow => ({
+  namespace: r.namespace,
+  name: r.name,
+  engine: r.engine,
+  breaker: breakerCell(r),
+  outcomes: outcomeSummary(r.outcomes_24h),
+  orgCap: r.org_cap,
+});
+
+/** One namespace's rows as the namespace path read them. */
+interface NamespaceRead {
+  sources: SyncedRow[];
+  /** null where the server does not serve live sources. */
+  live: LiveRow[] | null;
+}
+
+function NamespaceSources({ org }: { org: string }) {
+  const whoami = useStore((s) => s.whoami);
+  const mine = useStore((s) => s.myNamespaces);
+  const names = administered(whoami, mine);
+  const key = names.join("\n");
+  const [shown, setShown] = useState(NS_PAGE);
+  const [reads, setReads] = useState<Record<string, NamespaceRead>>({});
+  // Each namespace whose last read failed, with its error.
+  const [failed, setFailed] = useState<Record<string, unknown>>({});
+  const [readAt, setReadAt] = useState("");
+  // One controller for the tab's life: leaving it drops every read still in flight.
+  const alive = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    alive.current = ctl;
+    return () => ctl.abort();
+  }, []);
+
+  const read = useCallback(
+    (spaces: string[]) => {
+      const signal = alive.current?.signal;
+      void Promise.all(spaces.map((namespace) => readNamespace(org, namespace, signal))).then((results) => {
+        if (signal?.aborted) return;
+        setReads((held) => {
+          const next = { ...held };
+          for (const r of results) if (r.read) next[r.namespace] = r.read;
+          return next;
+        });
+        setFailed((held) => {
+          const next = { ...held };
+          for (const r of results) {
+            if (r.read) delete next[r.namespace];
+            else next[r.namespace] = r.error;
+          }
+          return next;
+        });
+        if (results.some((r) => r.read)) setReadAt(new Date().toISOString());
+      });
+    },
+    [org],
+  );
+  // The first namespaces on open, and those Show more adds once, as they appear.
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const add = (key ? key.split("\n") : []).slice(asked, shown);
+    if (add.length) {
+      setAsked(shown);
+      read(add);
+    }
+  }, [key, shown, asked, read]);
+  useVisiblePoll(() => read(names.slice(0, NS_PAGE)), POLL_MS);
+
+  const visible = names.slice(0, shown);
+  const missing = visible.filter((ns) => ns in failed);
+  const loading = visible.some((ns) => !reads[ns] && !(ns in failed));
+  // Nothing read at all: each table shows the error state instead of an empty one.
+  const error = visible.length > 0 && visible.every((ns) => !reads[ns] && ns in failed) ? failed[missing[0]] : null;
+  const sources = visible.flatMap((ns) => reads[ns]?.sources ?? []);
+  const liveRead = visible.map((ns) => reads[ns]?.live).filter((l) => l !== undefined);
+  const liveAbsent = liveRead.length > 0 && liveRead.every((l) => l === null);
+  const live = liveRead.flatMap((l) => l ?? []);
+  const cap = live.find((r) => r.orgCap !== null)?.orgCap ?? null;
+  const failure = !error && missing.length > 0 && (
+    <div className="mb-2 text-xs text-text-muted" role="status">
+      {"Showing the read from "}
+      <ListTime time={readAt} quiet />
+      {`; couldn't read the sources of ${missing.join(", ")}: ${humanizeError(failed[missing[0]], { bare: true, read: true })}`}
+      <RequestId error={failed[missing[0]]} />{" "}
+      <Link component="button" type="button" size="sm" onClick={() => read(missing)}>
+        Retry
+      </Link>
+    </div>
+  );
+  return (
+    <div className="space-y-8">
+      <TableSection title="Synced sources">
+        {failure}
+        <SyncedTable
+          rows={loading ? null : sources}
+          error={error}
+          onRetry={() => read(visible)}
+          empty="No document sources in the namespaces you administer."
+        />
+      </TableSection>
+      <TableSection title="Live sources" caption={LIVE_WINDOW}>
+        {liveAbsent ? (
+          <p className="m-0 text-sm text-text-muted">{LIVE_NOT_SERVED}</p>
+        ) : (
+          <>
+            {cap !== null && live.length > 0 && (
+              <p className="m-0 mb-2 text-sm">{`Each replica runs at most ${cap} of this org's live legs at once.`}</p>
+            )}
+            <LiveTable rows={loading ? null : live} error={error} onRetry={() => read(visible)} empty={LIVE_EMPTY} />
+          </>
+        )}
+      </TableSection>
+      {names.length > shown && (
+        <Button type="secondary" htmlType="button" onClick={() => setShown((n) => n + NS_PAGE)}>
+          Show more
+        </Button>
+      )}
+      {shown > NS_PAGE && names.length > NS_PAGE && <p className="m-0 text-xs text-text-muted">{LATER_REFRESH}</p>}
+    </div>
+  );
+}
+
+/** One namespace's synced and live rows; a failed read answers its error. A server without
+ *  live sources answers `live` null. */
+async function readNamespace(
+  org: string,
+  namespace: string,
+  signal: AbortSignal | undefined,
+): Promise<{ namespace: string; read?: NamespaceRead; error?: unknown }> {
+  const id = { org, namespace };
+  try {
+    const [listed, live] = await Promise.all([
+      listKnowledgeSources(id, { signal }),
+      listLiveSources(id, { signal }).catch((e: unknown) => {
+        if (isOpAbsent(e)) return null;
+        throw e;
+      }),
+    ]);
+    return { namespace, read: fromNamespace(namespace, listed.sources, live?.sources ?? null) };
+  } catch (error) {
+    return { namespace, error };
+  }
+}
+
+function fromNamespace(
+  namespace: string,
+  sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
+  live: LiveSourceEntry[] | null,
+): NamespaceRead {
+  return {
+    sources: sources.map((s) => {
+      const sync: JudgedSync = s.sync;
+      return {
+        namespace,
+        name: s.name,
+        kind: s.kind,
+        state: sync.health ?? null,
+        detail: sync.error ?? "",
+        lastSynced: sync.last_synced_at || null,
+        ageS: sync.last_success_age_s,
+        boundS: sync.lag_bound_s,
+        rate: s.rate,
+      };
+    }),
+    live:
+      live?.map((r) => ({
+        namespace,
+        name: r.name,
+        engine: r.engine,
+        breaker: r.breaker
+          ? breakerCell({ breaker: r.breaker, opened_at: r.opened_at ?? null, outcomes_24h: r.outcomes_24h ?? {} })
+          : null,
+        outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
+        orgCap: r.org_cap ?? null,
+      })) ?? null,
+  };
+}
+
+function TableSection({ title, caption, children }: { title: string; caption?: string; children: ReactNode }) {
+  return (
+    <section>
+      <SectionHeading level={2} label={title} />
+      {caption && <p className="m-0 mb-2 text-sm text-text-muted">{caption}</p>}
+      {children}
+    </section>
+  );
+}
+
+function Warning({ text }: { text: string }) {
+  return (
+    <p className="m-0 mb-2 text-sm text-warn" role="status">
+      {text}
+    </p>
+  );
+}
+
+function RequestId({ error }: { error: unknown }) {
+  const id = errorRequestId(error);
+  return id ? <span className="ml-1 font-mono">{`Request id ${id}.`}</span> : null;
+}
+
+/** The line over a table whose refresh failed: its rows stay, from the last good read. */
+function StaleLine({ page, what }: { page: Pages; what: string }) {
+  if (!page.stale || !page.answer) return null;
+  return (
+    <div className="mb-2 text-xs text-text-muted" role="status">
+      {"Showing the read from "}
+      <ListTime time={page.readAt} quiet />
+      {`; couldn't refresh ${what}: ${humanizeError(page.stale, { bare: true, read: true })}`}
+      <RequestId error={page.stale} />{" "}
+      <Link component="button" type="button" size="sm" onClick={() => page.read(true)}>
+        Retry
+      </Link>
+    </div>
+  );
+}
+
+function Pager({ page, label }: { page: Pages; label: string }) {
+  if (!page.next && !page.previous) return null;
+  return (
+    <nav className="mt-2 flex items-center gap-2 text-sm" aria-label={`Pages of ${label}`}>
+      <Button type="secondary" htmlType="button" disabled={!page.previous} onClick={() => page.previous?.()}>
+        Previous
+      </Button>
+      <span className="text-text-muted">{`Page ${page.page}`}</span>
+      <Button type="secondary" htmlType="button" disabled={!page.next} onClick={() => page.next?.()}>
+        Next
+      </Button>
+    </nav>
+  );
+}
+
+/** The last error under a row's state, as text: its first `DETAIL_CUT` characters, the rest
+ *  behind Show all. */
+function LastError({ text }: { text: string }) {
+  if (!text) return null;
+  if (text.length <= DETAIL_CUT) return <div className="text-xs text-text-muted break-words">{text}</div>;
+  return (
+    <div className="text-xs text-text-muted break-words">
+      {`${text.slice(0, DETAIL_CUT)}…`}
+      <details>
+        <summary className="cursor-pointer">Show all</summary>
+        {text.slice(DETAIL_CUT)}
+      </details>
+    </div>
+  );
+}
+
+const ABSENT = "—";
+const mono = (text: string) => <span className="font-mono text-xs">{text}</span>;
+
+function SyncedTable({
+  rows,
+  error,
+  onRetry,
+  empty,
+}: {
+  rows: SyncedRow[] | null;
+  error: unknown;
+  onRetry: () => void;
+  empty: string;
+}) {
+  if (error) return <ListState kind="error" things="sources" error={error} onRetry={onRetry} />;
+  if (rows?.length === 0) return <p className="m-0 text-sm text-text-muted">{empty}</p>;
+  return (
+    <Table
+      aria-label="Synced sources"
+      aria-busy={rows === null || undefined}
+      noDataMessage={rows === null ? <TableSkeleton label="Loading the sources" /> : undefined}
+      size="sm"
+      headers={SYNCED_COLUMNS.map((label) => ({ label }))}
+      rows={(rows ?? []).map((r) => ({
+        id: `${r.namespace}/${r.name}`,
+        items: [
+          { label: mono(r.namespace) },
+          { label: <span className="text-xs">{r.name}</span> },
+          { label: <span className="text-xs">{kindLabel(r.kind)}</span> },
+          {
+            label: (
+              <div className="text-xs">
+                {r.state === null ? ABSENT : stateWords(r.state)}
+                <LastError text={r.detail} />
+              </div>
+            ),
+            overflowMode: "wrap",
+          },
+          { label: r.lastSynced ? <ListTime time={r.lastSynced} quiet /> : <span className="text-xs">never</span> },
+          {
+            label: (
+              <span className="text-xs tabular-nums">
+                {freshnessCell(r.ageS, r.boundS)}
+                {r.state === "behind" && <span className="text-warn"> · past its bound</span>}
+              </span>
+            ),
+          },
+          {
+            label: (
+              <span className="text-xs">
+                <RateText rate={r.rate} />
+              </span>
+            ),
+          },
+        ],
+      }))}
+    />
+  );
+}
+
+function LiveTable({
+  rows,
+  error,
+  onRetry,
+  empty,
+  warning = null,
+}: {
+  rows: LiveRow[] | null;
+  error: unknown;
+  onRetry: () => void;
+  empty: string | null;
+  warning?: string | null;
+}) {
+  if (error) return <ListState kind="error" things="live sources" error={error} onRetry={onRetry} />;
+  if (rows?.length === 0)
+    return warning ? <Warning text={warning} /> : <p className="m-0 text-sm text-text-muted">{empty}</p>;
+  return (
+    <>
+      {warning && <Warning text={warning} />}
+      <Table
+        aria-label="Live sources"
+        aria-busy={rows === null || undefined}
+        noDataMessage={rows === null ? <TableSkeleton label="Loading the live sources" /> : undefined}
+        size="sm"
+        headers={LIVE_COLUMNS.map((label) => ({ label }))}
+        rows={(rows ?? []).map((r) => ({
+          id: `${r.namespace}/${r.name}`,
+          items: [
+            { label: mono(r.namespace) },
+            { label: <span className="text-xs">{r.name}</span> },
+            { label: <span className="text-xs">{r.engine}</span> },
+            {
+              label: r.breaker ? (
+                <span className="text-xs">
+                  {r.breaker.words}
+                  {r.breaker.since && (
+                    <>
+                      {" · since "}
+                      <ListTime time={r.breaker.since} quiet />
+                    </>
+                  )}
+                </span>
+              ) : (
+                ABSENT
+              ),
+              overflowMode: "wrap",
+            },
+            { label: <span className="text-xs">{r.outcomes ?? ABSENT}</span>, overflowMode: "wrap" },
+          ],
+        }))}
+      />
+    </>
+  );
+}

@@ -16,6 +16,7 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
+import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -489,6 +490,42 @@ describe("SourceDetailsDialog", () => {
     );
     const lastSync = await screen.findByText(/· Synced/);
     expect(lastSync.textContent).toContain("2000");
+  });
+
+  // Fails when the rate reads other words than the Library's Rate column, or shows to a
+  // caller the server answers no rate.
+  it("shows an admin the source's rate, its declared rate and its rate limits; no line without a rate", async () => {
+    const until = new Date(Date.now() + 20 * 60_000).toISOString();
+    const rate = {
+      state: "paused",
+      declared_rps: 5,
+      learned_rps: null,
+      rate_rps: null,
+      paused_until: until,
+      rate_limited_24h: 3,
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate });
+    const dialog = () => (
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const { unmount } = render(dialog());
+    const line = (await screen.findByText("Rate")).nextElementSibling;
+    const { container } = render(<ListTime time={until} quiet />);
+    expect(line?.textContent).toBe(`Paused until ${container.textContent} · declared 5 req/s · 3 rate-limited in 24 h`);
+    unmount();
+    cleanup();
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: null });
+    render(dialog());
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Rate")).toBeNull();
   });
 
   it("shows what a source of items reads, which its config form cannot hold", async () => {

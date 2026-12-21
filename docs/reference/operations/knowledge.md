@@ -1687,6 +1687,32 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 
+## `knowledge.source.list_org`
+
+Every source of the org in the namespaces you read, a page at a time, for an org admin: each document source's sync state, last sync, bound and upstream rate, or each live registration's breaker and…
+
+`POST /v1/knowledge.source.list_org` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
+| `page_size` | `int` | `50` | Rows a page holds, at most 200. |
+| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org and rows. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
+| `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
+| `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
+
 ## `knowledge.source.live`
 
 Read one selected resource through the caller's current worker connection.

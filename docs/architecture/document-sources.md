@@ -1543,6 +1543,27 @@ state no number here: `LOOM_LOAD_LEG=saturation` (50 sources of 200 documents ag
 org write bucket a hundredth of the default, beside five sources that start once the
 bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first test.
 
+### The org-wide list
+
+`knowledge.source.list_org` answers an org or platform admin every source of the org, a
+page at a time ([every source's health](../features/knowledge.md#every-sources-health)).
+It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a scoped,
+delegated or `*` token is refused whatever its flat roles. The rows it may show are those
+of the caller's org-wide scope (`context.resolve_org_scope`): a restricted namespace only
+with a grant on it, and never a mirror. A synced page adds that scope's terms to the
+registry read, which keeps the org's active rows outside the reserved and inactive
+namespaces, after the last page's `(namespace, name)`, in that order. A live page keeps
+the org's leg states (`broker.leg_states`) whose namespace the scope admits. Both apply the
+scope on every page, so a cursor carries a position and no grant.
+
+The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
+the org and `rows` (`encode_bound_key`): one minted for another org or the other table
+answers `VALIDATION_ERROR`. A synced page reads the sync states and the budgets of its own
+rows once each, and judges each row's state, bound and rate with the rule a read's
+coverage and the catalogue card use (`sync_health.health_rows`, `sync_health.rate_view`),
+so the three surfaces agree on one instant. A failed budget or live read answers null or
+empty with a `degraded` note; a failed state read fails the call.
+
 ## Items and links
 
 A source's items are its things to read, of mixed types:

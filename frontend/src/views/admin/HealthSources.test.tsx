@@ -1,0 +1,477 @@
+import userEvent from "@testing-library/user-event";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MyNamespaceEntry } from "../../api";
+import {
+  listKnowledgeSources,
+  listLiveSources,
+  listOrgSources,
+  type OrgLiveRow,
+  type OrgSourcePage,
+  type OrgSourceRow,
+} from "../../api/knowledgeSources";
+import { ListTime } from "../../components/ui/ListTime";
+import { ApiError } from "../../lib/errors";
+import type { KnowledgeSource, KnowledgeSourceRate } from "../../lib/knowledgeSources";
+import { listTime } from "../../lib/format";
+import { LIVE_COLUMNS, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
+import { useStore } from "../../lib/state";
+import { administered } from "./administered";
+import { HealthSources, NS_PAGE } from "./HealthSources";
+
+vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
+  listOrgSources: vi.fn(),
+  listKnowledgeSources: vi.fn(),
+  listLiveSources: vi.fn(),
+}));
+
+const NOW = Date.now();
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+const ahead = (ms: number) => new Date(NOW + ms).toISOString().replace(/\.\d+Z$/, "Z");
+
+const rate = (over: Partial<KnowledgeSourceRate>): KnowledgeSourceRate => ({
+  state: "ok",
+  declared_rps: null,
+  learned_rps: null,
+  rate_rps: null,
+  paused_until: "",
+  rate_limited_24h: 0,
+  ...over,
+});
+
+const synced = (over: Partial<OrgSourceRow> = {}): OrgSourceRow => ({
+  namespace: "team-a",
+  name: "handbook",
+  kind: "gdrive",
+  state: "current",
+  last_synced_at: ago(10 * 60_000),
+  lag_bound_s: 3 * 3600,
+  detail: "",
+  rate: null,
+  can_retry: true,
+  ...over,
+});
+
+const live = (over: Partial<OrgLiveRow> = {}): OrgLiveRow => ({
+  namespace: "team-a",
+  name: "warehouse",
+  engine: "clickhouse",
+  breaker: "closed",
+  opened_at: null,
+  outcomes_24h: { searched: 12 },
+  org_cap: 4,
+  ...over,
+});
+
+const page = (over: Partial<OrgSourcePage> = {}): OrgSourcePage => ({ sources: [], live: [], next: null, ...over });
+
+/** Answers each table's read from its own function of the request. */
+function answer(
+  sources: (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage>,
+  lives: (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage> = () =>
+    page({ live: [live()] }),
+) {
+  vi.mocked(listOrgSources).mockImplementation(async (body) => (body.rows === "live" ? lives(body) : sources(body)));
+}
+
+const orgCalls = (rows: "synced" | "live") => vi.mocked(listOrgSources).mock.calls.filter(([b]) => b.rows === rows);
+const syncedTable = () => screen.findByRole("table", { name: "Synced sources" });
+const liveTable = () => screen.findByRole("table", { name: "Live sources" });
+const headers = (table: HTMLElement) =>
+  within(table)
+    .getAllByRole("columnheader")
+    .map((h) => h.textContent);
+/** The row of `table` that shows `text`, found again on each try: a table the tab draws again
+ *  (a fallback to the namespace path) is a new element. */
+function rowOf(table: "Synced sources" | "Live sources", text: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = within(screen.getByRole("table", { name: table }))
+      .getByText(text)
+      .closest("tr");
+    if (!row) throw new Error(`no row for ${text}`);
+    return row;
+  });
+}
+const cellsOf = (row: HTMLElement) => within(row).getAllByRole("cell");
+/** Each cell's text, without the column label the table repeats in it for a narrow screen. */
+const cells = (row: HTMLElement) =>
+  cellsOf(row).map((cell, i) => {
+    const label = (row.closest("table")?.querySelectorAll("th")[i]?.textContent ?? "").trim();
+    const text = cell.textContent ?? "";
+    return label && text.startsWith(label) ? text.slice(label.length) : text;
+  });
+const tick = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+
+const grant = (namespace: string): MyNamespaceEntry => ({
+  namespace,
+  role: "admin",
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+
+function asOrgAdmin() {
+  useStore.setState({
+    identity: { org: "acme", namespace: "team-a", agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] },
+    myNamespaces: [],
+  });
+}
+
+function asNamespaceAdmin(namespaces: string[]) {
+  useStore.setState({
+    identity: { org: "acme", namespace: namespaces[0] ?? "team-a", agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "n@example.com", org: "acme", roles: ["USER"] },
+    myNamespaces: namespaces.map(grant),
+  });
+}
+
+/** One `knowledge.source.list` entry, of the fields the tab reads. */
+const entry = (name: string, sync: Record<string, unknown>, rate?: KnowledgeSourceRate | null) =>
+  ({
+    name,
+    kind: "gdrive",
+    sync: { last_synced_at: "", status: "ok", error: "", ...sync },
+    rate,
+  }) as unknown as KnowledgeSource;
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+});
+
+describe("HealthSources for an org admin", () => {
+  beforeEach(asOrgAdmin);
+
+  // Fails when a column is added for a field already shown, or a cell reads another field.
+  it("draws each table's columns and every synced and live cell", async () => {
+    const until = ahead(20 * 60_000);
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "handbook", rate: rate({ state: "ok", learned_rps: 0.8333 }) }),
+          synced({
+            name: "faq",
+            state: "behind",
+            last_synced_at: null,
+            rate: rate({ state: "paused", paused_until: until }),
+          }),
+          synced({
+            name: "notes",
+            state: "paused",
+            last_success_age_s: 2 * 3600,
+            rate: rate({ state: "throttled", rate_limited_24h: 7 }),
+          }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(headers(await syncedTable())).toEqual([...SYNCED_COLUMNS]);
+    expect(headers(await liveTable())).toEqual([...LIVE_COLUMNS]);
+    expect(orgCalls("synced")[0][0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+    expect(orgCalls("live")[0][0]).toEqual({ org: "acme", rows: "live", page_size: 50 });
+
+    const handbook = cells(await rowOf("Synced sources", "handbook"));
+    expect(handbook).toEqual([
+      "team-a",
+      "handbook",
+      "Google Drive",
+      STATE_WORDS.current,
+      expect.stringContaining(listTime(ago(10 * 60_000))),
+      "— / 3h 0m",
+      "0.83 req/s",
+    ]);
+    const faq = cells(await rowOf("Synced sources", "faq"));
+    expect(faq[3]).toContain(STATE_WORDS.behind);
+    expect(faq[4]).toContain("never");
+    expect(faq[5]).toContain("— / 3h 0m · past its bound");
+    // A pause's end reads as the same list time the Library and the source's Overview draw.
+    const { container } = render(<ListTime time={until} quiet />);
+    expect(faq[6]).toBe(`Paused until ${container.textContent}`);
+    const notes = cells(await rowOf("Synced sources", "notes"));
+    expect(notes[3]).toContain(STATE_WORDS.paused);
+    expect(notes[5]).toContain("2h 0m / 3h 0m");
+    expect(notes[6]).toContain("Throttled · 7 in 24 h");
+
+    const warehouse = cells(await rowOf("Live sources", "warehouse"));
+    expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "Closed", "searched 12"]);
+    expect(screen.getByText("Each replica runs at most 4 of this org's live legs at once.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Sources with a live read in the last 24 hours or a breaker change in the last 7 days."),
+    ).toBeInTheDocument();
+  });
+
+  it("cuts a long last error at 120 characters behind Show all, and draws markup as text", async () => {
+    const long = `${"a".repeat(120)}${"b".repeat(180)}`;
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "long", state: "not_syncing", detail: long }),
+          synced({ name: "marked", state: "not_syncing", detail: "<b>x</b>" }),
+          synced({ name: "quiet" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    const state = cellsOf(await rowOf("Synced sources", "long"))[3];
+    expect(state).toHaveTextContent(`${STATE_WORDS.not_syncing}${"a".repeat(120)}…`);
+    const more = within(state).getByText("Show all");
+    expect(more.closest("details")).not.toHaveAttribute("open");
+    expect(more.closest("details")).toHaveTextContent("b".repeat(180));
+    const marked = cellsOf(await rowOf("Synced sources", "marked"))[3];
+    expect(within(marked).getByText("<b>x</b>")).toBeInTheDocument();
+    expect(marked.querySelector("b")).toBeNull();
+    expect(within(cellsOf(await rowOf("Synced sources", "quiet"))[3]).queryByText("Show all")).toBeNull();
+  });
+
+  it("pages with Next and Previous, each reading its own cursor", async () => {
+    answer((body) =>
+      body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "first" })],
+            next: { op: "knowledge.source.list_org", arguments: { org: "acme", rows: "synced", cursor: "c2" } },
+          }),
+    );
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    expect(within(pager).getByRole("button", { name: "Previous" })).toBeDisabled();
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, cursor: "c2" });
+    expect(within(pager).getByText("Page 2")).toBeInTheDocument();
+    await userEvent.click(within(pager).getByRole("button", { name: "Previous" }));
+    await rowOf("Synced sources", "first");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+  });
+
+  // Fails when a refresh blanks shown rows, or a failed one replaces them with the error.
+  it("keeps the rows through a failed refresh, with a line Retry or the next good read removes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let fail = false;
+    answer(() => {
+      if (fail) throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-42" });
+      return page({ sources: [synced({ name: "handbook" })] });
+    });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    fail = true;
+    await tick();
+    const line = await screen.findByText(/couldn't refresh the sources/);
+    expect(line.closest("[role=status]")).toHaveTextContent("Request id req-42.");
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+    expect(screen.queryByRole("alert")).toBeNull();
+    const before = orgCalls("synced").length;
+    fail = false;
+    fireEvent.click(within(line.closest("[role=status]") as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/couldn't refresh the sources/)).toBeNull());
+    expect(orgCalls("synced")).toHaveLength(before + 1);
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+  });
+
+  // The breaker opens between two polls: the row says so, with why and since when.
+  it("shows a breaker that opened within one refresh, with its likeliest reason and time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const opened = ago(60_000);
+    let open = false;
+    answer(
+      () => page(),
+      () =>
+        page({
+          live: [
+            open
+              ? live({
+                  breaker: "open",
+                  opened_at: opened,
+                  outcomes_24h: { "unavailable:upstream_error": 3, "unavailable:breaker_open": 2 },
+                })
+              : live(),
+          ],
+        }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Live sources", "warehouse"))[3]).toBe("Closed");
+    open = true;
+    await tick();
+    const { container } = render(<ListTime time={opened} quiet />);
+    await waitFor(async () =>
+      expect(cells(await rowOf("Live sources", "warehouse"))[3]).toBe(
+        `Open: ${outcomeWord("unavailable:upstream_error")} · since ${container.textContent}`,
+      ),
+    );
+    expect(screen.getAllByText(/live legs at once/)).toHaveLength(1);
+  });
+
+  it("shows a failed first read's error with its request id, keeps the other table, and retries that page", async () => {
+    let fail = true;
+    answer(() => {
+      if (fail) throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-7" });
+      return page({ sources: [synced({ name: "handbook" })] });
+    });
+    render(<HealthSources />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load sources");
+    expect(alert).toHaveTextContent("req-7");
+    await rowOf("Live sources", "warehouse");
+    fail = false;
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await rowOf("Synced sources", "handbook");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+  });
+
+  it("reads empty pages as their empty lines, and a live_unread note as the warning in their place", async () => {
+    answer(
+      () => page(),
+      () => page(),
+    );
+    render(<HealthSources />);
+    expect(await screen.findByText("No document sources in this org.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("No live source ran in the last 24 hours or changed its breaker in the last 7 days."),
+    ).toBeInTheDocument();
+    cleanup();
+    answer(
+      () => page({ degraded: ["knowledge.source.list_org: rate_unread (TimeoutError)"] }),
+      () => page({ degraded: ["knowledge.source.list_org: live_unread (TimeoutError)"] }),
+    );
+    render(<HealthSources />);
+    expect(
+      await screen.findByText("Live sources could not be read; this table may be missing rows."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Upstream rates could not be read; the Rate column shows none.")).toBeInTheDocument();
+    expect(screen.queryByText(/No live source ran/)).toBeNull();
+  });
+
+  it("says a server without the op does not serve the list", async () => {
+    vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
+    render(<HealthSources />);
+    expect(await screen.findByText("This server does not serve the org-wide source list yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("falls back to the namespaces it administers when the server refuses the org-wide list", async () => {
+    useStore.setState({ myNamespaces: [grant("team-a")] });
+    vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" }));
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team-a" });
+    expect(
+      await screen.findByText("No live source ran in the last 24 hours or changed its breaker in the last 7 days."),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("HealthSources for a namespace admin", () => {
+  it("lists the active namespaces the caller administers, sorted", () => {
+    const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
+    const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
+    mine.push({ ...grant("viewed"), role: "viewer" });
+    expect(administered(whoami, mine)).toEqual(["alpha", "zeta"]);
+    expect(administered(whoami, null)).toEqual([]);
+  });
+
+  // Fails when the poll reads every namespace Show more loaded, or none past the first page.
+  it("reads five namespaces at a time, and each refresh only the first five", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const names = Array.from({ length: 12 }, (_, i) => `ns-${String(i).padStart(2, "0")}`);
+    asNamespaceAdmin(names);
+    vi.mocked(listKnowledgeSources).mockImplementation(async (id) => ({
+      sources: [entry(`${id.namespace}-docs`, {})],
+      enabled: true,
+    }));
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    const calls = () =>
+      vi.mocked(listKnowledgeSources).mock.calls.length + vi.mocked(listLiveSources).mock.calls.length;
+    render(<HealthSources />);
+    await rowOf("Synced sources", "ns-04-docs");
+    expect(calls()).toBe(2 * NS_PAGE);
+    expect(listOrgSources).not.toHaveBeenCalled();
+    expect(screen.queryByText("ns-05-docs")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await rowOf("Synced sources", "ns-09-docs");
+    expect(calls()).toBe(4 * NS_PAGE);
+    expect(
+      screen.getByText("Rows after the first 5 namespaces refresh when you open this tab again."),
+    ).toBeInTheDocument();
+    for (const n of [1, 2]) {
+      await tick();
+      await waitFor(() => expect(calls()).toBe((4 + 2 * n) * NS_PAGE));
+      const read = vi
+        .mocked(listKnowledgeSources)
+        .mock.calls.slice(-NS_PAGE)
+        .map(([id]) => id.namespace);
+      expect(read).toEqual(names.slice(0, NS_PAGE));
+    }
+  });
+
+  it("maps each entry's sync health, error, age, bound and rate, and reads a missing health as a dash", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const last = ago(2 * 3600_000);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry(
+          "judged",
+          {
+            health: "behind",
+            error: "http_403",
+            last_synced_at: last,
+            last_success_age_s: 2 * 3600,
+            lag_bound_s: 3 * 3600,
+          },
+          rate({ declared_rps: 5 }),
+        ),
+        entry("older", { last_synced_at: last }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [{ name: "warehouse", engine: "clickhouse" }] });
+    render(<HealthSources />);
+    const judged = cells(await rowOf("Synced sources", "judged"));
+    expect(judged[3]).toContain(`${STATE_WORDS.behind}http_403`);
+    expect(judged[4]).toContain(listTime(last));
+    expect(judged[5]).toContain("2h 0m / 3h 0m · past its bound");
+    expect(judged[6]).toContain("5 req/s");
+    const older = cells(await rowOf("Synced sources", "older"));
+    expect(older[3]).toBe("—");
+    expect(older[5]).toBe("—");
+    expect(older[6]).toBe("—");
+    // A live entry without breaker fields shows a dash in their cells.
+    const warehouse = cells(await rowOf("Live sources", "warehouse"));
+    expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
+  });
+
+  it("hides the live table with a line where the server does not list live sources", async () => {
+    asNamespaceAdmin(["team-a"]);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listLiveSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(await screen.findByText("This server does not list live sources yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Live sources" })).toBeNull();
+  });
+
+  it("names the namespaces whose read failed and keeps the others' rows", async () => {
+    asNamespaceAdmin(["team-a", "team-b"]);
+    vi.mocked(listKnowledgeSources).mockImplementation(async (id) => {
+      if (id.namespace === "team-b") throw new ApiError({ status: 503, code: "", message: "", requestId: "req-9" });
+      return { sources: [entry("handbook", {})], enabled: true };
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    const line = await screen.findByText(/couldn't read the sources of team-b/);
+    expect(line.closest("[role=status]")).toHaveTextContent("Request id req-9.");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
