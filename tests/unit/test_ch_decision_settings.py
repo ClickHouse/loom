@@ -42,6 +42,7 @@ from server.auth.alias_rows import AliasClaim
 # check (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.reader_identity import ReaderIdentity
+from server.cli import authority_switch
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
@@ -1052,6 +1053,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "turn key marker read": lambda c: idempotency.read_marker(
         idempotency.Scope(key="key-1", org="acme", subject="alice")
     ),
+    # What a retry replays once the switch hands the authority to Postgres.
+    "authority switch idempotency copy": lambda c: authority_switch._copy_idempotency(c, None),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
