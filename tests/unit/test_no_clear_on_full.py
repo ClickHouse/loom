@@ -10,9 +10,9 @@ site not listed fails, and so does a listed one that no longer matches.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter some function writes into directly, and
    that the module never measures with `len()`. A local name a function binds to the map
-   with a plain assignment (`learned = _TRAITS`) stands for it in that function's own
-   writes and `len()` calls, and in its calls to a function the module also hands the map
-   by name; one bound with an annotation is not followed. Callees are matched by name: a
+   with a plain assignment (`learned = _TRAITS`, `a = b = _TRAITS`) stands for it in that
+   function's own writes and `len()` calls, and in its calls to a function the module also
+   hands one of its maps by name; one bound with an annotation is not followed. Callees are matched by name: a
    parameter that any function so named writes counts as written, and as measured when
    every function of the module so named that writes it also measures it. A map handed on
    by a function that only hands it to another is not followed. Each listed one carries a
@@ -495,12 +495,11 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     written: set[str] = set()
     for fn, _ in functions:
         alias = {
-            n.targets[0].id: n.value.id
+            target.id: n.value.id
             for n in ast.walk(fn)
-            if isinstance(n, ast.Assign)
-            and isinstance(n.targets[0], ast.Name)
-            and isinstance(n.value, ast.Name)
-            and n.value.id in maps
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in maps
+            for target in n.targets
+            if isinstance(target, ast.Name)
         }
         written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
         measured |= {alias[name] for name in _uses(ast.walk(fn), own)[1] if name in alias}
@@ -679,6 +678,8 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
         "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
         "_X = {}\ndef f(k, m=None):\n    if m is None:\n        m = _X\n    m[k] = 1\n",
+        "_X = {}\ndef f(k):\n    m = n = _X\n    n[k] = 1\n",
+        # h hands _X to the unwritten k, so only f's alias writes it.
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef h(k):\n    _planted_put(k, _X)\n"
         "def f(k):\n    m = _X\n    _planted_put(m, k)\n",
     ],
@@ -696,6 +697,9 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         "_X = {}\ndef f(k):\n    m = _X\n    if len(m) < 8:\n        m[k] = 1\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
+        # f's alias is written and measured through the callee h hands _X to.
+        "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "def h(k):\n    _planted_put(k, _X)\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
     ],
 )
 def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
@@ -716,9 +720,9 @@ def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
     ],
 )
 def test_a_write_the_census_does_not_follow_is_not_found(source: str) -> None:
-    """Each case writes the map and never measures it, through a path the docstring says
-    the census does not follow: it fails when that path is followed, and the docstring
-    then needs to say so."""
+    """Each case writes the map and never measures it, through a path census 2 of the
+    module docstring says it does not follow: it fails when that path is followed, and
+    the docstring then needs to say so."""
     assert _walk(source, unbounded_maps) == set()
 
 

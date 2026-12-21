@@ -596,6 +596,7 @@ async def _handled_within_budget(
             rl_ns=call.rl_ns,
             rl_org=call.rl_org,
             elapsed_ms=elapsed_ms,
+            listing=call.listing,
         )
 
     # Timed from the request's start, so the gates before the handler count.

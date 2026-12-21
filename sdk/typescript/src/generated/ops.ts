@@ -12756,12 +12756,19 @@ export interface LiveCallIn {
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
   estimate_only?: boolean;
+  max_rows?: number | null;
+  format?: "objects" | "table" | "csv";
 }
 
 export interface LiveQueryInput {
   reply_chars?: number | null;
   org: string;
-  calls: LiveCallIn[];
+  calls?: LiveCallIn[] | null;
+  handle?: string | null;
+  offset?: number;
+  limit?: number;
+  format?: "objects" | "table" | "csv";
+  handle_ttl_s?: number | null;
   deadline_ms?: number | null;
   max_age_s?: number | null;
 }
@@ -12774,11 +12781,14 @@ export interface LiveCallResult {
   reason?: string | null;
   retry_after_s?: number | null;
   columns?: Array<[string, string]> | null;
-  rows?: Array<Record<string, unknown>> | null;
+  rows?: unknown[] | string | null;
+  constants?: Record<string, unknown> | null;
   row_count?: number;
   rows_total?: number | null;
   rows_total_at_least?: number | null;
   truncated?: boolean;
+  cut?: Cut | null;
+  handle?: LiveHandleRef | null;
   as_of?: string | null;
   complete_through?: string | null;
   provisional?: boolean;
@@ -12787,6 +12797,7 @@ export interface LiveCallResult {
   hint?: string | null;
   operation_digest?: string | null;
   rewrite?: Record<string, unknown> | null;
+  receipt?: LiveReceipt | null;
 }
 
 export interface LiveCallSource {
@@ -12795,6 +12806,14 @@ export interface LiveCallSource {
   engine: string;
   credential_mode: string;
   mode?: "live";
+}
+
+export interface LiveHandleRef {
+  id: string;
+  expires_at: string; // date-time
+  bytes: number;
+  rows_total?: number | null;
+  rows_total_at_least?: number | null;
 }
 
 export interface LiveCallStats {
@@ -12812,6 +12831,14 @@ export interface LiveCallEstimate {
   ceiling: number;
   estimable: boolean;
   counts_withheld?: boolean;
+}
+
+export interface LiveReceipt {
+  digest: string;
+  op: string;
+  params: Record<string, unknown>;
+  params_digest: string;
+  rows: number;
 }
 
 export interface LiveQueryOutput {

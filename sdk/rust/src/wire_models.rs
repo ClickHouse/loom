@@ -62155,6 +62155,39 @@ pub enum LiveCallResultStatus {
     Skipped,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum LiveCallResultRows {
+    Variant0(Vec<Value>),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for LiveCallResultRows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Vec<Value>>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for LiveCallResultRows",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveHandleRef {
+    pub id: String,
+    pub expires_at: String,
+    pub bytes: Integer,
+    #[serde(default = "default_live_handle_ref_rows_total")]
+    pub rows_total: Option<Integer>,
+    #[serde(default = "default_live_handle_ref_rows_total_at_least")]
+    pub rows_total_at_least: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCallStats {
@@ -62185,6 +62218,16 @@ pub struct LiveCallEstimate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LiveReceipt {
+    pub digest: String,
+    pub op: String,
+    pub params: std::collections::HashMap<String, Value>,
+    pub params_digest: String,
+    pub rows: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LiveCallResult {
     pub id: String,
     pub op: String,
@@ -62198,7 +62241,9 @@ pub struct LiveCallResult {
     #[serde(default = "default_live_call_result_columns")]
     pub columns: Option<Vec<(String, String)>>,
     #[serde(default = "default_live_call_result_rows")]
-    pub rows: Option<Vec<std::collections::HashMap<String, Value>>>,
+    pub rows: Option<LiveCallResultRows>,
+    #[serde(default = "default_live_call_result_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_live_call_result_row_count")]
     pub row_count: Integer,
     #[serde(default = "default_live_call_result_rows_total")]
@@ -62207,6 +62252,10 @@ pub struct LiveCallResult {
     pub rows_total_at_least: Option<Integer>,
     #[serde(default = "default_live_call_result_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_live_call_result_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_live_call_result_handle")]
+    pub handle: Option<LiveHandleRef>,
     #[serde(default = "default_live_call_result_as_of")]
     pub as_of: Option<String>,
     #[serde(default = "default_live_call_result_complete_through")]
@@ -62223,6 +62272,8 @@ pub struct LiveCallResult {
     pub operation_digest: Option<String>,
     #[serde(default = "default_live_call_result_rewrite")]
     pub rewrite: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_call_result_receipt")]
+    pub receipt: Option<LiveReceipt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62310,6 +62361,17 @@ impl<'de> Deserialize<'de> for LiveCallInParamsValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveCallInFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
+    #[serde(rename = "csv")]
+    Csv,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCallIn {
@@ -62338,6 +62400,18 @@ pub struct LiveCallIn {
         deserialize_with = "present_value"
     )]
     pub estimate_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub max_rows: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<LiveCallInFormat>,
 }
 impl LiveCallIn {
     pub fn new(op: impl Into<String>) -> Self {
@@ -62347,6 +62421,8 @@ impl LiveCallIn {
             params: None,
             fields: None,
             estimate_only: None,
+            max_rows: None,
+            format: None,
         }
     }
     pub fn id(mut self, id: impl Into<String>) -> Self {
@@ -62376,6 +62452,29 @@ impl LiveCallIn {
         self.estimate_only = Some(estimate_only);
         self
     }
+    pub fn max_rows(mut self, max_rows: impl Into<Integer>) -> Self {
+        self.max_rows = Some(Some(max_rows.into()));
+        self
+    }
+    pub fn max_rows_null(mut self) -> Self {
+        self.max_rows = Some(None);
+        self
+    }
+    pub fn format(mut self, format: LiveCallInFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveQueryInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
+    #[serde(rename = "csv")]
+    Csv,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62393,7 +62492,42 @@ pub struct LiveQueryInput {
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
-    pub calls: Vec<LiveCallIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub calls: Option<Option<Vec<LiveCallIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub handle: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub offset: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<LiveQueryInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub handle_ttl_s: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62407,12 +62541,22 @@ pub struct LiveQueryInput {
     )]
     pub max_age_s: Option<Option<f64>>,
 }
+impl Default for LiveQueryInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl LiveQueryInput {
-    pub fn new(calls: Vec<LiveCallIn>) -> Self {
+    pub fn new() -> Self {
         Self {
             reply_chars: None,
             org: None,
-            calls,
+            calls: None,
+            handle: None,
+            offset: None,
+            limit: None,
+            format: None,
+            handle_ttl_s: None,
             deadline_ms: None,
             max_age_s: None,
         }
@@ -62427,6 +62571,42 @@ impl LiveQueryInput {
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn calls(mut self, calls: Vec<LiveCallIn>) -> Self {
+        self.calls = Some(Some(calls));
+        self
+    }
+    pub fn calls_null(mut self) -> Self {
+        self.calls = Some(None);
+        self
+    }
+    pub fn handle(mut self, handle: impl Into<String>) -> Self {
+        self.handle = Some(Some(handle.into()));
+        self
+    }
+    pub fn handle_null(mut self) -> Self {
+        self.handle = Some(None);
+        self
+    }
+    pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
+        self.offset = Some(offset.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn format(mut self, format: LiveQueryInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn handle_ttl_s(mut self, handle_ttl_s: impl Into<Integer>) -> Self {
+        self.handle_ttl_s = Some(Some(handle_ttl_s.into()));
+        self
+    }
+    pub fn handle_ttl_s_null(mut self) -> Self {
+        self.handle_ttl_s = Some(None);
         self
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
@@ -124448,7 +124628,10 @@ fn default_live_call_result_retry_after_s() -> Option<f64> {
 fn default_live_call_result_columns() -> Option<Vec<(String, String)>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_live_call_result_rows() -> Option<Vec<std::collections::HashMap<String, Value>>> {
+fn default_live_call_result_rows() -> Option<LiveCallResultRows> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_constants() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_row_count() -> Integer {
@@ -124462,6 +124645,18 @@ fn default_live_call_result_rows_total_at_least() -> Option<Integer> {
 }
 fn default_live_call_result_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_live_call_result_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_handle_ref_rows_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_handle_ref_rows_total_at_least() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_handle() -> Option<LiveHandleRef> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_as_of() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -124506,6 +124701,9 @@ fn default_live_call_result_operation_digest() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_rewrite() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_receipt() -> Option<LiveReceipt> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_operation_card_tags() -> Vec<String> {

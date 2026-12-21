@@ -1952,6 +1952,14 @@ them. A namespace erasure the previous build runs leaves the rules stored in tha
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+After a rollback to a build without live handles, the pages of cut live results the newer
+build stored in `loom.live_handles` stay until their TTL drops them: up to
+`live_handle_ttl_s` after they were written (at most 86,400 s, 900 s by default), 900 s
+more, then within 75 minutes. Nothing reads them, but a namespace or user erasure the
+previous build completes meanwhile leaves its pages, upstream rows and the calls that made
+them, and reports no residue: that build's erasure has no step for the table. Request each
+such erasure again once the newer build serves alone
+([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
