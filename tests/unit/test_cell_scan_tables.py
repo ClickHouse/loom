@@ -23,6 +23,7 @@ _DATA_TABLES = frozenset(
         "loom.analysis_canary",
         "loom.audit_log",
         "loom.blacklist",
+        "loom.delegation_consents",
         "loom.document_facet_items",
         "loom.document_facets",
         "loom.item_derivations",

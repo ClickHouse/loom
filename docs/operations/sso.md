@@ -749,6 +749,45 @@ they chose and belongs to them: revoking the person ends it. One a third-party
 MCP client's session creates ends with that session. Long-running bots use one
 of the above, so they do not stop with someone's offboarding.
 
+### Bots that read as a person
+
+A bot registered with `--delegation consented` may ask people for consent to read as
+them. It needs a key and at least one `--redirect-uri`, each an https URL of at most 2048
+characters with no fragment and no user name, at most 10; a platform-admin bot is refused:
+
+```bash
+loom bot create --name helpdesk --org acme --namespace-role support=viewer \
+  --generate-key helpdesk.pem --delegation consented \
+  --redirect-uri https://helpdesk.example.com/loom/callback
+```
+
+The bot calls `delegation.consent_link` with its own token, naming the person's address on
+its platform, one of its redirect URIs exactly, its PKCE challenge and its own state. The
+answer is a link to the authorization page (`/oauth/delegate`) that lasts
+`LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The person opens it and signs in
+through the org's identity provider, or with a password where the org has none. The page
+names the bot and its org, the namespaces and roles it would read as the person, the
+audiences and the expiry (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says
+who is signed in. Approve records the consent in `loom.delegation_consents` and sends the
+browser back to the redirect URI with a single-use code, which lasts 60 s, and the bot's
+state; Deny records nothing and sends `error=access_denied`.
+
+The page shows only what the person may read: a namespace of the bot's that is restricted
+and holds no grant of the person's, or a collection the person cannot read, is left out with
+no name or count, and the consent records exactly the namespaces shown. A person other than
+the one the link was made for, or of another org, gets a refusal page and nothing is
+recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A link is approved
+once: a second approval answers 409 and records nothing.
+
+Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
+`AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
+as people here. The link and the page also wait until every replica runs migration 319
+(503 `rollout_incomplete` until then). A replace of a consented bot sends
+`--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
+rotation never turns delegation off by omission. `loom bot list` labels such a bot "reads
+as consenting people". A user erasure revokes and deletes the consents the person gave, and
+a namespace erasure those that name the namespace.
+
 ## Sessions and logout
 
 - The dashboard's SSO token lasts an hour. After that the user clicks the
@@ -782,7 +821,8 @@ of the above, so they do not stop with someone's offboarding.
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
-  `auth.scim_deleted`, `auth.scim_collateral`.
+  `auth.scim_deleted`, `auth.scim_collateral`, `auth.delegation_granted`,
+  `auth.delegation_revoked`.
 
 ## Deprovisioning with SCIM
 

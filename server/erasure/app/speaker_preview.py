@@ -40,6 +40,7 @@ from typing import Any, cast
 from server.auth import authz
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
@@ -65,12 +66,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app.speaker_authz import (
-    OrgWideView,
-    across_namespaces,
-    admits_org_wide,
-    org_wide_view,
-)
+from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (

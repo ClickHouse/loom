@@ -15,7 +15,6 @@ from server.auth import bot_flags, machines, revocation
 from server.identity.app import account_admin
 from server.identity.store import namespaces
 
-_LATER = "(this release cannot set it; set it from a later one)"
 _URI = "https://bot.example.com/back"
 
 
@@ -72,7 +71,7 @@ def _bot(**flags: Any) -> machines.Machine:
 
 @pytest.fixture
 def consenting(store: _Store) -> machines.Machine:
-    """A saved bot whose row carries attributes this release does not set."""
+    """A saved bot that reads as consenting people."""
     saved: machines.Machine = {**_bot(), "delegation": "consented", "redirect_uris": [_URI]}
     store.rows["triage"] = saved
     return saved
@@ -84,9 +83,8 @@ async def test_a_replace_that_names_neither_attribute_saves_nothing(
     with pytest.raises(ValueError) as e:
         await account_admin.create_bot(_bot(), by="ops", replace=True)
     assert str(e.value) == (
-        f"replacing bot 'triage' would drop --delegation consented {_LATER}, "
-        f"--redirect-uri {_URI} {_LATER}; pass them again, or clear_flags (--clear-flags) "
-        "to drop them"
+        f"replacing bot 'triage' would drop --delegation consented, --redirect-uri {_URI}; "
+        "pass them again, or clear_flags (--clear-flags) to drop them"
     )
     assert store.saves == [] and store.ended == []
 

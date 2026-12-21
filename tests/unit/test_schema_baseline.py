@@ -22,6 +22,9 @@ BASELINE = MIGRATIONS / "016_baseline.sql"
 # other census table carries no TTL: Loom deletes memory only when its writer
 # asks.
 TRANSIENT_TABLES = {
+    "delegation_consents": (
+        "consent versions a year past expiry; the audit log and journal keep the history"
+    ),
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
@@ -392,6 +395,7 @@ def test_the_journal_files() -> None:
         "322_egress_implicit_gate.sql",
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
+        "322_delegation_consents.sql",
     ]
 
 

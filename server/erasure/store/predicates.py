@@ -319,6 +319,16 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
+# A consent the user gave a bot or approved, under either spelling of a person's subject:
+# the bare handle a sign-in carries and the `user:` principal.
+CONSENT_PERSON = (
+    "(person_id IN ({uid:String}, concat('user:', {uid:String})) "
+    "OR granted_by IN ({uid:String}, concat('user:', {uid:String})))"
+)
+# A consent that names the namespace, written around `namespace = {ns:String}` so a list
+# scope's rewrite (`ns_list_predicate`) applies to it too.
+CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, namespaces)"
+
 
 # The kinds of principal that stand for a user, as `label_actors` lists them: a person,
 # an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and

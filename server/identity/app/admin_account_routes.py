@@ -262,6 +262,10 @@ class BotInput(_Input):
     grants_only_max_role: Literal["viewer", "writer"] = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
     acting_for: Literal["attribution", "strict"] = "attribution"
+    # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
+    delegation: Literal["", "consented"] = ""
+    # Where a person who answers its consent link is sent back; https, matched exactly.
+    redirect_uris: list[str] = Field([], max_length=10)
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -323,6 +327,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             grants_only=input.grants_only,
             grants_only_max_role=input.grants_only_max_role,
             acting_for=input.acting_for,
+            delegation=input.delegation,
+            redirect_uris=input.redirect_uris,
         )
     except ValueError as e:
         raise _invalid(e) from None
