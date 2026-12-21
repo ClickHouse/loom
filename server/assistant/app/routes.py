@@ -225,7 +225,7 @@ class _Row:
 
 def _classed(auth: AuthInfo) -> AuthInfo | None:
     """The principal a request is classed as: none for the auth-off single user, which
-    stands in for a request without a token and is classed as the transports class one."""
+    stands in for a request without a token and is classed as such a request is."""
     return None if runtime.single_user(auth) else auth
 
 

@@ -9,8 +9,8 @@ two views of the cache:
   transport's rate-limit check runs BEFORE authorization (an anonymous
   request must 401 without touching a tenant's bucket), so it may not read
   the registry; it takes what the cache holds, and the request's hint
-  otherwise. A call without a principal neither reads nor fills it: its class is its
-  hint, whatever another caller cached.
+  otherwise. A call without a principal never reads it: its class is its hint, whatever
+  the cache holds.
 * `registry_class(org, namespace)` — the point read, after authorization,
   filling the cache. Best-effort: a registry failure yields '' (no row) and
   is retried on the next request. Never raises.
@@ -135,8 +135,8 @@ def classify_cached(
     """The request's class from what is known WITHOUT a read: the token claim,
     the cached registry class, the request's hint (its field / tag /
     consumer, or a bench-prefixed namespace). For the rate-limit check that
-    runs before authorization. Without a principal the cache is not read: such
-    a call never fills it, so what it holds is another caller's."""
+    runs before authorization. Without a principal the cache is not read: what it
+    holds may be another caller's."""
     from server.observability.traffic_class import request_hint, resolve_traffic_class
 
     claim = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""

@@ -9,6 +9,7 @@ cost.summary dimension, the token claim and the registry row.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -338,6 +339,21 @@ async def test_the_assistants_auth_off_stand_in_classes_as_a_call_without_a_prin
     await routes._classify(you, "o", "n", {})
     assert tc.current_traffic_class() == "interactive"
     assert ch.calls == [] and reg.cached_class("o", "n") is None
+    # a signed-in call fills the cache; the stand-in's early charge still takes its hint
+    assert await reg.classify(SimpleNamespace(traffic_class=""), "o", "n", {}) == (
+        "production",
+        tc.SOURCE_NAMESPACE,
+    )
+    charged: list[str] = []
+
+    def charge_route(op: str, auth: object, *, traffic_class: str) -> SimpleNamespace:
+        charged.append(traffic_class)
+        return SimpleNamespace(settle=lambda: None)
+
+    monkeypatch.setattr("server.core.ratelimit.charge_route", charge_route)
+    with contextlib.ExitStack() as slots:
+        routes._charge(you, "n", {}, slots)
+    assert charged == ["interactive"]
 
 
 # ---------------------------------------------------------------- rate buckets
