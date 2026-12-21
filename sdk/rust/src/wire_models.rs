@@ -36558,6 +36558,8 @@ pub struct SpeakerCodeRow {
 pub struct SpeakerMirrorLine {
     pub code: String,
     pub sources: Vec<String>,
+    #[serde(default = "default_speaker_mirror_line_retiring")]
+    pub retiring: Vec<String>,
     #[serde(default = "default_speaker_mirror_line_count")]
     pub count: Option<Integer>,
 }
@@ -119178,6 +119180,9 @@ fn default_speaker_preview_namespace_code_rows() -> Vec<SpeakerCodeRow> {
 }
 fn default_speaker_preview_namespace_code_rows_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_mirror_line_retiring() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_speaker_mirror_line_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

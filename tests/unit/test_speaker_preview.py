@@ -657,10 +657,16 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
 
 async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world: World) -> None:
     """Fails when a mirror's line is left out where the person has no items there, differs
-    with the count of their items, or counts them for anyone but a platform admin."""
+    with the count of their items, counts them for anyone but a platform admin, or does
+    not name the source whose copies its switch off `mirrored` is retiring."""
     world.admin_of = {"eng"}
     world.sources = docs.SpeakerSources(
-        ORG, (), {}, frozenset(), mirrors={"eng": {MIRROR: ("Team Drive", "Wiki")}}
+        ORG,
+        (),
+        {},
+        frozenset(),
+        mirrors={"eng": {MIRROR: ("Team Drive", "Wiki")}},
+        retiring=frozenset({("eng", "Wiki"), ("ops", "Team Drive")}),
     )
     lines = []
     for docs_there in ([], [_ana(ns=MIRROR, uri=f"zoom://m/{i}") for i in range(37)]):
@@ -669,9 +675,13 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
         [line] = out.namespaces[0].mirrors
         lines.append(line.model_dump())
         assert out.namespaces[0].unchecked == []
-    assert (
-        lines[0] == lines[1] == {"code": MIRROR, "sources": ["Team Drive", "Wiki"], "count": None}
-    )
+    assert lines[0] == lines[1]
+    assert lines[0] == {
+        "code": MIRROR,
+        "sources": ["Team Drive", "Wiki"],
+        "retiring": ["Wiki"],
+        "count": None,
+    }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
     assert out.namespaces[0].mirrors[0].count == 37
@@ -759,20 +769,23 @@ async def test_the_sources_read_group_the_per_item_sources_by_their_namespaces_m
         assert live_only
         return {MIRROR: "eng"}
 
-    counted: list[str] = []
+    counted: list[list[str]] = []
+    ids = {s.source_id: s.name for s in found}
 
-    async def copies_left_at(src: KnowledgeSource, home: str) -> int:
-        counted.append(src.name)
+    async def holding_at(org: str, home: str, source_ids: list[str]) -> set[str]:
+        counted.append(sorted(ids[i] for i in source_ids))
         assert home == MIRROR
-        return 3 if src.name == "Notes" else 0  # those a switch left until they are retired
+        # Those a switch left until they are retired.
+        return {i for i in source_ids if ids[i] == "Notes"}
 
     monkeypatch.setattr(docs.sources_store, "active_sources_in", active_sources_in)
     monkeypatch.setattr(app_mirrors, "mirrors_of", mirrors_of)
-    monkeypatch.setattr(source_retirements, "copies_left_at", copies_left_at)
+    monkeypatch.setattr(source_retirements, "holding_at", holding_at)
     srcs = await docs.sources_of(ORG, ["eng", "ops"])
     assert srcs.mirrors == {"eng": {MIRROR: ("Notes", "Team Drive", "Wiki")}}
+    assert srcs.retiring == frozenset({("eng", "Notes")})
     assert asked == [["eng", "ops"]]  # one read, of the namespaces holding a per-item source
-    assert sorted(counted) == ["Drafts", "Notes"]  # a worker's at namespace access only
+    assert counted == [["Drafts", "Notes"]]  # a worker's at namespace access only, at once
 
 
 async def test_a_transcript_with_no_map_is_counted_for_an_email_preview(world: World) -> None:
@@ -1238,6 +1251,20 @@ async def test_namespaces_left_at_the_deadline_are_unchecked(
     assert [b.namespace for b in out.namespaces] == ["ns0", "ns1"]
     assert out.unchecked_namespaces == ["ns2", "ns3", "ns4"]
     assert out.truncated and out.leads_with_unchecked
+
+
+async def test_a_namespace_whose_mirror_copies_were_not_counted_is_unchecked(
+    world: World,
+) -> None:
+    """Fails when a namespace past the sources whose mirror copies one preview counts is
+    searched with a mirror line that may leave copies out, or dropped from the answer
+    instead of named unchecked."""
+    world.discussion, world.docs = ["eng", "ops"], [_ana(), _ana(ns="ops")]
+    world.sources = docs.SpeakerSources(ORG, (), {}, frozenset(), uncounted=frozenset({"ops"}))
+    out = await sp.speaker_preview(_input(["*"]), caller=ORG_ADMIN)
+    assert [b.namespace for b in out.namespaces] == ["eng"]
+    assert out.unchecked_namespaces == ["ops"]
+    assert out.truncated
 
 
 async def test_the_deadline_counts_from_the_calls_start(

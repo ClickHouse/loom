@@ -16,6 +16,7 @@ import {
   type MatchStep,
   type PerDocument,
   type SpeakerMatchedId,
+  type SpeakerMirrorLine,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
@@ -59,7 +60,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 worker sources whose copies in a mirror it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview names the person by accounts in other sources alone, which an erasure does not take: the change-history rows and mirror copies it lists are for review only.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -251,7 +252,7 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
     );
   }
   for (const b of answer.namespaces) {
-    for (const m of b.mirrors ?? []) lines.push(mirrorLine(m.sources));
+    for (const m of b.mirrors ?? []) lines.push(mirrorLine(m));
     const rows = (b.code_rows ?? []).length + (b.code_rows_more ?? 0);
     if (rows > 0) {
       lines.push(
@@ -268,10 +269,26 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   return lines;
 }
 
-/** What a mirror line says: the per-item copies a person erasure leaves. */
-export function mirrorLine(sources: string[], count?: number | null): string {
+/** What a mirror line says: the per-item copies a person erasure leaves, and those of a
+ *  source no longer mirrored, which the switch is retiring. */
+export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">, count?: number | null): string {
+  const retiring = new Set(line.retiring ?? []);
+  const kept = line.sources.filter((s) => !retiring.has(s));
+  const gone = line.sources.filter((s) => retiring.has(s));
   const theirs = count == null ? "" : ` (${plural(count, "document", "documents")} of this person's there)`;
-  return `${sources.join(", ")} ${sources.length === 1 ? "keeps" : "keep"} per-item copies in a mirror${theirs}: this erasure does not change them. Removing the source or erasing the namespace removes them.`;
+  const said: string[] = [];
+  if (kept.length > 0) {
+    said.push(
+      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in a mirror${theirs}: this erasure does not change them. Removing the source or erasing the namespace removes them.`,
+    );
+  }
+  if (gone.length > 0) {
+    const one = gone.length === 1;
+    said.push(
+      `${gone.join(", ")} ${one ? "is" : "are"} no longer mirrored: ${one ? "its" : "their"} copies in a mirror${kept.length > 0 ? "" : theirs} are being retired by the switch and need no action.`,
+    );
+  }
+  return said.join(" ");
 }
 
 /** One matched account, once for every block that answers it, with the namespaces it was
@@ -877,7 +894,7 @@ function PreviewStep({
           <Alert
             key={`${b.namespace}/${m.code}`}
             state="info"
-            text={`${where(b.namespace)}${mirrorLine(m.sources, m.count)}`}
+            text={`${where(b.namespace)}${mirrorLine(m, m.count)}`}
           />
         )),
       )}

@@ -226,12 +226,14 @@ namespace, the first live mirror by name as the sync reads it; a source's regist
 names none): the mirror's name and the sources whose copies it holds, and the person's
 live documents there (S1c) for a platform admin only. A per-item source is a mirrored one,
 or one assigned to a worker and switched to `namespace` access while the copies the switch
-left in the mirror wait to be retired: each such source's copies there are counted as its
-retirement counts them (`source_retirements.copies_left_at`), and one with none left there
-is on no line. A namespace with no live mirror yet holds no copy and answers no line. The
-line is the same whether the person has items there or not, so it tells nobody else
-anything. A person erasure changes neither the change-history rows nor a mirror's copies:
-removing the source or erasing the namespace removes the copies.
+left in the mirror wait to be retired: such sources' copies there are counted as their
+retirement counts them (`source_retirements.holding_at`), one read of each mirror for all
+of its such sources, and one with none left there is on no line. A namespace with no live
+mirror yet holds no copy and answers no line. The line is the same whether the person has
+items there or not, so it tells nobody else anything. A person erasure changes neither the
+change-history rows nor a mirror's copies: removing the source or erasing the namespace
+removes the copies. The line names a switched source in `retiring`: the switch is retiring
+its copies, which need no action.
 
 ## Statements
 
@@ -283,24 +285,28 @@ more than 1,000 owed heads is not read in part: it is answered in
 ## Bounds
 
 One call holds at most 4 namespace blocks at once, each reading pages of 20 documents, so
-memory stays bounded whatever the namespaces hold. One 20-second deadline covers the
-call: the chat lookups by email and the names passes end within its first 10 seconds
-(each Slack call bounded by the time left), no block starts after it, and a namespace
-left is answered in `unchecked_namespaces`, never dropped. A namespace lists at most 1,000 live and 1,000
-deleted documents, and counts the rest in `documents_more`: every head past the list
-whose map names one of the person's keys (S1c), not only the one S1 read past it. At most
-200 titles and 500 decisions of each kind, and 1,000 change-history rows (the rest counted
-in `code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
+memory stays bounded whatever the namespaces hold. One 20-second deadline covers the call:
+the chat lookups by email and the names passes end within its first 10 seconds (each Slack
+call bounded by the time left), no block starts after it, and a namespace left is answered
+in `unchecked_namespaces`, never dropped. The mirror lines count the copies of at most 200
+worker sources at namespace access, in namespace order (`MAX_SWITCHED_COUNTED`), so at
+most 200 mirrors are read, 4 at once, each in one ClickHouse statement and, under the
+Postgres memory authority, one Postgres statement before it; a namespace holding one past
+them is answered in `unchecked_namespaces`. A namespace lists at most 1,000 live and 1,000
+deleted documents, and counts the rest in `documents_more`: every head past the list whose
+map names one of the person's keys (S1c), not only the one S1 read past it. At most 200
+titles and 500 decisions of each kind, and 1,000 change-history rows (the rest counted in
+`code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
 (`every_namespace_scope`: no restricted namespace it may not read, no collection it may
 not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
 by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
-the preview 422 `preview_org_too_large`, naming and counting none of them, since the
-count of a view's namespaces is itself something the caller may not be meant to learn;
-the message names the setting and `namespace.list`, and previews of named namespaces,
-500 a call, reach every one. The dashboard answers the refusal with its own line and
-opens the Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from
-FILE` previews the next 500 namespaces a saved preview did not check, its saved file
-listing the rest.
+the preview 422 `preview_org_too_large`, naming and counting none of them, since the count
+of a view's namespaces is itself something the caller may not be meant to learn; the
+message names the setting and `namespace.list`, and previews of named namespaces, 500 a
+call, reach every one. The dashboard answers the refusal with its own line and opens the
+Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from FILE`
+previews the next 500 namespaces a saved preview did not check, its saved file listing the
+rest.
 
 ## Legal holds
 

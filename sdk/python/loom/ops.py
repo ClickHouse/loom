@@ -16512,6 +16512,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
 
     code: Required[str]
     sources: Required[list[str]]
+    retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
 
 

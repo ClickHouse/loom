@@ -5897,6 +5897,7 @@ export interface SpeakerCodeRow {
 export interface SpeakerMirrorLine {
   code: string;
   sources: string[];
+  retiring?: string[];
   count?: number | null;
 }
 

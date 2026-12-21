@@ -22637,9 +22637,10 @@ type SpeakerMatchedID struct {
 
 // SpeakerMirrorLine is a model used by Loom operations.
 type SpeakerMirrorLine struct {
-	Code    string          `json:"code"`
-	Sources []string        `json:"sources"`
-	Count   Optional[int64] `json:"count,omitempty"`
+	Code     string          `json:"code"`
+	Sources  []string        `json:"sources"`
+	Retiring *[]string       `json:"retiring,omitempty"`
+	Count    Optional[int64] `json:"count,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.

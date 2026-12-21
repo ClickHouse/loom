@@ -247,10 +247,14 @@ class SpeakerMirrorLine(BaseModel):
     """A mirror that keeps copies of a namespace's per-item sources.
 
     Answered whether or not the person has items there. A person erasure leaves the
-    copies; removing the source or erasing the namespace removes them."""
+    copies; removing the source or erasing the namespace removes them. The copies of a
+    source no longer at `mirrored` access are being retired by the switch and need no
+    action."""
 
     code: str  # the mirror's namespace
     sources: list[str]  # the namespace's sources whose copies it holds
+    # Of `sources`, those no longer at `mirrored` access, whose copies the switch is retiring.
+    retiring: list[str] = Field(default_factory=list)
     count: int | None = None  # the person's live documents there: for a platform admin only
 
 
@@ -344,7 +348,8 @@ class ErasureSpeakerPreviewOutput(BaseModel):
     truncated: bool = False  # more matches than listed, or namespaces left unchecked
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
-    # holding more documents waiting for delivery to ClickHouse than one read lists, or
+    # holding more documents waiting for delivery to ClickHouse than one read lists,
+    # holding a worker source past the 200 whose copies in a mirror one preview counts, or
     # whose chat member ids would take the person's past the 20 an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search

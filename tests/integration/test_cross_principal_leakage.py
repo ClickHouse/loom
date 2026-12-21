@@ -14262,7 +14262,8 @@ async def test_a_speaker_previews_accounts_rows_and_mirrors_show_nothing_past_th
     every namespace by the email and a code-host login: A's member id and mirror line are
     answered (the positive control) with no change-history row, and none of R's or B's
     member ids, threads or mirrors is in any field. R's admin reads R's and B's admin B's
-    (the positive controls). The change-history rows of a repository are the next case's."""
+    (the positive controls). A repository's change-history rows are checked by
+    `test_a_speaker_previews_change_history_rows_only_in_the_repositorys_org`."""
     from server.knowledge.domain.access_list import AccessList
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _mirrored_copy, _speakers

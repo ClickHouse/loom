@@ -338,7 +338,7 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]) -> list[str]:
     """What an erasure of this saved preview leaves, printed before it is confirmed.
     `session` is the run's session options, which a printed command carries."""
-    from loom.cli_erasure import _doc_line, ordered_documents
+    from loom.cli_erasure import _doc_line, mirror_sources, ordered_documents
 
     answer = saved.get("answer") or {}
     out: list[str] = []
@@ -350,12 +350,20 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
         )
     for b in answer.get("namespaces") or []:
         for m in b.get("mirrors") or []:
-            names = ", ".join(_escaped(n) for n in m.get("sources") or [])
-            out.append(
-                f"{names} ({_line(b.get('namespace'))}) keeps per-item copies in a mirror: "
-                "this erasure does not change them. Removing the source or erasing the "
-                "namespace removes them."
-            )
+            kept, retiring = mirror_sources(m)
+            if kept:
+                out.append(
+                    f"{kept} ({_line(b.get('namespace'))}) keeps per-item copies in a mirror: "
+                    "this erasure does not change them. Removing the source or erasing the "
+                    "namespace removes them."
+                )
+            if retiring:
+                one = len(retiring) == 1
+                out.append(
+                    f"{', '.join(retiring)} ({_line(b.get('namespace'))}) "
+                    f"{'is' if one else 'are'} no longer mirrored: {'its' if one else 'their'} "
+                    "copies in a mirror are being retired by the switch and need no action."
+                )
         if rows := len(b.get("code_rows") or []) + int(b.get("code_rows_more") or 0):
             out.append(
                 f"{_plural(rows, 'change-history row', 'change-history rows')} by the "
