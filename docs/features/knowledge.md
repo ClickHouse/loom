@@ -3790,8 +3790,8 @@ people, not of named meetings. Every recording option goes in `config`, none in
   and the notice's SHA-256, and `users` and `exclude_users` only as a count and a
   digest. Over MCP the statement is refused: a person gives it.
 - **During an upgrade** such a config is written only once every Loom process runs a
-  build that reads it; until then `add` and `update` answer `OVERLOADED` with
-  `retry_after_s` 30.
+  build that reads it; until then `add` and `update` answer `OVERLOADED` reason
+  `rollout_incomplete` with `retry_after_s` 30.
 - `knowledge.source.update` replaces the stored config with `config`, probed first; a
   changed config lists every window again at the next sync.
 
