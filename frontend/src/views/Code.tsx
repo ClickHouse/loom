@@ -720,9 +720,9 @@ function RepositoriesHome({
     join_policy: "open" | "approval" | "closed",
     opening: boolean,
   ) => {
-    const trunk = b.namespace === trunkOf(g).namespace;
+    const trunk = trunkOf(g)?.namespace === b.namespace;
     if (opening) {
-      const apart = trunk ? keepsOwnReaders(g.branches).map((x) => x.branch) : [];
+      const apart = trunk ? keepsOwnReaders(g.branches, b.namespace).map((x) => x.branch) : [];
       const keeps = apart.length
         ? ` These branches keep their own readers and stay as they are: ${apart.join(", ")}.`
         : "";

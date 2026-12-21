@@ -853,6 +853,11 @@ _UNNOTED_CALLERS = {
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
     ),
+    ("server/code/app/repo_admin.py", "_inheritance_widening_refusal"): (
+        "asks the restricted gate at admin on the op's own namespace, which the role gate "
+        "(`authorize_op`) asked and noted before a stored answer is read; the org admin it "
+        "also needs is the token's own flat role, which a stored answer does not record"
+    ),
     ("server/code/app/repo_admin.py", "handle_code_repo_remove"): (
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"

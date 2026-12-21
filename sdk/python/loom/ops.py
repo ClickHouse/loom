@@ -13235,6 +13235,7 @@ class CodeRepoSummary(TypedDict, total=False):
         ]
     ]
     may_turn_on_inheritance: NotRequired[bool]
+    trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]

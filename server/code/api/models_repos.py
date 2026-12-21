@@ -283,6 +283,10 @@ class CodeRepoSummary(ProjectedRow):
     # False on every other row: a standard repository's branch admin turns it on from
     # `my_role`.
     may_turn_on_inheritance: bool = False
+    # The namespace of the repository's trunk, whose access change also reaches every
+    # branch that takes its readers: the row's own on the trunk, '' where the repository
+    # has none and on a row the caller may not read.
+    trunk_namespace: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
     docs_namespace: str = ""
@@ -528,7 +532,7 @@ class CodeRepoSetAccessInput(BaseModel):
     # change nothing.
     dry_run: bool = False
     # The `preview_sha256` of the dry run this call confirms.
-    preview_sha256: str = Field("", max_length=64)
+    preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
 
 
 class InheritancePreview(BaseModel):

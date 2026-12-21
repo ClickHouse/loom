@@ -62,6 +62,7 @@ import {
   primaryAction,
   RECORD_NOUN,
   retireAllTargets,
+  takesTrunkReaders,
   trunkOf,
   verbForState,
   waiting,
@@ -1250,18 +1251,20 @@ function AccessControls({
   );
 }
 
-/** A branch's line about its trunk's readers, with the switch that turns them on or off. */
+/** A branch's line about its trunk's readers, with the switch that turns them on or off; a
+ *  row with no trunk has its name alone. */
 function TrunkReadersRow({ branch, busy, actions }: { branch: CodeRepoSummary; busy: boolean; actions: CodeActions }) {
   const line = inheritanceLine(branch);
   const sw = inheritSwitch(branch);
   const noteId = useId();
+  const switchable = !!actions.onSetInheritance && !!branch.inheritance;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span>
         <span className="font-medium">{branch.branch}</span>
         {line && <span className="text-text-muted"> · {line}</span>}
       </span>
-      {actions.onSetInheritance && (
+      {switchable && (
         <Switch
           aria-label={`Inherit trunk access: ${branch.branch}`}
           checked={sw.on}
@@ -1270,7 +1273,7 @@ function TrunkReadersRow({ branch, busy, actions }: { branch: CodeRepoSummary; b
           aria-describedby={sw.note ? noteId : undefined}
         />
       )}
-      {actions.onSetInheritance && sw.note && (
+      {switchable && sw.note && (
         <span id={noteId} className="text-xs text-text-muted">
           {sw.note}
         </span>
@@ -1290,21 +1293,24 @@ function RepoAccessPanel({
   busy: boolean;
   actions: CodeActions;
 }) {
-  const trunk = trunkOf(facet);
-  const branches = facet.branches.filter(
-    (b) => b.namespace !== trunk.namespace && b.readable !== false && b.inheritance,
-  );
-  const taking = branches.filter((b) => b.inheritance !== "off");
-  const apart = branches.filter((b) => b.inheritance === "off");
   const onSetAccess = actions.onSetAccess;
+  const trunk = trunkOf(facet);
+  const listed = facet.branches.filter((b) => b.readable !== false && b.namespace !== trunk?.namespace);
+  const taking = trunk ? takesTrunkReaders(listed, trunk.namespace) : [];
+  // Every other row has its own controls: one that keeps its own readers, and one whose
+  // trunk is not listed, which a call on it changes alone.
+  const apart = listed.filter(
+    (b) => !taking.includes(b) && (!!b.inheritance || (!!onSetAccess && b.my_role === "admin")),
+  );
+  const reaches = trunk ? listed.some((b) => b.trunk_namespace === trunk.namespace) : false;
   return (
     <section aria-label={`Access to ${card.repo}`} className="space-y-3">
-      {onSetAccess && trunk.my_role === "admin" && (
+      {onSetAccess && trunk?.my_role === "admin" && (
         <AccessControls
           name={card.repo}
           branch={trunk}
           busy={busy}
-          note={branches.length ? "Applies to the trunk and every branch that takes its readers." : undefined}
+          note={reaches ? "Applies to the trunk and every branch that takes its readers." : undefined}
           onSave={(cls, policy, opening) => onSetAccess(facet, trunk, cls, policy, opening)}
         />
       )}

@@ -3959,6 +3959,7 @@ type CodeRepoSummary struct {
 	Inheritance          *string                       `json:"inheritance,omitempty"`
 	InheritanceBlockedBy *string                       `json:"inheritance_blocked_by,omitempty"`
 	MayTurnOnInheritance *bool                         `json:"may_turn_on_inheritance,omitempty"`
+	TrunkNamespace       *string                       `json:"trunk_namespace,omitempty"`
 	DocsNamespace        *string                       `json:"docs_namespace,omitempty"`
 	PrimaryNamespace     *string                       `json:"primary_namespace,omitempty"`
 	BoundTrackers        Optional[[]string]            `json:"bound_trackers,omitempty"`

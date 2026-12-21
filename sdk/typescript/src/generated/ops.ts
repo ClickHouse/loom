@@ -3317,6 +3317,7 @@ export interface CodeRepoSummary {
   inheritance?: "" | "inherits" | "from_upgrade" | "off";
   inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown" | "several_trunks" | "newer_trunk";
   may_turn_on_inheritance?: boolean;
+  trunk_namespace?: string;
   docs_namespace?: string;
   primary_namespace?: string;
   bound_trackers?: string[] | null;

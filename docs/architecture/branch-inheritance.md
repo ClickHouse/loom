@@ -180,10 +180,11 @@ its trunk's readers.
   the trunk, `direct_grant_holders` (the people with a direct grant on the trunk and none
   on the branch; groups and everyone grants are not counted) and `preview_sha256`. The
   hash covers the change and every live grant on the trunk (`widening.decision_hash`).
-  The confirm sends it back. The server computes it again under the account claim and
-  writes only when it matches, else it answers 409 `PRECONDITION_FAILED` with reason
-  `preview_changed`. A trunk or branch with more than 10,000 live grants is refused
-  (`preview_too_large`), since the preview could not count them in one request.
+  The confirm sends it back, as 64 lowercase hex characters. The server computes it again
+  under the account claim and writes only when it matches, else it answers 409
+  `PRECONDITION_FAILED` with reason `preview_changed`. A trunk or branch with more than
+  10,000 live grants is refused (`preview_too_large`), since the preview could not count
+  them in one request.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
@@ -198,19 +199,34 @@ from one the branch's own access blocks.
 
 `code.repo.set_access` on a trunk applies the trunk's new classification and join rule to
 every branch that takes its readers, in the same call. The branches are the ones
-`directory().trunk_branches` finds before the first write: a branch the gate does not let
-inherit, by its value, classification or join rule, keeps its own access and is named in
-`left_unchanged`, and the changed ones are named in `applied_to`. The set does not wait
-for the fleet gate, since the trunk's readers are what the branches would take.
+`trunk_branches` (`server/identity/app/directory.py`) finds before the first write: a
+branch the gate does not let inherit, by its value, classification or join rule, keeps its
+own access. The changed branches are named in `applied_to`, and those left as they are in
+`left_unchanged`, which holds only the branches `code.repos` lists to the caller. The set
+does not wait for the fleet gate, since the trunk's readers are what the branches would
+take. The trunk is the one `branch_trunk` names, grouped by repository as the gate groups
+entries; `code.repos` lists it on each row as `trunk_namespace` (`access_trunk`), which is
+how the card knows which row's controls reach the others.
+
+The trunk's access, read once before any claim, fills a classification or join rule the
+call leaves out and decides the order. If it changed by the time the trunk's own write
+holds its claims, the call answers 503 `GRANT_BUSY` and writes nothing more; sent again,
+it reads the new access.
 
 The writes run one target at a time, each under its own account claim, in the order that
 never leaves a branch wider than its trunk:
 
-- A narrowing change (restricted, or a stricter join rule) writes the branches first and
-  the trunk last. A call that stops part way leaves some branches narrower than the trunk,
-  and the gate then reads them as not inheriting until the call is repeated.
+- A narrowing change writes the branches first and the trunk last. A call that stops part
+  way leaves some branches narrower than the trunk, and the gate then reads them as not
+  inheriting until the call is repeated.
 - A widening change writes the trunk first and the branches after it. Opening a restricted
   trunk with `confirm` equal to its namespace opens the inheriting branches with it.
+- The classification decides which a change is: making the trunk restricted narrows even
+  when the same call loosens its join rule. A change that keeps the classification widens
+  only when it loosens the join rule.
+
+After the last write the process reads the registry once and syncs each written
+repository's maintainers.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its value off in the same write. The answer says so in

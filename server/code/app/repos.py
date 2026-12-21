@@ -46,9 +46,9 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch`, `documents`, `pr_decisions` and the branch inheritance keys always: a
-# caller asking for one by name would get a 422 from a replica of the build before it
-# during a rolling upgrade.
+# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys and
+# `trunk_namespace` always: a caller asking for one by name would get a 422 from a replica
+# of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
     {
         "namespace",
@@ -61,6 +61,7 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
         "inheritance",
         "inheritance_blocked_by",
         "may_turn_on_inheritance",
+        "trunk_namespace",
     }
 )
 
@@ -193,7 +194,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_admin import may_turn_on_inheritance
     from server.code.domain.index.repos import configured_repos, repo_members
-    from server.identity.app.directory import branch_inheritance
+    from server.identity.app.directory import access_trunk, branch_inheritance
 
     await refresh_db_repos()
     auth = current_auth()
@@ -298,6 +299,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 inheritance=inherits.state,
                 inheritance_blocked_by=inherits.blocked_by,
                 may_turn_on_inheritance=may_turn_on,
+                trunk_namespace=access_trunk(cfg.org, cfg.namespace),
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
                 documents=await _documents(

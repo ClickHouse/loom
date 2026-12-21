@@ -1093,7 +1093,7 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     )
     with pytest.raises(pg_lease.PublicationPending):
         await h.handle_code_repo_set_access(inp)
-    done = ["refresh", "directory row", "registry row", "refresh", "noted", "host mirror", "sync"]
+    done = ["refresh", "directory row", "registry row", "noted", "host mirror", "refresh", "sync"]
     assert steps[: len(done)] == done and set(steps[len(done) :]) == {"wait"}
     owed.clear()
     steps.clear()

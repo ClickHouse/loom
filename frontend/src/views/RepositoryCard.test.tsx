@@ -1136,7 +1136,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     const user = userEvent.setup();
     const a = actions();
     a.code.onSetAccess = vi.fn();
-    const admin = { my_role: "admin", my_status: "member" } as const;
+    const admin = { my_role: "admin", my_status: "member", trunk_namespace: "code-clickhouse" } as const;
     const [card] = buildCards(
       [
         branch({ ...admin, inheritance: "" }),
@@ -1171,7 +1171,12 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     const user = userEvent.setup();
     const a = actions();
     a.code.onSetAccess = vi.fn();
-    const admin = { my_role: "admin", my_status: "member", repo: "acme/widgets" } as const;
+    const admin = {
+      my_role: "admin",
+      my_status: "member",
+      repo: "acme/widgets",
+      trunk_namespace: "code-widgets",
+    } as const;
     const trunk = branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" });
     const apart = branch({
       ...admin,
@@ -1203,7 +1208,12 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     const a = actions();
     a.code.onSetAccess = vi.fn();
     a.code.onSetInheritance = vi.fn();
-    const admin = { my_role: "admin", my_status: "member", repo: "acme/widgets" } as const;
+    const admin = {
+      my_role: "admin",
+      my_status: "member",
+      repo: "acme/widgets",
+      trunk_namespace: "code-widgets",
+    } as const;
     const [card] = buildCards(
       [
         branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" }),
@@ -1231,6 +1241,38 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       ["1.1", false],
       ["1.0", true],
     ]);
+  });
+
+  it("gives every branch its own controls when no listed row is the trunk", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    a.code.onSetInheritance = vi.fn();
+    const admin = { my_role: "admin", my_status: "member", repo: "acme/widgets" } as const;
+    // The trunk is hidden from this caller: the branch that takes its readers is still
+    // changed alone, by a call on its own namespace.
+    const [card] = buildCards(
+      [
+        branch({
+          ...admin,
+          namespace: "code-widgets-1-1",
+          branch: "1.1",
+          inheritance: "inherits",
+          trunk_namespace: "code-widgets",
+        }),
+        branch({ ...admin, namespace: "code-widgets-dev", branch: "dev", inheritance: "", trunk_namespace: "" }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByText("Applies to the trunk and every branch that takes its readers.")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Trunk readers" })).toBeNull();
+    const own = screen.getByRole("list", { name: "Own readers" });
+    for (const name of ["1.1", "dev"])
+      expect(within(own).getByRole("group", { name: `Access to ${name}` })).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Inherit trunk access: 1.1" })).toBeChecked();
+    expect(screen.queryByRole("switch", { name: "Inherit trunk access: dev" })).toBeNull();
   });
 
   it("a reader never sees Settings or the source's host", () => {

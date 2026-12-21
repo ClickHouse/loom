@@ -129,13 +129,27 @@ async def test_a_trunk_change_finds_its_branches_before_the_fleet_runs_the_relea
     wider than its trunk once it does."""
     monkeypatch.setattr(inheritance_state, "_applied", False)
     assert await identity_directory.trunk_branches(ORG, TRUNK) == ((DEV,), (OLD, SHUT))
-    assert identity_directory.trunk_entry(ORG, DEV).namespace == TRUNK
-    assert identity_directory.trunk_entry(ORG, TRUNK) is None
+    assert identity_directory.branch_trunk(ORG, DEV).namespace == TRUNK
+    assert identity_directory.branch_trunk(ORG, TRUNK) is None
     # A branch has no branches, and a trunk without any reads no snapshot.
     world.down = True
     assert await identity_directory.trunk_branches(ORG, DEV) == ((), ())
     with pytest.raises(ClassificationUnavailable):
         await identity_directory.trunk_branches(ORG, TRUNK)
+
+
+def test_each_entry_names_the_trunk_a_call_on_it_reaches_from(world: _World) -> None:
+    """Fails when an entry the operator marks `trunk` off `main` is not named its
+    repository's trunk, or an entry of a repository without one names a trunk: the page
+    would give a branch the trunk's controls."""
+    world.entries = [
+        repo_config(org=ORG, namespace=TRUNK, repo="acme/api", git_branch="develop", trunk=True),
+        _branch(DEV, "2.0"),
+        repo_config(org=ORG, namespace="code-lone", repo="acme/lone", git_branch="2.0"),
+    ]
+    named = {ns: identity_directory.access_trunk(ORG, ns) for ns in (TRUNK, DEV, "code-lone")}
+    assert named == {TRUNK: TRUNK, DEV: TRUNK, "code-lone": ""}
+    assert identity_directory.access_trunk(ORG, "code-unknown") == ""
 
 
 async def test_code_repos_states_each_branchs_inheritance(

@@ -62,10 +62,23 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
     return ""
 
 
-def trunk_entry(org: str, namespace: str) -> RepoConfig | None:
+def branch_trunk(org: str, namespace: str) -> RepoConfig | None:
     """The trunk entry of the repository branch `namespace`; None for a trunk, for an
-    entry whose repository has none, and for a name no entry holds. No I/O."""
+    entry whose repository has none, and for a name no entry holds. Grouped by repository
+    (`repos.entry_index`), as the gate groups entries, where `repos.trunk_entry` groups
+    them by mirror. No I/O."""
     return repos.entry_index().entries.get((org, namespace), (None, None))[1]
+
+
+def access_trunk(org: str, namespace: str) -> str:
+    """The namespace of the repository entry `namespace`'s trunk (`branch_trunk`), whose
+    access change reaches every branch that takes its readers: its own on a trunk, '' for
+    an entry whose repository has none and for a name no entry holds. Unlike
+    `memory_links.trunk_namespace`, it honours an operator entry's `trunk` key. No I/O."""
+    cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
+    if trunk is not None:
+        return trunk.namespace
+    return namespace if cfg is not None and repos.is_trunk(cfg) else ""
 
 
 async def trunk_branches(org: str, trunk: str) -> tuple[tuple[str, ...], tuple[str, ...]]:

@@ -991,14 +991,18 @@ found and how the gate decides is in
 
 A change of classification or join rule on the trunk applies to the trunk and to every
 branch that takes its readers, in one `code.repo.set_access` call. The answer names the
-changed branches in `applied_to` and the ones that keep their own readers in
-`left_unchanged`. A narrowing change writes the branches before the trunk, so a call that
-stops part way leaves no branch wider than its trunk; repeat it.
+changed branches in `applied_to` and, of those `code.repos` lists to you, the ones that
+keep their own readers in `left_unchanged`. A narrowing change writes the branches before
+the trunk, so a call that stops part way leaves no branch wider than its trunk; repeat it.
+A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`; send
+it again.
 
-In the card's Settings, the trunk's controls say they reach the inheriting branches, and
-opening a restricted trunk lists the branches that keep their own readers and stay as
-they are. Each branch that keeps its own readers has its own controls. Opening one of them
-asks for that branch's own namespace, typed.
+`code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
+trunk, and empty where the repository has no trunk. In the card's Settings, the trunk's
+controls say they reach the inheriting branches, and opening a restricted trunk lists the
+branches that keep their own readers and stay as they are. Each branch that keeps its own
+readers has its own controls. Opening one of them asks for that branch's own namespace,
+typed.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in

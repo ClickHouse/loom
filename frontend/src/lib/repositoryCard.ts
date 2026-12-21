@@ -391,15 +391,26 @@ export function inheritanceLine(
  *  it: only the `field` block, on a restricted repository. Other blocks have the reason line. */
 export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant on this branch can turn this on";
 
-/** The repository's trunk branch: the row whose namespace is its `primary_namespace`, else
- *  the facet's primary. A call on it reaches every branch that takes its readers. */
-export function trunkOf(facet: Pick<CodeFacet, "branches" | "primary">): CodeRepoSummary {
-  return facet.branches.find((b) => b.namespace === b.primary_namespace) ?? facet.primary;
+/** The repository's trunk among the listed rows: the one the server names its own
+ *  `trunk_namespace`, a call on which reaches every branch that takes its readers. None
+ *  where the trunk is not listed, the repository has none or the server does not say:
+ *  each branch then has controls of its own. */
+export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
+  return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
 }
 
-/** The branches of a repository that keep their own readers, which a trunk change leaves. */
-export function keepsOwnReaders(branches: readonly CodeRepoSummary[]): CodeRepoSummary[] {
-  return branches.filter((b) => b.inheritance === "off");
+/** The listed branches of the trunk `trunk` that take its readers, which a change of the
+ *  trunk's access reaches. */
+export function takesTrunkReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter(
+    (b) => b.namespace !== trunk && b.trunk_namespace === trunk && !!b.inheritance && b.inheritance !== "off",
+  );
+}
+
+/** The listed branches of the trunk `trunk` that keep their own readers, which a change of
+ *  the trunk's access leaves. */
+export function keepsOwnReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter((b) => b.namespace !== trunk && b.trunk_namespace === trunk && b.inheritance === "off");
 }
 
 /**
@@ -451,7 +462,7 @@ export function accessChangeSummary(
   // A server without branch inheritance changed the trunk alone.
   if (out.applied_to === undefined) return `${head} — branches were not changed; repeat once the upgrade completes`;
   const n = out.applied_to.length;
-  const also = n ? ` and the ${n} branch${n === 1 ? "" : "es"} that take its readers` : "";
+  const also = n ? ` and the ${n} ${n === 1 ? "branch that takes" : "branches that take"} its readers` : "";
   return `${head} — the trunk${also}; ${follows}`;
 }
 

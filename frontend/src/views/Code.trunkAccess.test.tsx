@@ -29,6 +29,7 @@ const row = (branch: string, over: Partial<CodeRepoSummary> = {}): CodeRepoSumma
   branch,
   namespace: branch === "main" ? "code-app" : `code-app-${branch.replace(".", "-")}`,
   primary_namespace: "code-app",
+  trunk_namespace: "code-app",
   my_role: "admin",
   classification: "standard",
   join_policy: "open",
@@ -120,8 +121,23 @@ it("changes the trunk in one call, which reaches every branch that takes its rea
     { org: "dev", namespace: "code-app", classification: "standard", join_policy: "approval", confirm: "" },
   ]);
   expect(toast.mock.calls[0][0]).toBe(
-    "acme/app: standard, approval — the trunk and the 1 branch that take its readers; every process follows within a minute",
+    "acme/app: standard, approval — the trunk and the 1 branch that takes its readers; every process follows within a minute",
   );
+});
+
+it("a branch whose trunk is not listed changes on its own namespace, and its toast names the branch", async () => {
+  // A restricted trunk with a closed rule is hidden from a caller who holds no grant there.
+  serve([row("2.1"), row("2.0", { inheritance: "off", inherits_trunk_access: false })], (body) => accessAnswer(body));
+  const { user, panel } = await openAccess();
+  expect(panel).not.toHaveTextContent("Applies to the trunk and every branch that takes its readers.");
+  const own = screen.getByRole("group", { name: "Access to 2.1" });
+  await choose(user, own, "Join policy", "approval — a maintainer approves");
+  await user.click(within(own).getByRole("button", { name: "Save access" }));
+  await waitFor(() => expect(toast).toHaveBeenCalled());
+  expect(sent).toEqual([
+    { org: "dev", namespace: "code-app-2-1", classification: "standard", join_policy: "approval", confirm: "" },
+  ]);
+  expect(toast.mock.calls[0][0]).toBe("acme/app @ 2.1: standard, approval; every process follows within a minute");
 });
 
 it("opening a restricted trunk names the branches that keep their own readers and asks for the trunk's namespace", async () => {

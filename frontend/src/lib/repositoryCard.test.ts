@@ -12,6 +12,7 @@ import {
   inheritancePreviewMessage,
   inheritSwitch,
   keepsOwnReaders,
+  takesTrunkReaders,
   leavable,
   maintainsOutOfScope,
   primaryAction,
@@ -549,20 +550,44 @@ describe("a trunk access change", () => {
     namespace: "code-widgets",
     branch: "main",
     primary_namespace: "code-widgets",
+    trunk_namespace: "code-widgets",
   });
   const kept = branch({ ...trunk, namespace: "code-widgets-1-0", branch: "1.0", inheritance: "off" });
   const taking = branch({ ...trunk, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" });
 
-  it("finds the trunk by its namespace, and the branches a trunk change leaves", () => {
-    expect(trunkOf({ branches: [kept, trunk, taking], primary: kept }).namespace).toBe("code-widgets");
-    expect(trunkOf({ branches: [kept], primary: kept }).namespace).toBe("code-widgets-1-0");
-    expect(keepsOwnReaders([trunk, kept, taking]).map((b) => b.branch)).toEqual(["1.0"]);
+  it("finds the trunk the server names, and the branches a trunk change reaches and leaves", () => {
+    expect(trunkOf({ branches: [kept, trunk, taking] })?.namespace).toBe("code-widgets");
+    expect(takesTrunkReaders([trunk, kept, taking], "code-widgets").map((b) => b.branch)).toEqual(["1.1"]);
+    expect(keepsOwnReaders([trunk, kept, taking], "code-widgets").map((b) => b.branch)).toEqual(["1.0"]);
+    // No listed trunk, or a server that names none: no row gets the trunk's controls.
+    expect(trunkOf({ branches: [kept, taking] })).toBeUndefined();
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: undefined })] })).toBeUndefined();
+    // The trunk the server names wins over the page's branch order: an entry the operator
+    // marks the trunk off `main`.
+    const develop = branch({
+      ...trunk,
+      namespace: "code-widgets-develop",
+      branch: "develop",
+      trunk_namespace: "code-widgets-develop",
+    });
+    const release = branch({
+      ...trunk,
+      namespace: "code-widgets-2-0",
+      branch: "2.0",
+      trunk_namespace: "code-widgets-develop",
+      inheritance: "inherits",
+    });
+    expect(trunkOf({ branches: [release, develop] })?.namespace).toBe("code-widgets-develop");
+    expect(keepsOwnReaders([kept, release, develop], "code-widgets-develop")).toEqual([]);
   });
 
   it("says how many branches took it, and that an older server changed the trunk alone", () => {
     const out = { classification: "standard" as const, join_policy: "approval" as const };
     expect(accessChangeSummary(trunk, { ...out, applied_to: ["a", "b"] }, true)).toBe(
       "acme/widgets: standard, approval — the trunk and the 2 branches that take its readers; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: ["a"] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk and the 1 branch that takes its readers; every process follows within a minute",
     );
     expect(accessChangeSummary(trunk, { ...out, applied_to: [] }, true)).toBe(
       "acme/widgets: standard, approval — the trunk; every process follows within a minute",

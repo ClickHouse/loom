@@ -12,10 +12,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as InputError
 
 from server.auth import authz
 from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app import repo_admin as h
+from server.code.app import repos as repos_app
 from server.code.app.index import maintainers
 from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
@@ -24,6 +26,7 @@ from server.code.domain.inheritance import BranchAccess
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    GrantBusyError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -33,6 +36,8 @@ from server.identity.app import namespace_classification as nc
 
 ORG = "acme"
 TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
+# The snapshot's own readers, which the world stands in for.
+BRANCH_ACCESS, RESET = nc.branch_access, nc.reset
 
 
 def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) -> Any:
@@ -54,7 +59,10 @@ def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) ->
 @dataclass
 class World:
     """A repository whose trunk and two branches share one classification: B3 takes the
-    trunk's readers and B1 is set not to. `grants` are each namespace's live grants."""
+    trunk's readers and B1 is set not to. `grants` are each namespace's live grants;
+    `events` the registry writes, reads and maintainer syncs in order; `hidden` the
+    branches `code.repos` hides from the caller; `moves` a join policy another call sets
+    on a namespace once its directory row has been read."""
 
     classification: str = "standard"
     policies: dict[str, str] = field(
@@ -63,6 +71,9 @@ class World:
     fields: dict[str, int] = field(default_factory=lambda: {TRUNK: 2, B1: 0, B3: 1})
     grants: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     writes: list[tuple[str, str, str, int | None]] = field(default_factory=list)
+    events: list[Any] = field(default_factory=list)
+    hidden: set[str] = field(default_factory=set)
+    moves: dict[str, str] = field(default_factory=dict)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -106,13 +117,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def directory_row(_ch: Any, _org: str, ns: str) -> dict[str, Any]:
-        return {"classification": w.classification, "join_policy": w.policies[ns], "kind": "code"}
+        row = {"classification": w.classification, "join_policy": w.policies[ns], "kind": "code"}
+        if ns in w.moves:
+            w.policies[ns] = w.moves.pop(ns)
+        return row
+
+    async def refresh(*_a: Any, **_k: Any) -> list[Any]:
+        w.events.append("refresh")
+        return []
+
+    async def sync(_org: str, ns: str, **_k: Any) -> None:
+        w.events.append(("sync", ns))
 
     async def upsert(cfg: Any, *, classification: str, join_policy: str, **k: Any) -> None:
         if w.fail_on == cfg.namespace:
             raise BackendUnavailableError("the registry write failed")
         value = k.get("inherits_trunk_access")
         w.writes.append((cfg.namespace, classification, join_policy, value))
+        w.events.append(("write", cfg.namespace))
         w.policies[cfg.namespace] = join_policy
         if value is not None:
             w.fields[cfg.namespace] = value
@@ -128,6 +150,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def holds_own_admin(*_a: Any) -> bool:
         return w.own_admin
 
+    async def listing_gates(_auth: Any, _org: str, names: Any) -> dict[str, bool | None]:
+        return {ns: None if ns in w.hidden else True for ns in names}
+
     monkeypatch.setattr(h, "account_change", claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
@@ -135,19 +160,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     monkeypatch.setattr(h, "_directory_row", directory_row)
     monkeypatch.setattr(h, "_write_directory_access", none)
-    monkeypatch.setattr(reg, "refresh_db_repos", none)
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
     monkeypatch.setattr(reg, "live_row", live_row)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: w.cfg(ns))
     monkeypatch.setattr(
-        identity_directory, "trunk_entry", lambda org, ns: None if ns == TRUNK else w.cfg(TRUNK)
+        identity_directory, "branch_trunk", lambda org, ns: None if ns == TRUNK else w.cfg(TRUNK)
     )
     monkeypatch.setattr(identity_directory, "trunk_branches", trunk_branches)
     monkeypatch.setattr(nc, "restricted_set", none)
     monkeypatch.setattr(nc, "branch_access", w.access)
     monkeypatch.setattr(nc, "note_restricted", lambda org, ns: None)
     monkeypatch.setattr(nc, "reset", lambda: None)
-    monkeypatch.setattr(maintainers, "sync_quietly", none)
+    monkeypatch.setattr(maintainers, "sync_quietly", sync)
+    monkeypatch.setattr(repos_app, "listing_gates", listing_gates)
     monkeypatch.setattr(maintainers, "holds_own_admin", holds_own_admin)
     monkeypatch.setattr(direct_roles, "namespace_grants", namespace_grants)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
@@ -156,7 +182,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def _signed_in(monkeypatch: pytest.MonkeyPatch, refused: Exception | None = None) -> None:
-    async def restricted_refusal(*_a: Any) -> Exception | None:
+    async def restricted_refusal(*_a: Any, **_k: Any) -> Exception | None:
         return refused
 
     monkeypatch.setattr(h, "current_auth", lambda: SimpleNamespace(subject="alice", org=ORG))
@@ -251,6 +277,60 @@ async def test_a_narrowing_cut_short_leaves_the_branch_narrower(world: World) ->
 
 
 @pytest.mark.asyncio
+async def test_a_restriction_that_loosens_the_join_policy_writes_the_branches_first(
+    world: World,
+) -> None:
+    """Fails when the looser join policy, not the restriction, decides the order: cut
+    short after the trunk, B3 would stay standard under a restricted trunk."""
+    world.policies.update({TRUNK: "closed", B3: "closed"})
+    world.fail_on = TRUNK
+    with pytest.raises(BackendUnavailableError):
+        await _call(TRUNK, classification="restricted", join_policy="approval")
+    assert world.writes == [(B3, "restricted", "approval", None)]
+
+
+@pytest.mark.asyncio
+async def test_a_trunk_whose_access_changed_after_it_was_read_refuses_the_call(
+    world: World,
+) -> None:
+    """Fails when a trunk call writes the join policy it read before another call closed
+    the trunk back over that change; the same call again takes the new policy."""
+    world.moves = {TRUNK: "closed"}
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="restricted")
+    assert TRUNK not in [ns for ns, *_ in world.writes]
+    world.writes.clear()
+    await _call(TRUNK, classification="restricted")
+    assert world.writes == [
+        (B3, "restricted", "closed", None),
+        (TRUNK, "restricted", "closed", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_trunk_call_reads_the_registry_once_after_every_write(world: World) -> None:
+    """Fails when each namespace's write reads the whole registry again, or a sync runs
+    before the snapshot holds every write."""
+    await _call(TRUNK, join_policy="closed")
+    assert world.events == [
+        "refresh",
+        ("write", B3),
+        ("write", TRUNK),
+        "refresh",
+        ("sync", B3),
+        ("sync", TRUNK),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_left_unchanged_names_only_the_branches_the_listing_shows(world: World) -> None:
+    """Fails when the answer names a branch `code.repos` hides from the caller."""
+    world.hidden = {B1}
+    out = await _call(TRUNK, join_policy="closed")
+    assert (out.applied_to, out.left_unchanged) == ([B3], [])
+
+
+@pytest.mark.asyncio
 async def test_a_trunk_call_keeps_what_it_does_not_set(world: World) -> None:
     world.policies.update({TRUNK: "closed", B3: "closed"})
     await _call(TRUNK, classification="restricted")
@@ -277,6 +357,28 @@ async def test_a_branch_change_that_sets_it_apart_stops_it_inheriting(world: Wor
     out = await _call(B1, join_policy="closed")
     assert world.writes[-1] == (B1, "standard", "closed", None)
     assert out.inheritance_turned_off is False
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_branch_reads_its_own_new_join_policy_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a restricted write leaves this process's snapshot with the old join
+    policy: turning the branch's trunk readers on right after loosening it would be
+    refused as stricter than its trunk."""
+    world.classification = "restricted"
+    world.policies[B1] = "closed"
+    monkeypatch.setattr(nc, "branch_access", BRANCH_ACCESS)
+    rules = {ns: (True, False, policy) for ns, policy in world.policies.items()}
+    try:
+        nc._kept(ORG, rules, None)
+        with pytest.raises(ValidationError):
+            await _call(B1, inherits_trunk_access=True, dry_run=True)
+        await _call(B1, join_policy="approval")
+        dry = await _call(B1, inherits_trunk_access=True, dry_run=True)
+    finally:
+        RESET()
+    assert dry.preview is not None and world.writes == [(B1, "restricted", "approval", None)]
 
 
 @pytest.mark.asyncio
@@ -348,6 +450,41 @@ async def test_only_an_org_admin_with_an_own_admin_grant_turns_it_on_when_restri
     with pytest.raises(AuthInsufficientError, match="no namespace code-app-1-0 here"):
         await _call(B1, inherits_trunk_access=True, dry_run=True)
     assert world.writes == []
+
+
+def test_a_preview_hash_is_lowercase_hex_or_empty() -> None:
+    """Fails when a hash that cannot be one reaches the comparison, which raises on a
+    character outside ASCII instead of refusing the confirm."""
+    for sent in ("é", "A" * 64, "0" * 63):
+        with pytest.raises(InputError):
+            CodeRepoSetAccessInput(org=ORG, namespace=B1, preview_sha256=sent)
+    assert CodeRepoSetAccessInput(org=ORG, namespace=B1, preview_sha256="0" * 64).preview_sha256
+
+
+@pytest.mark.asyncio
+async def test_the_listing_asks_the_ops_rule_without_marking_the_request(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the listing's flag admits a caller the op refuses, reads grants for one
+    who is no org admin, or marks the listing the server's when a gate read fails."""
+    asked: list[dict[str, Any]] = []
+    gate: list[Exception | None] = [None]
+
+    async def restricted_refusal(*_a: Any, **k: Any) -> Exception | None:
+        asked.append(k)
+        return gate[0]
+
+    monkeypatch.setattr(authz, "restricted_refusal", restricted_refusal)
+    auth: Any = SimpleNamespace(subject="alice", org=ORG)
+    may = h.may_turn_on_inheritance
+    assert await may(auth, ORG, B1) is True
+    assert asked == [{"hides_answer": False}]
+    world.own_admin = False
+    assert await may(auth, ORG, B1) is False
+    world.own_admin, gate[0] = True, PermissionError("no namespace code-app-1-0 here")
+    assert await may(auth, ORG, B1) is False
+    world.org_admin = False
+    assert await may(auth, ORG, B1) is False and len(asked) == 3
 
 
 @pytest.mark.asyncio

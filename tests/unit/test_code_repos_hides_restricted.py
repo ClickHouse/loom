@@ -146,6 +146,7 @@ async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane)
             "inheritance": "",
             "inheritance_blocked_by": "",
             "may_turn_on_inheritance": False,
+            "trunk_namespace": "",
         }
         for ns in ("code-clickhouse", "code-example-private")
     ]
