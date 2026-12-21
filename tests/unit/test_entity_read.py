@@ -3,19 +3,20 @@ its record exactly, a lookup alias reaches it as verified, several records tie (
 TARGETS_MAX, a cut noted) and none leaves it unresolved, whatever the number of records a
 batch reaches, the key read binding each kind's namespaces and keys apart; only namespaces of
 the kind the caller may read are bound into the reads, one whose grant cannot be checked
-is left out and noted, an address's alias rows are bounded per address and a cut is
+is left out and noted, none with sign-in on and no caller bound, an address's alias rows are bounded per address and a cut is
 noted, and a record describes itself with the records joined to it by a verified key,
 however many hold another record's keys."""
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
@@ -26,6 +27,7 @@ from server.memory.store import entity_records as store
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as, principal
 
 T0 = datetime(2026, 5, 1, 12, 0, 0)
 STORED_BY_KEYS = store.by_keys
@@ -98,7 +100,7 @@ class World:
             out = {m: [r for r in held if m in r.match_keys][: kw["limit"]] for m in mks}
             return {m: rs for m, rs in out.items() if rs}
 
-        monkeypatch.setattr(entity_read, "row_reach", row_reach)
+        monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(entity_read, "kind_namespaces", kind_namespaces)
         monkeypatch.setattr(entity_read, "entity_alias_rows", alias_rows)
         monkeypatch.setattr(store, "by_keys", by_keys)
@@ -112,8 +114,10 @@ class World:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> World:
-    return World(monkeypatch)
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    """The world, read by a bound caller whose reach `World.reach` answers."""
+    with acting_as(principal("viewer", namespaces=("eng", "ops"))):
+        yield World(monkeypatch)
 
 
 async def test_an_address_resolves_by_its_key_a_declared_alias_or_a_lookup_alias(
@@ -203,6 +207,22 @@ async def test_a_grant_that_cannot_be_checked_is_left_out_and_noted(
     got = await entity_read.resolve("acme", ["entity:service/billing"])
     assert got["entity:service/billing"] == entity_read.UNRESOLVED
     assert noted == [("identity", "entity_reach_unverified")]
+
+
+async def test_no_caller_bound_with_sign_in_on_reads_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that forgot to bind its principal resolves nothing: an unbound read is no
+    read of every namespace."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    world.records += [_record("eng", "billing")]
+    world.alias("eng", "entity:service/pay", "entity:service/billing", AliasReason.EXTERNAL_KEY)
+    with acting_as(None):
+        got = await entity_read.resolve("acme", ["entity:service/billing", "entity:service/pay"])
+        assert await entity_read.describe("acme", "entity:service/billing") is None
+    assert set(got.values()) == {entity_read.UNRESOLVED}
+    assert world.alias_reads == [[]]
+    assert all(nss == [] for nss, _kind, _keys in world.key_reads)
 
 
 async def test_a_resolve_past_its_bound_is_refused(world: World) -> None:

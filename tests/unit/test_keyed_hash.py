@@ -21,12 +21,12 @@ ADA = "ada@example.com"
 
 @pytest.fixture
 def loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keyed_hash, "_entity_key", None)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(KEY)
 
 
 def test_nothing_is_hashed_before_the_key_loads(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keyed_hash, "_entity_key", None)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
     assert not keyed_hash.entity_key_loaded()
     with pytest.raises(keyed_hash.EntityKeyUnavailable) as unavailable:
         keyed_hash.match_key("acme", "ticket", "BILL")

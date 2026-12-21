@@ -1,11 +1,12 @@
 """Entity kinds and the records of a kind, pure: the spec checks, a stored spec read back,
 the record a write stores (no contact in clear, only declared attributes, match values
 as keyed hashes with lookup aliases), a record fitting only the spec and kind it was
-built for, the digest that decides whether a record changed, the tie rule, and the
+built for and only in the form `record_input` builds, the digest that decides whether a record changed, the tie rule, and the
 refusal of an entity address where only names are decided."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime, timedelta
 from typing import Any
@@ -35,7 +36,8 @@ PERSON = EntitySpec(
 
 @pytest.fixture(autouse=True)
 def entity_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
 
 
 def _reasons(spec: dict[str, Any]) -> list[tuple[str, str]]:
@@ -131,6 +133,12 @@ def test_a_record_keeps_declared_values_and_hashes_its_match_values() -> None:
     assert r.name_keys and r.person_keys == ()
 
 
+def test_a_name_whose_folded_form_holds_a_contact_is_dropped() -> None:
+    """A full-width `＠` folds to `@` in the form name keys are cut from."""
+    r = ek.record_input("acme", "service", SERVICE, key="billing", names=["ada＠example．com"])
+    assert (r.names, r.name_keys, r.dropped) == ((), (), {"contact": 1})
+
+
 def test_a_match_value_hashes_alike_whatever_its_case() -> None:
     a = keyed_hash.match_key("acme", "ticket", " BILL ")
     assert a == keyed_hash.match_key("acme", "ticket", "bill")
@@ -168,6 +176,45 @@ def test_a_record_fits_the_spec_and_kind_it_was_built_for_only() -> None:
     assert not ek.fits_spec("service", SERVICE.model_copy(update={"context": []}), service)
     no_contact = [ek.MatchKeySpec(name="email")]
     assert not ek.fits_spec("person", PERSON.model_copy(update={"match_keys": no_contact}), person)
+
+
+TICKET_KEY = "ticket:" + "a" * 64
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"key": "ada@example.com"}, id="contact-key"),
+        pytest.param({"names": ("ada@example.com",)}, id="contact-name"),
+        pytest.param({"name_keys": ("w:ada@example.com",)}, id="contact-name-key"),
+        pytest.param({"aliases": ("mailto:ada@example.com",)}, id="contact-alias"),
+        pytest.param({"lookup_aliases": ("entity:service/ada@example.com",)}, id="contact-lookup"),
+        pytest.param({"attributes": (("tier", "ada@example.com"),)}, id="contact-attribute"),
+        pytest.param({"partition": "ada@example.com"}, id="contact-partition"),
+        pytest.param({"match_keys": ("ticket:ada@example.com",)}, id="match-value-in-clear"),
+        pytest.param({"match_keys": ("ticket:BILL",)}, id="match-key-not-hashed"),
+        pytest.param({"match_keys": ("a" * 64,)}, id="match-key-without-name"),
+        pytest.param({"person_keys": ("ada@example.com",)}, id="person-key-not-hashed"),
+    ],
+)
+def test_a_record_not_in_the_form_record_input_builds_fits_no_spec(fields: dict[str, Any]) -> None:
+    """A writer takes a record whatever built it, so the spec check holds the contact
+    rule itself: no value in clear holds a contact, and every match and person key is a
+    keyed hash."""
+    spec = EntitySpec(
+        key_pattern=".+",
+        match_keys=[{"name": "ticket"}, {"name": "email", "contact": True}],  # type: ignore[list-item]
+        identity_attributes=["tier"],
+        person=True,
+    )
+    record = ek.RecordInput(
+        key="billing",
+        match_keys=(TICKET_KEY, "email:" + "b" * 64),
+        person_keys=("b" * 64,),
+        attributes=(("tier", "1"),),
+    )
+    assert ek.fits_spec("service", spec, record)
+    assert not ek.fits_spec("service", spec, dataclasses.replace(record, **fields))
 
 
 @pytest.mark.parametrize(

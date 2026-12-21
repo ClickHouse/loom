@@ -15827,7 +15827,8 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
     monkeypatch.setattr(machines, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
-    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     org, tag = unique_org("leak-entity"), uuid.uuid4().hex[:6]
     hidden, shown = f"aaa-{tag}", f"zzz-{tag}"
     spec = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}")

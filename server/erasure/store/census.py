@@ -1550,6 +1550,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "none: the marked code's last commit author as the repository records it; the "
         "namespace's erasure deletes the mark",
     ),
+    # A person kind's records hold its person keys, and its contact match keys are
+    # `<name>:<person key>`.
+    "loom.entity_records": (
+        "none: person kinds are refused until a person erasure step reaches their records"
+    ),
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "
         "erasure stores a requester that is the person as its hash"

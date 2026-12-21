@@ -207,14 +207,6 @@ async def warn_collection_named_namespaces() -> list[str]:
     return names
 
 
-async def boot_reports() -> None:
-    """The boot's steps that log what they find and never stop it, but for a failed read of
-    the schema ledger: the migrations this build does not carry and the namespaces named
-    like collections."""
-    await warn_newer_schema()
-    await warn_collection_named_namespaces()
-
-
 async def load_entity_key() -> None:
     """Load the deployment's entity hash key, or draw and store it under a cluster lease
     when no replica has (`server.memory.app.entity_key`), waiting for that lease while

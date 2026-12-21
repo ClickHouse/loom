@@ -8,8 +8,8 @@ and one whose grant cannot be verified is left out and noted
 (`identity: entity_reach_unverified`). A record that cannot be read answers as missing.
 The caller is the auth bound to the running call (`server.auth.context.current_auth_var`):
 an op's caller, or the principal a worker binds before it resolves for that principal.
-With none bound, as with auth off, every namespace of the kind is readable, as
-`authz.check_authorized` admits; a pass that resolves for a person binds the person.
+With none bound while sign-in is on, nothing is readable, so a pass that forgot to bind
+its principal resolves nothing; with sign-in off, every namespace of the kind is.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
 
-from server.auth.authz import row_reach
+from server.auth.authz import readable_among
+from server.auth.context import current_auth
 from server.identity.app.namespace_ontology import kind_namespaces
 from server.knowledge.app.entity_link_reads import entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, canonical, key
@@ -29,7 +30,6 @@ from server.knowledge.domain.item_links import AliasReason
 from server.memory.domain.entity_kinds import EntityRecord, parse_address
 from server.memory.store import entity_records as store
 from server.observability import degradations
-from server.operations.base import Role
 from server.settings import settings
 
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
@@ -71,13 +71,12 @@ class RecordView:
 
 
 async def _readable(org: str, namespaces: Iterable[str]) -> list[str]:
-    """The namespaces among `namespaces` the caller may read, by name. One whose grant
-    could not be verified is left out and noted, naming no namespace."""
-    names = sorted(set(namespaces))
-    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
-    if None in allowed:
-        degradations.partial("identity", "entity_reach_unverified")
-    return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
+    """The namespaces among `namespaces` the caller may read, by name; none when no
+    caller is bound while sign-in is on. One whose grant could not be verified is left
+    out and noted, naming no namespace."""
+    if current_auth() is None and settings.auth_actually_required():
+        return []
+    return await readable_among(org, namespaces, unverified="entity_reach_unverified")
 
 
 async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]:

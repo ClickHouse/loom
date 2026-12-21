@@ -22,7 +22,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
@@ -36,6 +36,7 @@ from server.core.keyed_hash import (
     contact_keys,
     contact_match_key,
     contains_contact,
+    is_keyed,
     match_key,
 )
 from server.erasure.domain.person_hash import person_hash
@@ -90,7 +91,7 @@ class EntitySpec(ClosedModel):
     """An entity kind's identity spec: what a record of the kind holds and how it
     matches."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(frozen=True)
 
     # The RE2 pattern every key of the kind matches in full.
     key_pattern: str = Field(min_length=1, max_length=256)
@@ -392,7 +393,8 @@ def _names(names: Sequence[str], dropped: Counter[str]) -> tuple[str, ...]:
         n = name.strip()
         if len(n) > NAME_CHARS_MAX:
             raise RecordRefused("limit", "names")
-        if contains_contact(n):
+        # Its name keys are cut from its NFKC form, which turns a full-width `＠` into `@`.
+        if contains_contact(n) or contains_contact(normalize_name(n)):
             dropped["contact"] += 1
         elif n:
             kept[n] = None
@@ -424,22 +426,43 @@ def _aliases(kind: str, own: str, aliases: Sequence[str], dropped: Counter[str])
 
 
 def fits_spec(kind: str, spec: EntitySpec, record: RecordInput) -> bool:
-    """Whether `spec` and `kind` take `record` as `record_input` built it: a key the key
-    pattern matches in full, attributes and match keys of declared names, person keys only
-    where a contact match key is declared (a person kind's alone, as `validate_spec`
-    holds), and aliases of `kind` alone. A writer checks a record against the spec it
-    read, which may not be the one the record was built from."""
+    """Whether `spec` and `kind` take `record` in the form `record_input` builds: a key the
+    key pattern matches in full, attributes of declared names, each match key
+    `<declared name>:<keyed hash>`, person keys that are keyed hashes and only where a
+    contact match key is declared (a person kind's alone, as `validate_spec` holds),
+    aliases of `kind` alone, and no contact in any value stored in clear. A writer checks
+    a record against the spec it read, which may not be the one the record was built
+    from, and whatever built it: no plain contact reaches an entity table."""
     allowed = set(spec.identity_attributes) | set(spec.context)
     declared = {m.name for m in spec.match_keys}
     own = f"{ENTITY_SCHEME}{kind}/"
     return (
         _key_matcher(spec.key_pattern).fullmatch(record.key) is not None
         and all(name in allowed for name, _ in record.attributes)
-        and all(mk.partition(":")[0] in declared for mk in record.match_keys)
+        and all(_keyed_under(mk, declared) for mk in record.match_keys)
         and (not record.person_keys or any(m.contact for m in spec.match_keys))
+        and all(map(is_keyed, record.person_keys))
         and all(a.startswith(own) for a in record.lookup_aliases)
         and all((ref := parse_entity(a)) is None or ref.kind == kind for a in record.aliases)
+        and not any(map(contains_contact, _in_clear(record)))
     )
+
+
+def _keyed_under(mk: str, declared: set[str]) -> bool:
+    name, _, hashed = mk.partition(":")
+    return name in declared and is_keyed(hashed)
+
+
+def _in_clear(record: RecordInput) -> Iterator[str]:
+    """Every value of `record` a write stores in clear, on its row or an alias row."""
+    yield record.key
+    yield record.partition
+    yield from record.names
+    yield from record.name_keys
+    yield from record.aliases
+    yield from record.lookup_aliases
+    for _, value in record.attributes:
+        yield value
 
 
 def digest(record: RecordInput) -> str:

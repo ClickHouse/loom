@@ -164,13 +164,22 @@ and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `d
 field declared twice), `contact_attribute` (a contact key stored as an attribute too),
 `contact_needs_person_kind`, `tie_context_undeclared` and `person_needs_contact_key`. A build that
 cannot read a stored spec leaves its kind out, as one with no spec, and logs a warning on each
-snapshot it builds.
+snapshot it builds. Each process caches a namespace's specs and each kind's namespaces for
+`LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S`, and a register clears only its own replica's caches,
+so a changed spec reaches another replica's writes and reads once that time has passed.
 
 `loom.entity_records` holds the records, a `ReplacingMergeTree(version)` keyed
 `(org, namespace, kind, key)`. A record's address is `entity:<kind>/<key>`
 (`server/knowledge/domain/addresses.py`). One origin owns each key: a catalogue's operation
 (`catalog:<source>/<operation>`) or an identity stream (`stream:<source>`).
-`server/memory/app/entity_records.py` writes a batch of one origin's records of one kind:
+
+The caller builds each record with `record_input`, after loading the entity hash key: the key,
+trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the
+declared ones only (`attribute_undeclared`). A contact match value is kept only as its person key
+and match key. Any other match value is kept as its match key, and its address
+`entity:<kind>/<value>` becomes the record's lookup alias. A name, alias or non-contact match value
+that holds a contact is dropped and counted. `server/memory/app/entity_records.py` then writes a
+batch of one origin's records of one kind:
 
 1. It waits until every live replica runs migration 325 and writes links (503
    `rollout_incomplete`), and loads the entity hash key.
@@ -179,27 +188,24 @@ snapshot it builds.
    (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`), an actor that
    holds a contact (`actor_invalid`: a pipeline writes records) and more than 50,000 records
    (`limit`).
-3. Each record is built by `record_input`: the key, trimmed, matches `key_pattern` and holds no
-   contact (`contact_in_clear`); attributes are the declared ones only (`attribute_undeclared`).
-   A contact match value is kept only as its person key and match key. Any other match value is
-   kept as its match key, and its address `entity:<kind>/<value>` becomes the record's lookup
-   alias. A name, alias or non-contact match value that holds a contact is dropped and counted.
-4. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
+3. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
    writes of one kind never interleave: of two origins writing the same new key, the second
    reads the first's row. A write that finds the lease held past 30 seconds answers 503 with a
    retry hint.
-5. The newest row of each key is read with decision settings. A key another origin owns live is
+4. The newest row of each key is read with decision settings. A key another origin owns live is
    refused and named; a live row of the same origin with the same digest (a hash of the
    identity content) is left as it is; every other record is written. A record that takes over a
    retired key keeps its first sighting.
-6. Each chunk of 5,000 records asserts its alias rows first, through the link writer, owned by the
+5. Each chunk of 5,000 records asserts its alias rows first, through the link writer, owned by the
    record's address: each declared alias as `external_key` and each lookup alias as
    `lookup_form`. The record rows follow.
 
 Before the lease, each record is checked against the spec the write read, which may not be the
-one the record was built from: a key the key pattern does not match, an attribute or match key of
-a name the spec does not declare, a person key where the spec declares no contact match key, or an
-alias of another kind is counted as `spec_mismatch` and not written. A key given twice in one batch is
+one the record was built from, and against the form `record_input` builds, whatever built it: a
+key the key pattern does not match, an attribute or match key of a name the spec does not declare,
+a match key or person key that is no keyed hash, a person key where the spec declares no contact
+match key, an alias of another kind, or a contact in any value stored in clear is counted as
+`spec_mismatch` and not written. A key given twice in one batch is
 counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
 refused by reason (`foreign_origin` included) and what was dropped.
 

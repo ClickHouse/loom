@@ -4,9 +4,10 @@ and keeps its first sighting; the key read serves every record of a batch past o
 resolution's addresses; the key read takes the sort key, the match-key read its bloom
 index and the alias read its key prefix; and a namespace erasure leaves no record.
 
-A defect these fail on: a bind the server refuses (the `UInt64` alias keys), a record row missing a column or carrying a value in clear, an
-alias row in one table only, an older version served after a newer one, a key read cut
-short, a full scan where an index should prune, and a record an erasure leaves.
+A defect these fail on: a bind the server refuses (the `UInt64` alias keys), a record row
+missing a column or carrying a value in clear, an alias row in one table only, an older
+version served after a newer one, a key read cut short, a full scan where an index should
+prune, and a record an erasure leaves.
 
 Skips without LOOM_CH_HOST.
 """
@@ -51,7 +52,8 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(machines, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
-    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
 
 
 def register_kind(ch_client: Any, org: str, *namespaces: str, spec: EntitySpec = SERVICE) -> None:

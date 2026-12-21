@@ -2,10 +2,11 @@
 text, the owners read decides, the row builder fills every column, a key read serves
 every record asked for and a match-key read bounds each key's holders alone; a write
 waits for the fleet and the link writers, refuses what no record of the kind can be and
-an actor holding a contact, refuses a record its kind's stored spec does not take, holds
-the kind's lease around the owners read so two origins racing for one key cannot both
-write it, refuses a key another origin owns live, stores only new or changed records
-with their aliases first, and keeps a record's first sighting."""
+an actor holding a contact, refuses a record its kind's stored spec does not take or that
+holds a contact in clear, holds the kind's lease around the owners read so two origins
+racing for one key cannot both write it, refuses a key another origin owns live, stores
+only new or changed records with their aliases first, and keeps a record's first
+sighting."""
 
 from __future__ import annotations
 
@@ -41,7 +42,8 @@ ORIGIN = "catalog:repos/list"
 
 @pytest.fixture(autouse=True)
 def entity_hash_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
 
 
 def _record(key: str, **fields: Any) -> ek.RecordInput:
@@ -478,6 +480,20 @@ async def test_a_record_the_stored_spec_does_not_take_is_refused(
     assert [owned for what, owned in records.writes() if what == "aliases"] == [
         {"entity:service/search": []}
     ]
+
+
+async def test_a_record_holding_a_contact_in_clear_is_refused_whatever_built_it(
+    records: Records,
+) -> None:
+    """A record built by hand, past `record_input`'s checks, still meets the contact rule
+    at the writer: a contact name and a match value in clear are never written."""
+    smuggled = ek.RecordInput(
+        key="billing", names=("ada@example.com",), match_keys=("ticket:ada@example.com",)
+    )
+    out = await records.put([smuggled, _record("search")])
+    assert (out.written, out.refused) == (1, {"spec_mismatch": 1})
+    assert set(records.rows) == {"search"}
+    assert "example.com" not in repr(records.events)
 
 
 async def test_a_large_write_asserts_and_inserts_chunk_by_chunk(

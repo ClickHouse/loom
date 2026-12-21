@@ -19,7 +19,6 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import re
 from collections.abc import Iterable
@@ -36,7 +35,8 @@ MATCH_LABEL: Final = b"loom-entity-match-key"
 ENTITY_KEY_BYTES: Final = 32
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 
-_entity_key: bytes | None = None
+# label -> its key, drawn from the entity hash key once when the key loads; empty until then
+_label_keys: dict[bytes, bytes] = {}
 
 
 class EntityKeyUnavailable(BackendUnavailableError):
@@ -50,27 +50,35 @@ def contains_contact(text: str) -> bool:
 
 
 def set_entity_key(key: bytes) -> None:
-    """Load the entity hash key; `entity_key.ensure()` calls it once per process."""
-    global _entity_key
+    """Load the entity hash key as the key of each label, HMAC-SHA256(key, label), drawn
+    once here rather than for every value; `entity_key.ensure()` calls it once per
+    process."""
+    global _label_keys
     if len(key) != ENTITY_KEY_BYTES:
         raise ValueError(f"an entity hash key is {ENTITY_KEY_BYTES} bytes")
-    _entity_key = key
+    _label_keys = {
+        label: hmac.digest(key, label, "sha256") for label in (PERSON_LABEL, MATCH_LABEL)
+    }
 
 
 def entity_key_loaded() -> bool:
-    return _entity_key is not None
+    return bool(_label_keys)
+
+
+def is_keyed(text: str) -> bool:
+    """Whether `text` has the form of an `entity_keyed` hash: 64 lower-case hex."""
+    return _HEX64.fullmatch(text) is not None
 
 
 def entity_keyed(label: bytes, value: str) -> str:
-    """HMAC-SHA256 of `value` under a key drawn from the entity hash key for `label`, hex:
-    a reader without the key cannot test a guessed value against it. EntityKeyUnavailable
-    before the key is loaded."""
-    if _entity_key is None:
+    """HMAC-SHA256 of `value` under the key drawn from the entity hash key for `label`
+    (PERSON_LABEL or MATCH_LABEL), hex: a reader without the key cannot test a guessed
+    value against it. EntityKeyUnavailable before the key is loaded."""
+    if not _label_keys:
         raise EntityKeyUnavailable(
             "the entity hash key is not loaded on this replica yet; retry", retry_after_s=5
         )
-    key = hmac.new(_entity_key, label, hashlib.sha256).digest()
-    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+    return hmac.digest(_label_keys[label], value.encode(), "sha256").hex()
 
 
 def person_key(email_hash: str) -> str:

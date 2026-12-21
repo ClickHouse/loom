@@ -59,7 +59,8 @@ class PutResult:
     unchanged: int
     # keys another live origin owns, not written (at most FOREIGN_NAMED_MAX named)
     refused_foreign_origin: tuple[str, ...]
-    # records refused, by reason: `spec_mismatch` for one the kind's spec does not take
+    # records refused, by reason: `spec_mismatch` for one the kind's spec does not take or
+    # that is not in the form `record_input` builds, a contact in clear included
     # (`fits_spec`), `duplicate_key` for a key given again in one write, `foreign_origin`
     # for every key another live origin owns
     refused: Mapping[str, int]
@@ -78,7 +79,8 @@ async def put_records(
     source_class: str,
 ) -> PutResult:
     """Store `origin`'s records of `kind` in `namespace` that are new or changed. A record
-    the kind's stored spec does not take is refused, whatever spec built it; a key another
+    the kind's stored spec does not take is refused, whatever spec built it, and so is one
+    holding a contact in clear or a match or person key that is no keyed hash; a key another
     origin owns live is refused and named; a retired one is taken over and keeps its first
     sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
     stores entity records and links, and while another write of the kind in the namespace

@@ -7,6 +7,8 @@ stopping it."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
@@ -21,6 +23,13 @@ from server.memory.app import entity_key
 from server.settings import settings
 
 PURPOSE = entity_key.KEY.purpose
+
+
+def hashes_as(key: bytes) -> bool:
+    """Whether the loaded entity hash key is `key`: it hashes a value as `key` does."""
+    label_key = hmac.new(key, keyed_hash.MATCH_LABEL, hashlib.sha256).digest()
+    expected = hmac.new(label_key, b"BILL", hashlib.sha256).hexdigest()
+    return keyed_hash.entity_keyed(keyed_hash.MATCH_LABEL, "BILL") == expected
 
 
 class KeyTable:
@@ -57,7 +66,7 @@ class KeyTable:
 
 @pytest.fixture(autouse=True)
 def unloaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keyed_hash, "_entity_key", None)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-root")
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
 
@@ -73,7 +82,7 @@ async def test_the_first_caller_draws_the_key_under_its_lease_and_the_next_one_r
     await entity_key.ensure()
     assert table.reads == reads, "a loaded key costs no read"
     # Another process loads the stored key and hashes alike.
-    monkeypatch.setattr(keyed_hash, "_entity_key", None)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
     await entity_key.ensure()
     assert keyed_hash.match_key("acme", "ticket", "BILL") == drawn
     assert len(table.inserted) == 1
@@ -83,7 +92,7 @@ async def test_a_stored_key_is_loaded_without_the_lease(monkeypatch: pytest.Monk
     table = KeyTable(monkeypatch, seal(PURPOSE, "ab" * 32))
     await entity_key.ensure()
     assert table.leases == [] and table.inserted == []
-    assert keyed_hash._entity_key == bytes.fromhex("ab" * 32)
+    assert hashes_as(bytes.fromhex("ab" * 32))
 
 
 async def test_a_key_another_replica_is_drawing_answers_a_retry(
@@ -121,7 +130,7 @@ async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_t
     table = KeyTable(monkeypatch, old_row)
     await entity_key.ensure()
     before = keyed_hash.match_key("acme", "ticket", "BILL")
-    assert keyed_hash._entity_key == bytes.fromhex("cd" * 32)
+    assert hashes_as(bytes.fromhex("cd" * 32))
     [(column, path, purpose)] = [
         (c, p, u) for t, c, p, u, _ in cli_secrets.SEALED if t == entity_key.KEY.table
     ]
@@ -129,9 +138,9 @@ async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_t
     assert column == "sealed" and opens and resealed is not None
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     table.sealed = resealed
-    monkeypatch.setattr(keyed_hash, "_entity_key", None)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
     await entity_key.ensure()
-    assert keyed_hash._entity_key == bytes.fromhex("cd" * 32)
+    assert hashes_as(bytes.fromhex("cd" * 32))
     assert keyed_hash.match_key("acme", "ticket", "BILL") == before
     assert table.inserted == [] and table.leases == []
 

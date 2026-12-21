@@ -113,7 +113,8 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
         # so the contact values of the person records meet the writer too.
         return spec.model_copy(update={"person": False}) if spec else None
 
-    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     monkeypatch.setattr(machines, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(leases, "cluster_lease", lease)
