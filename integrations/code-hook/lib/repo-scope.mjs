@@ -77,9 +77,10 @@ const HOST_ALIASES = {
 // A square bracket, written or percent-encoded.
 const BRACKET = /[[\]]|%5[bd]/i;
 // The brackets of the host in a value `readReference` read: after the scheme
-// of a URL, whose user info the reader has cut, or after the logins of
-// `login@host:path`, and before a port, a path or the end of the value.
-const HOST_IN_BRACKETS = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\s[\]]+@)*)(\[[^[\]]*\])(?=[:/]|$)/i;
+// of a URL, whose user info the reader has cut, and any remote-helper prefixes
+// (`<helper>::`) before it, or after the logins of `login@host:path`, and
+// before a port, a path or the end of the value.
+const HOST_IN_BRACKETS = /^(?:(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\s[\]]+@)*)(\[[^[\]]*\])(?=[:/]|$)/i;
 
 /** Whether a git remote holds a square bracket anywhere but around its host,
  *  written or percent-encoded: in the user info of a URL, which
@@ -87,7 +88,8 @@ const HOST_IN_BRACKETS = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\s[\]]+@)*)(\[[^[\]]
  *  of a remote by its brackets wherever they stand, and the server takes no
  *  such remote (`parse_remote` in server/code/domain/index/remote.py), so it
  *  is the remote of no index entry. Each pattern is anchored at the start of
- *  the value or reads it once, with no nested repeat. */
+ *  the value or reads it once, and each repeated run ends at a character it
+ *  cannot hold (`::` or `@`). */
 export function bracketOutsideHost(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (!BRACKET.test(remote)) return false;

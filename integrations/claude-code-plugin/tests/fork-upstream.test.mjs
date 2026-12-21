@@ -825,6 +825,9 @@ test("a remote with a square bracket outside the brackets of its host names no h
     ["ssh://git%40corp@git.example/acme/api.git", "git.example/acme/api"],
     ["git@git.example:acme/api.git", "git.example/acme/api"],
     ["ssh://git@v1.made-up:2222/acme/api.git", "v1.made-up/acme/api"],
+    // A remote-helper prefix stands before the scheme, and the brackets after it
+    // are the host's.
+    ["x-proto::https://[2001:db8::1]:8443/acme/api.git", "[2001:db8::1]/acme/api"],
   ]) {
     assert.deepEqual(await lookup(url), [[at], 1, true, true], url);
   }
