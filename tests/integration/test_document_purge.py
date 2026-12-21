@@ -7,6 +7,7 @@ document by its address hash alone.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
+remaining document a search through the rebuilt index does not find, a
 document written again at the address losing its live version (before the purge or while
 it runs), a re-upload queued since the removal losing its job, a live head still carrying
 the removed `doc_id` read as written again, a record marked `purged` while a row is left,
@@ -573,12 +574,36 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     """In a namespace with a document vector index, the purge joins the purge window,
     closed by the removal's time plus `PURGE_DUE_BY` (the record's `changed_at` reads as
     naive UTC), and the audit after the window closed rebuilds the index without the
-    purged document's copies; another document's copies stay."""
+    purged document's copies; another document's copies stay, and a semantic search
+    through the rebuilt index finds that document and not the purged one."""
+    from server.core import request_work
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
     uri, kept = "notes/indexed.md", "notes/kept.md"
+    purged_text, kept_text = (
+        "The indexed text names a customer.",
+        "Another document of the namespace stays.",
+    )
+
+    async def through_the_index(query: str) -> list[str]:
+        """The addresses a semantic search returns, nearest first; it reads the index."""
+        with request_work.bind(request_work.RequestWork()):
+            out = await handle_knowledge_search(
+                KnowledgeSearchInput(
+                    org=org,
+                    namespace=ns,
+                    query=query,
+                    namespace_scope="this",
+                    search_mode="semantic",
+                )
+            )
+        assert (out.vector_methods, out.vector_index_skipped) == (["hnsw"], []), out
+        return [hit.source_uri for hit in out.results]
 
     def copies(address: str) -> int:
         return int(
@@ -590,9 +615,9 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
         )
 
     await _vector_index.set_method(org, ns)
-    out = await _add(org, ns, uri, "The indexed text names a customer.")
+    out = await _add(org, ns, uri, purged_text)
     model = str(out.embedding_model)
-    await _add(org, ns, kept, "Another document of the namespace stays.")
+    await _add(org, ns, kept, kept_text)
     await _vector_index.build_until_ready(org, ns, model=model)
     await _remove(org, ns, uri)
     # the removal 23 hours old: its window closes at once
@@ -617,3 +642,6 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
+    index_state.forget(DOCUMENT_INDEX, org)  # read the state the rebuild wrote
+    assert (await through_the_index(kept_text))[:1] == [kept]
+    assert uri not in await through_the_index(purged_text)
