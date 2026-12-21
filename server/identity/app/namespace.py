@@ -1019,8 +1019,7 @@ async def _after_registered(
         await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
-    # The class this row implies is what the next request in this process runs as — no
-    # re-read.
+    # Drop this process's class for the name; `note_registered` says when it keeps the row's.
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)

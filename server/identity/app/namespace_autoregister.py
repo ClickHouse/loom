@@ -318,7 +318,7 @@ async def ensure_registered(
             _ownerless.set((org, namespace))
         from server.identity.app.traffic_class_registry import note_registered
 
-        note_registered(org, namespace, row, cache=auth is not None)
+        note_registered(org, namespace, row)
         log.info(
             "namespace auto-registered: %s/%s kind=%s owner=%s via %s",
             log_value(org),

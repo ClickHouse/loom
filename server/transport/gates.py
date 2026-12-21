@@ -182,18 +182,30 @@ class Target:
 
 def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
     """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when an authenticated call
-    names a namespace with no resolvable org (auth off authorizes nothing)."""
+    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
+    resolvable org: an authenticated one, and one without a token on a server whose
+    identity provider is not `single-user` (sign-in off under another provider, or MCP in
+    open mode), where `caller_org` gives none and a `code.*` call takes only
+    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+    from server.settings import settings
+
     named_ns = present(namespace)
     resolved_org = resolve_org(op, org, auth)
     note_gate_default_refused(None)
     resolved_ns = named_ns or present(_plane_default(op, resolved_org))
     authz_ns = None if op.skip_namespace_authz else resolved_ns
-    if auth is not None and authz_ns is not None and resolved_org is None:
-        raise IdentityIncompleteError(
-            f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token has no "
-            "single org to take it from; put `org` in the request"
-        )
+    if authz_ns is not None and resolved_org is None:
+        if auth is not None:
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token "
+                "has no single org to take it from; put `org` in the request"
+            )
+        if settings.effective_identity_provider() != "single-user":
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and a call "
+                "without a token takes one only on a single-user server; put `org` in the "
+                "request"
+            )
     return Target(
         org=resolved_org,
         namespace=authz_ns,
