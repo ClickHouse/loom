@@ -936,6 +936,38 @@ def test_a_capped_reserved_scope_count_is_a_finding(
     assert f"count in the reserved scope failed {cause}" in problem and repairable
 
 
+@pytest.mark.parametrize("kind", ["egress", "request", "worker"])
+def test_only_the_deployments_egress_rows_are_no_leak_in_the_reserved_scope(
+    monkeypatch: pytest.MonkeyPatch, ready: None, kind: str
+) -> None:
+    # The egress writer leaves its ledger rows in the reserved scope (org and namespace
+    # ''); any other row there came through a policy Loom did not write. The scope holds
+    # one ledger row of `kind`, which an event view's count admits unless its statement
+    # leaves that kind out.
+    async def run(sql: str, **_: Any) -> Any:
+        if boundary.CANARY_TABLE in sql:
+            return [], [], [(1,)]
+        table, where = sql.removeprefix("SELECT count() FROM `loom`.").split(" WHERE ")
+        if table not in boundary.EVENT_VIEWS:
+            assert where == "1", "a table that holds no ledger row counts every row"
+            return [], [], [(0,)]
+        return [], [], [(int(where != f"kind != '{kind}'"),)]
+
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(
+        app.store, "read_refused", _failing("Code: 497. DB::Exception: Not enough privileges")
+    )
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    leak = (
+        f"{boundary.ORDINARY_EVENTS_VIEW} admits rows in the reserved scope: "
+        f"{boundary.ANALYST_USER} has no scope policy on it, or a row policy Loom did not "
+        "write widens it"
+    )
+    expected = ("", False, "") if kind == "egress" else (leak, True, "")
+    assert asyncio.run(app._probe()) == expected
+
+
 def test_a_canary_read_with_no_answer_raises(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
     monkeypatch.setattr(app.store, "run_statement", _failing("Code: 210. Connection refused"))
     with pytest.raises(RuntimeError):

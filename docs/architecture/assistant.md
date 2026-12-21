@@ -630,10 +630,12 @@ After that check, a stored entity version newer than this build's skips the rema
 catalog and grant checks: the newer build checks its own entities. A current, older or
 absent version continues with these checks:
 
-- a signed read of each allowlisted table in that reserved scope must count no rows: no
-  extra policy widens what the analyst reads (under the server default a table with no
-  analyst policy counts rows too, which a write repairs; a write is never made over a
-  permissive policy Loom did not write, which is named instead);
+- a signed read of each allowlisted table in that reserved scope must count no rows
+  besides the deployment's own [outbound host](security.md#outbound-hosts) refusal rows
+  (kind `egress`), which sit in that scope and which the two event views' counts leave
+  out: no extra policy widens what the analyst reads (under the server default a table
+  with no analyst policy counts rows too, which a write repairs; a write is never made
+  over a permissive policy Loom did not write, which is named instead);
 - a `system` table, and a column outside the allowlist (`memory.value`), must be refused;
 - an unsigned read of each allowlisted table and of the canary must fail for want of
   the scope settings (the table has a policy that reads them), and the analyst's own

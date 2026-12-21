@@ -695,10 +695,13 @@ async def _probe() -> tuple[str, bool, str]:
     for t in boundary.TABLES:
         # Every allowlisted table's sort key leads with (org, namespace), so
         # this count reads a granule or so, however large the table.
-        # No row of a real table sits in the reserved scope: a row here means
-        # a policy Loom did not write widens what the analyst reads.
+        # No row of a real table sits in the reserved scope but the deployment's
+        # own egress rows: any other row here means a policy Loom did not write
+        # widens what the analyst reads.
         try:
-            admitted = await store.count_rows(t.name, password=_password(), extra=reserved())
+            admitted = await store.count_rows(
+                t.name, password=_password(), extra=reserved(), where=boundary.leaked_rows(t.name)
+            )
         except Exception as e:
             if error_code(e) == boundary.ACCESS_DENIED:
                 return f"{boundary.ANALYST_USER} lacks its grants on {t.name}", True, ""

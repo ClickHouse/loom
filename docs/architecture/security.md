@@ -3566,7 +3566,9 @@ caller's context: its load is shared by every caller and owned by none
 a marked request, starts still counts, logs and writes the row for the model's host, which
 the deployment configures and no mirror's content decides. The
 reads across orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics
-export's `usage`) leave kind `egress` out; an older release serving beside this one
+export's `usage`) leave kind `egress` out, and so does the `insights.query` readiness
+probe's count of the empty scope the rows sit in ([analyst
+provisioning](assistant.md#provisioning)); an older release serving beside this one
 during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule
 491). The row is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its
 default of 0. `/v1/health` reads the last hour's rows across replicas: the

@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from server.core.event_source import event_source
+from server.core.event_source import event_source, not_egress_sql
 from server.core.naming import not_reserved_sql
 from server.core.sql_literal import sql_string
 
@@ -328,6 +328,13 @@ def allowlisted_tables() -> tuple[str, ...]:
 def policy_tables() -> tuple[Table, ...]:
     """Physical allowlisted tables. The event views enforce signed scope themselves."""
     return tuple(t for t in TABLES if t.name not in EVENT_VIEWS)
+
+
+def leaked_rows(table: str) -> str:
+    """The rows of `table` that the probe's signed read of the reserved scope takes for a
+    leak, as a WHERE term: every row but, in an event view, the deployment's outbound host
+    refusal rows, which `server/observability/egress.py` writes with org and namespace ''."""
+    return not_egress_sql() if table in EVENT_VIEWS else "1"
 
 
 def others_policy_tables() -> tuple[str, ...]:
