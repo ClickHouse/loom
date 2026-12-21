@@ -244,9 +244,16 @@ Each operation has:
   seconds, `max_length` and `pattern` a string, and `values` lists an enum's values. A
   time range is two `datetime` parameters that name each other in `pair`; `max_range_s`
   on the first bounds the span, and the source's `limits.max_range_s` bounds it too.
+  A call must send the first of the pair, the range's start, so `required: false` on it
+  has no effect. A call that leaves out the end reads up to now
+  ([time ranges](../features/live-queries.md#time-ranges)).
 - `columns`: each column the statement returns, in order, with its type exactly as the
   target reports it.
-- `golden_params`: the values item 12 binds when the spec is approved.
+- `golden_params`: the values item 12 binds when the spec is approved, under a call's
+  rules. They give a range's start, or the spec is refused with "the golden parameter
+  `<start>` does not bind". Give the start as a relative time, such as `now-1h`, or give
+  both ends: an absolute start with no end spans to now, so it passes approval today and
+  fails a later one once that span passes the limit.
 - Optionally `audience` (empty: every reader of the namespace; `role:writer`,
   `role:admin` or `subject:<subject>`), `cache_ttl_s`, `ingestion_lag_s`,
   `estimate_max_rows`, which must stay within the source's, and `cluster_reads`, only on a

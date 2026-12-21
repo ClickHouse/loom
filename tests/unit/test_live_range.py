@@ -1,7 +1,7 @@
 """A call reads at most its operation's widest time range: a range whose start is left out,
 or one wider than the lower of the pair's `max_range_s` and the live source's, is refused
 as `required_filter_missing` naming both ends, and a left-out end reads up to now. The
-refusal's sentence renders spans in whole units."""
+refusal's sentence gives the limit exactly and the span asked rounded."""
 
 from __future__ import annotations
 
@@ -116,8 +116,22 @@ def test_bind_checks_values_before_the_range() -> None:
         (DAY + 0.25, "86401 s"),
     ],
 )
-def test_a_span_reads_in_the_largest_whole_unit(seconds: float, shown: str) -> None:
+def test_a_limit_reads_exactly_in_the_largest_whole_unit(seconds: float, shown: str) -> None:
     assert outcomes.human_span(seconds) == shown
+
+
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [
+        (7 * DAY, "7 d"),
+        (25 * 3_600, "25 h"),
+        (20 * DAY + 14 * 3_600 + 35.5, "about 21 d"),
+        (DAY + 0.25, "about 24 h"),
+        (61.25, "about 61 s"),
+    ],
+)
+def test_a_span_asked_reads_rounded_in_the_largest_unit(seconds: float, shown: str) -> None:
+    assert outcomes.rough_span(seconds) == shown
 
 
 def test_the_range_sentences_name_both_ends_and_the_limit() -> None:
@@ -127,6 +141,10 @@ def test_the_range_sentences_name_both_ends_and_the_limit() -> None:
     assert outcomes.range_text("start", "end", DAY, 7 * DAY) == (
         "The range from start to end spans 7 d, wider than this operation's limit of 24 h. "
         "Narrow it and call again."
+    )
+    # An absolute start with no end spans to now, to the microsecond.
+    assert "spans about 21 d, wider than this operation's limit of 24 h." in (
+        outcomes.range_text("start", "end", DAY, 1_780_235.123456)
     )
 
 

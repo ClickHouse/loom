@@ -265,18 +265,26 @@ _SPAN_UNITS: Final = (("d", 86_400), ("h", 3_600), ("min", 60))
 
 
 def human_span(seconds: float) -> str:
-    """A span in whole seconds, up, in the largest unit it is at least two whole ones of:
-    "7 d", "24 h", "90 min", else "45 s"."""
+    """A span written exactly, as a whole number of at least two days, hours or minutes,
+    the largest unit that fits, else of seconds ("7 d", "24 h", "90 min", "45 s")."""
     n = math.ceil(seconds)
-    for unit, size in _SPAN_UNITS:
-        if n >= 2 * size and n % size == 0:
-            return f"{n // size} {unit}"
-    return f"{n} s"
+    unit, size = next(((u, s) for u, s in _SPAN_UNITS if n >= 2 * s and n % s == 0), ("s", 1))
+    return f"{n // size} {unit}"
+
+
+def rough_span(seconds: float) -> str:
+    """A span rounded to the largest of days, hours and minutes it holds at least two of,
+    else to seconds, with "about" when rounding changed it ("25 h", "about 21 d")."""
+    unit, size = next(((u, s) for u, s in _SPAN_UNITS if seconds >= 2 * s), ("s", 1))
+    n = round(seconds / size)
+    return f"{n} {unit}" if n * size == seconds else f"about {n} {unit}"
 
 
 def range_text(param: str, pair: str, max_range_s: float, requested_s: float | None) -> str:
     """The sentence of a `required_filter_missing` refusal: a time range whose start was
-    left out (`requested_s` None), or one wider than the operation reads at once."""
+    left out (`requested_s` None), or one wider than the operation reads at once. The
+    limit reads exactly; the span asked, which runs to now when its end is left out,
+    reads rounded."""
     start, end, widest = param[:_NAME_CHARS], pair[:_NAME_CHARS], human_span(max_range_s)
     if requested_s is None:
         return (
@@ -284,7 +292,7 @@ def range_text(param: str, pair: str, max_range_s: float, requested_s: float | N
             f"Send {start} and {end}."
         )
     return (
-        f"The range from {start} to {end} spans {human_span(requested_s)}, wider than this "
+        f"The range from {start} to {end} spans {rough_span(requested_s)}, wider than this "
         f"operation's limit of {widest}. Narrow it and call again."
     )
 

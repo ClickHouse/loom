@@ -67,6 +67,10 @@ They are equal except for a ClickHouse leg, whose runner stops its statement
 `CANCEL_WAIT_S` (2 s) before the cut, or half the time left when less, so the statement's
 cancel is sent and confirmed before the broker cuts the runner. A runner that ignores its
 `deadline` is cut at `request_deadline`, never earlier, and reads `cut_off: deadline`.
+At the cut a leg still running gets 100 ms to end by its own deadline, which records its
+failure in the breaker; one that does not is cancelled without a wait. A caller's own
+cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
+legs share runs on to its own deadline ([shared calls](#shared-calls)).
 
 A ClickHouse statement still running at its `deadline` is killed
 (`KILL QUERY WHERE query_id = … SYNC`) while its response is still open, and the response
@@ -77,11 +81,9 @@ since the connection may have reached any of them; each is bounded by `request_d
 A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
 kill's answer listed the statement or the target ended it at its own time limit. A runner
 the broker cuts at `request_deadline` closes its response at once and leaves the kill
-running, whose answer then reaches only `loom.live.cancel_total`.
-At the cut a leg still running gets 100 ms to end by its own deadline, which records its
-failure in the breaker; one that does not is cancelled without a wait. A caller's own
-cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
-legs share runs on to its own deadline ([shared calls](#shared-calls)).
+running, whose answer then reaches only `loom.live.cancel_total`. A leg whose estimate or
+budget draw reaches its `deadline` reads `cut_off: deadline` without sending its
+statement, so nothing is killed.
 
 ## In-flight shares
 

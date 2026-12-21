@@ -660,9 +660,9 @@ async def _one(
 def _cache_key(leg: Leg, op: Operation, reach: LiveReach) -> tuple[Any, ...] | None:
     """The key of the leg's cached result, or None for a leg the cache never answers: a
     search or re-read leg, an operation with no cache time, a call for its estimate alone,
-    which reads no rows, and Loom's own legs. It holds
-    the registration's generation and spec, so a rotation or a new spec misses, and the
-    call's columns and row bound, so a narrower result never answers a wider call."""
+    which reads no rows, and Loom's own legs. It holds the registration's generation and
+    spec, so a rotation or a new spec misses, and the call's columns and row bound, so a
+    narrower result never answers a wider call."""
     if (
         not op.cache_ttl_s
         or leg.kind not in _CACHED_KINDS

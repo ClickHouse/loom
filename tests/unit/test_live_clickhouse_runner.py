@@ -99,12 +99,6 @@ class Wire:
     readonly: set[str] = field(default_factory=set)
     status: int = 200
     body: bytes = b""
-    # What an estimate statement answers while `status` is 200.
-    estimate: bytes = b""
-
-    def runs(self) -> list[dict[str, Any]]:
-        """The run statements' requests."""
-        return [s for s in self.sent if dict(s["params"])["query_id"].endswith("_run")]
 
 
 class _Response:
@@ -147,7 +141,8 @@ async def wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wire]:
     async def request(session: Any, method: str, url: Any, **kw: Any) -> _Response:
         held.sent.append({"method": method, "url": str(url), **kw})
         if held.status == 200 and dict(kw["params"])["query_id"].endswith("_estimate"):
-            return _Response(200, held.estimate)
+            # An estimate that lists no table: the statement runs unestimated.
+            return _Response(200, b"")
         return _Response(held.status, held.body)
 
     async def leg_row(_: Any) -> Any:

@@ -829,6 +829,25 @@ async def _run(
         raise _raised(e, None, op, row) from None
 
 
+def _cut_at_deadline(
+    started: float, calls: int, found: Estimate, run_id: str = "", confirmed: bool | None = None
+) -> EngineAnswer:
+    """The answer of a leg cut at its deadline after `calls` statements: `run_id` names its
+    run statement when one was sent, and `confirmed` says whether its kill proved it
+    stopped."""
+    return EngineAnswer(
+        stats=LegStats(
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            upstream_calls=calls,
+            remote_query_id=run_id,
+            cancel_confirmed=confirmed,
+        ),
+        state="cut_off",
+        reason="deadline",
+        estimate=found,
+    )
+
+
 async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
     """Run the leg's approved operation on the registration's host with the bound
     parameters, until the leg's deadline: a `query` or `search` operation's estimate
@@ -842,30 +861,27 @@ async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
     row = await registrations.leg_row(leg.registration)
     started = time.monotonic()
     if op.kind in _UNESTIMATED:
-        found, calls = Estimate.unestimated(estimate_ceiling(op, row.limits)), 0
+        found = Estimate.unestimated(estimate_ceiling(op, row.limits))
+        calls = 0
     else:
-        (found, over), calls = await estimate(row, ctx, op, leg.params), 1
+        found, over = await estimate(row, ctx, op, leg.params)
         if over:
             return _over_ceiling(op, found)
+        calls = 1
     if leg.estimate_only:
         return EngineAnswer.estimated(found, upstream_calls=calls)
     try:
-        await _draw()
+        if ctx.remaining_s() > 0:
+            await _draw()
+        if ctx.remaining_s() <= 0:
+            # The estimate or the draw spent the leg's time: the statement is never sent,
+            # so there is nothing to kill.
+            return _cut_at_deadline(started, calls, found)
         sent = statement_settings(row, ctx, ctx.deadline, "run", op=op.id)
         as_of = utc_now()
         builder = await _run(row, ctx, leg, op, sent)
     except _Cancelled as c:
-        return EngineAnswer(
-            stats=LegStats(
-                elapsed_ms=int((time.monotonic() - started) * 1000),
-                upstream_calls=calls + 1,
-                remote_query_id=sent["query_id"],
-                cancel_confirmed=c.confirmed,
-            ),
-            state="cut_off",
-            reason="deadline",
-            estimate=found,
-        )
+        return _cut_at_deadline(started, calls + 1, found, sent["query_id"], c.confirmed)
     except LegFailure as e:
         if calls:
             e.estimate = found

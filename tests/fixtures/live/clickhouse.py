@@ -97,8 +97,9 @@ def ch_operation(
 
 class Body:
     """One statement's answer body: its chunks in order, an error among them raised where
-    it stands, and `HANG` waiting until the statement is killed. Closing it ends the
-    statement on the target, and is recorded."""
+    it stands, `HANG` waiting until the statement is killed, and an `asyncio.Event`
+    holding the chunks after it until it is set. Closing it ends the statement on the
+    target, and is recorded."""
 
     def __init__(
         self, chunks: Sequence[bytes | BaseException | object], killed: asyncio.Event, end: Any
@@ -125,6 +126,9 @@ class Body:
         if chunk is HANG:
             await self._killed.wait()
             raise DatabaseError(CANCELLED)
+        if isinstance(chunk, asyncio.Event):
+            await chunk.wait()
+            return await self.__anext__()
         if isinstance(chunk, BaseException):
             raise chunk
         assert isinstance(chunk, bytes)

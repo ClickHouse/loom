@@ -9,15 +9,17 @@ import asyncio
 import logging
 import time
 from collections.abc import Coroutine
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.clients import upstream_draw
 from server.core.logging_config import request_id_var
 from server.live.app import broker
 from server.live.app.engines import clickhouse
-from server.live.domain.model import Leg, LegContext, LegResult, SourceRow
+from server.live.domain.model import Estimate, Leg, LegContext, LegResult, SourceRow
 from server.observability import metrics
 from tests.fixtures.live.clickhouse import (
     HANG,
@@ -242,18 +244,62 @@ async def test_a_statement_the_target_timed_out_is_cut_and_confirmed(
 async def test_each_kill_names_only_its_own_statement(
     monkeypatch: pytest.MonkeyPatch, cancels: list[bool]
 ) -> None:
-    """Two requests that share a request id (an SDK's retry) kill only their own
-    statements: the attempt's nonce tells their query ids apart."""
-    client = _served(monkeypatch, HANG)
+    """Two requests that share a request id (an SDK's retry) on one target: the first
+    one's deadline kills only its own statement, which the attempt's nonce tells apart,
+    and the other runs on to its answer."""
+    release = asyncio.Event()
+    client = _served(monkeypatch, [compact(HEADER, ["2026-01-01", "1"]), release])
     token = request_id_var.set("req-7")
     try:
-        await asyncio.gather(_run(_leg()), _run(_leg()))
+        first = asyncio.create_task(_run(_leg()))
+        second = asyncio.create_task(_run(_leg(), wait_s=10.0))
     finally:
         request_id_var.reset(token)
-    runs = sorted(c["settings"]["query_id"] for c in client.calls)
-    assert len(set(runs)) == 2
-    assert sorted(client.kills()) == runs
-    assert cancels == [True, True]
+    [cut] = await first
+    assert (cut.state, cut.reason) == ("cut_off", "deadline")
+    assert cut.stats is not None and cut.stats.cancel_confirmed is True
+    assert client.kills() == [cut.stats.remote_query_id]
+    [running] = client.running
+    release.set()
+    [answered] = await second
+    assert (answered.state, answered.rows) == ("searched", 1)
+    assert answered.stats is not None and answered.stats.remote_query_id == running
+    assert client.kills() == [cut.stats.remote_query_id] and running not in client.kills()
+    assert cancels == [True]
+
+
+@pytest.mark.parametrize("late", ["estimate", "draw"])
+async def test_a_leg_out_of_time_before_its_run_sends_no_statement(
+    monkeypatch: pytest.MonkeyPatch, cancels: list[bool], late: str
+) -> None:
+    """An estimate that answers at the deadline, or a run's budget draw that reaches it,
+    leaves the leg no time: it is cut with its estimate, and neither a statement nor a
+    kill is sent."""
+    client = _served(monkeypatch, HANG)
+    ctx = replace(_ctx(), deadline=time.monotonic() + 0.05)
+    found = Estimate(600, 1, 1, 1_000, True, False)
+    draws: list[str] = []
+
+    async def past_deadline() -> None:
+        await asyncio.sleep(ctx.remaining_s() + 0.01)
+
+    async def estimate(*_: Any) -> tuple[Estimate, bool]:
+        if late == "estimate":
+            await past_deadline()
+        return found, False
+
+    async def draw(scope: str) -> None:
+        draws.append(scope)
+        await past_deadline()
+
+    monkeypatch.setattr(clickhouse, "estimate", estimate)
+    monkeypatch.setattr(upstream_draw, "draw", draw)
+    answer = await clickhouse.run_operation(_leg(), ctx)
+    assert (answer.state, answer.reason, answer.estimate) == ("cut_off", "deadline", found)
+    assert answer.stats is not None
+    assert (answer.stats.upstream_calls, answer.stats.cancel_confirmed) == (1, None)
+    assert draws == ([] if late == "estimate" else ["default"])
+    assert client.calls == [] and client.kills() == [] and cancels == []
 
 
 async def test_a_leg_the_broker_cuts_kills_its_statement_after_answering(
