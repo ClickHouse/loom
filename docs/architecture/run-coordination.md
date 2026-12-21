@@ -32,7 +32,7 @@ caller sends and reads is in [live state](../features/runs.md#live-state),
 | Table                 | Holds                                                                                                                                                                               | Key                                                                    | Why this key                                                                                                                                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.run_state`      | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                                                                 | `(org, namespace, run_id)`                                             | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                                                                                       |
-| `loom.run_checks`     | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                                                       | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
+| `loom.run_checks`     | one row a check a run reported: its name, command, result, summary, the requirement it covers, the commit it ran against and when it ran                                            | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
 | `loom.run_intents`    | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
 | `loom.code_run_links` | one row a commit a run reported, and one marker a pull request the run named or a trailer named it in                                                                               | `(org, repo_id, pr_number, namespace, run_id, sha)`                    | the resolver and every PR read are of one repository's pull requests or its pending commits (`pr_number` 0), a key prefix; a run's own read goes through a bloom index on `run_id`                                                                                                                              |
 
@@ -361,7 +361,15 @@ its `source` names (`observed` for `hook`, `asserted` for `agent`, `external` fo
 namespace matches them (`run_text.blacklisted`), each so emptied named in `run.progress`'s
 `skipped` as `checks[<i>].<field>: blacklisted`. `run.complete` has no `skipped` and
 names none, as for its summary's texts. Every row of a call takes one nanosecond
-version.
+version. `commit_sha` is the commit the check ran against, lower-cased: the one the check
+names; else, for an id the run holds, the one its stored row has (`stored_commits`, an
+`argMax` over the id's versions, read beside the limit for the ids that name none), so
+a plugin's close, which sends a session's checks again after the head moved, keeps
+each where it ran; else the `head_sha` its `run.progress` call names, or the head the
+run's live state holds, which `run.complete` reads beside the limit. '' when none is
+known, as on every row stored before the column. The plugins send the checkout's
+`HEAD` with each check, so a checkout, pull or rebase since the run last reported its
+head moves the check's commit too.
 
 `source` picks the class as a memory write's `source_trace` does: the request names the
 path a check came through, and the server maps the path to a class, so `hook` stores
@@ -404,10 +412,14 @@ resent row whenever it lands.
 it with their `(namespace, run_id)` pairs, which `query_all_sliced` binds a slice at a
 time. It groups by run and check name, so a slice never splits a row, and answers
 `max(ran_at)`, the count of every `fail` and `error`, the newest failure
-(`maxIf`), the requirement ids named, and the newest pass of each requirement
-(`maxMapIf`). It folds the streaks in SQL from the name's 50 newest results
+(`maxIf`), the requirement ids named, and the newest pass of each requirement on each
+commit from each source (`maxMapIf` keyed by `(requirement, commit_sha, source)`). Keyed
+by commit, a pass on the head stands when the same name later passes on another one, as
+a slower build of an older push does, and keyed by source, a hook's or CI's pass stands
+beside the agent's; a run's 2,000 checks bound the keys. It folds the streaks in SQL from the name's 50 newest results
 (`groupArraySorted`) with `skipped` ones removed, so no result array leaves ClickHouse:
-`latest_result`, `streak_n` (results equal to the latest, from the newest),
+`latest_result`, with its source and commit picked by the same order (`argMinIf`, so the
+50 results carry no commit), `streak_n` (results equal to the latest, from the newest),
 `failing_n` (results that failed or errored, from the newest) and when that failing
 streak started. `check_summaries` in `server/tasks/domain/run_states.py` maps each row
 to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
@@ -416,8 +428,20 @@ to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
 
 `coverage` marks a requirement covered when some check name's newest pass naming it is
 later than that name's newest failure: a check naming it passed and no later check of
-the same name failed or errored. `recent` reads the run's newest 200 checks for
-`run.get`'s `check_runs`.
+the same name failed or errored. Every other field is judged against the run's head: the
+head `run.get` and `run.active` read from the run's live state, and that a linked run
+reads beside its checks (`state_store.states_of`, for the runs listed whole; a failed
+read is noted as `heads_unread` and leaves the head unknown). A pass is on the head
+(`on_head`) when its commit is the head, or either is not known; two shas name one
+commit when equal, or when the shorter, of at least 7 digits, is a prefix of the longer.
+A covered requirement is `stale` when none of its standing passes is on the head, so a
+pass on the head clears it whatever reported later; `observed_covered` when a standing
+pass that a hook or CI reported is on the head, so an agent's own `pass`, or CI's on an
+older commit, never observes it. The answer names the pass it rests on, the newest on
+the head, else the newest. Each check summary is stale when its `latest` result's
+commit is known and not the head. `covered` keeps its meaning, so a client that reads
+only it sees no change. `recent`
+reads the run's newest 200 checks for `run.get`'s `check_runs`, each with its commit.
 
 ## The fleet read
 
@@ -1256,7 +1280,9 @@ tiers the runs linked to pull requests and direct pushes before it reads them, s
 | run id, namespace, client, person, start, outcome, pull request, link source | yes  | yes                               |
 | check names, latest result, streak                                           | yes  | yes                               |
 | check failures, last run, the requirement ids a check named                  | yes  | no                                |
+| a check's latest source, commit and staleness                                | yes  | no                                |
 | requirement ids and their coverage                                           | yes  | yes                               |
+| a requirement's observed coverage, staleness, newest commit and source       | yes  | no                                |
 | requirement text                                                             | yes  | no                                |
 | agent, goal, summary, decisions                                              | yes  | no                                |
 

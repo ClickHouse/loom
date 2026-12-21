@@ -113,8 +113,10 @@ def _install(
     ledger: dict[str, Any] | None,
     state: dict[str, Any] | None,
     held: tuple[int, int] = (0, 0),
+    commits: dict[str, str] | None = None,
 ) -> _CH:
-    """`held`: the check ids the run holds, and how many of a report's it holds."""
+    """`held`: the check ids the run holds, and how many of a report's it holds;
+    `commits`: the commit each id the run holds is stored with."""
     ch = _CH()
     ch.consistent = []
 
@@ -127,6 +129,11 @@ def _install(
 
     ch.on("FROM loom.agent_runs FINAL", answer("agent_runs", ledger))
     ch.on("FROM loom.run_state FINAL", answer("run_state", state))
+    stored = [{"check_id": k, "commit_sha": v} for k, v in (commits or {}).items()]
+    ch.on(
+        "argMax(commit_sha",
+        lambda sql, params: [r for r in stored if r["check_id"] in params["ids"]],
+    )
     ch.on("FROM loom.run_checks", answer("run_checks", {"n": held[0], "present": held[1]}))
     ch.on(
         "FROM loom.tasks FINAL",
@@ -616,8 +623,76 @@ async def test_checks_are_stored_with_the_runs_identity_and_the_writer(
         "lint",
     )
     assert len(second["check_id"]) == 32, "a check sent with no id gets one derived"
-    (counted,) = ch.statements("FROM loom.run_checks")
+    (counted,) = ch.statements("uniqExact(check_id)")
     assert sorted(counted.params["ids"]) == sorted(["c1", second["check_id"]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "state", "commit"),
+    [
+        ({"commit_sha": "ABC123"}, {"head_sha": "def456"}, "abc123"),
+        ({}, {"head_sha": "def456"}, "def456"),
+        ({}, {"head_sha": ""}, ""),
+    ],
+    ids=["its own commit", "the run's head", "no head known"],
+)
+async def test_a_check_is_stored_with_the_commit_it_ran_against(
+    monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, str],
+    state: dict[str, str],
+    commit: str,
+) -> None:
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state(**state))
+    await _report(checks=[_check(**fields)])
+    (row,) = ch.inserted("run_checks")
+    assert row["commit_sha"] == commit
+
+
+@pytest.mark.asyncio
+async def test_a_check_takes_the_head_its_own_call_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A report that moves the head and reports a check: the check ran on the new head,
+    whether or not the call may write the run's state (a CI job on someone's run)."""
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state(head_sha="aaa"))
+    await _report(head_sha="BBB", checks=[_check()])
+    assert ch.inserted("run_checks")[0]["commit_sha"] == "bbb"
+    other = _install(monkeypatch, ledger=_ledger(), state=_state(head_sha="aaa", actor="human:bo"))
+    out = await _report(head_sha="CCC", checks=[_check(source="ci")])
+    assert out.skipped == ["head_sha: not the run's person"]
+    assert other.inserted("run_checks")[0]["commit_sha"] == "ccc"
+
+
+@pytest.mark.asyncio
+async def test_a_resent_check_keeps_the_commit_it_was_stored_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin sends a session's checks again at its end, with no commit and the run's
+    head moved on: each id the run holds keeps its stored commit, even none, and a new id
+    takes the head. A check that names its own commit takes it, and asks for nothing."""
+    ch = _install(
+        monkeypatch,
+        ledger=_ledger(),
+        state=_state(head_sha="ccc"),
+        commits={"c1": "aaa", "c2": ""},
+    )
+    await _report(
+        checks=[
+            _check(check_id="c1"),
+            _check(check_id="c2"),
+            _check(check_id="c3"),
+            _check(check_id="c4", commit_sha="DDD"),
+        ]
+    )
+    stored = {r["check_id"]: r["commit_sha"] for r in ch.inserted("run_checks")}
+    assert stored == {"c1": "aaa", "c2": "", "c3": "ccc", "c4": "ddd"}
+    (asked,) = ch.statements("argMax(commit_sha")
+    assert sorted(asked.params["ids"]) == ["c1", "c2", "c3"]
+
+
+@pytest.mark.parametrize("sha", ["xyz", "a" * 65, "abc def"])
+def test_a_checks_commit_is_hex(sha: str) -> None:
+    with pytest.raises(ValidationError):
+        _check(commit_sha=sha)
 
 
 @pytest.mark.asyncio

@@ -1205,6 +1205,7 @@ type CheckIn struct {
 	RanAt       Optional[string] `json:"ran_at,omitempty"`
 	DurationMs  *int64           `json:"duration_ms,omitempty"`
 	Subagent    *string          `json:"subagent,omitempty"`
+	CommitSHA   *string          `json:"commit_sha,omitempty"`
 }
 
 // CheckRowView is a model used by Loom operations.
@@ -1220,6 +1221,7 @@ type CheckRowView struct {
 	RanAt       *string `json:"ran_at,omitempty"`
 	DurationMs  *int64  `json:"duration_ms,omitempty"`
 	Actor       *string `json:"actor,omitempty"`
+	CommitSHA   *string `json:"commit_sha,omitempty"`
 }
 
 // CheckStateOut is a model used by Loom operations.
@@ -1240,12 +1242,15 @@ type CheckStateOut struct {
 
 // CheckSummaryView is a model used by Loom operations.
 type CheckSummaryView struct {
-	Name         string             `json:"name"`
-	Latest       string             `json:"latest"`
-	Streak       int64              `json:"streak"`
-	Failures     Optional[int64]    `json:"failures,omitempty"`
-	LastRanAt    Optional[string]   `json:"last_ran_at,omitempty"`
-	Requirements Optional[[]string] `json:"requirements,omitempty"`
+	Name            string             `json:"name"`
+	Latest          string             `json:"latest"`
+	Streak          int64              `json:"streak"`
+	Failures        Optional[int64]    `json:"failures,omitempty"`
+	LastRanAt       Optional[string]   `json:"last_ran_at,omitempty"`
+	Requirements    Optional[[]string] `json:"requirements,omitempty"`
+	LatestSource    Optional[string]   `json:"latest_source,omitempty"`
+	LatestCommitSHA Optional[string]   `json:"latest_commit_sha,omitempty"`
+	Stale           Optional[bool]     `json:"stale,omitempty"`
 }
 
 // CheckTextAnchor is a model used by Loom operations.
@@ -12558,9 +12563,13 @@ type LinkWarningOut struct {
 
 // LinkedRequirement is a model used by Loom operations.
 type LinkedRequirement struct {
-	ID      string           `json:"id"`
-	Covered bool             `json:"covered"`
-	Text    Optional[string] `json:"text,omitempty"`
+	ID                   string           `json:"id"`
+	Covered              bool             `json:"covered"`
+	Text                 Optional[string] `json:"text,omitempty"`
+	ObservedCovered      Optional[bool]   `json:"observed_covered,omitempty"`
+	Stale                Optional[bool]   `json:"stale,omitempty"`
+	LatestCheckCommitSHA Optional[string] `json:"latest_check_commit_sha,omitempty"`
+	LatestCheckSource    Optional[string] `json:"latest_check_source,omitempty"`
 }
 
 // LinkedRun is a model used by Loom operations.
@@ -20360,9 +20369,13 @@ type RequirementRecordOutput struct {
 
 // RequirementView is a model used by Loom operations.
 type RequirementView struct {
-	ID      string  `json:"id"`
-	Text    *string `json:"text,omitempty"`
-	Covered *bool   `json:"covered,omitempty"`
+	ID                   string           `json:"id"`
+	Text                 *string          `json:"text,omitempty"`
+	Covered              *bool            `json:"covered,omitempty"`
+	ObservedCovered      *bool            `json:"observed_covered,omitempty"`
+	Stale                *bool            `json:"stale,omitempty"`
+	LatestCheckCommitSHA Optional[string] `json:"latest_check_commit_sha,omitempty"`
+	LatestCheckSource    Optional[string] `json:"latest_check_source,omitempty"`
 }
 
 // RerankLeg is a model used by Loom operations.

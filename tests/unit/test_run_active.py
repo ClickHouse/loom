@@ -159,6 +159,8 @@ def _summary(row: dict[str, Any], name: str, failing: int) -> dict[str, Any]:
         "reqs": [],
         "req_pass": ([], []),
         "latest_result": "fail" if failing else "pass",
+        "latest_source": "hook",
+        "latest_commit_sha": "",
         "streak_n": max(failing, 1),
         "failing_n": failing,
         "failing_since_ms": since_ms if failing else 0,

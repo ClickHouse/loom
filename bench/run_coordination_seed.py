@@ -333,8 +333,9 @@ def check_rows(
 ) -> list[dict[str, Any]]:
     """`per_run` checks for each of `runs` runs of `org`, round-robin over the namespaces;
     a run reports three names in turn, every third check names a requirement, and each
-    run's checks ran within one hour inside the last `days` days. Each row carries every
-    column; the rows of one call share a version, as `run.progress` writes them."""
+    run's checks ran within one hour inside the last `days` days, on a commit that moves
+    every six checks. Each row carries every column; the rows of one call share a
+    version, as `run.progress` writes them."""
     version = time.time_ns()
     span_s = days * 86_400 - 3600
     rows: list[dict[str, Any]] = []
@@ -365,6 +366,7 @@ def check_rows(
                     "duration_ms": 1000 + k,
                     "recorded_at": ran_at,
                     "version": version,
+                    "commit_sha": f"{i:08x}{k // 6:032x}",
                 }
             )
     return rows

@@ -108,7 +108,7 @@ The job posts each check it ran to a run of the session with `run.progress` and
 
 ```console
 $ loom call run.list namespace=alice-home agent='*' session_id=build-4821 fields:='["run_id","status"]'
-$ loom call run.progress namespace=alice-home run_id=<run_id> checks:='[{"check_id":"build-4821-pytest","name":"pytest","result":"pass","command":"pytest -q","summary":"212 passed","source":"ci","requirement":"R2"}]'
+$ loom call run.progress namespace=alice-home run_id=<run_id> checks:='[{"check_id":"build-4821-pytest","name":"pytest","result":"pass","command":"pytest -q","summary":"212 passed","source":"ci","requirement":"R2","commit_sha":"9fceb02d0ae598e95dc970b74767f19372d61af8"}]'
 ```
 
 A job that builds a pull request finds the runs that produced it instead, each with its
@@ -124,9 +124,15 @@ $ loom runs --pr 851 --repo github.com/acme/api --json
   check, not two; the answer's `checks_recorded` counts the ids stored.
 - **Closed runs too.** A check lands on a run whatever its status, so the job posts
   after the session ended, as it grades. It changes nothing of the run's live state.
+- **Its commit.** `commit_sha` names the commit the job built (`git rev-parse HEAD` in
+  its checkout). Without it the check is
+  stored on whatever head the run holds when the post lands, which a push since the
+  build has moved.
 - **Requirements.** When the run's caller set requirements, `"requirement": "<id>"` on
   a check names the one it covers, and `run.get` marks the requirement covered once a
-  check naming it passed and no later check of the same name failed.
+  check naming it passed and no later check of the same name failed, `observed_covered`
+  once the job's pass ran on the run's head, and `stale` while no covering check has
+  ([coverage on the head](../features/runs.md#coverage-on-the-head)).
 - **The token.** It needs the `writer` role on the namespace that holds the run; a run
   the token cannot read answers 404, and so does one the list shows only as presence
   (`presence_only` true).

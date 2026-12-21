@@ -32,10 +32,12 @@ from server.tasks.domain.run_states import (
     check_summary_views,
     coverage,
     known_presence,
+    requirement_view,
     requirement_views,
 )
 from server.tasks.domain.run_visibility import PresenceScope, Tier, project_linked
 from server.tasks.store import run_checks as checks_store
+from server.tasks.store import run_state as state_store
 from server.tasks.store import runs as runs_store
 
 # Slices of a pair list read at once by the run and check reads.
@@ -107,12 +109,16 @@ async def views_for_links(
     # None when the read failed: the runs then carry no `checks`, and no requirement
     # reads as covered.
     checks: dict[Pair, list[CheckSummary]] | None = {}
+    head_shas: dict[Pair, str] = {}
     if with_checks or with_summary:
-        found = await _optional(
-            "checks_unread",
-            causes,
-            checks_store.summaries(ch, org, pairs, concurrency=_CONCURRENCY),
-            None,
+        found, head_shas = await asyncio.gather(
+            _optional(
+                "checks_unread",
+                causes,
+                checks_store.summaries(ch, org, pairs, concurrency=_CONCURRENCY),
+                None,
+            ),
+            _head_shas(ch, org, full_pairs),
         )
         checks = None if found is None else check_summaries(found)
     decisions: dict[Pair, list[Any]] = {}
@@ -131,6 +137,7 @@ async def views_for_links(
             tier,
             None if checks is None else checks.get((ns, rid), []),
             decisions.get((ns, rid)),
+            head_shas.get((ns, rid), ""),
             with_checks=with_checks,
             with_summary=with_summary,
         )
@@ -172,6 +179,21 @@ async def link_tiers(
         tier = run_tiers[key[1:]]
         out[key] = tier if tier is Tier.FULL or key in on else Tier.NONE
     return out
+
+
+async def _head_shas(ch: Any, org: str, full_pairs: Sequence[Pair]) -> dict[Pair, str]:
+    """The head each run listed whole (`full_pairs`) has in its live state, which its
+    checks and requirements are stale against; none for a run shown as presence, which
+    shows no staleness. A failed read is noted and answers none, and a head not known is
+    never stale, so the runs keep their checks and coverage."""
+    if not full_pairs:
+        return {}
+    try:
+        states = await state_store.states_of(ch, org, full_pairs)
+    except Exception as e:  # noqa: BLE001 — the runs serve without staleness
+        degradations.partial("code_runs", "heads_unread", e)
+        return {}
+    return {(str(s["namespace"]), str(s["run_id"])): str(s.get("head_sha") or "") for s in states}
 
 
 async def _heads(
@@ -250,13 +272,15 @@ def _view(
     tier: Tier,
     checks: Sequence[CheckSummary] | None,
     decisions: list[Any] | None,
+    head_sha: str,
     *,
     with_checks: bool,
     with_summary: bool,
 ) -> dict[str, Any]:
     """One `LinkedRun` dict, before the projection to `tier`, which decided the columns
     `head` was read with: the run's head row and its link's person, client and source;
-    the parts the flags ask for, `checks` left out when they were not read."""
+    the parts the flags ask for, `checks` left out when they were not read, checks and
+    requirements stale against the run's live head `head_sha`."""
     view: dict[str, Any] = {
         "run_id": str(head["run_id"]),
         "namespace": str(head["namespace"]),
@@ -271,25 +295,25 @@ def _view(
     }
     if with_summary:
         view["summary"] = stored_summary(head.get("summary"))
-        view["requirements"] = _requirements(head, tier, checks or [])
+        view["requirements"] = _requirements(head, tier, checks or [], head_sha)
     if with_checks and checks is not None:
-        view["checks"] = check_summary_views(checks)
+        view["checks"] = check_summary_views(checks, head_sha=head_sha)
     if decisions is not None:
         view["decisions"] = decisions
     return view
 
 
 def _requirements(
-    head: Mapping[str, Any], tier: Tier, checks: Sequence[CheckSummary]
+    head: Mapping[str, Any], tier: Tier, checks: Sequence[CheckSummary], head_sha: str
 ) -> list[dict[str, Any]]:
-    """The run's requirements with their coverage by `checks`: each `{id, text, covered}`
-    from the requirements a FULL run's row stores, or `{id, covered}` from the ids alone
+    """The run's requirements with their coverage by `checks` against `head_sha`: each
+    with its text from the requirements a FULL run's row stores, or from the ids alone
     that the presence read takes (`requirement_ids`)."""
     if tier is Tier.FULL:
-        return requirement_views(head.get("requirements"), checks)
+        return requirement_views(head.get("requirements"), checks, head_sha=head_sha)
     ids = [str(rid) for rid in head["requirement_ids"]]
-    covered = coverage(ids, checks)
-    return [{"id": rid, "covered": covered[rid]} for rid in ids]
+    covered = coverage(ids, checks, head_sha=head_sha)
+    return [requirement_view(rid, covered[rid]) for rid in ids]
 
 
 def stored_summary(stored: object) -> RunSummary | None:

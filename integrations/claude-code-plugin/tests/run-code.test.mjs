@@ -12,6 +12,7 @@ import path from "node:path";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { OFF_PROGRESS_KEYS, offAllows } from "../lib/off-record-gate.mjs";
 import {
+  checkDir,
   codeFields,
   codeSignalOf,
   commitOf,
@@ -554,4 +555,17 @@ test("the bodies the wire fixture records for commits, a pull request, the close
     cursor: brief.event_cursor,
   });
   assert.deepEqual(built, brief);
+});
+
+test("a check ran in the directory its call ended in, when that is a checkout of the run's repository", (t) => {
+  const repo = checkout(t);
+  repo.commit("base");
+  fs.mkdirSync(path.join(repo.dir, "pkg"));
+  const opts = { root: repo.dir, scope: SCOPE };
+  assert.equal(checkDir(bash("pytest -q", { cwd: repo.dir }), opts), repo.dir);
+  assert.equal(checkDir(bash("cd pkg && pytest -q", { cwd: repo.dir }), opts), path.join(repo.dir, "pkg"));
+  // A move the text cannot place, or another repository's checkout: the server takes the run's head.
+  assert.equal(checkDir(bash('cd "$PKG" && pytest -q', { cwd: repo.dir }), opts), "");
+  const other = checkout(t, { origin: "https://github.com/acme/other.git" });
+  assert.equal(checkDir(bash(`cd ${other.dir} && pytest -q`, { cwd: repo.dir }), opts), "");
 });

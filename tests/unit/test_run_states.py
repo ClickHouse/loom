@@ -13,16 +13,21 @@ import pytest
 
 from server.tasks.domain.run_states import (
     MAX_SIGNAL_GAP,
+    CheckPass,
     CheckSummary,
+    RequirementCoverage,
     StateFacts,
     Waits,
     check_ran_at,
     check_summaries,
+    check_summary_views,
     coverage,
     derived_check_id,
     lifecycle_version,
     merge_progress,
     oldest_question,
+    requirement_views,
+    same_commit,
     signal_gap,
     state_of,
     state_writer_ok,
@@ -417,8 +422,10 @@ def _summary_row(**over: Any) -> dict[str, Any]:
         "failures": 3,
         "last_fail": NOW - timedelta(minutes=1),
         "reqs": ["R2", "R1"],
-        "req_pass": (["R1"], [_ms(NOW - timedelta(minutes=5))]),
+        "req_pass": ([("R1", "abc", "hook")], [_ms(NOW - timedelta(minutes=5))]),
         "latest_result": "fail",
+        "latest_source": "agent",
+        "latest_commit_sha": "def",
         "first_other": 3,
         "streak_n": 2,
         "first_ok": 3,
@@ -442,7 +449,9 @@ def test_check_summaries_map_each_row_to_its_run() -> None:
         last_ran_at=NOW - timedelta(minutes=1),
         requirements=("R1", "R2"),
         last_failed_at=NOW - timedelta(minutes=1),
-        passed={"R1": NOW - timedelta(minutes=5)},
+        passed={"R1": (CheckPass(NOW - timedelta(minutes=5), "abc", "hook"),)},
+        latest_source="agent",
+        latest_commit_sha="def",
     )
     assert [c.name for c in out[("m", "r1")]] == ["ruff"]
 
@@ -456,9 +465,18 @@ def test_a_time_no_row_holds_reads_as_none() -> None:
     assert summary.last_failed_at is None and summary.failing_since is None
 
 
-def _covering(name: str, *, passed: dict[str, int], failed: int | None) -> CheckSummary:
+def _covering(
+    name: str,
+    *,
+    passed: dict[str, int],
+    failed: int | None,
+    commit: str = "",
+    source: str = "agent",
+) -> CheckSummary:
     """A check name whose newest passes naming each requirement were `passed` minutes ago,
-    and whose newest failure was `failed` minutes ago (None: never)."""
+    on `commit` and reported by `source`, and whose newest failure was `failed` minutes ago
+    (None: never)."""
+    at = {rid: NOW - timedelta(minutes=m) for rid, m in passed.items()}
     return CheckSummary(
         name=name,
         latest="pass",
@@ -468,18 +486,24 @@ def _covering(name: str, *, passed: dict[str, int], failed: int | None) -> Check
         failures=0 if failed is None else 1,
         last_ran_at=NOW,
         last_failed_at=None if failed is None else NOW - timedelta(minutes=failed),
-        passed={rid: NOW - timedelta(minutes=m) for rid, m in passed.items()},
+        passed={rid: (CheckPass(t, commit, source),) for rid, t in at.items()},
+        latest_source=source,
+        latest_commit_sha=commit,
     )
+
+
+def _covered(ids: list[str], checks: list[CheckSummary], head: str = "") -> dict[str, bool]:
+    return {rid: c.covered for rid, c in coverage(ids, checks, head_sha=head).items()}
 
 
 def test_a_pass_followed_by_a_failure_of_the_same_name_does_not_cover() -> None:
     checks = [_covering("pytest", passed={"R1": 5}, failed=2)]
-    assert coverage(["R1"], checks) == {"R1": False}
+    assert coverage(["R1"], checks, head_sha="") == {"R1": RequirementCoverage()}
 
 
 def test_a_pass_after_a_failure_covers() -> None:
     checks = [_covering("pytest", passed={"R1": 2}, failed=5)]
-    assert coverage(["R1", "R2"], checks) == {"R1": True, "R2": False}
+    assert _covered(["R1", "R2"], checks) == {"R1": True, "R2": False}
 
 
 def test_a_failure_of_another_name_leaves_a_requirement_covered() -> None:
@@ -487,11 +511,153 @@ def test_a_failure_of_another_name_leaves_a_requirement_covered() -> None:
         _covering("pytest", passed={"R1": 5}, failed=None),
         _covering("ruff", passed={}, failed=1),
     ]
-    assert coverage(["R1"], checks) == {"R1": True}
+    assert _covered(["R1"], checks) == {"R1": True}
 
 
 def test_no_requirements_have_no_coverage() -> None:
-    assert coverage([], [_covering("pytest", passed={"R1": 1}, failed=None)]) == {}
+    assert coverage([], [_covering("pytest", passed={"R1": 1}, failed=None)], head_sha="") == {}
+
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+def test_a_pass_on_an_older_commit_is_stale_until_one_passes_on_the_head() -> None:
+    """R1 passed on commit A; the run moved to C without checking again: covered, stale.
+    A pass of any name on C clears it."""
+    on_a = _covering("pytest", passed={"R1": 10}, failed=None, commit=A)
+    r1 = coverage(["R1"], [on_a], head_sha=C)["R1"]
+    assert (r1.covered, r1.stale) == (True, True)
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=10), A, "agent")
+    on_c = _covering("ruff", passed={"R1": 20}, failed=None, commit=C)
+    r1 = coverage(["R1"], [on_a, on_c], head_sha=C)["R1"]
+    assert (r1.covered, r1.stale) == (True, False)
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=20), C, "agent"), "the pass on C"
+
+
+def test_a_later_report_from_an_older_commit_leaves_the_head_checked() -> None:
+    """The hook saw R1 pass on the head C; a CI job of commit A reports after it: R1 still
+    ran on the head, so it is not stale, and the answer rests on the pass on C."""
+    hook = _covering("pytest", passed={"R1": 9}, failed=None, commit=C, source="hook")
+    late = _covering("ci-tests", passed={"R1": 1}, failed=None, commit=A, source="ci")
+    r1 = coverage(["R1"], [hook, late], head_sha=C)["R1"]
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    assert r1.basis is not None and r1.basis.commit_sha == C
+
+
+def test_a_pass_on_the_head_stands_when_the_same_name_later_passes_on_an_older_commit() -> None:
+    """CI build 101 passed pytest for R1 on the head C; build 100, of the older push B,
+    finished later under the same name: R1 still ran on C, observed and not stale."""
+    late = CheckSummary(
+        name="pytest",
+        latest="pass",
+        streak=2,
+        failing_streak=0,
+        failing_since=None,
+        failures=0,
+        last_ran_at=NOW,
+        passed={
+            "R1": (
+                CheckPass(NOW - timedelta(minutes=9), C, "ci"),
+                CheckPass(NOW - timedelta(minutes=1), B, "ci"),
+            )
+        },
+        latest_source="ci",
+        latest_commit_sha=B,
+    )
+    r1 = coverage(["R1"], [late], head_sha=C)["R1"]
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=9), C, "ci")
+
+
+def test_a_pass_on_the_head_goes_stale_once_the_head_moves() -> None:
+    checks = [_covering("pytest", passed={"R1": 1}, failed=None, commit=B)]
+    assert not coverage(["R1"], checks, head_sha=B)["R1"].stale
+    assert coverage(["R1"], checks, head_sha=C)["R1"].stale
+
+
+@pytest.mark.parametrize(
+    ("commit", "head"),
+    [("", C), (A, ""), ("", "")],
+    ids=["a row from before commits were stored", "a run with no head", "neither"],
+)
+def test_a_commit_not_known_is_never_stale(commit: str, head: str) -> None:
+    checks = [_covering("pytest", passed={"R1": 1}, failed=None, commit=commit, source="ci")]
+    r1 = coverage(["R1"], checks, head_sha=head)["R1"]
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    (view,) = check_summary_views(checks, head_sha=head)
+    assert view["stale"] is False
+
+
+def test_an_abbreviated_sha_names_the_same_commit() -> None:
+    full = "0123456789abcdef0123456789abcdef01234567"
+    assert same_commit(full, full[:7]) and same_commit(full[:12], full)
+    assert same_commit("abc", "abc"), "equal shas name one commit at any length"
+    assert not same_commit(full, full[:6]), "a prefix shorter than git's default names none"
+    assert not same_commit(full, "abc") and not same_commit("", "") and not same_commit(full, "")
+    checks = [_covering("pytest", passed={"R1": 1}, failed=None, commit=full[:7])]
+    assert not coverage(["R1"], checks, head_sha=full)["R1"].stale
+    short = [_covering("pytest", passed={"R1": 1}, failed=None, commit=full[:3])]
+    assert coverage(["R1"], short, head_sha=full)["R1"].stale
+
+
+@pytest.mark.parametrize(("source", "observed"), [("hook", True), ("ci", True), ("agent", False)])
+def test_only_a_hooks_or_ci_pass_is_observed_coverage(source: str, observed: bool) -> None:
+    checks = [_covering("pytest", passed={"R1": 1}, failed=None, commit=C, source=source)]
+    r1 = coverage(["R1"], checks, head_sha=C)["R1"]
+    assert (r1.covered, r1.observed) == (True, observed)
+    assert r1.basis is not None and r1.basis.source == source
+
+
+def test_ci_on_an_older_commit_beside_the_agent_on_the_head_is_not_observed() -> None:
+    """CI passed R1 on A; the run moved to C and the agent reported a pass of its own
+    there: covered on the head by the agent's word alone, so not observed, and not
+    stale."""
+    ci = _covering("ci-tests", passed={"R1": 9}, failed=None, commit=A, source="ci")
+    agent = _covering("pytest", passed={"R1": 1}, failed=None, commit=C, source="agent")
+    r1 = coverage(["R1"], [ci, agent], head_sha=C)["R1"]
+    assert (r1.covered, r1.observed, r1.stale) == (True, False, False)
+    assert r1.basis is not None and (r1.basis.commit_sha, r1.basis.source) == (C, "agent")
+
+
+def test_a_failure_after_the_observed_pass_leaves_only_the_agents_word() -> None:
+    """The hook saw pytest pass for R1, then pytest failed; the agent then reported a
+    pass of its own under another name: covered, not observed."""
+    hook = _covering("pytest", passed={"R1": 9}, failed=5, source="hook")
+    agent = _covering("manual", passed={"R1": 1}, failed=None, source="agent")
+    r1 = coverage(["R1"], [hook, agent], head_sha="")["R1"]
+    assert (r1.covered, r1.observed) == (True, False)
+
+
+def test_requirement_views_name_the_pass_their_coverage_rests_on() -> None:
+    old = _covering("pytest", passed={"R1": 9}, failed=None, commit=A, source="ci")
+    new = _covering("manual", passed={"R1": 2}, failed=None, commit=B, source="agent")
+    stored = '[{"id": "R1", "text": "logs in"}, {"id": "R2", "text": ""}]'
+    assert requirement_views(stored, [old, new], head_sha=B) == [
+        {
+            "id": "R1",
+            "text": "logs in",
+            "covered": True,
+            "observed_covered": False,
+            "stale": False,
+            "latest_check_commit_sha": B,
+            "latest_check_source": "agent",
+        },
+        {"id": "R2", "text": "", "covered": False, "observed_covered": False, "stale": False},
+    ]
+
+
+def test_check_summary_views_name_the_latest_results_source_and_commit() -> None:
+    checks = [
+        _covering("ruff", passed={}, failed=None, commit=A, source="hook"),
+        _covering("pytest", passed={}, failed=None, commit="", source=""),
+    ]
+    pytest_, ruff = check_summary_views(checks, head_sha=B)
+    assert (ruff["latest_source"], ruff["latest_commit_sha"], ruff["stale"]) == ("hook", A, True)
+    assert (pytest_["latest_source"], pytest_["latest_commit_sha"], pytest_["stale"]) == (
+        None,
+        None,
+        False,
+    )
 
 
 @pytest.mark.parametrize(

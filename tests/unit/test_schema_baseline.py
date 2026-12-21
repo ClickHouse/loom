@@ -377,6 +377,7 @@ def test_the_journal_files() -> None:
         "313_knowledge_ingestion_media.sql",
         "314_person_aliases.sql",
         "315_ontology_vocabulary.sql",
+        "316_run_check_commits.sql",
     ]
 
 

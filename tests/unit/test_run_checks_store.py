@@ -1,6 +1,7 @@
 """`loom.run_checks` statements on clickhouse-local against the production table: a
-replayed check id reads once, the limit read counts the ids a run holds, and the summaries
-read folds each check name's streaks in SQL as a pure reference computes them."""
+replayed check id reads once, the limit read counts the ids a run holds, the summaries
+read folds each check name's streaks in SQL as a pure reference computes them, and a
+requirement's coverage reads the commit and source of its newest pass."""
 
 from __future__ import annotations
 
@@ -12,7 +13,13 @@ from typing import Any
 
 import pytest
 
-from server.tasks.domain.run_states import check_summaries, coverage
+from server.tasks.domain.run_states import (
+    CheckPass,
+    RequirementCoverage,
+    check_summaries,
+    check_summary_views,
+    coverage,
+)
 from server.tasks.store import run_checks as store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
@@ -46,6 +53,7 @@ def _row(run_id: str, check_id: str, result: str, at: datetime, **over: Any) -> 
         "duration_ms": 0,
         "recorded_at": at,
         "version": 1,
+        "commit_sha": "",
         **over,
     }
 
@@ -103,6 +111,7 @@ async def test_a_row_reads_back_every_column_recent_lists(tmp_path: Path) -> Non
         subagent="tester",
         duration_ms=900,
         actor="svc:ci",
+        commit_sha="c" * 40,
     )
     await store.insert_checks(ch, [row])
     (got,) = await store.recent(ch, ORG, NS, "r1")
@@ -214,9 +223,15 @@ async def test_summaries_read_each_name_of_each_run_asked(tmp_path: Path) -> Non
     assert await store.summaries(ch, ORG, []) == []
 
 
-async def _covered(ch: KeptCH, run_id: str, ids: list[str]) -> dict[str, bool]:
+async def _coverage(
+    ch: KeptCH, run_id: str, ids: list[str], head: str = ""
+) -> dict[str, RequirementCoverage]:
     found = check_summaries(await store.summaries(ch, ORG, [(NS, run_id)]))
-    return coverage(ids, found.get((NS, run_id), []))
+    return coverage(ids, found.get((NS, run_id), []), head_sha=head)
+
+
+async def _covered(ch: KeptCH, run_id: str, ids: list[str]) -> dict[str, bool]:
+    return {rid: c.covered for rid, c in (await _coverage(ch, run_id, ids)).items()}
 
 
 @pytest.mark.asyncio
@@ -245,3 +260,134 @@ async def test_the_pass_times_and_the_last_failure_drive_coverage(tmp_path: Path
     }
     assert by_name["mypy"].requirements == ("R3", "R4")
     assert by_name["mypy"].last_failed_at is None
+
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_requirement_passed_on_an_older_commit_reads_stale_until_checked_again(
+    tmp_path: Path,
+) -> None:
+    """pytest passes for R1 on commit A; the run pushes B and C without running it again:
+    R1 is covered on A, stale against C. A pass on C clears it."""
+    ch = _kept(tmp_path)
+    at = [START + timedelta(minutes=i) for i in range(3)]
+    await _insert(ch, [_row("r1", "a", "pass", at[0], requirement="R1", commit_sha=A)])
+    (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
+    assert (r1.covered, r1.stale, r1.basis) == (True, True, CheckPass(at[0], A, "agent"))
+    (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
+    (view,) = check_summary_views([summary], head_sha=C)
+    assert (view["latest_source"], view["latest_commit_sha"], view["stale"]) == ("agent", A, True)
+    await _insert(ch, [_row("r1", "b", "pass", at[2], requirement="R1", commit_sha=C)])
+    (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
+    assert (r1.covered, r1.stale, r1.basis) == (True, False, CheckPass(at[2], C, "agent"))
+
+
+@pytest.mark.asyncio
+async def test_observed_coverage_counts_only_a_hooks_or_cis_standing_pass(
+    tmp_path: Path,
+) -> None:
+    ch = _kept(tmp_path)
+    at = [START + timedelta(minutes=i) for i in range(4)]
+    await _insert(
+        ch,
+        [
+            # R1: the agent's word alone.
+            _row("r1", "a", "pass", at[0], requirement="R1", source="agent"),
+            # R2: the hook saw pytest pass, and CI saw ruff pass.
+            _row("r1", "b", "pass", at[0], requirement="R2", source="hook"),
+            _row("r1", "c", "pass", at[1], name="ruff", requirement="R3", source="ci"),
+            # R4: the hook saw mypy pass, then mypy failed; the agent then said it passed
+            # under another name.
+            _row("r1", "d", "pass", at[0], name="mypy", requirement="R4", source="hook"),
+            _row("r1", "e", "fail", at[1], name="mypy", source="hook"),
+            _row("r1", "f", "pass", at[2], name="manual", requirement="R4", source="agent"),
+        ],
+    )
+    got = await _coverage(ch, "r1", ["R1", "R2", "R3", "R4"])
+    assert {rid: (c.covered, c.observed) for rid, c in got.items()} == {
+        "R1": (True, False),
+        "R2": (True, True),
+        "R3": (True, True),
+        "R4": (True, False),
+    }
+    sources = [b.source if (b := got[r].basis) else "" for r in ("R1", "R2", "R3", "R4")]
+    assert sources == ["agent", "hook", "ci", "agent"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_stored_before_the_commit_column_reads_covered_and_never_stale(
+    tmp_path: Path,
+) -> None:
+    """A row an older build wrote has no `commit_sha`: it reads '' and stays covered,
+    neither stale nor named by a commit."""
+    ch = _kept(tmp_path)
+    old = _row("r1", "a", "pass", START, requirement="R1")
+    del old["commit_sha"]
+    await _insert(ch, [old])
+    (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
+    assert (r1.covered, r1.stale, r1.basis) == (True, False, CheckPass(START, "", "agent"))
+    (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
+    assert (summary.latest_commit_sha, check_summary_views([summary], head_sha=C)[0]["stale"]) == (
+        "",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_latest_results_source_and_commit_skip_a_skipped_result(
+    tmp_path: Path,
+) -> None:
+    ch = _kept(tmp_path)
+    await _insert(
+        ch,
+        [
+            _row("r1", "a", "fail", START, source="ci", commit_sha=A),
+            _row("r1", "b", "skipped", START + timedelta(1), source="hook", commit_sha=B),
+            _row("r2", "c", "skipped", START, source="hook", commit_sha=B),
+            # Two results in one millisecond: the source and commit are `latest`'s own.
+            _row("r3", "d", "pass", START, source="hook", commit_sha=B),
+            _row("r3", "e", "fail", START, source="ci", commit_sha=C),
+        ],
+    )
+    pairs = [(NS, "r1"), (NS, "r2"), (NS, "r3")]
+    got = check_summaries(await store.summaries(ch, ORG, pairs))
+    (r1,), (r2,), (r3,) = got[(NS, "r1")], got[(NS, "r2")], got[(NS, "r3")]
+    assert (r1.latest, r1.latest_source, r1.latest_commit_sha) == ("fail", "ci", A)
+    assert (r2.latest, r2.latest_source, r2.latest_commit_sha) == ("skipped", "", "")
+    assert (r3.latest, r3.latest_source, r3.latest_commit_sha) == ("fail", "ci", C)
+
+
+@pytest.mark.asyncio
+async def test_stored_commits_answer_each_held_ids_newest_version(tmp_path: Path) -> None:
+    ch = _kept(tmp_path)
+    first = _row("r1", "c1", "pass", START, commit_sha=A)
+    await store.insert_checks(ch, [first, _row("r1", "c2", "pass", START)])
+    await store.insert_checks(ch, [{**first, "commit_sha": B, "version": 2}])
+    got = await store.stored_commits(ch, ORG, NS, "r1", ["c1", "c2", "c3"])
+    assert got == {"c1": B, "c2": ""}
+    assert await store.stored_commits(ch, ORG, NS, "other", ["c1"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_late_pass_of_an_older_commit_leaves_the_heads_pass_standing(
+    tmp_path: Path,
+) -> None:
+    """CI passes pytest for R1 on C, then a slower build of B passes it under the same
+    name: the read keeps the pass on each commit, so R1 reads checked on the head C."""
+    ch = _kept(tmp_path)
+    await _insert(
+        ch,
+        [
+            _row("r1", "a", "pass", START, requirement="R1", source="ci", commit_sha=C),
+            _row(
+                "r1", "b", "pass", START + timedelta(1), requirement="R1", source="ci", commit_sha=B
+            ),
+        ],
+    )
+    (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    assert r1.basis == CheckPass(START, C, "ci")
+    (r1,) = (await _coverage(ch, "r1", ["R1"], A)).values()
+    assert (r1.stale, r1.basis) == (True, CheckPass(START + timedelta(1), B, "ci"))

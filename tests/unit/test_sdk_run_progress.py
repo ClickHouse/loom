@@ -251,6 +251,7 @@ def test_a_check_carries_a_new_id_and_only_the_fields_given() -> None:
         source="ci",
         check_id="c-1",
         ran_at="2026-12-01T10:00:00Z",
+        commit_sha="abc123",
     )
     assert full == {
         "check_id": "c-1",
@@ -262,6 +263,7 @@ def test_a_check_carries_a_new_id_and_only_the_fields_given() -> None:
         "requirement": "R1",
         "duration_ms": 900,
         "ran_at": "2026-12-01T10:00:00Z",
+        "commit_sha": "abc123",
     }
 
 

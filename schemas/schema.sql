@@ -6351,7 +6351,8 @@ CREATE TABLE IF NOT EXISTS loom.run_checks
     `ran_at` DateTime64(3),
     `duration_ms` UInt32 DEFAULT 0,
     `recorded_at` DateTime64(3) DEFAULT now64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `commit_sha` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ran_at)

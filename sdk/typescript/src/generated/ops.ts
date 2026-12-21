@@ -1027,6 +1027,10 @@ export interface LinkedRequirement {
   id: string;
   covered: boolean;
   text?: string | null;
+  observed_covered?: boolean | null;
+  stale?: boolean | null;
+  latest_check_commit_sha?: string | null;
+  latest_check_source?: string | null;
 }
 
 export interface CheckSummaryView {
@@ -1036,6 +1040,9 @@ export interface CheckSummaryView {
   failures?: number | null;
   last_ran_at?: string | null;
   requirements?: string[] | null;
+  latest_source?: string | null;
+  latest_commit_sha?: string | null;
+  stale?: boolean | null;
 }
 
 export interface DecisionRow {
@@ -20117,6 +20124,7 @@ export interface CheckIn {
   ran_at?: string | null;
   duration_ms?: number;
   subagent?: string;
+  commit_sha?: string;
 }
 
 export interface CommitIn {
@@ -20214,6 +20222,10 @@ export interface RequirementView {
   id: string;
   text?: string;
   covered?: boolean;
+  observed_covered?: boolean;
+  stale?: boolean;
+  latest_check_commit_sha?: string | null;
+  latest_check_source?: string | null;
 }
 
 export interface RunStateView {
@@ -20250,6 +20262,7 @@ export interface CheckRowView {
   ran_at?: string;
   duration_ms?: number;
   actor?: string;
+  commit_sha?: string;
 }
 
 export interface IntentView {

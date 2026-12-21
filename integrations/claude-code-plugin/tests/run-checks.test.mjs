@@ -19,6 +19,7 @@ import {
   endChecks,
   fitChecks,
   ranCheck,
+  ranOn,
   sessionChecks,
   withoutRefusedChecks,
 } from "../lib/run-checks.mjs";
@@ -591,4 +592,14 @@ test("a call the run's limit of checks refuses goes again without them", async (
     loom.got.map((body) => "checks" in body),
     [true, false],
   );
+});
+
+test("checks name the commit they ran against, and none when git named none", () => {
+  const sha = "a".repeat(40);
+  const checks = checksOf(...shell("pytest -q", "3 passed in 0.1s\n"), { env: {}, now: NOW });
+  const [check] = ranOn(checks, sha);
+  assert.equal(check.commit_sha, sha);
+  assert.deepEqual({ ...check, commit_sha: undefined }, { ...checks[0], commit_sha: undefined });
+  assert.equal(ranOn(checks, ""), checks, "the server takes the run's head");
+  assert.ok(!("commit_sha" in checks[0]), "the checks it was given are left as they were");
 });

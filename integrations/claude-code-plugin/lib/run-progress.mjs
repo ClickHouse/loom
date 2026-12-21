@@ -41,8 +41,17 @@ import {
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
-import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
-import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedOperands, movedPaths, onRecordSince } from "./run-code.mjs";
+import { appendChecks, checksOf, ranCheck, ranOn, withoutRefusedChecks } from "./run-checks.mjs";
+import {
+  BRANCH_MAX,
+  GIT_MS,
+  checkDir,
+  codeFields,
+  codeSignalOf,
+  movedOperands,
+  movedPaths,
+  onRecordSince,
+} from "./run-code.mjs";
 import { readRunFlags } from "./run-flags.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
@@ -380,10 +389,16 @@ export async function afterToolProgress(
   let decisions = [];
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
-    const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
+    const found = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
+    // The checks ran on the HEAD of the checkout the call ended in, which the same
+    // report names as the run's head, so a pull or a checkout earlier in the turn
+    // reads neither as a stale check nor as a stale head.
+    const dir = found.length ? checkDir(payload, { root, scope }) : "";
+    const facts = dir ? checkoutFacts(dir) : {};
+    const checks = ranOn(found, facts.head_sha || "");
     if (checks.length) {
       appendChecks(sid, checks);
-      fields.checks = checks;
+      Object.assign(fields, facts, { checks });
     }
     const since = onRecordSince(view, run.at);
     const code = { root, scope, startHead: run.start_head, since, ranges: !view.everOff };

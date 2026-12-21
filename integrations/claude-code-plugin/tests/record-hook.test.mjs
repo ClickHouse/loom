@@ -2453,9 +2453,12 @@ test("after a tool call a report is due at once to clear a wait or reopen a clos
 
 const checksLog = (box) => sessionStatePath("run-checks", SESSION, { ext: ".jsonl", tmp: box.tmp });
 
-test("a test run in code mode is reported at once with its check, and the close sends the check again under its id", async () => {
+test("a test run in code mode is reported at once with its check and its commit, and the close sends the check again under its id", async () => {
   const box = sandbox();
   begin(box);
+  const git = (...args) => execFileSync("git", args, { cwd: box.cwd, encoding: "utf8" }).trim();
+  git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  const head = git("rev-parse", "HEAD");
   const loom = await heldLoom();
   loom.release();
   try {
@@ -2481,7 +2484,10 @@ test("a test run in code mode is reported at once with its check, and the close 
       result: "fail",
       summary: "1 failed, 2 passed in 0.31s",
       source: "hook",
+      commit_sha: head,
     };
+    // The check ran on the checkout's HEAD, which the report names as the run's head.
+    assert.equal(report.head_sha, head);
     assert.equal(report.last_action, "ran pytest");
     assert.equal(report.checks.length, 1);
     const { ran_at: ranAt, duration_ms: _ms, ...sent } = report.checks[0];
@@ -2503,8 +2509,8 @@ test("a test run in code mode is reported at once with its check, and the close 
     await quiet(box);
     const passed = reports(loom)[1].checks;
     assert.deepEqual(
-      passed.map((c) => [c.check_id, c.name, c.result]),
-      [["toolu_check2:0", "go test", "pass"]],
+      passed.map((c) => [c.check_id, c.name, c.result, c.commit_sha]),
+      [["toolu_check2:0", "go test", "pass", head]],
     );
     // The close sends the checks as they were sent, and the log goes with the session.
     const end = await runLauncher(["SessionEnd"], hookEnv, payload("SessionEnd", box));

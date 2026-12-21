@@ -170,10 +170,14 @@ async def test_merged_and_open_briefs_list_runs_with_checks_and_coverage(
     assert wired["link_reads"] == [(ORG, REPO_ID, [7])]
     first = body["runs"][0]
     assert first["summary"] == {"done": "Shipped", "dropped": []}
-    assert first["requirements"] == [
-        {"id": "R1", "covered": True, "text": "It ships"},
-        {"id": "R2", "covered": False, "text": "It is tested"},
+    assert [(r["id"], r["covered"], r["text"]) for r in first["requirements"]] == [
+        ("R1", True, "It ships"),
+        ("R2", False, "It is tested"),
     ]
+    assert (first["requirements"][0]["observed_covered"], first["requirements"][0]["stale"]) == (
+        True,
+        False,
+    )
     assert [(c["name"], c["latest"]) for c in first["checks"]] == [("pytest", "pass")]
     assert [d["memory_key"] for d in first["decisions"]] == ["deploy/order", "deploy/flag"]
     assert (first["pr_number"], first["outcome"], first["goal"]) == (

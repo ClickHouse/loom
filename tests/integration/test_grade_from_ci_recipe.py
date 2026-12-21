@@ -208,9 +208,10 @@ async def test_a_check_from_ci_lands_on_the_closed_run_once(session: _Session) -
 
     run = await session.post("run.get", HOME, run_id=RUN)
     (check,) = run["check_runs"]
-    assert (check["check_id"], check["result"], check["source"]) == (
+    assert (check["check_id"], check["result"], check["source"], check["commit_sha"]) == (
         "build-4821-pytest",
         "pass",
         "ci",
+        "9fceb02d0ae598e95dc970b74767f19372d61af8",
     )
     assert (check["requirement"], check["actor"]) == ("R2", "process:sa:pipeline")
