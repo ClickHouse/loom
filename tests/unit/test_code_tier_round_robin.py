@@ -3,7 +3,8 @@ a pass before an entry whose last run would not fit the time the pass has left, 
 entry runs once a sweep of the others; the sweep's seconds are a gauge. The code entry and
 ingest leases last three write timeouts, 180 s at least, and in Postgres mode the leader's
 tier and ingest passes hold each entry's lease and fence their writes by it;
-ClickHouse-only takes none."""
+ClickHouse-only takes none. A worker's cursor delete enters the housekeeping path for
+settled work."""
 
 from __future__ import annotations
 
@@ -733,9 +734,12 @@ async def test_a_workers_cursor_delete_enters_the_settled_work_path(
     under org ''; the store's delete alone, which can name any state row, stays refused."""
     monkeypatch.setattr(governance_journal, "_census", frozenset({"loom.code_index_state"}))
 
+    scopes: list[frozenset[str]] = []
+
     class Client(_FakeCH):  # hands each statement to the guard, as `CHClient.execute` does
         async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
             governance_journal.observe_statement(sql)
+            scopes.append(governance_journal.scope_tables())
             await super().execute(sql, params)
 
     ch = Client()
@@ -743,6 +747,8 @@ async def test_a_workers_cursor_delete_enters_the_settled_work_path(
     await memory_links.delete_worker_cursors(["k"], namespace="worker_cursors")
     [sql] = ch.executed
     assert sql.startswith("DELETE FROM loom.code_index_state ")
+    # that path's tables and no wider scope
+    assert scopes == [governance_journal.REMOVAL_PATHS["store.settled"].tables]
     assert governance_journal.scope_tables() == frozenset()
     with pytest.raises(governance_journal.GovernanceBypass):
         await CodeRepoBase(ch).delete_state_keys("o", "code-a", ["k"])
