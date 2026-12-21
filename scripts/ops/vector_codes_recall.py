@@ -304,9 +304,9 @@ CODED_READS: tuple[Read, ...] = (
         function="nearest_rows",
         table="loom.chunks",
         final=False,
-        # a hybrid page of 5 with sections collapsed; a default reranker widens it
-        # (`knowledge_limit`)
-        limit=45,
+        # A hybrid page of 5 with sections collapsed and one extra row to detect a tie.
+        # A default reranker widens the page (`knowledge_limit`).
+        limit=46,
         multiplier=_MULTIPLIER,
         read_filter=_KNOWLEDGE_FILTER,
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
@@ -711,7 +711,7 @@ class Probe:
         force: a default reranker's head is a LIVE setting."""
         from server.knowledge.app.knowledge_search import default_vector_leg_rows
 
-        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-"))
+        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-") + 1)
 
     def check_label_mismatch(self, read: Read, table: str) -> None:
         """A counting namespace whose rows are all under other labels: no read under the

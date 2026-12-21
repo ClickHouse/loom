@@ -844,6 +844,16 @@ def test_an_alias_label_skips_the_label_check(capsys: Any, monkeypatch: pytest.M
     assert checked == ["fake-ngram-3072"]
 
 
+def _bound_knowledge_limit() -> int:
+    """The bare distance scan reads past the number of hits the vector leg serves."""
+    from server.knowledge.app import knowledge_search, search
+
+    rows = knowledge_search.default_vector_leg_rows("o", "n")
+    ch = _Capture()
+    asyncio.run(search._scan(search.HybridSearchQuery("o", ("n",), "m", [0.1], rows), ch))
+    return int(ch.sent[-1]["top_k"])
+
+
 def test_the_knowledge_limit_follows_a_default_reranker(
     capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -853,9 +863,10 @@ def test_the_knowledge_limit_follows_a_default_reranker(
     ch = FakeCH()
     counting(ch, "loom.chunks")
     rc, out = run(ch, "--read", "knowledge_scan", capsys=capsys)
-    # the reranker's head of 30 rows, fused three times
-    assert rc == 0 and lines(out)["knowledge_scan"]["limit"] == 90
-    assert ch.probes(1) and all(sql.endswith("LIMIT 90") for sql, _, _ in ch.probes(1))
+    # The reranker's head of 30 rows, fused three times, and one to detect a tie.
+    assert knowledge_search.default_vector_leg_rows("o", "n") == 90
+    assert rc == 0 and lines(out)["knowledge_scan"]["limit"] == _bound_knowledge_limit() == 91
+    assert ch.probes(1) and all(sql.endswith("LIMIT 91") for sql, _, _ in ch.probes(1))
 
 
 # -- the ceiling ---------------------------------------------------------------------
@@ -1263,7 +1274,8 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from server.tracker.store.embed import TrackerEmbedRepo
     from tests.unit.session_reach_fakes import everyone
 
-    assert knowledge_search.default_vector_leg_rows("o", "n") == _limit("knowledge_scan")
+    assert knowledge_search.default_vector_leg_rows("o", "n") == 45
+    assert _bound_knowledge_limit() == _limit("knowledge_scan") == 46
 
     ch = _Capture()
     asked = conversation_search.ConversationVectorQuery(
