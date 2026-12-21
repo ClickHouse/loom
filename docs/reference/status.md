@@ -29,6 +29,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 571 operations, 452 of them experimental.
 565 operations, 446 of them experimental.
 566 operations, 447 of them experimental.
+569 operations, 450 of them experimental.
 
 | Group | Stable | Experimental |
 | --- | --- | --- |
