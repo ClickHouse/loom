@@ -293,11 +293,13 @@ def test_note_failure_outside_a_pass_is_harmless() -> None:
     pass_context.note_failure(RuntimeError("no context"), "x")
     assert pass_context.current() is None
     ctx = pass_context.begin("w")
-    for i in range(12):
-        pass_context.note_failure(RuntimeError(f"e{i}"), f"leg{i}")
-    assert ctx.count == 12 and len(ctx.failures) == pass_context.MAX_KEPT
-    assert ctx.first() == ("leg0", "RuntimeError", "e0")
-    pass_context.clear()
+    try:
+        for i in range(12):
+            pass_context.note_failure(RuntimeError(f"e{i}"), f"leg{i}")
+        assert ctx.count == 12 and len(ctx.failures) == pass_context.MAX_KEPT
+        assert ctx.first() == ("leg0", "RuntimeError", "e0")
+    finally:
+        pass_context.clear()
 
 
 def test_first_pass_stagger_is_stable_and_bounded_by_the_interval() -> None:
