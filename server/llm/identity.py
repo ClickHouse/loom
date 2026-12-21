@@ -225,12 +225,18 @@ async def _email(org: str, subject: str) -> str:
     return await _kept_read(("email", org, subject), read, f"subject {subject!r}")
 
 
+_hidden_warn: set[tuple[str, str, str]] = set()
+
+
 async def _kept_read(
     key: tuple[str, str, str], read: Callable[[], Awaitable[str]], what: str
 ) -> str:
+    from server.core.diagnostics import public_diagnostics
+
     now = time.monotonic()
     hit = _kept.get(key)
-    if hit is not None and now - hit[0] < _KEEP_S:
+    warn_due = key in _hidden_warn and public_diagnostics()
+    if hit is not None and now - hit[0] < _KEEP_S and not warn_due:
         return hit[1]
     try:
         value = await read()
@@ -238,10 +244,17 @@ async def _kept_read(
         if hit is None:
             raise IdentityUnread(f"the identity headers could not read {what}") from e
         log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+        if public_diagnostics():
+            _hidden_warn.discard(key)
+        else:
+            _hidden_warn.add(key)
         value = hit[1]
+    else:
+        _hidden_warn.discard(key)
     _kept.put(key, (now, value))
     return value
 
 
 def _reset_for_tests() -> None:
     _kept.clear()
+    _hidden_warn.clear()
