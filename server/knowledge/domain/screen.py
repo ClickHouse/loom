@@ -20,7 +20,8 @@ One pass over the text as received, in order:
    to `MASK_PASSES_MAX` times, and what still reads as a credential is held.
 6. HTML and Markdown comments, elements their markup hides, and each held placeholder
    become hidden spans of the stored text (`hidden_text`), which default reads leave
-   out.
+   out. A marker line (`section_split.marker_lines`) is Loom's own markup, which the
+   anchor parse reads, and is left as it is.
 7. Bidirectional controls are counted and kept.
 
 Every edit is recorded against the text as received (`Edits`), so a hidden span or a
@@ -41,7 +42,7 @@ from functools import cached_property
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import invisible_chars
-from server.knowledge.domain import hidden_text
+from server.knowledge.domain import hidden_text, section_split
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.memory.domain import sensitivity
@@ -625,11 +626,13 @@ def _place(text: str, edits: Edits, span: SecretSpan) -> tuple[int, int]:
 
 
 def hidden_spans(text: str, fmt: str) -> tuple[HiddenSpan, ...]:
-    """The hidden spans of stored `text`: its comments (none in code), the elements its
-    markup hides, and every held placeholder, merged where they overlap."""
+    """The hidden spans of stored `text`: its comments outside its marker lines (none in
+    code), the elements its markup hides, and every held placeholder, merged where they
+    overlap."""
     found: list[tuple[int, int, str, str]] = []
     if not fmt.startswith("code:"):
-        found += [(s, e, "markup_comment", "comment") for s, e in _comments(text)]
+        comments = _outside_markers(text, _comments(text))
+        found += [(s, e, "markup_comment", "comment") for s, e in comments]
     found += _hidden_elements(text)
     found += [
         (m.start(), m.end(), hidden_text.HELD, m.group(1)) for m in _PLACEHOLDER.finditer(text)
@@ -662,6 +665,22 @@ def _comments(text: str) -> list[tuple[int, int]]:
         pos = end
     out += [m.span() for m in _MARKDOWN_COMMENT.finditer(text)]
     out.sort()
+    return out
+
+
+def _outside_markers(text: str, comments: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The sorted `comments` but those inside a marker line (`section_split.marker_lines`):
+    Loom's own markup, which the anchor parse would not see hidden. A comment opened
+    above a marker line and closed on it still hides it, as HTML reads it."""
+    if not comments:
+        return comments
+    lines = [(at, at + len(line)) for at, line in section_split.marker_lines(text)]
+    starts = [at for at, _ in lines]
+    out: list[tuple[int, int]] = []
+    for s, e in comments:
+        i = bisect_right(starts, s) - 1
+        if i < 0 or e > lines[i][1]:
+            out.append((s, e))
     return out
 
 
