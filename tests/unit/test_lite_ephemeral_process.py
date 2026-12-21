@@ -8,10 +8,10 @@ Each case takes a few seconds, most of it the supervisor's imports. They stay in
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
 test runs the supervisor as a process of its own.
 
-No process is in the test run's session, so the terminal's Ctrl-C and hangup reach
+No stand-in is in the test run's session, so the terminal's Ctrl-C and hangup reach
 none, and only a Lite started with `--stop-on-stdin-close` on a pipe from the run
-notices the run's end. The process ID of each is recorded as it starts, and when a
-case ends, passed or failed, what was recorded is killed."""
+notices the run's end. The process ID of each stand-in is recorded as it starts, and
+when a case ends, passed or failed, what was recorded is killed."""
 
 from __future__ import annotations
 
@@ -276,21 +276,22 @@ def _recorded(file: Path) -> list[int]:
 
 def _runs(pid: int) -> bool:
     """Whether a process of the run's user has the ID `pid` and has not ended. One
-    that ended answers a signal until its parent waits for it, and runs nothing. Where
-    the system tells a process's state, it does not run here either, whoever its parent
-    is and whether or not that one waits."""
+    that ended runs nothing and holds no port, and answers a signal until its parent
+    waits for it: its state says it ended, where the system tells it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except OSError:  # no such file on this system, or no such process: the signal says which
+        stat = b""
+    # The state follows the command's name, which is in brackets and can hold a bracket.
+    if stat.rpartition(b")")[2].split()[:1] == [b"Z"]:
+        return False
     try:
         os.kill(pid, 0)
     # Every stand-in runs as the run's user, so a process the run may not signal is
     # none of them: one that exited left its ID to a process of another user.
     except (ProcessLookupError, PermissionError):
         return False
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_bytes()
-    except OSError:  # no such file on this system, or the process went since the signal
-        return True
-    # The state follows the command's name, which is in brackets and can hold a bracket.
-    return stat.rpartition(b")")[2].split()[:1] != [b"Z"]
+    return True
 
 
 def _still_running(file: Path) -> list[int]:
@@ -539,6 +540,32 @@ def test_a_recorded_process_id_that_went_to_another_user_is_left_alone(
     monkeypatch.setattr(os, "kill", kill)
     _stop_recorded(record)
     assert sent == [0, signal.SIGKILL, 0]
+
+
+def test_a_process_recorded_while_the_cleanup_kills_is_killed_at_its_next_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process the cleanup kills can have started another, which is recorded after
+    the cleanup read the file. The cleanup reads the file again at every look."""
+    # As in the case above: not the file of this case, IDs above any system's largest,
+    # and no signal sent.
+    record = tmp_path / "another.pids"
+    first, second = 2**30, 2**30 + 1
+    record.write_text(f"{first}\n")
+    killed: list[int] = []
+
+    def kill(pid: int, sig: int) -> None:
+        if pid in killed:  # gone once it was killed
+            raise ProcessLookupError(pid)
+        if sig == signal.SIGKILL:
+            if not killed:  # the first one had started another, recorded as it is killed
+                with record.open("a") as said:
+                    print(second, file=said)
+            killed.append(pid)
+
+    monkeypatch.setattr(os, "kill", kill)
+    _stop_recorded(record)
+    assert killed == [first, second]
 
 
 def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRequest) -> None:
