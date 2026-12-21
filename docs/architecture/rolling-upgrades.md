@@ -12788,9 +12788,10 @@ in ClickHouse as before.
      replica runs `VOCABULARY_MIGRATION` (entry 582), since accepting a draft stores its
      code refs; until then it answers `code_skipped` `rollout_incomplete`. N's ontology
      drafts send their drafted description in `reject` as well as `apply`, which N-1's
-     register stores as it stores any description. N-1's dashboard and CLI ignore the new
-     answer fields and decide a draft from code with its own `apply` and `reject`, as any
-     ontology draft. Nothing is stored apart from what a person accepts or rejects, so a
+     register stores as it stores any description. N-1's dashboard and CLI never send
+     `sources`, whose default is `["memories"]`, so N drafts nothing from code for them,
+     and N-1's `loom namespace tune --from` applies no ontology draft, one from code
+     included. Nothing is stored apart from what a person accepts or rejects, so a
      rollback leaves nothing behind. `tests/unit/test_namespace_tune_code.py` checks N's
      side; the mixed-version gate does not check this rule.
 
@@ -13239,7 +13240,43 @@ in ClickHouse as before.
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
 
-604. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+604. **Searches by source, by creation date and with no query word** (no migration;
+     wire change; `search_pages.store_page`). N's `search.query` and `knowledge.search`
+     take `sources`, `kinds` and `date`, and `search.query` takes `order` and an empty
+     `query`. N-1 names the three fields and `order` in `ignored_args` and searches
+     every source by each document's date, and refuses an empty `query` with 422
+     `VALIDATION_FAILED`; the SDKs raise their not-applied error on such an answer. N
+     refuses a query that holds no word and sends no filter, such as `?`, which N-1
+     serves by relevance, with 422 `ORDER_RECENT_NEEDS_A_WORD`; a page of a call N-1
+     served is read in the order N-1 served it, and no page runs the order rule again.
+     Of the limits below, only a memory page, which searches with its own call's fields,
+     runs them; its `next` sends no `top_k`, `sources` or `kinds`.
+     `search_top_k_max` starts at 100, N-1's fixed bound, so a mixed fleet refuses the
+     same `top_k`, N-1 with its pydantic body and N with `reason` `limit_exceeded`.
+     Raise it past 100 only once every replica runs N. N serves `knowledge.search` with
+     `order: "recent"` in any `search_mode` and with a reranker, each served otherwise
+     and named in `applied`, where N-1 refuses them with `ORDER_RECENT_NEEDS_LEXICAL`
+     and `ORDER_RECENT_NO_RERANK`, which N no longer has. A cursor's digest gains the new
+     fields only when they are set, so a cursor either build issued without them reads on
+     the other, except for a search by date with `contains` whose query words are all
+     shorter than three bytes, such as `UI`: N-1 matches the literal alone and N the
+     short words too, so N lists fewer documents and each build refuses the other's
+     cursor with `CURSOR_FILTERS_CHANGED`. A `search.query` that N orders by date names
+     the page of its next documents in `knowledge.cut.next`, a version 4 list in
+     `loom.context_blobs` holding the parked refs, the `knowledge.search` cursor and the
+     scope's digest under the caller's identity, which the erasure of a namespace or a
+     user covers as it covers a version 3 list. A reply cut to its budget parks its
+     dropped hits in a version 4 list too, one with no cursor when the search read no
+     documents, so only a build that reads a search by date serves its page. N-1 answers
+     a version 4 page `page_expired`, and the caller runs the search again. The page of a
+     query with no word sends that empty `query`, which N-1 refuses with 422
+     `VALIDATION_FAILED` on `query` before it reads any list. After a rollback the lists
+     expire after `search_page_ttl_s`.
+     `tests/unit/test_parked_recent.py` checks that N writes and serves a version 4 list,
+     and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
+     a hybrid search by date and to both pages (`search_filters_across`).
+
+605. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `325_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
