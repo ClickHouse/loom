@@ -357,21 +357,27 @@ _IDEMPOTENCY_INSERT = (
 
 
 def _json_or_none(text: str) -> str | None:
-    """`text` as JSON jsonb can store, else None: jsonb refuses a NUL escape."""
+    """`text` as JSON jsonb can store, else None. `json.loads` reads what jsonb refuses: a
+    NUL or a lone surrogate escape, and `NaN` or `Infinity`, which `json.dumps` writes for
+    a float that is not a number."""
+    from server.core import pg
+
     if not text:
         return None
     try:
         value = json.loads(text)
+        out = json.dumps(value, allow_nan=False)
     except ValueError:
         return None
-    out = json.dumps(value)
-    return None if "\\u0000" in out else out
+    return None if pg.unstorable(value) else out
 
 
 async def _copy_idempotency(ch: Any, conn: Any) -> int:
-    """The stored answers unexpired at the read, as `idempotency._pg_store` leaves them; one
-    whose body Postgres cannot store is left out, as that write leaves it. A decision read:
-    the copy is what a retry replays, behind the roles its handler checked."""
+    """The stored answers unexpired at the read, in the columns `idempotency._pg_store`
+    writes but plain: the first boot seals them. One whose body or checks Postgres cannot
+    store is left out, and a retry of its key runs the op again, as after an answer never
+    stored. A decision read: the copy is what a retry replays, behind the roles its handler
+    checked."""
     from server.core import pg
     from server.core.ch import decision_reads
     from server.core.datetimes import as_aware_utc

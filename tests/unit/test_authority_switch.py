@@ -208,3 +208,32 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
         {"ops": "reader", "notes": "writer"},
         None,
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"note": "a\\u0000b"}',
+        '{"note": "\\ud800"}',
+        '{"\\udc00": 1}',
+        '{"score": NaN}',
+        '{"score": -Infinity}',
+    ],
+    ids=["nul", "lone-surrogate", "lone-surrogate-key", "nan", "infinity"],
+)
+async def test_an_answer_whose_body_jsonb_refuses_is_left_out(body: str) -> None:
+    """`json.loads` reads a NUL or lone surrogate escape and `NaN`, which the ClickHouse
+    store's `json.dumps` writes for a float that is not a number; Postgres's jsonb refuses
+    each, and one such answer in the insert would fail step 5's whole transaction."""
+    ch = _Answers(
+        [
+            {**_answer("k-refused", {}), "response_body": body},
+            {**_answer("k-bodiless", {}), "response_body": "null"},
+            _answer("k-kept", {}),
+        ]
+    )
+    conn = _Sent()
+    assert await authority_switch._copy_idempotency(ch, conn) == 2
+    [(_, args)] = conn.sent
+    assert args[1] == ["k-bodiless", "k-kept"]
+    assert args[6] == ["null", '{"id": "m-1"}']

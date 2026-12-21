@@ -65,7 +65,8 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "body_hash": "digest-plain",
         "operation": "memory.delete",
         "status_code": 204,
-        "response_body": "",
+        # As `idempotency.store` writes an answer with no body.
+        "response_body": json.dumps(None),
         "response_headers": "{}",
         "row_namespace": "",
         "handler_checks": {},
@@ -145,6 +146,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
     # Sealed by the boot, the replay a retry gets opens the answer and checks the roles
     # the handler was admitted at.
     assert set(sealed[f"{org}-checked"]["response_body"]) == {"enc"}
+    assert set(sealed[f"{org}-plain"]["response_body"]) == {"enc"}
     checked, plain = hits[f"{org}-checked"], hits[f"{org}-plain"]
     assert checked is not None and plain is not None
     assert checked.body == {"id": "m-1", "version": 1}

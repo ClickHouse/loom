@@ -666,8 +666,10 @@ one. In order:
 5. **One Postgres transaction.** It fills three tables that must be empty and updates the
    rows the copy and the mover left:
    - `idempotency`, the stored answers unexpired at the read, as `done`, each with the
-     namespaces and roles its replay checks (`handler_checks`); the read turns the
-     query condition cache off, as a replay's does;
+     namespaces and roles its replay checks (`handler_checks`), plain for the first boot
+     to seal; one whose body or checks Postgres cannot store is left out, and a retry of
+     its key runs the op again; the read turns the query condition cache off, as a
+     replay's does;
    - `erasure_ledger`, the ended requests (completed or abandoned) in the ledger's days;
    - `scope_generations` at each namespace's journal floor, which the copy wrote at its
      last head's seq;
