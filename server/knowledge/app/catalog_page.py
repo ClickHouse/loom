@@ -32,7 +32,6 @@ from server.knowledge.domain.catalog_fill import (
     Entry,
     Measure,
     Phase,
-    Place,
     card_sort_key,
     entry_cost,
     item_sort_key,
@@ -140,15 +139,13 @@ def entries(
 
 def _measured(shown: Callable[[Entry], str | BaseModel]) -> Measure:
     """The characters what `shown` makes of an entry adds to a reply, as
-    `units.reply_chars` measures the MCP text block, each entry measured once."""
-    held: dict[Place, int] = {}
+    `units.reply_chars` measures the MCP text block. A fill asks once for each entry and
+    each card's header at most, so nothing is kept."""
 
     def chars(entry: Entry) -> int:
-        if (cost := held.get(entry.place)) is None:
-            value = shown(entry)
-            dumped = value if isinstance(value, str) else value.model_dump(mode="json")
-            cost = held[entry.place] = entry_cost(units.reply_chars(dumped))
-        return cost
+        value = shown(entry)
+        dumped = value if isinstance(value, str) else value.model_dump(mode="json")
+        return entry_cost(units.reply_chars(dumped))
 
     return chars
 

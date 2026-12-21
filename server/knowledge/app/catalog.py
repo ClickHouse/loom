@@ -17,12 +17,16 @@ An answer is a list of entries in one fixed order (`catalog_fill`): the cards, t
 channels waiting for their notice, the described items, the other items, the summary
 lines and the pushed sets. A page takes them in that order under the reply budget, and a
 cut page's `next` carries a cursor that reads on after its last entry. Every page of one
-chain reads the stats rows its first page read (those written before it began), so the
-counts an item sorts by do not move between pages, and serves of them only the rows the
-newest generations still hold, so an item removed or an access list changed since admits
-no reader. A page whose entries differ from the first page's answers `set_changed`, and
-never serves an entry at or before its cursor again. A cursor whose first page read more
-than CHAIN_MAX_S before the newest stats row is refused.
+chain reads the stats rows its first page read (those stamped before it began, each
+writer stamping a row once it has read what the row holds), so the counts an item sorts
+by do not move between pages, and serves of them only the rows the newest generations
+still hold, so an item removed or an access list changed since admits no reader. A page
+whose entries differ from the first page's answers `set_changed` and takes the entries
+after its cursor as they are placed now. Card rows keep no earlier version, so an item
+whose description was added or removed since moves between the described and the
+undescribed phases, and that chain may serve it twice or not at all: only a chain with
+no `set_changed` serves every entry once. A cursor whose first page read more than
+CHAIN_MAX_S before the newest stats row is refused.
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ from server.core.ch import sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
-from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError
+from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import (
     Cut,
     LegCoverage,
@@ -1239,6 +1243,8 @@ async def handle_catalog(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput
     `lint` from a caller who is no admin of a namespace read is named in `ignored_args`."""
     try:
         out = await _answer(input)
+    except ValidationError:
+        raise  # the caller's to fix, such as a cursor past its chain's age: no failed read
     except Exception:
         record_catalog_request("failed")
         raise

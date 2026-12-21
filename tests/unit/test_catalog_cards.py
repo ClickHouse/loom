@@ -1648,6 +1648,32 @@ def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _Worl
         _ask(cursor=cursor_envelope.pack({**fields, "t": 2**53}, digest))
 
 
+def test_a_refused_request_is_no_failed_catalogue_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor past its chain's age or a budget too small is the caller's to fix: the
+    request is refused and counted as no read, while a read that fails counts as failed."""
+    world.platform = True
+    recorded: list[str] = []
+    monkeypatch.setattr(catalog, "record_catalog_request", recorded.append)
+    with bind_budget(ReplyBudget(4500, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+        oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=_with_time(cursor, oldest - 1))
+    with bind_budget(ReplyBudget(1, "call")), pytest.raises(ReplyBudgetTooSmallError):
+        _ask()
+    assert recorded == ["ok"]
+
+    async def fails(input: KnowledgeCatalogInput) -> list[str]:
+        raise RuntimeError("the grants read failed")
+
+    monkeypatch.setattr(catalog, "_namespaces", fails)
+    with pytest.raises(RuntimeError):
+        _ask()
+    assert recorded == ["ok", "failed"]
+
+
 def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

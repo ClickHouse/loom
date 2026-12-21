@@ -2224,7 +2224,8 @@ answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_b
 `transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
 the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
 page takes the entries after the cursor in order and stops at the first that does not
-fit, so following `next` to the end serves each entry once. An entry too long for a
+fit, so following `next` to the end serves each entry once while no page says
+`set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -2236,7 +2237,11 @@ list, gone since, is left out, so a later page shows nothing a new read would hi
 page whose entries differ from the first page's, such as after a source was added or an
 entry was left out this way, or after a card's description, tags, authority, examples,
 archive date or replacements or an item's description or tags changed, says
-`set_changed: true`, and still serves no entry an earlier page served. A cursor is bound
+`set_changed: true`. It still takes the entries after the cursor, placed as they read
+now, and a card row keeps no earlier version: an item whose description was added or
+removed since moves between the described and the other items, so that chain may serve
+it a second time or not at all. A client that needs every entry exactly once starts
+again without the cursor when a page says `set_changed`. A cursor is bound
 to its request and its caller: sent with other filters or by another caller it is
 refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
 read the catalogue more than an hour before its newest refresh, is refused
