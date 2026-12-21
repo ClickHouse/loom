@@ -36,7 +36,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `authorize`: the refusal of `@me` and of a mirror's name first, then the call's
   write deadline (`server.core.write_deadline`), the cell's complete person and
   acted-for check (`authz.check_acted_for`) and the tenancy check
-  (`tenancy.ensure_held`), in that order in `tenancy.acted_for_and_held`, then
+  (`tenancy.ensure_held`), in that order in `tenancy.acted_for_and_held`, then a
+  grants-only bot's refusal (`bot_flags_gate`), then
   first-contact provisioning, the role + namespace gate (`authorize_op`, raising
   PermissionError / IdentityIncompleteError; a scoped token in its own org gets a
   refused default's own refusal instead, and where the deployment sets no default, its
@@ -91,7 +92,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import agents, org_host, tenancy
+from server.auth import agents, bot_flags, org_host, tenancy
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
@@ -118,6 +119,7 @@ from server.core.naming import (
     is_reserved_name,
     present,
 )
+from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -481,6 +483,7 @@ async def authorize(
     if auth is None:
         _note_admitted(target)
         return
+    bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
     from server.auth.authz import scope_flags
     from server.auth.gateway import is_end_user
@@ -535,6 +538,17 @@ async def authorize(
         await _end_with_instead(op, e, auth, target)
         raise
     _note_admitted(target)
+
+
+def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:
+    """A grants-only bot's answer, before anything is read or provisioned for the call:
+    a content read refused as a missing namespace, any other op 403 `grants_only`
+    (`bot_flags.refusal`). Raised before `authorize_op`, so no next step is added."""
+    refused = bot_flags.refusal(auth, op, target.org or auth.org, target.namespace)
+    if refused is None:
+        return
+    record_auth_refusal(refused, transport=transport, surface="op")
+    raise refused
 
 
 async def _end_with_instead(

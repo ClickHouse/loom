@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
-from server.auth import authz
+from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
@@ -508,14 +508,17 @@ def _token_refused(
 ) -> dict[str, Any]:
     """The answer to a bearer that failed verification. A revocation list that has
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
-    make the client discard it and re-authenticate."""
+    make the client discard it and re-authenticate. A bot whose flags this server
+    cannot enforce is answered the same, with its reason."""
+    from server.auth.bearer import unavailable_reason
     from server.auth.jwt import AuthUnavailable
 
     _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
-        response.headers["Retry-After"] = "5"
-        data = classified({"code": "AUTH_UNAVAILABLE", "message": str(error)}, 503)
+        response.headers["Retry-After"] = str(error.retry_after_s)
+        said = {"code": "AUTH_UNAVAILABLE", "message": str(error), **unavailable_reason(error)}
+        data = classified(said, 503)
         return _err(_echo_request_id(payload), TOOL_EXEC_FAILED, str(error), data)
     return _reject_unauthenticated(
         request, response, payload, message=f"unauthenticated: {error}", refused=error
@@ -583,6 +586,11 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and bot_flags.refuses(auth):
+        # A grants-only bot's call, which the op gate refuses whatever it names: no
+        # namespace is read for it, so a namespace that exists is answered as one that
+        # does not.
+        return None
     if op is not None and nests_past(args.get("namespace"), MAX_NESTING):
         # A namespace nested too deep is no name to screen: dispatch refuses it by name
         # before validation (`named_argument_error`), as HTTP does before its gates, and

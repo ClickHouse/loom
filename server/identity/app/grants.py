@@ -14,6 +14,7 @@ from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.core.listed_names import quoted_name
+from server.core.principals import is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -42,6 +43,14 @@ log = logging.getLogger(__name__)
 
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
+# The refusal of a grant written under the reserved subject `public`
+# (`principals.is_public`), however it would be written.
+PUBLIC_RESERVED = "public is a reserved subject: no grant is written under it"
+
+
+def public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:
+    """The 422 `public_reserved` of every write the reserved subject refuses."""
+    return ValidationError(message, reason="public_reserved")
 
 
 def _version() -> int:
@@ -55,10 +64,12 @@ async def adopt_namespace(
     (the recovery path for an orphaned namespace). Returns the grant time, or
     None, writing nothing, when the namespace still has an active admin. A
     collection is never adopted: only grants open one, and a platform admin
-    already reaches it."""
+    already reaches it. `public` adopts nothing: it is a reserved subject."""
     from server.auth.sharing import is_collection
     from server.core.ch import get_client
 
+    if is_public(new_admin):
+        raise public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
     ch = get_client()
@@ -156,13 +167,21 @@ def _refuse_approval_below(current: str, target: str, input: GrantsApproveInput)
     )
 
 
-def enforce_principal_target(namespace: str, subject: str) -> None:
-    """A personal collection keeps its one grant; a group, an agent or
-    `everyone` holds grants only on collections; a `user:`/`group:`/`agent:`
-    subject needs a well-formed id."""
+def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool = False) -> None:
+    """No grant is written under `public`, a reserved subject, but where the caller writes
+    a public grant (`public_grant`), which a shared collection alone holds; a personal
+    collection keeps its one grant; a group, an agent or `everyone` holds grants only on
+    collections; a `user:`/`group:`/`agent:` subject needs a well-formed id."""
     from server.auth import sharing
     from server.core.principals import AGENT, EVERYONE, GROUP, is_principal, is_reserved_subject
 
+    # Before the principal check, which would refuse it in its own words.
+    if is_public(subject):
+        if not public_grant:
+            raise public_reserved()
+        if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
+            raise ValidationError("public holds grants on shared collections only")
+        return
     if sharing.is_personal(namespace):
         raise ValidationError("a personal collection is shared by copying an item out of it")
     if is_reserved_subject(subject) and not is_principal(subject):
@@ -218,19 +237,21 @@ async def store_grant(
     may_replace: Callable[[GrantState], None] | None = None,
     *,
     issuer: str | None = None,
+    public_grant: bool = False,
 ) -> tuple[datetime, str]:
     """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
     target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
     the row under the subject's canonical spelling.
     Returns when it was granted and the subject the row is stored under, which
     `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
-    caller: the maker of an invitation the caller accepts. A row stored under an email,
+    caller: the maker of an invitation the caller accepts. `public_grant`: the caller
+    writes a grant to `public` (`enforce_principal_target`). A row stored under an email,
     which no account of the org verified, gets its invited row in the router's email-to-org
     index after it (best effort)."""
     from server.auth import identity_index
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
-    enforce_principal_target(input.namespace, input.subject)
+    enforce_principal_target(input.namespace, input.subject, public_grant=public_grant)
     # A grant names a namespace without storing anything in it, so it never starts one of
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
@@ -254,6 +275,12 @@ async def _create_grant(
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(input.org, input.subject)
+    if "@" in input.subject and is_public(subject):
+        # An account made before `public` was reserved may hold it as its login handle.
+        raise public_reserved(
+            f"the account of {quoted_name(input.subject)} signs in under the reserved name "
+            "public, so no grant is written for it"
+        )
     now = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to
@@ -769,7 +796,9 @@ async def _write_revoke(
 
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
     """Approve or reject a pending grant. No-op if it doesn't exist."""
-    enforce_principal_target(input.namespace, input.subject)
+    if input.decision == "approve" or not is_public(input.subject):
+        # A reject writes no grant, so it clears a pending request under `public` too.
+        enforce_principal_target(input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":

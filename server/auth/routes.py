@@ -12,6 +12,7 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server.auth import bot_flags
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
@@ -107,6 +108,9 @@ async def whoami(request: Request) -> dict[str, object]:
     for an end user's token the service that signed it. The acted-for subject is not
     checked, so any subject may be named, and the answer echoes only the name sent,
     never its roles, groups or grants.
+    `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
+    never the token's claim of that name. `flags`: for a bot's token (an `sa:`
+    subject), the flags it carries, in the shape `bots.list` answers.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -167,7 +171,10 @@ async def whoami(request: Request) -> dict[str, object]:
         "iat": unverified_claims.get("iat"),
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
+        "bot_flags": await bot_flags.state(),
     }
+    if info.subject.startswith("sa:"):
+        body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)
     if info.saves_to:

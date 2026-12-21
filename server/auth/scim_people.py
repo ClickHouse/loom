@@ -182,7 +182,7 @@ async def refuses_subject(
         except Exception as e:  # an unchecked identity never admits a person
             raise login.SignInUnavailable from e
 
-    return await authz._remembered(key, read)
+    return await authz.remembered(key, read)
 
 
 # `owner`, `holder` and `contacts` on the registry's and the links' heads: a length counts
