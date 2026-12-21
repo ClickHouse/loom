@@ -49,6 +49,11 @@ class ReplyShape:
     # list; ranges: the text field; self: the text field the handler pages, where its own
     # `cut.next` reads on from.
     paths: tuple[str, ...] = ()
+    # self: the answer field that names the span of that text an answer holds, set only on
+    # an answer the handler paged (a `FetchEvidence` page's `range`). A refusal offers
+    # `narrow`, which narrows that span, only to such an answer, and a cut of its text says
+    # it no longer covers the whole text (`server.core.evidence.as_partial`).
+    span: str | None = None
     # The input fields a refusal offers to make the reply smaller, each a field of the
     # op's input model.
     narrow: tuple[str, ...] = ()

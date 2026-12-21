@@ -5049,12 +5049,12 @@ budget, and the last page of a whole read says `complete: true`. A page ends aft
 break where it can, and never between a carriage return and its line feed; a page of
 `lines` holds whole lines unless one line alone is longer than the budget. If the
 document changes between two pages, the later pages say `set_changed: true` and
-`complete: false`: the pages do not join, so read it again. A page with `truncated: true`
-and no `cut.next` ends the read short: the transport cut the text of an answer that still
-did not fit, names no continuation, leaves out the `range` and `hidden_passages` it no
-longer holds and says `complete: false`. When the transport cuts one of the answer's lists
-instead, `cut.dropped` counts the entries left out and the page's text, `range` and
-`cut.next` stay whole. An HTTP call that sends no `reply_chars` gets the whole span in one
+`complete: false`: the pages do not join, so read it again. A page with `truncated: true`,
+no `cut.next` and no `range` ends the read short: the transport cut the text of an answer
+that still did not fit, names no continuation or `cut.remaining`, leaves out the `range`,
+`hidden_passages` and `bidi_controls` it no longer holds and says `complete: false`. When
+the transport cuts one of the answer's lists instead, `cut.dropped` counts the entries
+left out and the page's text, `range`, `cut.next` and `complete` stay as they were. An HTTP call that sends no `reply_chars` gets the whole span in one
 answer, and a budget too small for any text is refused with
 `reason: "reply_budget_too_small"` and the least budget that serves a page.
 
@@ -5067,9 +5067,9 @@ loom docs cat docs/runbook.md --reply-chars 20000 --json
 following each `cut.next`, and prints the pages in order with nothing between; with
 `--json` it prints one array of the page answers. `--chars A:B` (`A:` to the end) prints
 that span. Neither takes `--lines`, `-n` or `--turns`. A read that stops short (a page
-cut with no `cut.next`, a document that changed between two pages, a continuation the
-server does not support) prints what it read, names the character it stopped at on
-standard error and exits 2.
+cut with no `cut.next` and no `range`, a document that changed between two pages, a
+continuation the server does not support) prints what it read, names the character it
+stopped at on standard error and exits 2.
 
 - A range that ends before it starts answers 422: `reason: "bad_lines"` for `lines`,
   `"bad_chars"` for `chars`. `chars` with `lines` answers `"chars_with_lines"`, and with

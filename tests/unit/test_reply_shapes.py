@@ -142,6 +142,19 @@ def test_a_derived_field_follows_a_part_the_shape_cuts():
             assert path in shape.paths and fields, name
 
 
+def test_a_span_field_is_one_a_cut_of_the_paged_text_leaves_out():
+    """A shape's `span` names a field of its op's answer, declared on an op that pages
+    itself and rendered from the text it pages, so a page the transport cuts in its text
+    holds no span and reads as an answer its op did not page."""
+    spans = {op.name: op for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.span}
+    assert set(spans) == set(PAGES_ITSELF)
+    for name, op in spans.items():
+        shape = op.reply_shape
+        assert shape is not None and shape.span is not None and shape.paths, name
+        assert shape.span in op.output_model.model_fields, name
+        assert shape.span in dict(shape.derived).get(shape.paths[0], ()), name
+
+
 def test_rows_have_no_continuation():
     for op in ALL_OPERATIONS:
         shape = shape_of(op)

@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -92,6 +92,12 @@ class FetchEvidence(BaseModel):
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None
+
+
+def as_partial(page: Mapping[str, Any]) -> dict[str, Any]:
+    """`page`, a dumped `FetchEvidence` answer, once a cut has left out part of the text it
+    served: its pages no longer cover the whole text."""
+    return {**page, "complete": False, "evidence": "partial"}
 
 
 class AuthorRef(BaseModel):
@@ -187,6 +193,7 @@ __all__ = [
     "MatchedBy",
     "SyncedFrom",
     "TextRange",
+    "as_partial",
     "clean_iso",
     "clean_time",
     "hit_ref",

@@ -219,6 +219,7 @@ knowledge_get = Operation(
     reply_shape=ReplyShape(
         kind="self",
         paths=("content",),
+        span="range",
         narrow=GET_NARROW,
         derived=(("content", ("range", "hidden_passages", "bidi_controls")),),
     ),

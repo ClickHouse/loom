@@ -749,6 +749,32 @@ def test_a_page_cut_with_no_continuation_stops_the_read_and_exits_2(
         "loom docs cat: a.md: stopped at character 5: the server cut its answer and names "
         "no call that reads on\n",
     )
+    # The stop counts from the start of the span asked for, which the cut page no longer
+    # names in a `range`.
+    wired(ScriptedServer(knowledge_get=[{**clipped, "body_total": 900}]))
+    assert _docs(capsys, "cat", "a.md", "--chars", "100:", "--reply-chars", "300") == (
+        2,
+        "one t\n",
+        "loom docs cat: a.md: stopped at character 105 of 900: the server cut its answer "
+        "and names no call that reads on\n",
+    )
+
+
+def test_a_last_page_cut_in_a_list_ends_the_read_whole(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The transport's guard cuts a list of a page and keeps its text, `range` and
+    `complete`. Fails when that page, the last of a whole read, stops the read short with
+    exit 2."""
+    follow = {"source_uri": "a.md", "namespace": "team", "reply_offset": 3, "reply_set": "a" * 32}
+    listed = {"truncated": True, "cut": {"reason": "reply_budget", "dropped": 4}}
+    pages = [
+        _page_of("one", 0, 7, {"op": "knowledge.get", "arguments": follow}),
+        _page_of(" two", 3, 7, **listed),
+    ]
+    assert pages[-1]["complete"] is True
+    wired(ScriptedServer(knowledge_get=pages))
+    assert _docs(capsys, "cat", "a.md", "--reply-chars", "300") == (0, "one two\n", "")
 
 
 def test_a_document_that_changed_between_two_pages_stops_the_read(

@@ -14,16 +14,17 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
 - `ranges` cuts its text field, and leaves out the fields that describe the span it held
   (`ReplyShape.derived`).
 - `self` (an op that fits itself) is cut only when its answer still does not fit, as a
-  read op that declares no shape is. A refusal names the fields it declares only for an
-  answer its op paged, which names the span its text holds (`range`).
+  read op that declares no shape is. A shape that names the field holding the span its op
+  paged (`ReplyShape.span`) offers its fields to narrow by only to an answer that holds
+  one.
 - `whole` is never cut: an answer that does not fit is refused.
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`). A cut an
 answer already carries (`cut`) is merged with the fit's, never replaced. Its continuation
 is kept only while the fit leaves whole the text the answer's op paged; a cut of that
-text also leaves out the count still to read, and an answer that says it holds the whole
-text (`complete`) then says it holds part of it.
+text also leaves out the count still to read, and the page then says it no longer covers
+the whole text (`evidence.as_partial`).
 
 A cut keeps at least one item, clipped or whole, or one character of a range: a reply that
 cannot is refused with `ReplyBudgetTooSmallError`, which names the least budget that serves
@@ -45,7 +46,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
-from server.core import escaped_text, request_work
+from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
     Applied,
@@ -232,8 +233,8 @@ class _Fit:
     result: Any
     park: ParkFn | None
     render: Callable[[NextCall], dict[str, Any] | None]
-    # The text field an op that fits itself pages (`ReplyShape.paths` of its `self` shape),
-    # where the answer's own `cut.next` reads on from; None for any other op.
+    # The text field the answer's op paged (`_paged_text`), where the answer's own
+    # `cut.next` reads on from; None for an answer no op paged.
     paged: str | None = None
 
     @cached_property
@@ -278,10 +279,8 @@ class _Fit:
         if rendered is not None:
             merged["next"] = rendered
         out = {**payload, "truncated": True, "cut": merged}
-        if not self.keeps_page and out.get("evidence") == "complete":
-            # A fetch's proof that its pages cover the whole text (`FetchEvidence`) no
-            # longer holds of what a cut leaves.
-            out.update(complete=False, evidence="partial")
+        if self.paged is not None and not self.keeps_page:
+            out = evidence.as_partial(out)
         if self.shape.resume_field is not None:
             field, argument = self.shape.resume_field
             out[field] = next_call.arguments.get(argument) if next_call is not None else None
@@ -332,14 +331,14 @@ async def fit_reply(
     size = measure.whole(payload)
     if size <= budget.chars:
         return Fitted(payload)
-    paged = shape.paths[0] if shape.kind == "self" and shape.paths else None
+    paged = _paged_text(payload, shape)
     if shape.kind == "self" or (shape.kind == "items" and not shape.paths):
-        # An answer its op did not fit is cut where it is largest. The fields the op
-        # narrows by narrow the span it pages, which a read it does not page (one at a past
-        # time) names none of and may refuse.
+        # An answer its op did not fit is cut where it is largest. The fields to narrow by
+        # of a shape that names a span narrow that span, which an answer its op did not
+        # page (a read at a past time) holds none of and may refuse.
         shape = dataclasses.replace(
             _measured_shape(payload, measure),
-            narrow=shape.narrow if payload.get("range") is not None else (),
+            narrow=shape.narrow if shape.span is None or paged is not None else (),
             derived=shape.derived,
         )
     bound_by = budget.bound_by
@@ -363,6 +362,14 @@ async def fit_reply(
     if shape.kind in ("items", "rows"):
         return await _fit_items(fit)
     return await _fit_range(fit)
+
+
+def _paged_text(payload: Mapping[str, Any], shape: ReplyShape) -> str | None:
+    """The text field `payload`'s op paged, when the answer holds the span it names
+    (`ReplyShape.span`); None for an answer its op did not page."""
+    if shape.span is None or payload.get(shape.span) is None:
+        return None
+    return shape.paths[0]
 
 
 def _merged_cut(own: Any, cut: Cut, *, stale: tuple[str, ...]) -> dict[str, Any]:

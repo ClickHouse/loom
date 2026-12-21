@@ -597,13 +597,15 @@ class KnowledgeClient:
         (`complete`).
 
         `reply_chars` is the size of each page; without it the server serves the span in
-        one answer. A page with `truncated: True` and no `cut.next` ends the read short
-        (a server a release behind cuts its answer so, and so does the transport's guard
-        of an answer that still does not fit), and a page with `set_changed: True` read
-        another version of the text than the pages before it: neither joins to the whole
-        span. Raises `NotAppliedError` when the server that answered does not know a
-        field a page sent, as a server a release behind answers a continuation, so a read
-        never serves its first page again."""
+        one answer. A page with `truncated: True`, no `cut.next` and no `range` ends the
+        read short (a server a release behind cuts its answer so, and so does the
+        transport's guard when it cuts the text of an answer that still does not fit; a
+        guard's cut of one of the answer's lists keeps the text, its `range` and its
+        `cut.next`), and a page with `set_changed: True` read another version of the text
+        than the pages before it: neither joins to the whole span. Raises
+        `NotAppliedError` when the server that answered does not know a field a page
+        sent, as a server a release behind answers a continuation, so a read never serves
+        its first page again."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded

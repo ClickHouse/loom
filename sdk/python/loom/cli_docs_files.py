@@ -362,11 +362,11 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     comes with nothing between, then once each what the pages say they are missing.
     --json prints the answer, or with --reply-chars the list of every page's answer. A
     read that stops short prints what it read, then where it stopped and why, and exits 2:
-    a page cut with no `cut.next` (a server a release behind, or the transport's guard),
-    a document that changed between two pages, or a continuation the server ignores."""
+    a page whose text was cut with no `cut.next` (`_cut_short`), a document that changed
+    between two pages, or a continuation the server ignores."""
     pages: list[dict[str, Any]] = []  # every answer, which only --json prints
-    last: dict[str, Any] = {}
-    start: int | None = None  # where the first page's text starts
+    last: dict[str, Any] = {}  # the last page read, empty until one is
+    start = args.chars[0] if args.chars else 0  # where the text the read asks for starts
     said: list[str] = []
     served, tail, why = 0, "", ""
     total: int | None = None  # the length of the text the joined pages read
@@ -382,8 +382,6 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             async for doc in answers:
                 if not doc.get("found"):
                     return _not_found(args, doc, namespace=agent.namespace, said=said)
-                if start is None:
-                    start = int((doc.get("range") or {}).get("char_start") or 0)
                 if args.json:
                     pages.append(doc)
                 last = doc
@@ -398,10 +396,10 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
                     tail = content
                 said += notes(doc)
     except NotAppliedError as e:
-        if start is None:  # nothing printed: the caller refuses it as such
+        if not last:  # nothing printed: the caller refuses it as such
             raise
         why = CLI_TEXT["cli.files.unsupported"].format(field=", ".join(e.fields))
-    if not why and last.get("truncated"):
+    if not why and _cut_short(last):
         why = CLI_TEXT["cli.files.cut_short"]
     if args.json:
         print(json.dumps(pages if args.reply_chars else pages[0], indent=2, default=str))
@@ -410,14 +408,22 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             sys.stdout.write("\n")
         print_note_lines(said)
     if why:
-        return _stopped(args.address, (start or 0) + served, total, why)
+        return _stopped(args.address, start + served, total, why)
     return EXIT_OK if served else EXIT_NEGATIVE
 
 
+def _cut_short(page: dict[str, Any]) -> bool:
+    """Whether `page`, the last of a read, which names no `cut.next`, lost part of its
+    text: cut (`truncated`) with no `range`. A server a release behind names no range, and
+    the transport's guard leaves it out when it cuts the text; a guard's cut of one of the
+    page's lists keeps the text and its `range`."""
+    return bool(page.get("truncated")) and page.get("range") is None
+
+
 def _stopped(target: str, at: int, total: int | None, why: str) -> int:
-    """Say on standard error where a read that stopped short stopped (`at`: the first
-    page's start and the characters printed after it) in the `total` characters of the
-    text its printed pages read, and `why`; exit 2."""
+    """Say on standard error where a read that stopped short stopped (`at`: the start of
+    the span it asked for and the characters printed after it) in the `total` characters
+    of the text its printed pages read, and `why`; exit 2."""
     if total is None:  # a server a release behind says no length
         warn("cli.files.stopped_at", address=target, at=at, why=why)
     else:

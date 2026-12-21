@@ -510,6 +510,31 @@ async def test_a_default_shape_cuts_the_largest_list_or_the_longest_text():
         await _fit({"results": {"k": "v" * 5_000}}, 1_000, DEFAULT_SHAPE, op="memory.bulk_get")
 
 
+async def test_an_answer_is_read_as_a_page_only_by_a_shape_that_names_its_span():
+    """Fails when the guard reads a `range` or `complete` the answer of a shape with no
+    `span` carries as a page's, or offers the fields of a shape that names one to narrow
+    by to an answer that holds no span."""
+    span = {"char_start": 0, "char_end": 9_000}
+    answer = {"content": "c" * 9_000, "range": span, "complete": True, "evidence": "complete"}
+    unpaged = ReplyShape(kind="self", narrow=("limit",))
+    fitted = (await _fit(answer, 2_000, unpaged, op="code.read")).payload
+    assert (fitted["range"], fitted["complete"], fitted["evidence"]) == (span, True, "complete")
+    paged = ReplyShape(
+        kind="self",
+        paths=("content",),
+        span="range",
+        narrow=("chars",),
+        derived=(("content", ("range",)),),
+    )
+    fitted = (await _fit(answer, 2_000, paged, op="knowledge.get")).payload
+    assert "range" not in fitted and (fitted["complete"], fitted["evidence"]) == (False, "partial")
+    cases = ((unpaged, {}, ["limit"]), (paged, {"range": span}, ["chars"]), (paged, {}, []))
+    for shape, held, narrow in cases:
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await _fit({"content": "c" * 9_000, **held}, 20, shape, op="knowledge.get")
+        assert refused.value.extra["narrow"] == narrow, held
+
+
 # ------------------------------------------------------------------ whole
 
 
