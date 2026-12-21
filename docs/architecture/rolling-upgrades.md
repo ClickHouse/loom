@@ -12582,7 +12582,8 @@ in ClickHouse as before.
      current on both builds, as they do on N-1 alone, until N's next full run or a window N
      runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
      a window whose config change, or added or deleted file or changed link that moves the
-     source the workspace `paths` rewrite maps an export to, rebuilds projects, each
+     source the workspace `paths` rewrite maps an export to, or without it the source of
+     a package a member reaches through a link in `node_modules`, rebuilds projects, each
      tracked file that no project left out of the rebuild owns, by its directory or by its
      compiler file list, or that no compiler file list holds, and that the rebuilt index
      holds no document for, in any other window that runs the indexer each such file it

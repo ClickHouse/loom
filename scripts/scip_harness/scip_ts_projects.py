@@ -2218,9 +2218,10 @@ def sources_moved(
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
     """Whether the compiler resolves the package `name` from a file of the config in
     `config` to `pkg_dir` with no `paths` alias: the first `node_modules/<name>` in that
-    directory or one above it, up to the checkout `root`, leads there, as Node reads it."""
+    directory or one above it, up to the checkout `root`, that is a directory, through a
+    link or not, leads there, as Node reads it; a dangling link is passed over."""
     for directory in (config, *config.parents):
-        if os.path.lexists(found := directory / "node_modules" / name):
+        if (found := directory / "node_modules" / name).is_dir():
             return found.resolve() == pkg_dir.resolve()
         if directory == root:
             break

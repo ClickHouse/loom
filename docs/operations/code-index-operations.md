@@ -941,8 +941,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   `package.json` moves a package's `name`, `exports`, `types`, `typings`,
   `typesVersions`, `module` or `main`, from which the workspace `paths` rewrite writes an
   alias into each other member's config, and by which, without the rewrite, the compiler
-  resolves an import it follows the workspace's link in `node_modules` for; a
-  `package.json` that is a link changes when the file it names does),
+  resolves an import it follows the workspace's link in `node_modules` for, or that names
+  no package and moves its `main`, `types` or `typings`, by which a relative import of its
+  directory resolves; a `package.json` that is a link changes when the file it names
+  does),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. So does a window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a

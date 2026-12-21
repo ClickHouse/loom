@@ -3151,6 +3151,25 @@ def test_exports_moved_reads_a_directory_manifest_that_names_no_package(tmp_path
     assert _MOD.exports_moved(tmp_path, base, ["packages/app/package.json"]) is False
 
 
+def test_a_package_is_linked_by_the_first_node_modules_entry_that_resolves(tmp_path: Path) -> None:
+    """Without the paths rewrite the compiler resolves `@x/lib` from `packages/app` through
+    the first `node_modules/@x/lib` in its directory or above it that holds a package: a
+    dangling link left by a stale install is passed over for the root's link to
+    `packages/lib`, and a nearer copy of a published version takes the import instead."""
+    root, lib = tmp_path.resolve(), tmp_path.resolve() / "packages/lib"
+    app = root / "packages/app"
+    lib.mkdir(parents=True)
+    (app / "node_modules/@x").mkdir(parents=True)
+    assert _MOD._linked(root, app, "@x/lib", lib) is False
+    (root / "node_modules/@x").mkdir(parents=True)
+    (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    (app / "node_modules/@x/lib").symlink_to("../../missing")
+    assert _MOD._linked(root, app, "@x/lib", lib) is True
+    (app / "node_modules/@x/lib").unlink()
+    (app / "node_modules/@x/lib").mkdir()
+    assert _MOD._linked(root, app, "@x/lib", lib) is False
+
+
 def test_exports_moved_reads_a_linked_manifest_at_the_base_through_its_link(
     tmp_path: Path,
 ) -> None:

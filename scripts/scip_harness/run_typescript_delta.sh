@@ -17,8 +17,9 @@
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files, or that lie below a
 # changed package.json nearest to them, are indexed unless a shared config or lockfile
-# changed, or, with the paths rewrite, a package's name or export targets did, or an added
-# or deleted file moved the source an export resolves to. A window
+# changed, or a package's name or export targets did, or an added or deleted file moved
+# the source an export resolves to, the paths rewrite's or, without it, that of a package
+# linked in node_modules. A window
 # that changes a manifest, lockfile, tsconfig or jsconfig of one project, or of a selected
 # member, or a config a reference or a named project reads a
 # project through, or one any of them
