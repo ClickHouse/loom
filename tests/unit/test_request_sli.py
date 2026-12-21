@@ -1334,6 +1334,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
+        # (whether a new branch may be built from an index; a role it cannot verify answers a 503)
+        ("server/code/app/branch_base.py", "_readable", never),
         # (whether a reader of a repository reads the collection its documents are in: an
         # unread grant hides the collection's name and count, and the listing answers)
         ("server/code/app/repos.py", "_collection_checks", never),
