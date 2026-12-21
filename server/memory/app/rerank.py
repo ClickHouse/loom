@@ -429,28 +429,29 @@ async def _rerank_with_builtin_local(
     rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does.
 
-    The deadline is `timeout_s` from this call, None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S,
-    or `left_s` from it when that is sooner (a caller's own cut, code.search's stage). The
-    slot judges a search by it, or by the caller's fixed cut less CUT_RESERVE_S when that
-    is sooner, and fits its head to that end (`inference_end`; `_Turns.admit`, which also
-    says when the checks before the inference, which can wait on a store read, leave a
-    free slot's inference too little of it), and a caller that cuts at its end is not
-    judged by a later one. A timeout that cuts an inference counts a provider failure, as
-    memory search's does, unless `own_deadline` says it is the caller's own deadline
-    (knowledge.search's); a cut at `left_s` is the caller's, whose timer, started first,
-    cancels this call.
+    The deadline is `timeout_s` from this call, or LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S when
+    `timeout_s` is None. When `left_s` is shorter (a caller's own cut, code.search's stage),
+    the deadline is `left_s` from this call. The inference's end is the deadline, or the
+    caller's fixed cut less CUT_RESERVE_S when that is sooner (`inference_end`). The slot
+    judges the search's turn by that end and fits its head to it (`_Turns.admit`), so a
+    caller that cuts at it is not judged by a later time. The checks before the inference
+    can wait on a store read; when they leave a free slot's inference too little time for
+    its first pair, none starts (`Spent`). A timeout that cuts an inference counts a
+    provider failure, as memory search's does, unless `own_deadline` says it is the
+    caller's own deadline (knowledge.search's). A cut at `left_s` is the caller's: its
+    timer, started first, cancels this call.
 
-    What the request's own deadline cut is that budget at work, not a fallback: when
+    What the request's own deadline cut is that budget at work, not a fallback. When
     `budget_cut` is given and `left_s` set the inference's end, sooner than the timeout
     and the caller's fixed cut less CUT_RESERVE_S, `budget_cut` hears a head shorter than
-    the candidates it read, or that the time left fit none, no `degraded` entry names it,
+    the candidates it read, or that the time left fit none. No `degraded` entry names it,
     and the answer is kept out of caches (`degradations.unkeepable`), as a later call may
-    score more. Every other short head is named `partly_reranked` in `degraded`, one a
-    fixed cut shortened (a code.search fan-out's own timeout, a re-read's wall budget, an
-    assistant answer's end, a context.pack section's share of its `deadline_ms`, whose
-    memory search has no `partial` to name it in) included, and a search that starts
-    none for want of the time the checks took names what they spent: the timeout, or
-    the caller's cut.
+    score more. Every other short head is named `partly_reranked` in `degraded`, including
+    one a fixed cut shortened: a code.search fan-out's own timeout, a re-read's wall
+    budget, an assistant answer's end, or a context.pack section's share of its
+    `deadline_ms`, whose memory search has no `partial` to name it in. A search that
+    starts none for want of the time the checks took names what they spent: the timeout,
+    or the caller's cut.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a

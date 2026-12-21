@@ -279,24 +279,24 @@ class _Turns:
         self.running_ends = None if rate is None else now + rate * chars
 
     def fits(
-        self, alias: str, deadline: float, heads: list[int], starts: float | None = None
+        self, alias: str, ends_by: float, heads: list[int], starts: float | None = None
     ) -> int:
         """How many of the first pairs, whose first n + 1 count `heads[n]` characters
         (`_head_sizes`), started now, or at `starts` if later, end HANDOFF_S before
-        `deadline`, in loop time, at the rate of `alias`'s last finished inference here: all
+        `ends_by`, in loop time, at the rate of `alias`'s last finished inference here: all
         of them while there is none."""
         rate = self.rate.get(alias)
         if rate is None:
             return len(heads)
         now = asyncio.get_running_loop().time()
-        left = deadline - HANDOFF_S - (now if starts is None else max(now, starts))
+        left = ends_by - HANDOFF_S - (now if starts is None else max(now, starts))
         for n, chars in enumerate(heads):
             if rate * chars > left:
                 return n
         return len(heads)
 
     async def admit(
-        self, alias: str, deadline: float, heads: list[int], org: str, *, since: float
+        self, alias: str, deadline: float, heads: list[int], *, org: str, since: float
     ) -> int:
         """Take the slot for `org`'s inference of `alias` that must end by `deadline`, in a
         rerank called at `since`, both in loop time, and return how many of the first
@@ -481,7 +481,7 @@ class LocalReranker:
         heads = _head_sizes(query, passages, batch)
         loop = asyncio.get_running_loop()
         turns = _turns()
-        n = await turns.admit(self.alias, deadline, heads, org, since=since)
+        n = await turns.admit(self.alias, deadline, heads, org=org, since=since)
         head = passages[:n]
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
