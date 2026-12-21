@@ -27,9 +27,9 @@ class CodeSearchResult:
     history_tracker: str = ""
     # Whether the history route looked up numbered items, in the bound tracker too, under
     # the caller's grant on it: what the section holds (the tracker's records or none) and
-    # whether it fits the budget depend on who asked. Set with no tracker linked as well: a
-    # replica that has not read the repository list or the links yet answers as for an
-    # unlinked repository (`binding.operator_repositories`). Never on the wire.
+    # whether it fits the budget depend on who asked. Set with no tracker linked as well:
+    # each replica reads the links from a snapshot that lags a link made on another
+    # (`binding.refresh_overrides`). Never on the wire.
     history_as_caller: bool = False
     abstain: bool = False
     abstain_code: str = ""

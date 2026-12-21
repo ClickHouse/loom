@@ -19,7 +19,7 @@ from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
-from server.memory.domain.record_keys import record_kind
+from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
@@ -262,7 +262,7 @@ def _records_held(receipt: Receipt) -> set[str]:
     """The kinds of record another namespace stores that a result holds beside the
     answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
     history items with the tracker's; for a memory.ask answered from a record, the kind
-    each of its keys names (`record_keys.record_kind`), and `unknown`, which no call
+    each of its keys names (`ask_record_keys.record_kind`), and `unknown`, which no call
     notes, for a key of no known form or an answer with no key."""
     if receipt.op == "code.search":
         # the predicate the search handler notes the tracker by

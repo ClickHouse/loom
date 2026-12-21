@@ -23,18 +23,36 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit.posture_world import LLM_URL, ORG, WireLLM, memory_hit, wire_client
+from tests.unit.bisect_world import (
+    SRC,
+    STATS,
+    BisectRepo,
+    BisectSource,
+    WindowSource,
+    issue_record,
+    scan_prs,
+    window_row,
+)
+from tests.unit.code_search_world import ISSUE, ChunkRepo, Embedder, PickModel
+from tests.unit.posture_world import (
+    EMBED_URL,
+    LLM_URL,
+    ORG,
+    WireLLM,
+    code_unit,
+    memory_hit,
+    wire_client,
+)
 from tests.unit.posture_world import assistant as assistant  # the fixture
+from tests.unit.posture_world import reranker as reranker  # the fixture
 from tests.unit.posture_world import sent as sent  # the fixture
-from tests.unit.test_model_client_posture import URL, _unit
-from tests.unit.test_model_client_posture import reranker as reranker  # the fixture
-from tests.unit.test_tracker_ask_route import wired as wired  # the fixture
+from tests.unit.tracker_ask_world import wired as wired  # the fixture
 
 _TOOL_REQUEST = Tools._request  # the in-process MCP request a tool call makes
 
 
 class _WireEmbedder:
-    """An embedder reached keyless over plain HTTP: each call posts its texts to URL
+    """An embedder reached keyless over plain HTTP: each call posts its texts to EMBED_URL
     through the model client, whose wire keeps what reached it."""
 
     model_name = "m"
@@ -48,7 +66,7 @@ class _WireEmbedder:
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         async with wire_client(self.seen) as client:
-            await client.post(URL, json={"input": list(texts)})
+            await client.post(EMBED_URL, json={"input": list(texts)})
         return [[1.0, 0.0, 0.0] for _ in texts]
 
 
@@ -408,7 +426,6 @@ def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
     from server.code.api.models_history import CodeBisectCandidatesInput
     from server.code.app import bisect
     from server.tracker.app import binding
-    from tests.unit import test_code_bisect_frameless as fl
 
     world = SimpleNamespace(bound="qa-open", linked=[])
 
@@ -421,16 +438,16 @@ def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
     async def no_fix(org: str, tracker_ns: str, number: int, *, repo: Any = None) -> None:
         return None
 
-    class _Tracker(fl._Source):
+    class _Tracker(BisectSource):
         async def window_prs(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
             return []  # an empty first window: the scan's pool stands
 
     def tracker(org: str, ns: str) -> Any:
         number = 700 if ns == world.bound else 800
-        pr = {**fl._prs()[0], "pr_number": number, "title": f"a change in {ns}"}
-        return _Tracker(fl._issue(), prs=[{**pr, "matched_paths": [fl.SRC]}], stats=fl.STATS)
+        pr = {**scan_prs()[0], "pr_number": number, "title": f"a change in {ns}"}
+        return _Tracker(issue_record(), prs=[{**pr, "matched_paths": [SRC]}], stats=STATS)
 
-    monkeypatch.setattr(bisect, "CodeRepo", lambda: fl._Repo())
+    monkeypatch.setattr(bisect, "CodeRepo", lambda: BisectRepo())
     monkeypatch.setattr(bisect, "require_code_intel", lambda: None)
     monkeypatch.setattr(bisect, "schedule_code_trace", lambda **kw: None)
     monkeypatch.setattr(bisect.lk, "fix_candidate", no_fix)
@@ -442,7 +459,7 @@ def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
     )
 
     async def run(**kw: Any) -> Any:
-        asked = {"issue_number": 106262, "paths": [fl.SRC], "marks": False, "limit": 5, **kw}
+        asked = {"issue_number": 106262, "paths": [SRC], "marks": False, "limit": 5, **kw}
         inp = CodeBisectCandidatesInput(org=ORG, namespace="code-open", **asked)
         with customer.for_org(ORG, namespace="code-open"), degradations.unit():
             return await bisect.handle_code_bisect_candidates(inp)
@@ -521,7 +538,6 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
     import server.llm.client as llm_client
     from server.code.app import bisect
     from server.tracker.domain import bisect as bi
-    from tests.unit.test_bisect_weak_path import _row, _Source
 
     async def nearest(*args: object, **kwargs: object) -> list:
         return []
@@ -537,7 +553,7 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
         report, scope = bisect._report(SimpleNamespace(text=text), facts, ORG, tracker)
         return await bisect._second_reading(
             SimpleNamespace(rerank=False, paths=[]),
-            _Source([_row(2, "an older change", ["src/a.cpp"])]),
+            WindowSource([window_row(2, "an older change", ["src/a.cpp"])]),
             ORG,
             tracker,
             list(pool),
@@ -565,7 +581,6 @@ async def test_a_code_search_for_another_namespace_is_judged_by_it(reranker, mon
     turn for a request addressed elsewhere; its units name no namespace. Held, the rerank
     keeps the fused order."""
     from server.code.app import search as cs
-    from tests.unit.test_code_search_rerank_default import _Embedder, _Repo
 
     for name, value in {
         "code_fusion_signals": False,
@@ -576,12 +591,12 @@ async def test_a_code_search_for_another_namespace_is_judged_by_it(reranker, mon
 
     async def search(ns: str) -> object:
         return await cs.search(
-            _Repo(),
+            ChunkRepo(),
             ORG,
             ns,
             query="how does the server sort data that does not fit in memory",
             top_k=5,
-            embedder=_Embedder(),
+            embedder=Embedder(),
             rerank_endpoint="lab",
         )
 
@@ -600,9 +615,8 @@ async def test_a_code_searchs_pick_and_cause_are_judged_by_the_namespace_searche
     ranking and the cause goes unsaid, as for a call refused for the caller."""
     from server.code.app import search as cs
     from server.code.app.search import rerank
-    from tests.unit.test_code_search_pick import _ISSUE, _Embedder, _Model, _Repo
 
-    class _WirePicker(_Model):
+    class _WirePicker(PickModel):
         """The pick model, reached keyless over plain HTTP by the call `wired` names: the
         other call is answered off the wire."""
 
@@ -631,12 +645,12 @@ async def test_a_code_searchs_pick_and_cause_are_judged_by_the_namespace_searche
         )
         with degradations.unit():
             await cs.search(
-                _Repo(),
+                ChunkRepo(),
                 ORG,
                 ns,
-                query=_ISSUE,
+                query=ISSUE,
                 top_k=4,
-                embedder=_Embedder(),
+                embedder=Embedder(),
                 bodies="none",
                 rerank_endpoint="builtin:pick",
             )
@@ -666,7 +680,7 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
         ctx = SimpleNamespace(repo=None, org=ORG, ns="code-open", question="q", model="m")
         items = [{"number": 7, "kind": "issue", "tracker": fact}]
         retrieval = SimpleNamespace(
-            units=[_unit("a")],
+            units=[code_unit("a")],
             history={"intent": "number", "items": items},
             history_tracker=read_from,
             history_as_caller=True,
@@ -713,9 +727,8 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
     from server.code.app import answers
     from server.code.app import search as cs
     from server.tracker.app import binding, facts
-    from tests.unit.test_code_search_rerank_default import _Embedder, _Repo
 
-    class _Numbered(_NumberedItems, _Repo):
+    class _Numbered(_NumberedItems, ChunkRepo):
         pass
 
     bound = {"code-x": "secret"}
@@ -747,7 +760,7 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
             "code-x",
             query="what fixed issue 117585",
             top_k=5,
-            embedder=_Embedder(),
+            embedder=Embedder(),
         )
         assert retrieval.history["items"][0]["tracker"]
         bound["code-x"] = rebound_to  # between the read and the synthesis
@@ -920,8 +933,8 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
     from server.llm import endpoint_posture
     from server.memory.app.ask import records
     from server.tracker.app import ask_route, binding, facts
-    from tests.unit.test_tracker_ask_route import CODE_NS, QA, _inp, _Source
-    from tests.unit.test_tracker_ask_route import ORG as CODE_ORG
+    from tests.unit.tracker_ask_world import CODE_NS, QA, RouteSource, ask_input
+    from tests.unit.tracker_ask_world import ORG as CODE_ORG
 
     async def linked(org: str, code_ns: str, *, hides_answer: bool = True) -> list[str]:
         return [QA, "qa-linked"]
@@ -937,12 +950,12 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
     issue = {"number": 9, "title": "t", "state": "open", "opened_at": datetime(2026, 9, 3)}
     blocker = {"item_kind": "blocker", "item_ref": "r#5", "status": "Blockers"}
     risk = {"snapshot_date": datetime(2026, 9, 15).date(), "total_bugs": 4, "open_bugs": 1}
-    wired(_Source(flaky=[issue], release=[blocker], risk={"Keeper": risk}))
+    wired(RouteSource(flaky=[issue], release=[blocker], risk={"Keeper": risk}))
 
     async def quoted(question: str) -> tuple[set[tuple[str, str]], set[str]]:
         with endpoint_posture.watch_quotes() as seen:
             answer = await records._gh_items_fallback_answer(
-                question, _inp(), settings, [], "m", None
+                question, ask_input(), settings, [], "m", None
             )
         assert answer is not None and answer.source == "record"
         return seen.scopes, seen.records
@@ -957,11 +970,11 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
     assert await quoted("what is #117585?") == (numbered, {"code", "tracker"})
     said.clear()  # a record with nothing to say puts no line in the answer
     assert await quoted("what is #117585?") == ({(CODE_ORG, CODE_NS)}, {"code"})
-    wired(_Source())
+    wired(RouteSource())
     with endpoint_posture.watch_quotes() as seen:
         assert (
             await ask_route.qa_route_answer(
-                "is 02345_keeper_session flaky?", _inp(), settings, [], "m"
+                "is 02345_keeper_session flaky?", ask_input(), settings, [], "m"
             )
             is None
         )
@@ -995,9 +1008,7 @@ class _CodeIndex(_NumberedItems):
     memo: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     def __init__(self) -> None:
-        from tests.unit.test_code_search_pick import _Repo
-
-        self.legs = _Repo()
+        self.legs = ChunkRepo()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.legs, name)
@@ -1030,7 +1041,6 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from server.tracker.app import binding, facts
     from server.transport import mcp
     from tests.unit.mcp_probe import serve_probe
-    from tests.unit.test_code_search_pick import _Embedder
 
     probe = serve_probe(monkeypatch)
     world = SimpleNamespace(bound={"code-x": "secret"}, granted={"alice"}, rows=[])
@@ -1093,7 +1103,7 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(handler, "_user_recent_dirs", no_dirs)
     monkeypatch.setattr(handler, "_escalate_top_to_file", nothing)  # no whole-file read
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", nothing)
-    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(embedding, "get_embedder", lambda: Embedder())
     # the lessons read names the trunk, as on every answer with files (`lesson_namespaces`)
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)

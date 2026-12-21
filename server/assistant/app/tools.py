@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
 import httpx
@@ -68,6 +68,7 @@ class Receipt:
     origin: str
     duration_ms: int
     cost_usd: float = 0.0
+    _: KW_ONLY
     # The (org, namespace) pairs whose stored text `result` may hold beyond the answer's
     # namespace, and the kinds of record whose namespace the call named, noted inside the
     # call (`endpoint_posture.watch_quotes`).
@@ -230,8 +231,8 @@ class Tools:
             origin,
             int((time.monotonic() - started) * 1000),
             watch.cost_usd,
-            frozenset(quoted.scopes),
-            frozenset(quoted.records),
+            quoted=frozenset(quoted.scopes),
+            quoted_records=frozenset(quoted.records),
         )
         self.receipts.append(receipt)
         return receipt

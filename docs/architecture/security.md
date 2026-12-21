@@ -1198,11 +1198,12 @@ so neither cache that every reader of the repository shares keeps one: `code.sea
 does not store in its memo a search whose history looked up numbered items, and
 `code.ask` does not keep in its answer cache an answer built on such a history, nor an
 abstain on one, which would be served to a caller whose grant reads the record that
-answers the question. This holds for a repository with no linked tracker too: a replica
-that has not yet read the repository list or the links answers as for an unlinked
-repository (`binding.operator_repositories`), so one call cannot tell that no tracker is
-linked. The memo's version (3) and the answer cache's policy (`policy-4`) are in their
-keys, so a row or an entry an earlier build stored is not served.
+answers the question. This holds for a repository with no linked tracker too, since one
+call cannot tell that none is linked: each replica reads the links from a snapshot up to
+`code_repos_refresh_seconds` old, kept when a refresh fails (`binding.refresh_overrides`),
+so a repository linked with `code.repo.set_source` on one replica reads as unlinked on
+another until it refreshes. The memo's version (3) and the answer cache's policy
+(`policy-4`) are in their keys, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
@@ -3390,25 +3391,24 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   quotes, the namespaces of a code read's lessons, and what the call's own model calls
   carried. A result holding records of a kind the call noted no namespace for (a code
   search's tracker records; a record answer's code items or tracker records, by its
-  keys) counts as no single namespace, whatever else the call noted. An answer whose
-  token reads mirrored sources
-  (a namespace with them, asked under session protection) counts as carrying a mirror's
-  text from its first turn: its tools serve those documents under the namespace. The
-  stored text a search embeds beside its query is named too: the profile section of
-  `search.query` names the namespace of each section it embeds, the caller's other
-  namespaces under `all_mine` included; the tracker's vector leg names the tracker for an
-  item's own text and for the items its catch-up embeds, and a search of a repository's
-  linked trackers names the first one for the item text it searches the others by.
-  `code.bisect_candidates` names for its rerank the bound tracker and each linked tracker
-  whose pull requests its scan kept, and the bound tracker, when the caller sends no
-  text, for the issue text it embeds. A mirrored hit or chunk is named by the
+  keys) counts as no single namespace, whatever else the call noted. An answer whose token
+  reads mirrored sources (a namespace with them, asked under session protection) counts as
+  carrying a mirror's text from its first turn: its tools serve those documents under the
+  namespace. The stored text a search embeds beside its query is named too: the profile
+  section of `search.query` names the namespace of each section it embeds, the caller's
+  other namespaces under `all_mine` included; the tracker's vector leg names the tracker
+  for an item's own text and for the items its catch-up embeds, and a search of a
+  repository's linked trackers names the first one for the item text it searches the
+  others by. `code.bisect_candidates` names for its rerank the bound tracker and each
+  linked tracker whose pull requests its scan kept, and the bound tracker, when the caller
+  sends no text, for the issue text it embeds. A mirrored hit or chunk is named by the
   mirror that stores it. The scope is restricted when one of those is a mirror, a
   namespace classified [restricted](#restricted-namespaces), or no single namespace: a
   call for the whole org may carry any of its namespaces' text, a mirror's included. A
   directory that cannot be read counts as restricted. A search's query embedding is the
-  caller's own text, judged by the request's namespace. A call that
-  names no org is the deployment's own (the startup probe, the recalibration pairs) and
-  carries no tenant text.
+  caller's own text, judged by the request's namespace. A call that names no org is the
+  deployment's own (the startup probe, the recalibration pairs) and carries no tenant
+  text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
   provider switch's rebuild target that names a plain-HTTP URL, or a host this process

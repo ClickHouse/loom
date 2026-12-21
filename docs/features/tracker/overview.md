@@ -304,9 +304,8 @@ again for the caller on the bound namespace, so a restricted tracker bound to a 
 repository stays closed to anyone the gate refuses, and a search or an answer that read
 it is kept out of the caches the repository's readers share
 ([restricted namespaces](../../architecture/security.md#restricted-namespaces)).
-`tracker.binding` reports what a
-namespace resolves to; unbound, refused and "no tracker" are the same answer
-(`kind: "none"`), so a refusal reveals nothing.
+`tracker.binding` reports what a namespace resolves to; unbound, refused and "no tracker"
+are the same answer (`kind: "none"`), so a refusal reveals nothing.
 
 ## What fills a tracker
 

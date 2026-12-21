@@ -14,6 +14,7 @@ from server.code.app import bisect_fusion as cbf
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 from server.tracker.domain import bisect_fusion as fu
+from tests.unit.bisect_world import WindowSource, window_row
 
 
 def _cand(n: int, **kw) -> bi.Candidate:
@@ -21,18 +22,6 @@ def _cand(n: int, **kw) -> bi.Candidate:
     return bi.Candidate(
         pr_number=n, author="", merged_at="2026-08-01T00:00:00", minor_version="26.8", **kw
     )
-
-
-def _row(n: int, title: str, files: list[str], body: str = "") -> dict:
-    return {
-        "pr_number": n,
-        "title": title,
-        "closed_at": "2026-08-01 00:00:00",
-        "minor_version": "26.8",
-        "affected_file_paths": files,
-        "cl": "",
-        "body": body,
-    }
 
 
 def test_a_close_top_is_weak_unless_the_report_names_it() -> None:
@@ -120,10 +109,10 @@ async def test_the_prompt_shows_the_evidence_a_candidate_shares(monkeypatch) -> 
     pick = _Pick({"ranking": []})
     monkeypatch.setattr(llm, "get_llm_client_for_model", lambda _m: pick)
     rows = {
-        1: _row(
+        1: window_row(
             1, "Restore prefetch for small files", ["src/IO/AsynchronousBoundedReadBuffer.cpp"]
         ),
-        2: _row(2, "Unrelated", ["src/b.cpp"]),
+        2: window_row(2, "Unrelated", ["src/b.cpp"]),
     }
     extra = _cand(3, title="Old change")
     await cbf.rerank_stage(
@@ -175,27 +164,16 @@ async def test_a_failed_rerank_keeps_the_fused_order(monkeypatch) -> None:
     assert info == {"status": "failed", "trigger": "weak"}
 
 
-class _Source:
-    def __init__(self, rows: list[dict], fail: bool = False) -> None:
-        self.rows, self.fail, self.calls = rows, fail, []
-
-    async def window_prs(self, org, ns, versions, *, before=None, after=None):
-        self.calls.append((versions, before, after))
-        if self.fail:
-            raise RuntimeError("down")
-        return self.rows
-
-
 @pytest.mark.asyncio
 async def test_the_wider_window_adds_only_what_the_first_one_lacked(monkeypatch) -> None:
     async def no_vec(_t: str) -> list[float]:
         return []
 
     monkeypatch.setattr(cbf, "_embed", no_vec)
-    src = _Source(
+    src = WindowSource(
         [
-            _row(1, "In the first window", ["src/a.cpp"]),
-            _row(7, "Grant filters for sources by URI pattern", ["src/Access/x.cpp"]),
+            window_row(1, "In the first window", ["src/a.cpp"]),
+            window_row(7, "Grant filters for sources by URI pattern", ["src/Access/x.cpp"]),
         ]
     )
     got, rows = await cbf.wide_extras(
@@ -215,7 +193,7 @@ async def test_the_wider_window_adds_only_what_the_first_one_lacked(monkeypatch)
     assert [c.pr_number for c in got] == [7] and got[0].why[0] == "wider_window" and 1 not in rows
     assert len(src.calls[0][0]) > 3  # twelve releases, not the first window's
     got, _ = await cbf.wide_extras(
-        _Source([], fail=True),
+        WindowSource([], fail=True),
         "o",
         "t",
         good="",
@@ -238,7 +216,7 @@ async def test_a_time_window_report_reaches_back_the_wide_days(monkeypatch) -> N
 
     monkeypatch.setattr(cbf, "_embed", no_vec)
     monkeypatch.setattr(settings, "code_bisect_wide_days", 180, raising=False)
-    src = _Source([])
+    src = WindowSource([])
     await cbf.wide_extras(
         src,
         "o",

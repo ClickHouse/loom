@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from server.llm import endpoint_posture
 from server.memory.app.ask.result import MemoryAskResult
-from server.memory.domain import record_keys
+from server.memory.domain import ask_record_keys
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ async def _append_tracker_facts(
             endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
         for num, line in found:
             lines.append(line)
-            keys.append(record_keys.record_key(record_keys.TRACKER_ITEM, tracker_ns, num))
+            keys.append(ask_record_keys.record_key(ask_record_keys.TRACKER_ITEM, tracker_ns, num))
     except Exception as e:  # noqa: BLE001 — additive: the answer stands without the facts
         degradations.partial("memory.ask", "tracker_facts_dropped", e)
         logger.debug("memory.ask qa facts skipped: %s", e)
@@ -108,7 +108,7 @@ async def _gh_items_fallback_answer(
             text = describe_pr(num, pr)
             if text:
                 lines.append(text)
-                keys.append(record_keys.record_key(record_keys.CODE_PR, code_ns, num))
+                keys.append(ask_record_keys.record_key(ask_record_keys.CODE_PR, code_ns, num))
                 continue
         row = items.get(num)
         if not row:
@@ -120,7 +120,7 @@ async def _gh_items_fallback_answer(
         if title:
             text = f"{text} Title: {title}."
         lines.append(text)
-        keys.append(record_keys.record_key(record_keys.CODE_ITEM, code_ns, num))
+        keys.append(ask_record_keys.record_key(ask_record_keys.CODE_ITEM, code_ns, num))
     if not lines:
         return None
     # The answer quotes the code namespace's items and PRs (`endpoint_posture.quotes`).
