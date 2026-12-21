@@ -156,6 +156,28 @@ def test_a_required_reasoning_refusal_of_a_pinned_effort_still_raises(monkeypatc
         _complete("gateway-model", monkeypatch, [_Resp(400, {"error": {"message": _MANDATORY}})])
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        {
+            "message": "For reasoning models, the last message is required to be a user message",
+            "param": "messages",
+        },
+        {"message": "For reasoning models, the last message is required to be a user message"},
+        {"message": "Reasoning is mandatory for this endpoint", "param": "messages"},
+    ],
+    ids=["messages param", "no param", "mandatory wording on another field"],
+)
+def test_a_400_about_another_field_leaves_the_effort_floor_unchanged(
+    monkeypatch, error: dict
+) -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        _complete("gateway-model", monkeypatch, [_Resp(400, {"error": error})])
+    assert oa.effort_for("gateway-model") == "none"
+    sent = _complete("gateway-model", monkeypatch, [_Resp(200, _OK)])
+    assert [s["reasoning_effort"] for s in sent] == ["none"]
+
+
 def test_a_400_that_names_a_required_reasoning_field_is_not_a_mandatory_refusal() -> None:
     body = {"error": {"message": "reasoning_effort is required", "param": "reasoning_effort"}}
     assert traits.lower_effort(body, "none") is None
