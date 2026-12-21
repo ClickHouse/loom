@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import named
 from server.core.read_envelope import Coverage
 from server.erasure.api.erasure import ErasureStatus
@@ -230,10 +231,10 @@ class _ConversationEntry(BaseModel):
     by: str = ""
     role: ConversationRole
     content: str
-    reasoning: str
+    reasoning: Annotated[str, CONTENT]
     user_id: str
     run_id: str
-    metadata: dict[str, Any]
+    metadata: Annotated[dict[str, Any], CONTENT]
     tokens: int
     ts: datetime
 
@@ -465,7 +466,7 @@ class ConversationGetOutput(BaseModel):
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's
     # `title_refused` mark.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     run_id: str = "-"
     user_id: str = "-"
     # The thread's owner (the agent of its thread row); for a thread built by appends
@@ -635,7 +636,7 @@ class _ConversationHit(BaseModel):
     # the writer's name, `<person>(token)` for a token that acts as its maker, or `unknown`.
     by: str = ""
     # Characters of the turn (`conversation_search_excerpt_chars`) centred on the first match.
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     # Set only when the hit is not in the addressed namespace.
     namespace: str = ""
     source: Literal["conversation", "evidence"] = "conversation"
@@ -691,7 +692,7 @@ class _SavedMessageHit(ProjectedRow):
     role: Literal["user", "assistant"]
     # A window of the message: its opening, or the text around the first matched term
     # in a keyword hit; empty in the saved list when it reads as high.
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     ts: datetime
 
 
@@ -771,7 +772,7 @@ class ConversationThreadSummary(ProjectedRow):
     last_seen: datetime
     last_role: str
     # The last turn's first 240 characters; empty when it reads as high.
-    last_content_excerpt: str
+    last_content_excerpt: Annotated[str, CONTENT]
     # Empty when untitled or when the title reads as high.
     title: str = ""
 

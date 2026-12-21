@@ -694,8 +694,7 @@ def test_the_authority_chooses_the_redacted_rows_clickhouse_chooses() -> None:
     from server.memory.store import pg_memory
 
     assert redaction._REDACTED_ROWS.count(redaction._UNSCRUBBED) == 2
-    for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_REVISIONS):
-        assert where.count(" IS NULL OR row->>'rejection_reason' <> '')") == 2, where
+    assert pg_memory._REDACTED_HEADS.count(" IS NULL OR row->>'rejection_reason' <> '')") == 2
     left = " IS NULL OR (payload->'row')->>'rejection_reason' <> '')"
     assert pg_memory._REDACTED_PAYLOADS.count(left) == 2
     assert "rejection_reason" not in pg_memory._REDACTED_EVER

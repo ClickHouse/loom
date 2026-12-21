@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.insights.domain.objectives import BurnState, ObjectiveName
 from server.operations.reply_shape import ReplyChars
 
@@ -66,7 +67,7 @@ class ProjectionFailureRow(BaseModel):
     # A Loom-written reason whole; for an exception, `abandoned: <reason>` once a retry
     # gave up on the row, `""` otherwise (its text stays in the table for an operator).
     error_message: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     status: str = "active"
     created_at: str | None = None
     resolved_at: str | None = None

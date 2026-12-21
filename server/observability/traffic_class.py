@@ -6,7 +6,7 @@ harnesses from one wire. The harnesses can be most of the LLM spend, most
 `memory.search` latency, so every lever — rate buckets, ClickHouse per-query
 settings, LLM tier eligibility, the cost ledger — needs to tell them apart.
 
-`traffic_class ∈ {production, interactive, bench}` is resolved once per
+`traffic_class ∈ {production, interactive, bench, background}` is resolved once per
 request, in this order, and published on a request-scoped ContextVar:
 
     1. the verified token's `traffic_class` claim (the operator's override, or the
@@ -37,8 +37,8 @@ from server.core.traffic_context import traffic_class_var as _current
 PRODUCTION = "production"
 INTERACTIVE = "interactive"
 BENCH = "bench"
-# The class a worker pass or an operator CLI runs
-# under. Not a request class — nothing resolves to it; a process binds it.
+# The class a worker pass or an operator CLI runs under (a process binds it). A
+# request takes it only when its claim, namespace tag or hint names it.
 BACKGROUND = "background"
 TRAFFIC_CLASSES: tuple[str, ...] = (PRODUCTION, INTERACTIVE, BENCH, BACKGROUND)
 DEFAULT_CLASS = INTERACTIVE

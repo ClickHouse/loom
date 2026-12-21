@@ -540,8 +540,9 @@ an older build's payload clearing pass cleared and that a later version of its k
 replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
 gone (a restore that skipped the
 [runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
-row is not sent again either: it stays in the revision's `audit` in `loom.memory_revisions`.
-Retrying the delivery cannot succeed; once noted, delete its row:
+row went to the audit outbox at migration 137, which publishes it. Nothing links the
+delivery to its memory any more, so an erasure leaves it; it holds no content, and the org's
+deletion removes it too. Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries
@@ -663,7 +664,7 @@ fixed count of 1000 dead rows.
 
 Each idempotent request commits at least twice on `loom.idempotency`, so a busy cell
 passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and every table
-of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
+of the database, the idle ones included, takes an anti-wraparound vacuum that often.
 Postgres stops taking writes when the database's transaction id age nears 2^31. The
 retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
 `loom.pg.table.xid_age`), and `LoomTransactionIdWraparound` fires above 1,000,000,000; a

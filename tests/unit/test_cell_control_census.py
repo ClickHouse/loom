@@ -343,7 +343,13 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
     # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
-    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_purge.py": {
+        ("_purge_slice", "DELETE FROM", "{table}"): 2,
+        # `loom.link_audit_labels`, the extractor audit samples below each floor.
+        ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
+        ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+    },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
@@ -364,6 +370,11 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # The reconcile pass's backstop for a retired code namespace's vocabulary refs, on
+    # `TABLE`, loom.ontology_code_refs.
+    "server/identity/store/ontology_refs.py": {
+        ("delete_code_namespace", "DELETE FROM", "{TABLE}"): 1
+    },
     # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
     "server/knowledge/store/catalog.py": {("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1},
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an

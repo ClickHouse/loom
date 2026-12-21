@@ -511,17 +511,21 @@ async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> in
     return int(n or 0)
 
 
-async def oldest_open(lane: Lane) -> dict[str, datetime]:
-    """When the oldest unexpired open job of `lane` of each format across every org was
-    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
-    here leaves the mirror. The transcribe lane's are read on
-    `knowledge_jobs_transcribe_open`."""
+async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[tuple[str, str], datetime]:
+    """When the oldest unexpired open job of `lane` of each format and org was queued (naive
+    UTC), by (format, org); a pair with none is absent. Left out as `ingestions.oldest_open`
+    leaves them (mirrors, a job its namespace's quota or spend share holds back while that
+    wait lasts), and the jobs of the `refused` orgs and of deleted ones, which `due` never
+    offers. The transcribe lane's are read on `knowledge_jobs_transcribe_open`."""
     rows = await pg.fetch(
-        "SELECT coalesce(row->>'format', '') AS format, min(created_at) AS oldest"
-        f" FROM loom.knowledge_jobs WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
-        " GROUP BY 1"
+        "SELECT coalesce(row->>'format', '') AS format, j.org, min(created_at) AS oldest"
+        f" FROM loom.knowledge_jobs j WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
+        f" AND NOT (coalesce(row->>'error_code', '') IN {ingestions.QUOTA_WAITS_SQL}"
+        " AND next_attempt_at > now())"
+        f" AND {org_registry.pg_refused_sql('j.org', 1)} GROUP BY 1, 2",
+        list(refused),
     )
-    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
+    return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

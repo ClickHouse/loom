@@ -57,6 +57,7 @@ _NO_COUNTS = dict.fromkeys(
         "too_large",
         "failed",
         "over_cap",
+        "over_cap_moved",
         "over_budget",
         "absent",
         "access_missing",
@@ -559,7 +560,11 @@ async def test_a_server_without_lists_gets_no_permissioned_copy(
     counts = {**_NO_COUNTS, "listed": 2, "uploaded": 1, "withheld_n1": 1}
     assert turn.counts == counts and host.puts() == 1
     assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, _copy(source_id, "open"))]
-    assert _committed_counts(ch_client, org) == counts
+    # The server holds every count it declares; a reader without a field profile did
+    # none of its work.
+    profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
+    zero = dict.fromkeys((*profiled, "profile_refused"), 0)
+    assert _committed_counts(ch_client, org) == {**counts, **zero}
 
 
 @pytest.mark.asyncio

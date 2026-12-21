@@ -775,6 +775,133 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
+_CONTACT = {"email": "Pat@Example.com", "phone": "+1 555 0100"}
+
+
+async def test_a_row_profile_reads_and_sends_only_the_columns_it_keeps(password: Path) -> None:
+    """Fails when a column the field profile does not keep is read from the table or
+    reaches a put, when a kept value leaves unredacted, or when a row without a kept
+    body is not sent as the rendering of its record."""
+    rows = _rows(2, title="Row title", extra={"contact": _CONTACT, "notes": "call back"})
+    fields = {"keep": ["item_id", "title", "contact.email"], "redact": {"contact.email": "domain"}}
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "tags", fields=fields))
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    # The phone of each row; a column the profile does not keep is never read.
+    assert (report.counts["fields_dropped"], report.counts["redactions_domain"]) == (2, 2)
+    statement = next(text for kind, text, _ in table.sent if kind == "body")
+    for column in ("`body`", "`link`", "`tags`", "`notes`"):
+        assert column not in statement, column
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    # The record's columns in the sorted order of the columns the keep paths name, which
+    # the statement selects them in, not the order the paths are written in.
+    assert puts["row-1"]["payload"] == (
+        "contact.email: example.com\nitem_id: row-1\ntitle: Row title"
+    )
+    assert (puts["row-1"]["title"], puts["row-1"]["mime_type"]) == ("Row title", "text/plain")
+    assert puts["row-1"]["tags"] == []
+    sent = json.dumps(loom.sent("put"))
+    for left_out in ("Pat@", "555", "call back", "whole text"):
+        assert left_out not in sent, left_out
+
+
+async def test_a_kept_body_is_the_text_and_a_row_the_profile_refuses_is_not_sent(
+    password: Path,
+) -> None:
+    """Fails when a kept body column is not the copy's text, a redacted title leaves as
+    it was, or a row the profile cannot be applied to is sent or ends the turn."""
+    rows = _rows(2, title="Row title", extra={"contact": {"email": "Pat@Example.com"}})
+    rows[1].extra = {"contact": "Pat@Example.com"}
+    fields = {
+        "keep": ["item_id", "title", "body", "contact"],
+        "redact": {"title": "mask", "contact.email": "mask"},
+    }
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, body_format="markdown", fields=fields))
+    assert (report.error, report.counts["uploaded"], report.counts["failed"]) == ("", 1, 0)
+    assert report.counts["profile_refused"] == 1
+    (put,) = loom.sent("put")
+    assert (put["document_id"], put["payload"]) == ("row-1", "The whole text of row 1.")
+    assert (put["title"], put["mime_type"]) == ("masked", "text/markdown")
+    assert "Pat@" not in json.dumps(put)
+
+
+@pytest.mark.parametrize("left", ["notes", "body"])
+async def test_a_row_whose_kept_columns_pass_the_text_bound_is_too_large_alone(
+    password: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """Fails when a row whose kept columns take more than the text bound together as JSON
+    is read whole, which an answer past MAX_RESULT_BYTES turns into `upstream_unavailable`
+    at that row on every turn, instead of counting that one row `too_large` with the turn
+    going on: a kept column other than the body past the bound alone, or the body and
+    another kept column each under it alone. The bound is the JSON the answer writes,
+    not the bytes the columns hold: an array of an enum with a long name holds a byte an
+    element and writes that name."""
+    monkeypatch.setattr(table_reader, "MAX_TEXT_BYTES", 100)
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].extra = {"notes": "n" * (101 if left == "notes" else 50)}
+    if left == "body":
+        rows[0].body = "b" * 50
+    table, loom = Table(rows), _Held()
+    held = profile(password, fields={"keep": ["item_id", "body", "notes"]})
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["too_large"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+    statement = next(text for kind, text, _ in table.sent if kind == "body")
+    assert statement.count("defaultValueOfArgumentType(") == 3
+    kept = ", ".join(f"`feed`.`documents`.`{name}`" for name in ("body", "item_id", "notes"))
+    bound = f"length(toJSONString(tuple({kept}))) > {{text_bytes:UInt64}}"
+    assert statement.count(bound) == 4 and "byteSize(" not in statement
+    assert {values["text_bytes"] for values in table.of("body")} == {"100"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [None, {"keep": ["item_id", "body"]}, {"keep": ["item_id", "notes"]}],
+    ids=["body", "kept-body", "rendered"],
+)
+async def test_a_row_whose_text_is_not_utf8_fails_alone(
+    password: Path, fields: dict[str, Any] | None
+) -> None:
+    """Fails when half of a surrogate pair in a row's text, which ClickHouse's answer
+    carries as the bytes the table holds, ends the turn instead of failing that one row:
+    in the body, in a kept body column, or in a kept column the text is rendered from."""
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].body = "half \ud800 of a pair"
+    rows[0].extra = {"notes": "half \ud800 of a pair"}
+    table, loom = Table(rows), _Held()
+    held = profile(password) if fields is None else profile(password, fields=fields)
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")])
+async def test_a_row_whose_rendering_would_write_a_non_finite_number_fails_alone(
+    password: Path, number: float
+) -> None:
+    """Fails when NaN or an infinity in a kept column the text is rendered from, which
+    an answer's JSON may carry as a token, ends the turn instead of failing that one
+    row."""
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].extra = {"notes": number}
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, fields={"keep": ["item_id", "notes"]}))
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+@pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])
+def test_a_row_profile_keeps_columns_by_their_names(password: Path, keep: list[str]) -> None:
+    held = profile(password, fields={"keep": keep})
+    with pytest.raises(ValueError):
+        TableSource(held)
+    TableSource(profile(password, fields={"keep": ["item_id", "contact.email"]}))
+
+
 async def test_a_private_address_is_refused_unless_the_profile_allows_it(password: Path) -> None:
     """Fails when a statement goes to an address inside a private network or on this
     machine under a profile that does not allow one, goes anywhere but the one

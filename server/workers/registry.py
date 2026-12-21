@@ -671,6 +671,24 @@ _WORKERS: tuple[_Worker, ...] = (
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
+    _Worker(
+        "ontology_code_refs",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="ontology_code_refs_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
+    ),
+    _Worker(
+        "ontology_code_refs_reconcile",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_reconcile_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
+    ),
     # Marks the documents resting on a decision that changed; a namespace whose memory
     # and record writes, rests_on edges and lapses have not moved costs no statement.
     _Worker(
@@ -1472,6 +1490,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "ontology_code_refs": _picks("server.identity.app.ontology_refs_pass.follow_all"),
+    "ontology_code_refs_reconcile": _picks("server.identity.app.ontology_refs.reconcile"),
     "doc_decision_links": _picks(
         "server.knowledge.store.document_links.rests_on_namespaces",
         (

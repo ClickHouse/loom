@@ -99,8 +99,8 @@ Authentication, tokens and identity providers.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role. |
-| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org, and a code call takes code_org when that is set. identity_provider=single-user forces auth off regardless. |
-| `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | Where a call without a token that names no namespace lands on a single-user server, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
+| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, and is refused when that is unset. identity_provider=single-user forces auth off regardless. |
+| `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
 | `LOOM_OAUTH_ENABLED` | `bool` | `False` |  | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. Opt-in: anyone can register a client. |
 | `LOOM_OAUTH_ISSUER` | `str` | `''` |  | Public base URL used in OAuth discovery and redirects; empty derives it from each request. Required when `oauth_login_provider` is "oidc" (the IdP callback URL is built from it). |
 | `LOOM_OAUTH_LOGIN_PROVIDER` | `'password' \| 'oidc'` | `'password'` |  | How people sign in (dashboard, `loom login`, MCP connect): "password" (Loom's own form) or "oidc" (the external IdP; loom maps the verified email to an account and still mints its own token). "oidc" closes password sign-in and self-signup, and requires `oauth_issuer` and the three oidc_* values. |
@@ -695,6 +695,15 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` | `int` | `2000` |  | Documents one reconcile page reads (re-parsing only those whose parse is behind). |
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` | `int` | `21600` |  | Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests. |
 | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | `int` | `20` |  | Seconds between decision-link passes, which mark documents resting on a decision that changed (enabled with code_doc_anchors_enabled). |
+
+### Vocabulary code refs (the ontology_code_refs worker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_ONTOLOGY_CODE_REFS_ENABLED` | `bool` | `True` |  | Follow vocabulary entries' code refs as their repositories' indexed heads move, and flag an entry whose code was renamed, changed or removed. Off stops the follow and the reconcile pass: refs keep their last state and owed entries wait; registers and confirms still write their rows. Memory code links do not read it. |
+| `LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between ref follow passes. |
+| `LOOM_ONTOLOGY_CODE_REFS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a follow pass may run before it stops and resumes from its cursors. Each repository is held for at most 20 s of it at a time. |
+| `LOOM_ONTOLOGY_CODE_REFS_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconcile passes, which make the ref rows match the entries' stored refs after a crash, a register an older replica served, or a deferral whose owed item could not be written. |
 
 ### Dependents, closure repair and call guards
 

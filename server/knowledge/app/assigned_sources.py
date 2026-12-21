@@ -52,7 +52,6 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
-    OverloadedError,
     PreconditionFailedError,
     SourceReplacedError,
     SourceRetiringError,
@@ -221,14 +220,12 @@ async def _require_place(org: str, namespace: str, worker_subject: str, trust: s
 
 
 async def _require_fleet() -> None:
-    """Refuse while a live process of any deployment may run a build without the
-    `worker_subject` column: its rewrite would drop the subject
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
-    if not await machines.fleet_at(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION):
-        raise OverloadedError(
-            "not every Loom process reads an assigned source yet; retry once the rollout is done",
-            retry_after_s=30,
-        )
+    """Refuse, 503 `rollout_incomplete`, while a live process of any deployment may run a
+    build without the `worker_subject` column: its rewrite would drop the subject
+    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too. This gate
+    answers before the access lists one, so a mirrored assignment names the same reason
+    beside any older build."""
+    await machines.require_fleet(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION)
 
 
 def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
@@ -390,8 +387,9 @@ async def _planned(request: _Request) -> _Plan:
         row = _kept(request, assigned)
     if assigned is not None and not request.discovery_sent:
         row = with_discovery(row, assigned.discover_org_wide)
-    # Before the fleet gate: a change the held source refuses is refused for good, never
-    # answered with a retry once the rollout is done.
+    # Before the fleet gates on what the assignment asks for (access lists, discovery, an
+    # access switch): a change the held source refuses is refused for good, never answered
+    # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:

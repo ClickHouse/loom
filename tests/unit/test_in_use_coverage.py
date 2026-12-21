@@ -81,6 +81,12 @@ EXEMPT: dict[str, str] = {
         "source's card counts only for the source id it was written for, which a later "
         "owner's source does not carry, and the namespace erasure deletes them"
     ),
+    "loom.link_audit_labels": (
+        "audit samples of a source's reference extractor and their labels: addresses and "
+        "spans of the sampled items, no text; a sample is of the source name and extractor "
+        "version it was drawn for, its items are live rows of the name, which the check "
+        "reads, and the namespace erasure deletes them"
+    ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
         "never removed, and the namespace erasure scrubs a released hold to its number"
@@ -134,6 +140,14 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.item_link_ends": (
+        "the two end rows of each loom.item_links row, filled by its view; the check reads "
+        "the links"
+    ),
+    "loom.address_aliases": (
+        "the rows of loom.address_alias_owners ordered by alias; its view fills that table, "
+        "which the check reads"
+    ),
     "loom.decision_proposals": (
         "a proposal belongs to a decision with the matching key, whose rows the lookup "
         "reads; the cited namespace identifies the document it quotes"
@@ -184,6 +198,11 @@ EXEMPT: dict[str, str] = {
     "loom.extraction_policies": _CONFIG,
     "loom.namespace_policies": _CONFIG,
     "loom.namespace_ontology": _CONFIG,
+    "loom.ontology_code_refs": (
+        "the follow state of the code refs loom.namespace_ontology stores: every read keeps "
+        "a row only while an accepted entry of the name still stores its ref, so a row "
+        "goes with the configuration it follows"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
@@ -225,6 +244,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.namespace_types": _CONFIG,
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
+    "loom.memory_revisions": "empty since migration 137; no build reads or writes it",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
         "the highest seq and newest commit time a namespace's journal lacks (its dropped "

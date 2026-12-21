@@ -140,22 +140,19 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
 
 def test_a_deliveries_batch_moves_the_audit_row_of_the_journal_row_each_points_at() -> None:
     """No foreign key deletes a delivery with its revision: the deliveries' own batch does,
-    first, and each one owing its audit row moves the row its journal row holds, or else
-    the one of the revision an older build wrote, to the outbox. The revisions' batch after
-    it is a plain delete."""
-    deliveries, revisions = org_scope.PG_ORG_BATCHES[:2]
+    first, and each one owing its audit row moves the row its journal row holds to the
+    outbox."""
+    deliveries = org_scope.PG_ORG_BATCHES[0]
     assert deliveries.table == "loom.memory_deliveries" and deliveries.leased
     sql = org_scope._batch_sql(deliveries, ["ns", "7"])
     assert "DELETE FROM loom.memory_deliveries d USING batch b" in sql
-    assert "coalesce(j.payload->'audit', r.audit) AS audit" in sql
+    assert "j.payload->'audit' AS audit" in sql
     assert (
         "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
         "= (gone.org, gone.namespace, gone.seq, gone.committed_at)"
     ) in sql
     assert "INSERT INTO loom.audit_outbox" in sql
     assert "+ $5)" in sql  # the insert bound follows the cursor
-    assert revisions.table == "loom.memory_revisions" and not revisions.leased
-    assert "audit_outbox" not in org_scope._batch_sql(revisions, ["ns", "7"])
 
 
 async def test_a_journal_batch_locks_its_rows_before_it_deletes_them() -> None:

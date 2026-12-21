@@ -390,3 +390,92 @@ async def test_a_refusal_quotes_what_the_ref_sent_and_the_ledger_keeps_none_of_i
     _cls, kept = bounded_error(error)
     assert kept.startswith("Not registered: code ref 1 '…'")
     assert not any(part in kept for part in ("alice", "s3cret", "/srv/", "acme/", "`"))
+
+
+@pytest.fixture
+def stored_repos(monkeypatch: pytest.MonkeyPatch, world: World) -> set[str]:
+    """The repository ids still configured, as `stored_repository` answers them."""
+    configured = {BILLING.repo_id}
+
+    def stored_repository(_org: str, repo_id: str) -> Repository | None:
+        return world.repos.get(repo_id) if repo_id in configured else None
+
+    monkeypatch.setattr(code_refs, "stored_repository", stored_repository)
+    return configured
+
+
+async def test_a_stored_ref_resolves_with_no_caller_at_the_indexed_head(
+    world: World, stored_repos: set[str]
+) -> None:
+    world.readable = set()  # no caller: the system path reads no grant
+    found = await code_refs.resolve_stored("acme", f"{B}:models/customer.py#Customer")
+    assert found is not None
+    assert (found.code_namespace, found.qualified_name, found.head) == (
+        "code-billing",
+        "Customer",
+        HEAD,
+    )
+    assert (found.symbol_kind, found.def_kind, found.signature) == ("class", "container", "class C")
+    file = await code_refs.resolve_stored("acme", f"{B}:models/customer.py")
+    assert file is not None and (file.qualified_name, file.def_kind) == ("", "file")
+
+
+async def test_a_stored_ref_the_index_no_longer_holds_still_gets_a_row_to_settle(
+    world: World, stored_repos: set[str]
+) -> None:
+    # its pending row's baseline settles it unresolved
+    found = await code_refs.resolve_stored("acme", f"{B}:models/gone.py#Customer")
+    assert found is not None
+    assert (found.qualified_name, found.symbol_kind, found.def_kind) == ("Customer", "", "leaf")
+
+
+async def test_a_stored_ref_of_a_repository_gone_or_unindexed_resolves_to_nothing(
+    world: World, stored_repos: set[str]
+) -> None:
+    assert await code_refs.resolve_stored("acme", f"{WEB.repo_id}:app.py") is None
+    world.heads = {}
+    assert await code_refs.resolve_stored("acme", f"{B}:models/customer.py") is None
+
+
+async def test_a_stored_ref_raises_while_the_registry_is_unread(
+    monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    from server.code.app import repo_scope
+
+    def unread(_org: str) -> Any:
+        raise RegistryUnread("down")
+
+    monkeypatch.setattr(repo_scope, "repositories_by_id", unread)
+    with pytest.raises(RegistryUnread):
+        await code_refs.resolve_stored("acme", f"{B}:models/customer.py")
+
+
+def test_a_stored_repository_needs_its_configured_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import repo_scope
+
+    configured = {"code-billing"}
+    monkeypatch.setattr(repo_scope, "repositories_by_id", lambda _org: {B: BILLING})
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, cns: object() if cns in configured else None
+    )
+    assert repo_scope.stored_repository("acme", B) == BILLING
+    assert repo_scope.stored_repository("acme", WEB.repo_id) is None
+    configured.clear()  # its id is still known, its entry no longer configured
+    assert repo_scope.stored_repository("acme", B) is None
+
+
+def test_only_a_persisted_retirement_retires_a_code_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import repo_scope
+
+    page = {("acme", "code-billing"), ("acme", "code-web")}
+    configured = {"code-web"}
+    monkeypatch.setattr(repo_scope, "page_namespaces", lambda: page)
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, cns: object() if cns in configured else None
+    )
+    assert repo_scope.retired_code_namespace("acme", "code-billing")
+    # configured again, or only absent from this replica's configuration: not retired
+    assert not repo_scope.retired_code_namespace("acme", "code-web")
+    assert not repo_scope.retired_code_namespace("acme", "code-absent")

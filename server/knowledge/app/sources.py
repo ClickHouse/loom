@@ -769,6 +769,7 @@ _MIRRORED_COUNTS = (
     "absent_held",
     "copies",
     "reader_stats",
+    "fields",
 )
 
 

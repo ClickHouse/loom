@@ -236,15 +236,20 @@ class AuthSettings(BaseModel):
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
     # only): missing tokens are not rejected, and the dashboard acts as the
-    # single user. An op call without one acts as the single user under the
-    # single-user identity provider, which auth off infers; under another, it
-    # names its org, and a code call takes code_org when that is set.
+    # single user. Under the single-user identity provider, which auth off
+    # infers, an op call without one takes the install's org and acts as the
+    # single user where only this machine reaches the server
+    # (`server.auth.single_user`); under another, it names its org. Under
+    # either, a code call that names no org takes code_org, and is refused when
+    # that is unset.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
-    # server, and the namespace the dashboard opens by default (provisioned at
-    # boot). Ignored when auth is required; `personal-*` and a mirror's or code
-    # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
+    # server, on the ops whose transport fills one (every MCP tool call but code.*
+    # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
+    # the dashboard opens by default (provisioned at boot). Ignored when auth is
+    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+    # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -2055,6 +2060,21 @@ class CodeSettings(BaseModel):
     # Seconds between decision-link passes, which mark documents resting on a decision that
     # changed (enabled with code_doc_anchors_enabled).
     code_doc_decision_links_interval_seconds: int = Field(default=20, ge=5)
+    # --- vocabulary code refs (the ontology_code_refs worker) -----------------
+    # Follow vocabulary entries' code refs as their repositories' indexed heads move, and
+    # flag an entry whose code was renamed, changed or removed. Off stops the follow and
+    # the reconcile pass: refs keep their last state and owed entries wait; registers and
+    # confirms still write their rows. Memory code links do not read it.
+    ontology_code_refs_enabled: bool = True
+    # Seconds between ref follow passes.
+    ontology_code_refs_interval_seconds: int = Field(default=60, ge=5, le=3_600)
+    # Seconds a follow pass may run before it stops and resumes from its cursors. Each
+    # repository is held for at most 20 s of it at a time.
+    ontology_code_refs_max_pass_seconds: float = Field(default=120.0, gt=0, le=3_600)
+    # Seconds between reconcile passes, which make the ref rows match the entries' stored
+    # refs after a crash, a register an older replica served, or a deferral whose owed
+    # item could not be written.
+    ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -9272,6 +9292,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.tune_apply": 5000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
+    # One entry read and two two-step refs reads around a lease take, then one insert. A
+    # confirm that waits for a busy repository's lease (up to 10 s) is outside the
+    # budget, as its 503 is.
+    "namespace.confirm_ontology": 150,
     "namespace.delete": 60,
     # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
     "namespace.findings_history": 300,
@@ -9297,7 +9321,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing.
+    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
+    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
+    # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.

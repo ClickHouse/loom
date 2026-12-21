@@ -44,6 +44,13 @@ step of the turn's share. What ends the turn at a step (an upstream rate limit, 
 a lost claim) ends it once the report is made, and no live check after it calls the
 upstream. The turn's last commit carries the report as `qualification`. A harness that
 fails costs the turn nothing: the report says so.
+
+A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
+document it built through another profile, or none, is not uploaded, and neither is one
+whose record the profile could not be applied to: each counts `profile_refused`. Every
+revision is compared and put with the profile folded in (`field_profile.revision`), so a
+changed profile sends each document again at the next pass that lists it. Each commit
+of such a turn carries what the profile dropped and redacted.
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
+from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
@@ -71,6 +79,7 @@ from .sync_types import (
     FollowsMoves,
     Listed,
     Page,
+    Profiled,
     ReaderError,
     ReportsOptions,
     SourceReader,
@@ -113,6 +122,10 @@ _COUNTS = (
     "too_large",
     "failed",
     "over_cap",
+    # Those of `over_cap` that moved and hold a copy the limit left as it was made: at
+    # the id listed, when the limit kept out the id they moved to, or at the id they
+    # moved to, when the id listed holds none.
+    "over_cap_moved",
     "over_budget",
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
@@ -127,7 +140,7 @@ _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -463,15 +476,27 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
+        # Whether the absence check of a listing that completed ran to its end: the last
+        # commit says so, and only such a listing clears a held retirement or the mark
+        # of a changed field profile. One resumed from a checkpoint runs none.
+        self._absence_checked = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
+        # The bound reader, when it reads each record through a field profile, and the
+        # documents of the turn that did not pass it.
+        self._profiled: Profiled | None = None
+        self._profile_refused = 0
+        # The digest of the field profile the bound reader reads through, '' for none;
+        # None until a reader is bound, so a turn that bound none names no profile.
+        self._fields_digest: str | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
-        # order: where each lives is asked only when a full listing needs it.
-        self._unlocated: list[str] = []
+        # order, each with the count that stopped its put (`_count_unsent`): where each
+        # lives is asked only when a full listing needs it.
+        self._unlocated: list[tuple[str, str]] = []
         # What the server serves of the turn protocol: the claim answer's one list,
         # which an older server leaves out.
         answered = claimed.get("server_features")
@@ -497,6 +522,25 @@ class _Turn:
         self.pacer = pacer
         pacer.take(claimed, features=features)
 
+    def _counted(self) -> dict[str, int]:
+        """The turn's counts, with what a reader's field profile did."""
+        counts = dict(self._counts)
+        if self._profiled is not None:
+            done = self._profiled.field_counts
+            counts.update(
+                fields_dropped=done.fields_dropped,
+                redactions_domain=done.redactions["domain"],
+                redactions_mask=done.redactions["mask"],
+                redactions_drop=done.redactions["drop"],
+                profile_refused=self._profile_refused,
+            )
+        return counts
+
+    def _revision(self, revision: str) -> str:
+        """`revision` as the source holds a document read through the reader's profile."""
+        digest = self._profiled.fields_digest if self._profiled is not None else ""
+        return field_profile.revision(revision, digest)
+
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
     ) -> TurnReport:
@@ -505,7 +549,7 @@ class _Turn:
             retry_after_s=retry_after_s,
             listing=listing,
             error=error,
-            counts=dict(self._counts),
+            counts=self._counted(),
             retired=self._retired,
             reader_stats=self._reports.counters() if self._reports is not None else {},
         )
@@ -518,6 +562,9 @@ class _Turn:
                 # An upstream that answers no rate limit is paced to a declared rate alone.
                 self.pacer.off()
             self._reports = reader if isinstance(reader, ReportsOptions) else None
+            if isinstance(reader, Profiled) and reader.fields_digest:
+                self._profiled = reader
+            self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
             if self._qualify:
@@ -646,8 +693,10 @@ class _Turn:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
-        reader's options and counts, from a reader that reports them, and `absence_cut`
-        when the deadline cut the absence check: a server that does not read them names
+        reader's options and counts, from a reader that reports them, `absence_cut` when
+        the deadline cut the absence check, and `absence_checked` when that check ran to
+        its end. Each commit once the reader is bound names the digest of its field
+        profile, '' for none (`fields_digest`). A server that does not read these names
         them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
@@ -656,7 +705,7 @@ class _Turn:
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": dict(self._counts),
+            "counts": self._counted(),
             "done": done,
             "listing": listing,
             "error": error,
@@ -670,8 +719,12 @@ class _Turn:
             arguments["reader_stats"] = self._reports.counters()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
+        if done and self._absence_checked:
+            arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if self._fields_digest is not None:
+            arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -851,17 +904,21 @@ class _Turn:
                 await self._commit(
                     listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
                 )
+            # Each copy the listing did not name is reported, or its retirement held.
+            self._absence_checked = True
         return "complete"
 
     async def _locate(self, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. Raises
-        `_Spent` at the turn's deadline: each question is a request to the upstream, and
-        their number follows the listing, not what the turn stores."""
+        asking the mover about one document at a time until no id is left. A document
+        the limit kept out that lives at such an id counts `over_cap_moved`: the copy
+        there stays as it was made. Raises `_Spent` at the turn's deadline: each question
+        is a request to the upstream, and their number follows the listing, not what the
+        turn stores."""
         mover = self._mover
         if mover is None:
             return
-        for listed in self._unlocated:
+        for listed, unsent in self._unlocated:
             if not unnamed:
                 return
             if self._now() >= self._deadline:
@@ -874,8 +931,10 @@ class _Turn:
                     if e.code not in _ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
-            if moved:
+            if moved in unnamed:
                 unnamed.discard(moved)
+                if unsent == "over_cap":
+                    self._counts["over_cap_moved"] += 1
 
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
@@ -912,17 +971,19 @@ class _Turn:
         at = _epoch(held.access_checked_at)
         return at is None or self._wall() - at >= self._refresh_after_s
 
-    def _count_unsent(self, held: _Copy | None) -> bool:
+    def _count_unsent(self, held: _Copy | None) -> str:
         """Count a document whose stored copy is `held` when the turn sends it no put:
         none after `over_budget`, and none to a new address after `over_cap`. It is
-        counted under the answer that stopped it, and the answer says whether it was."""
+        counted under the answer that stopped it, which is the answer; '' when the turn
+        sends the put."""
         if self._over_budget:
-            self._counts["over_budget"] += 1
-            return True
-        if held is None and self._at_cap:
-            self._counts["over_cap"] += 1
-            return True
-        return False
+            unsent = "over_budget"
+        elif held is None and self._at_cap:
+            unsent = "over_cap"
+        else:
+            return ""
+        self._counts[unsent] += 1
+        return unsent
 
     async def _document(
         self, reader: SourceReader, item: Listed, held: _Copy | None
@@ -931,15 +992,15 @@ class _Turn:
         observation the copy earned (`gone`, `denied` or '' for none) and the id the
         reader found the document moved to, else ''."""
         counts = self._counts
-        if self._current(held, item.revision):
+        if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
             return "", ""
-        if held is None and self._count_unsent(None):
+        if held is None and (unsent := self._count_unsent(None)):
             # Nothing to compare or retire, and its put would not be sent. A mover's
             # document may live at another id, which a full listing asks for if a copy
             # there is unnamed.
             if self._mover is not None:
-                self._unlocated.append(item.id)
+                self._unlocated.append((item.id, unsent))
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
@@ -955,6 +1016,10 @@ class _Turn:
             if e.code == "too_large":
                 counts["too_large"] += 1
                 return "", moved
+            if e.code == "profile_refused":
+                # Nothing of the record leaves: the copy it holds stays as it is.
+                self._profile_refused += 1
+                return "", moved
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
@@ -963,6 +1028,11 @@ class _Turn:
                     return "gone", moved
             counts["failed"] += 1
             return ("denied" if held and e.code == "denied" else ""), moved
+        if self._profiled is not None:
+            if document.fields_digest != self._profiled.fields_digest:
+                self._profile_refused += 1
+                return "", ""
+            document = dataclasses.replace(document, revision=self._revision(document.revision))
         if document.id == item.id:
             await self._put(document, held)
             return "", ""
@@ -977,7 +1047,11 @@ class _Turn:
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
+        capped = counts["over_cap"]
         stored = await self._put(document, at_moved)
+        if held and counts["over_cap"] > capped:
+            # The limit kept the move out: the copy at the listed id stays as it was made.
+            counts["over_cap_moved"] += 1
         return ("gone" if held and stored else ""), document.id
 
     async def _put(self, document: SyncDocument, held: _Copy | None) -> bool:
@@ -996,7 +1070,7 @@ class _Turn:
         try:
             arguments = {
                 **self._scope(),
-                **_upload(
+                **upload(
                     document, with_access=self._mirrored and self._lists, with_dates=self._dates
                 ),
             }
@@ -1038,7 +1112,7 @@ class _Turn:
         return status in _PUT_HELD
 
 
-def _upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
     its access list when it has one, and with `with_dates` its creation time and author
     when it has them."""

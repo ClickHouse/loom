@@ -1127,7 +1127,8 @@ definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 the memories resting on a memory that changed since
 ([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
 document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `report`
+the `stale_term` kind the team vocabulary terms whose code changed
+([below](#possibly-stale-terms-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -1147,7 +1148,8 @@ pending [link and kind suggestions](memory/link-suggestions.md) that a writer ac
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, changed upstreams, stale document sections, reports, stale
+changed evidence, changed upstreams, stale document sections, possibly stale terms,
+reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
 document drafts, suite drafts, channels waiting for their notice, questions, then
@@ -1196,8 +1198,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `duplicate`, `curator_draft`, `suite_draft` and `channel_pending_notice`, which
-are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
+`channel_pending_notice`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1501,6 +1503,23 @@ the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
 when the drafts could not be read, which the answer's `degraded` names as
 `open_drafts_unread`.
+
+#### Possibly stale terms in the worklist
+
+The `stale_term` kind lists the namespace's accepted
+[team vocabulary](team-vocabulary.md#when-the-code-changes) terms with a code ref that
+reads renamed, changed or missing, to its admins, every admin answered the same, the
+oldest flag first. Each one is an entry: its `target_kind` is `ontology`, its
+`target_key` and `ref` are `<kind>/<name>`, `state` the worst state of its stale refs
+(`missing`, then `changed`, then `renamed`), `label` the term's name, and
+`waiting_since` when its first stale ref took its state. An entry names no repository,
+path or symbol; `namespace.list_ontology` serves those to a reader of the repository.
+Only the rows of a ref the accepted term still stores are counted, so a term retired or
+a ref removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
+admin settles a term by confirming it with `namespace.confirm_ontology` after reading
+the change, or by editing its refs with `namespace.register_ontology`. `loom worklist`
+names `loom ontology show` to read one, and `loom ontology stale` lists them all with
+the command that confirms each.
 
 #### Reports in the worklist
 

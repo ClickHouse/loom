@@ -10,10 +10,11 @@ knowing memory.set with memory_type='profile' is the right call. Reads
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.operations.reply_shape import ReplyChars
@@ -90,7 +91,7 @@ class ProfileRenderInput(_Identity, ReplyChars):
 
 class ProfileRenderOutput(BaseModel):
     # The sections as one prompt fragment in the chosen `format`; empty when there are none.
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     # How many sections were rendered.
     section_count: int
     # Length of `rendered` in characters, markup included.
@@ -190,7 +191,7 @@ class ProfileStructuredOutput(BaseModel):
     status: Literal["ready", "stale", "pending", "no_schema"]
     # Every property of the schema, null where the memories do not settle it ({} under
     # `no_schema`).
-    profile: dict[str, Any] = {}
+    profile: Annotated[dict[str, Any], CONTENT] = {}
     # When the build read the profile's sources (a lock or unlock of the key keeps it);
     # None when no row holds it (pending, or ready for a user with no facts).
     built_at: datetime | None = None

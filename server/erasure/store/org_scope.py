@@ -146,11 +146,9 @@ class Batch:
 
 
 # In the order the job walks them: the deliveries first, each one's lease and audit row left
-# behind (`delete_pg_batch`), then the revisions an older build wrote, which hold the audit
-# row of a delivery that points at no journal row.
+# behind (`delete_pg_batch`), before the journal rows that hold their audit rows.
 PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.memory_deliveries", (("namespace", "text"), ("seq", "bigint")), leased=True),
-    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint"))),
     Batch("loom.memory_unconfirmed", (("namespace", "text"), ("id", "bigint"))),
     Batch(
         "loom.memory_current",
@@ -410,6 +408,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
+    "loom.memory_revisions": (
+        "empty since migration 137, which copied what its rows still owed into the journal "
+        "and the audit outbox; no build writes it, and a later migration drops it."
+    ),
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
         "process that reads after the deletion still drops the org's entries."
@@ -589,8 +591,8 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
     """The statement that deletes the next rows of one org ($1, at most $2) in `batch`'s
     table, past the key `after` ($3...), and answers how many, the largest lease left of a
     delivery among them, and the last key, as text. A memory delivery owing its audit row
-    moves the row, read from the journal row it points at or else the revision an older
-    build wrote, to the outbox ($B, the insert bound), as an erasure does."""
+    moves the row, read from the journal row it points at, to the outbox ($B, the insert
+    bound), as an erasure does."""
     keys = [k for k, _ in batch.keys]
     if not keys:
         return (
@@ -610,11 +612,9 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
             f"gone AS (DELETE FROM loom.memory_deliveries d USING batch b WHERE d.org = $1 "
             f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets, "
             f"{pg.LEASE_LEFT_S} AS left_s), "
-            "held AS (SELECT gone.*, coalesce(j.payload->'audit', r.audit) AS audit FROM gone "
+            "held AS (SELECT gone.*, j.payload->'audit' AS audit FROM gone "
             "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
-            "= (gone.org, gone.namespace, gone.seq, gone.committed_at) "
-            "LEFT JOIN loom.memory_revisions r "
-            "ON (r.org, r.namespace, r.seq) = (gone.org, gone.namespace, gone.seq)), "
+            "= (gone.org, gone.namespace, gone.seq, gone.committed_at)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "SELECT org, namespace, audit->>'row_hash', audit, "
             f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) FROM held "

@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.knowledge.domain.legal_holds import (
     MAX_REASON,
     MAX_TARGETS,
@@ -110,7 +111,7 @@ class Hold(BaseModel):
     namespace: str
     state: Literal["active", "released"]
     # The matter, shown to namespace admins only.
-    reason: str
+    reason: Annotated[str, CONTENT]
     targets: list[HoldTargetOut]
     placed_by: str
     placed_at: datetime | None
