@@ -34,7 +34,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
@@ -255,8 +255,18 @@ def _redirected(target: str, data: dict[str, Any]) -> list[str]:
     return out
 
 
+def export_entries(data: dict[str, Any]) -> list[tuple[str, Any]]:
+    """(key, target) of each entry of the `exports` of a package whose `package.json` holds
+    `data`, `./feature` and `./*` among them, or `.` alone, for all of them, where they
+    name no subpath or it has none."""
+    exports = data.get("exports")
+    if isinstance(exports, dict) and any(k.startswith(".") for k in exports):
+        return [(k, v) for k, v in exports.items() if k.startswith(".")]
+    return [(".", exports)]
+
+
 def resolution_candidates(
-    pkg_dir: Path, data: dict[str, Any], base: Files
+    pkg_dir: Path, data: dict[str, Any], base: Files, keys: Container[str] | None = None
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -268,11 +278,19 @@ def resolution_candidates(
     first of those forms that is a directory of the checkout or of another tree of it
     (`base`, such as a window's base), as the rewrite expands the pattern there
     (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
-    a package with no `exports` names no entry."""
-    named = [*_leaves(data.get("exports")), "index"]
-    named += [
-        v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
+    a package with no `exports` names no entry. Where `keys` is given, only the entries of
+    those keys (`export_entries`): `.` takes the fields and the `index` too."""
+    named = [
+        leaf
+        for key, target in export_entries(data)
+        if keys is None or key in keys
+        for leaf in _leaves(target)
     ]
+    if keys is None or "." in keys:
+        named += ["index"]
+        named += [
+            v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
+        ]
     files: list[Path] = []
     roots: list[Path] = []
     trees = (_ON_DISK, base)

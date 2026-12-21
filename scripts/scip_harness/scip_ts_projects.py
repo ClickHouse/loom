@@ -24,8 +24,9 @@ cannot read it fails with a message. This module turns the oracle into:
   (`workspace_moved`), an added or deleted file that can move a member an
   umbrella's `include` covers (`covered_moved`), to a package's name or export
   targets (`exports_moved`), or to the files the workspace `paths` rewrite
-  resolves its exports to, or without it those of a package a member reaches
-  through a link in node_modules, by adding or deleting one or changing a
+  resolves its exports to, or the compiler resolves an export of a package a
+  member reaches through a link in node_modules to, without the rewrite or for
+  an entry it writes no alias of, by adding or deleting one or changing a
   link (`sources_moved`), keeps the full set, and so does a TypeScript path
   that no member's directory holds when the window also selects a member or
   changes a manifest, a lockfile, a tsconfig or a jsconfig. A changed source
@@ -2171,13 +2172,13 @@ def sources_moved(
     leaves as it is, as it does a project a config references (`_references`) that is not
     one it patches, so the compiler resolves a package such a config reaches through a
     link from its own directory as it does without the rewrite. So does a config the
-    rewrite patches, for an entry it writes no alias of, one with no source at an end of
-    the window: a package such a config reaches through a link is read both ways. With
-    the rewrite or without it, the compiler tries each `moduleSuffixes` entry of each such
-    config, and of
-    each config the rewrite patches, on each name, `src/index.native.ts` before
-    the `src/index.ts` an alias names under `.native`, so a file it adds or deletes of such
-    a name moves the import too (`_suffixed`). The rewrite patches the config of each of
+    rewrite patches, for an entry it does not alias at both ends of the window
+    (`_unaliased`): one with no source, or a subpath below an entry of a pattern export,
+    which it never aliases. The alias of any other entry resolves before a link. With the
+    rewrite or without it, the compiler tries each `moduleSuffixes` entry of each such
+    config, and of each config the rewrite patches, on each name, `src/index.native.ts`
+    before the `src/index.ts` an alias names under `.native`, so a file it adds or deletes
+    of such a name moves the import too (`_suffixed`). The rewrite patches the config of each of
     `projects`, or without them each package's `tsconfig.json`, so a package no other
     config takes the aliases of, such as
     the one package of a checkout, moves none. It reads the packages with the stub
@@ -2211,9 +2212,11 @@ def sources_moved(
     members = [root / posix_path(project).rstrip("/") for project in projects]
     seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
-    # of those, the packages the compiler can resolve itself, through a link from a config
-    # the rewrite leaves as it is, or from one it patches for an entry it writes no alias of
-    linked: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
+    # of those, the packages the compiler resolves itself, through a link: from a config the
+    # rewrite leaves as it is, each entry (None), or from one it patches, the entries it
+    # writes no alias of (`_unaliased`), with the directories of the configs it patches
+    linked: dict[Path, frozenset[str] | None] = {}
+    patching: dict[Path, list[Path]] = {}
     # the module suffixes of the configs that take each package, and the packages a config
     # whose suffixes are unknown takes
     suffixes: dict[Path, set[str]] = {}
@@ -2234,12 +2237,13 @@ def sources_moved(
         for pkg in rewrite.received(config, seen):
             if pkg[1] not in real:  # a stub exports nothing
                 continue
-            through = _linked(root, config, pkg[0], pkg[1])
-            if left and not through:
+            if left and not _linked(root, config, pkg[0], pkg[1]):
                 continue
             aliased[pkg[1]] = pkg
-            if through:
-                linked[pkg[1]] = pkg
+            if left:
+                linked[pkg[1]] = None
+            else:
+                patching.setdefault(pkg[1], []).append(config)
             suffixes.setdefault(pkg[1], {""}).update(own or ())
             if own is None:
                 unknown.add(pkg[1])
@@ -2252,13 +2256,27 @@ def sources_moved(
         if _reads_through(root, relinked, [*read.asked, *asked]):
             return True
     at_base = _FilesAtBase(root, added, deleted)
-    if linked and _resolution_moved(
-        root, rewrite, linked.values(), at_base, added | deleted, relinked, suffixes, unknown
+    mapped = {
+        pkg_dir: (
+            rewrite.package_sources(name, pkg_dir, data),
+            rewrite.package_sources(name, pkg_dir, data, at_base),
+        )
+        for name, pkg_dir, data in aliased.values()
+    }
+    for pkg_dir, dirs in patching.items():
+        name, _pkg_dir, data = aliased[pkg_dir]
+        if pkg_dir in linked or not (keys := _unaliased(rewrite, name, data, *mapped[pkg_dir])):
+            continue
+        if any(_linked(root, config, name, pkg_dir) for config in dirs):
+            linked[pkg_dir] = keys
+    reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
+    if reached and _resolution_moved(
+        root, rewrite, reached, at_base, added | deleted, relinked, suffixes, unknown
     ):
         return True
-    for name, pkg_dir, data in aliased.values():
-        sources = rewrite.package_sources(name, pkg_dir, data)
-        if sources != rewrite.package_sources(name, pkg_dir, data, at_base):
+    for _name, pkg_dir, _data in aliased.values():
+        sources, at_start = mapped[pkg_dir]
+        if sources != at_start:
             return True
         # the compiler tries each module suffix of a config on the file an alias names
         taken = _suffixed(sources.values(), suffixes[pkg_dir])
@@ -2295,10 +2313,28 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
+def _unaliased(
+    rewrite: Any, name: str, data: dict[str, Any], head: dict[str, Path], base: dict[str, Path]
+) -> frozenset[str]:
+    """The keys of the entries of the package `name`, whose `package.json` holds `data`
+    (`scip_ts_paths.export_entries`, of the module `rewrite`), that the rewrite writes an
+    alias of at one end of a window at most, which maps the package to `head` at its head
+    and to `base` at its base (`package_sources`): each pattern key, as it maps no subpath
+    below an entry it lists, and each other key it maps no source for at an end. A config
+    it patches resolves an import of such an entry through a link, as the compiler does
+    with no alias, and any other through the alias, before a link."""
+    both = head.keys() & base.keys()
+    return frozenset(
+        key
+        for key, _target in rewrite.export_entries(data)
+        if "*" in key or (name if key == "." else name + key[1:]) not in both
+    )
+
+
 def _resolution_moved(
     root: Path,
     rewrite: Any,
-    packages: Iterable[tuple[str, Path, dict[str, Any]]],
+    packages: Iterable[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]],
     at_base: _FilesAtBase,
     touched: frozenset[str],
     relinked: frozenset[str],
@@ -2306,7 +2342,8 @@ def _resolution_moved(
     unknown: set[Path],
 ) -> bool:
     """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
-    import the compiler resolves to an entry of one of `packages` with no alias, by the
+    import the compiler resolves to an entry of one of `packages` with no alias, each
+    with the keys of the entries it resolves so, or None for each, by the
     files it can take for each entry and the directories a pattern target's entries lie
     in, at the base or the head (`scip_ts_paths.resolution_candidates`, of the module
     `rewrite`): a file it can take,
@@ -2319,8 +2356,8 @@ def _resolution_moved(
     export (`package_sources`) leaves out the others a consumer can take."""
     files: list[Path] = []
     roots: list[Path] = []
-    for _name, pkg_dir, data in packages:
-        got, below = rewrite.resolution_candidates(pkg_dir, data, at_base)
+    for (_name, pkg_dir, data), keys in packages:
+        got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys)
         files += _suffixed(got, suffixes[pkg_dir])
         roots += [*below, *([pkg_dir] if pkg_dir in unknown else [])]
     if relinked and _reads_through(root, relinked, [*files, *roots]):
@@ -2983,9 +3020,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the members' configs "
         "(scip_ts_paths.py): a window that moves one by a file it adds or deletes or a "
-        "link it changes keeps the full set (`sources_moved`); without it, one that moves "
-        "the source a linked package's export resolves to does, as one that moves a "
-        "manifest's exports does with or without it (`exports_moved`)",
+        "link it changes keeps the full set (`sources_moved`), and so does one that moves "
+        "the source a linked package's export resolves to without it, or under it for an "
+        "export it writes no alias of, as one that moves a manifest's exports does with or "
+        "without it (`exports_moved`)",
     )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
@@ -3027,8 +3065,8 @@ def main(argv: list[str] | None = None) -> int:
         help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
         "jsconfig, a discovered member's own config, or a config one of them, or a "
         "project, extends or references, or adds or deletes a file or changes a link "
-        "that moves an alias the paths rewrite writes, or without it the source a "
-        "linked package's export resolves to",
+        "that moves an alias the paths rewrite writes, or the source a linked package's "
+        "export resolves to with no alias",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
@@ -3049,8 +3087,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the configs "
         "(scip_ts_paths.py): a window whose added or deleted files or changed links move "
-        "one counts (`sources_moved`); without it, one that moves the source a linked "
-        "package's export resolves to",
+        "one counts (`sources_moved`), and so does one that moves the source a linked "
+        "package's export it writes no alias of resolves to; without it, one that moves "
+        "the source any linked package's export resolves to",
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
@@ -3142,8 +3181,8 @@ def main(argv: list[str] | None = None) -> int:
                     # node_modules by the exports the rewrite reads, so with or without it
                     moved = exports_moved(args.checkout, args.base, changed)
                 if not moved:
-                    # the files the rewrite, or without it the compiler, can resolve a
-                    # linked package's export to
+                    # the files the rewrite, or the compiler for an export it gives no
+                    # alias, can resolve a linked package's export to
                     moved = sources_moved(
                         args.checkout,
                         args.base,

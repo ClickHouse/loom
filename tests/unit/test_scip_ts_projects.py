@@ -3957,6 +3957,38 @@ def test_sources_moved_under_the_rewrite_tries_the_suffixes_of_the_projects_it_l
     assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is True
 
 
+_CONDITIONS = {".": {"import": "./src/import.js", "require": "./src/index.js"}}
+
+
+@pytest.mark.parametrize(
+    ("exports", "added", "moved"),
+    [
+        ({".": "./src/index.js"}, "src/index.d.ts", False),
+        (_CONDITIONS, "src/index.d.ts", False),
+        ({".": "./src/index.js", "./extra": "./src/extra.js"}, "src/extra.d.ts", True),
+        ({"./*": "./src/*.js"}, "src/deep/nested.ts", True),
+    ],
+    ids=["aliased", "aliased-condition", "unaliased", "nested-pattern"],
+)
+def test_sources_moved_under_the_rewrite_reads_through_a_link_only_the_entries_it_leaves(
+    tmp_path: Path, exports: dict[str, Any], added: str, moved: bool
+) -> None:
+    """`app`, patched by the rewrite, reaches `@x/lib` through the workspace's link too.
+    The alias of an entry resolves first, so a declaration added beside `src/index.ts`,
+    which it names, or for the `require` export where it names the `import` one, moves
+    nothing. The rewrite writes no alias for `./extra`, which has no source, nor for a
+    subpath below an entry of a pattern, and the compiler resolves those through the
+    link: `src/extra.d.ts` and `src/deep/nested.ts` move them."""
+    node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    app = {"tsconfig.json": {"compilerOptions": node, "include": ["src"]}}
+    _suffixed_workspace(tmp_path, {"exports": exports}, app)
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"packages/lib/{added}", "export declare const b: number;\n")
+    _commit(tmp_path, "head")
+    changed = [f"packages/lib/{added}"]
+    assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is moved
+
+
 def _config_package(root: Path) -> None:
     """`@x/config`, installed, whose `exports` sends `./base` to a file TypeScript reads and
     the walk does not find by its path."""
