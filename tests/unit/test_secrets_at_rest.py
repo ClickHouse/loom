@@ -40,7 +40,7 @@ def test_stored_ciphertexts_still_open(
 
 @pytest.fixture(autouse=True)
 def _no_analysis_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The reseal holds the analysis and assistant leases over their rows; these
+    """The reseal holds the analysis, assistant and hold-key leases over their rows; these
     fakes model the sealed tables, not the lease store."""
     import contextlib
 
@@ -51,6 +51,9 @@ def _no_analysis_lease(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setitem(
         secrets._LEASED, "loom.assistant_service", lambda ch=None: contextlib.nullcontext()
+    )
+    monkeypatch.setitem(
+        secrets._LEASED, "loom.knowledge_hold_key", lambda ch=None: contextlib.nullcontext()
     )
 
 
@@ -383,6 +386,15 @@ SHORT_LIVED: dict[str, str] = {
         "the position inside a memory.suggestions cursor, which only the caller holds: "
         "nothing is stored to reseal, and a cursor sealed under a root no longer configured "
         "is refused with VALIDATION_FAILED, so the list is started again"
+    ),
+    "knowledge.held.cursor": (
+        "the position inside a knowledge.source.held list cursor, which only the caller "
+        "holds: nothing is stored to reseal, and a cursor sealed under a root no longer "
+        "configured is refused as invalid, so the list is started again"
+    ),
+    "alias-confirm": (
+        "the ticket that starts an email alias proof, which the dashboard posts at once and "
+        "which is refused after 120 seconds (TICKET_TTL_S): nothing is stored to reseal"
     ),
 }
 

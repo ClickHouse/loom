@@ -258,7 +258,8 @@ def test_a_dry_run_smokes_its_own_images_and_a_release_the_published_ones() -> N
     ]
     # Which jobs run on each path: tests/unit/test_release_job_paths.py.
     loads = [s for s in smoke["steps"] if s.get("if") == "${{ inputs.dry_run }}"]
-    assert loads[0]["with"]["pattern"] == "scanned-*-${{ matrix.arch }}"
+    # The two images the smoke runs, not the transcriber's.
+    assert loads[0]["with"]["pattern"] == "scanned-{server,extractor}-${{ matrix.arch }}"
     assert "docker load" in loads[1]["run"]
     # The docker job exports under the very names the smoke runs.
     (build,) = [s for s in jobs["docker"]["steps"] if s.get("id") == "build"]

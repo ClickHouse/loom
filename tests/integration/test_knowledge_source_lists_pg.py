@@ -2,7 +2,8 @@
 against Postgres on a database of the test's own (LOOM_PG_DSN) and the ClickHouse the run
 names: an entry and a list read back field for field from Postgres and land nothing in
 ClickHouse; a finished entry is gone; the worker's walk crosses orgs in the ClickHouse
-walk's order over its index and resumes from its cursor; a removal's entry and row commit
+walk's order over its index and resumes from its cursor; a switch's entry still pending
+under its namespace reads back by the namespace; a removal's entry and row commit
 together or not at all; a pending entry keeps its home in use; every store function runs
 its Postgres statement; the first boot's steps copy the pending entries and each list's
 newest row, leaving every ClickHouse row in place; and the namespace's erasure deletes
@@ -36,7 +37,7 @@ from server.knowledge.store import (
     sources,
 )
 from server.knowledge.store import source_state_copies as state_copies
-from server.knowledge.store.source_retirements import PREFIX, Retirement
+from server.knowledge.store.source_retirements import ACCESS_CHANGED, PREFIX, Retirement
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -130,6 +131,23 @@ async def test_an_entry_reads_back_field_for_field_and_is_gone_once_finished(ch:
     assert not await source_retirements.pending(item)
     assert await source_retirements.page(("", "")) == []
     assert await _ch_keys(ch, org, PREFIX) == 0
+
+
+async def test_a_switch_s_pending_entry_reads_back_under_its_namespace(ch: Any) -> None:
+    """The read copy freshness makes of the switches still retiring copies a namespace
+    holds: a pending `access_changed` entry filed under the namespace itself is answered,
+    an entry for another reason, under another home or of another org is not, and a
+    finished one is gone."""
+    org = unique_org("lists-pg")
+    switched = _entry(org, name="notes", kind="mcp", home=NS, reason=ACCESS_CHANGED)
+    removed = _entry(org, source_id=OTHER_ID, home=NS)
+    widened = _entry(org, name="notes", kind="mcp", reason=ACCESS_CHANGED)
+    for item in (switched, removed, widened):
+        await source_retirements.write(item, pending=True)
+    assert await source_retirements.switched_in(org, [NS, "wiki"], limit=5) == {(NS, SOURCE_ID)}
+    assert await source_retirements.switched_in(unique_org("lists-pg"), [NS], limit=5) == set()
+    await source_retirements.write(switched, pending=False)
+    assert await source_retirements.switched_in(org, [NS], limit=5) == set()
 
 
 async def test_a_list_reads_back_and_text_postgres_cannot_store_is_refused(ch: Any) -> None:

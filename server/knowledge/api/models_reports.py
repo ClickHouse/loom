@@ -7,10 +7,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.core.request_ids import CALLER_REQUEST_ID
 from server.memory.api.models_common import IdentityName
+from server.operations.reply_shape import ReplyChars
 
 ReportKindWire = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit files these; a removal request comes from request_removal.
@@ -171,7 +173,7 @@ class KnowledgeReportsSubmitOutput(BaseModel):
     version: int
 
 
-class KnowledgeReportsGetInput(BaseModel):
+class KnowledgeReportsGetInput(ReplyChars):
     """One report, with the problem, the suggested correction and the evidence, when you
     can read its target. A mirrored document's words need the revision it reports."""
 
@@ -193,7 +195,7 @@ class ResolutionActionWire(ClosedModel):
         description="The rule id (r_<n>) for rule_added and, optionally, deleted_for_good;"
         " the erasure id for speaker_erasure; empty otherwise.",
     )
-    reason: str = Field(
+    reason: Annotated[str, CONTENT] = Field(
         default="", max_length=500, description="For declined: why, shown to the requester."
     )
 
@@ -271,12 +273,12 @@ class KnowledgeReportSearchServed(BaseModel):
 class KnowledgeReportDetail(KnowledgeReport):
     # True when the target changed or was deleted since the report was filed.
     target_changed: bool = False
-    problem: str
-    suggested_correction: str = ""
+    problem: Annotated[str, CONTENT]
+    suggested_correction: Annotated[str, CONTENT] = ""
     run_id: str = ""
-    evidence: list[str] = Field(default_factory=list)
+    evidence: Annotated[list[str], CONTENT] = Field(default_factory=list)
     related: list[str] = Field(default_factory=list)
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     resolution_revision: str = Field(
         default="",
         description="The revision the report was resolved with: the target's, or the one"
@@ -332,7 +334,7 @@ class KnowledgeReportsGetOutput(BaseModel):
     report: KnowledgeReportDetail | None = None
 
 
-class KnowledgeReportsListInput(BaseModel):
+class KnowledgeReportsListInput(ReplyChars):
     """The namespace's report queue, newest change first: every report for an admin, the
     reports you filed for anyone else. Rows carry no problem text, correction or target
     state: open one with knowledge.reports.get. group_by ["target"] counts the reports,
@@ -445,7 +447,8 @@ class KnowledgeReportsListOutput(BaseModel):
     truncated: bool = Field(
         default=False,
         description="True when more reports, or with `group_by` more reported revisions,"
-        " match than `limit`; narrow the filters to see the rest.",
+        " match than `limit`, or the read reached its scan cap before it saw every"
+        " matching report; narrow the filters to see the rest.",
     )
 
 

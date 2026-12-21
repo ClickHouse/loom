@@ -41,6 +41,7 @@ def _parse(
     tags: tuple[str, ...] = (),
     trunk_repo: str = REPO_A,
     frontmatter_repo_id: str = "",
+    document_repo: str = "",
     placed: bool = False,
 ) -> ParsedDocument:
     return parse_document(
@@ -51,7 +52,7 @@ def _parse(
         trunk_repo=trunk_repo,
         frontmatter_repo_id=frontmatter_repo_id,
         repo_path="",
-        rules=AnchorRules(),
+        rules=AnchorRules(document_repo=document_repo),
         document_flag_off=False,
         previous_sections=[],
         placed=placed,
@@ -166,6 +167,12 @@ def test_a_well_formed_loom_repo_value_keeps_the_frontmatter_level_unresolved() 
         ("billing-code", True),
         # a registry name can hold an `@`; a `?` or a `#` is no part of a reference
         ("git.example/acme/api@v2", True),
+        # and so can it hold the three escaped: the reference names no id by itself
+        ("git.example/acme/api%40team", True),
+        ("https://git.example/acme/api%3Fmade-up", True),
+        # a `%` is a character of a reference; a `=` beside an escape is none
+        ("acme/api%20team", True),
+        ("git.example/acme/api%3Fname=made-up", False),
         ("git.example/acme/api?name=made-up", False),
         ("https://git.example/acme/api#made-up", False),
         ("two words", False),
@@ -334,6 +341,34 @@ def test_a_repository_document_in_a_collection_scopes_nothing_and_warns_of_nothi
 def test_a_loom_repo_value_that_names_nothing_draws_no_text_warning() -> None:
     parsed = _parse("---\nloom-repo: acme/unknown\npaths: [src/a.py]\n---\n# T\n", trunk_repo="")
     assert parsed.scope == RepoScope((), "frontmatter", ref="acme/unknown")
+    assert parsed.warnings == []
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "git.example/acme/api%40team",
+        "https://git.example/acme/api%3Fmade-up",
+        "git.example/acme/api%23team",
+    ],
+)
+def test_a_loom_repo_value_with_an_escape_does_not_take_the_namespace_default(ref: str) -> None:
+    """Fails when a `loom-repo:` reference that names no id, because a part of it holds
+    a percent-encoded `@`, `?` or `#`, is judged as no reference: the document would take
+    its namespace's default repository, where a reference keeps the frontmatter level
+    for the registry to resolve by name, as one with an `@` in a part does."""
+    scope = repository_scope(
+        trunk_repo="",
+        tags=[],
+        frontmatter_repo=ref,
+        frontmatter_repo_id="",
+        document_repo=REPO_A,
+        document_repo_ref="acme/billing",
+    )
+    assert scope == RepoScope((), "frontmatter", ref=ref)
+    text = f"---\nloom-repo: '{ref}'\npaths: [src/a.py]\n---\n# T\n"
+    parsed = _parse(text, trunk_repo="", document_repo=REPO_A)
+    assert parsed.scope == scope
     assert parsed.warnings == []
 
 

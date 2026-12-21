@@ -1268,9 +1268,10 @@ LOOM_DEFAULT_NAMESPACE=local   # optional
 ```
 
 A call that names none resolves to `LOOM_DEFAULT_NAMESPACE` in org `LOOM_SELF_SIGNUP_ORG`
-(default `dev`): on MCP for every op but `code.*`; over HTTP, for a call with no token,
-the org on every op but `code.*` and `tracker.*`, and the namespace on the everyday memory
-and search ops ([which ops](../reference/http-api.md#request)). The server provisions it
+(default `dev`): on MCP for every op but `code.*` and `tracker.*` (a tracker op takes
+the org, never the namespace); over HTTP, for a call with no token, the org on every op
+but `code.*`, and the namespace on the everyday memory and search ops
+([which ops](../reference/http-api.md#request)). The server provisions it
 at boot as a real namespace with an admin grant, so it stays administrable if auth is
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
@@ -1428,15 +1429,16 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
-| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
+| Stage               | Produces                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`        | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                     |
+| `local-models`      | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)               |
+| `frontend-builder`  | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                    |
+| `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
+| `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
+| `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
+| `pg-repack-builder` | `pg_repack` 1.5.3's client, which an erasure under the Postgres authority runs ([content keys](../architecture/storage-authority.md#content-keys))                                                         |
+| runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and
@@ -1465,9 +1467,9 @@ changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
-Both images (`loom` and `loom-extractor`, below) include build provenance and an SBOM, and
-carry a keyless signature from the release workflow (a release published before the workflow
-signed carries none). Check one with cosign 3 or later:
+Every image (`loom`, `loom-extractor` and `loom-transcriber`, below) includes build
+provenance and an SBOM, and carries a keyless signature from the release workflow (a release
+published before the workflow signed carries none). Check one with cosign 3 or later:
 
 ```bash
 cosign verify ghcr.io/clickhouse/loom:X.Y.Z \
@@ -1504,6 +1506,14 @@ builds it from the checkout. The stacks that bring their own ClickHouse
 colours) run none: point `LOOM_DOCUMENT_EXTRACTOR_URL` and
 `LOOM_DOCUMENT_EXTRACTOR_TOKEN` at an extractor you run, or the server reports every
 format unavailable.
+
+The transcriber, the same Dockerfile's `stt` target, turns audio and video into timed
+transcripts with its bundled models, or sends the speech of each file to an
+OpenAI-compatible transcription endpoint you name. It is published as
+`ghcr.io/clickhouse/loom-transcriber` with the same tags, runs as uid 10001, listens on 8790
+and answers `/healthz` once its startup check has transcribed a bundled clip. The Helm chart
+runs it when `transcriber.enabled` is set ([Kubernetes](kubernetes.md#transcriber)); the
+compose stack does not.
 
 The matching GitHub Release carries `loom-stack.tar.gz`, its SHA-256 file, and
 `install.sh`. The bundle is the supported source-free laptop deployment: it contains

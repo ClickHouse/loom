@@ -13,8 +13,11 @@ and calls no model."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
 
@@ -174,7 +177,7 @@ class CuratorFinding(BaseModel):
     # or has no live head (`source_gone`), `document:` and the document's address, or
     # `knowledge:<namespace>/<address>` for a mined decision's document in another
     # namespace.
-    ref: str = ""
+    ref: Annotated[str, CONTENT] = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
@@ -248,11 +251,11 @@ class CuratorReports(BaseModel):
     # proposal or is in a conflict, a document read in a mirrored copy, and an address
     # the namespace holds no document at. Those `limit` cut are not counted here.
     not_listed: int = 0
-    # `too_large` when more facts and documents are reported than the section reads: no
-    # `problem_reported` item and no document is listed, `not_listed` is 0, and the
-    # counts by kind and `oldest_at` are served. `unreadable` when a report read failed:
-    # no `problem_reported` item is listed and every figure is 0, not computed. "" when
-    # the reports were read.
+    # `too_large` when more facts and documents, or more open reports on them, are reported
+    # than the section reads: no `problem_reported` item and no document is listed,
+    # `not_listed` is 0, and the counts by kind and `oldest_at` are served. `unreadable`
+    # when a report read failed: no `problem_reported` item is listed and every figure is 0,
+    # not computed. "" when the reports were read.
     unavailable: str = ""
 
 
@@ -518,7 +521,7 @@ class CuratorDraftEvidence(BaseModel):
     # With `found`: the document's text around the quotes, in the form quotes are
     # compared in; excerpts that do not touch are set apart by an empty line. Plain
     # text, never markup. Empty with any other verdict.
-    passage: str = ""
+    passage: Annotated[str, CONTENT] = ""
     # With `found`: each quote's [start, end] in code points of `passage`, in order;
     # quotes that overlap are one span.
     quote_spans: list[list[int]] = Field(default_factory=list)
@@ -537,7 +540,7 @@ class CuratorDraft(BaseModel):
     content_sha256: str
     # The question the draft answers; null when `question_state` is `expired`, and
     # for a draft that answers a report.
-    question: str | None = None
+    question: Annotated[str | None, CONTENT] = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
     # not: the question left the namespace's gaps, or the gaps are not shown. Always
     # `current` for a draft that answers a report.

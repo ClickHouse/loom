@@ -6,19 +6,21 @@ dedup_list, dedup_resolve, related, lineage, link, assign_category.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_kinds import StatusSet
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryLineageInput(_Identity):
+class MemoryLineageInput(_Identity, ReplyChars):
     """Assemble the provenance chain for a SHARED memory.
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
@@ -53,7 +55,7 @@ class _LineageCandidate(BaseModel):
     candidate_id: str
     source_kind: str
     supporter_count: int
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     decided_at: datetime
     decided_by: str
     match_confidence: Literal["exact", "inferred"]
@@ -83,7 +85,7 @@ class MemoryLineageOutput(BaseModel):
     # When it was promoted; for a memory-only row, the row's `created_at`.
     promoted_at: datetime | None = None
     # The promotion's rationale; for a memory-only import, `Imported via <source kind>`.
-    rationale: str = ""
+    rationale: Annotated[str, CONTENT] = ""
     # Direct source pointers when the row came from a conversation/document/import
     # resource rather than a shared-memory promotion.
     source_trace: str = ""
@@ -232,7 +234,7 @@ class MemoryDedupCollapseOutput(BaseModel):
     sample: list[_DedupCollapsePair] = Field(default_factory=list)
 
 
-class MemoryRelatedInput(_Identity):
+class MemoryRelatedInput(_Identity, ReplyChars):
     """Find memories sharing entities with the source memory.
 
     Entity-overlap recall for the indirect-connection case vector similarity
@@ -252,12 +254,12 @@ class MemoryRelatedInput(_Identity):
 class _MemoryRelatedHit(DecisionTrustOptional):
     memory_key: str
     memory_type: MemoryType
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     # The source entities the row shares, each counted once whichever name of its
     # cluster in the namespace's identity the row holds.
     overlap_count: int
     # The stored names the row shares with the source entities' clusters.
-    shared_entities: list[str]
+    shared_entities: Annotated[list[str], CONTENT]
 
 
 class MemoryRelatedOutput(OmitsEmptyIdentity):
@@ -266,7 +268,7 @@ class MemoryRelatedOutput(OmitsEmptyIdentity):
     # match's key was written again, or erased, while the read ran.
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
-    source_entities: list[str]
+    source_entities: Annotated[list[str], CONTENT]
     # Reason code when results=[] for a precondition (not an empty result set):
     # "source_not_found" | "source_has_no_entities".
     reason: str = ""

@@ -11,9 +11,9 @@ SCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailin
 or a folder of the checkout reads as a folder (`/` is the whole repository), an existing
 file or a name holding a `/` as a file, and any other name as a symbol. In a checkout the
 repository is the checkout's origin and a path is read from the current directory.
-Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
-another repository than the checkout's origin, `--repo` or `--namespace` (a code
-namespace, such as a release branch's) names the repository and a path is sent as given.
+Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` the command
+does not read as the checkout, `--repo` or `--namespace` (a code namespace, such as a
+release branch's) names the repository and a path is sent as given.
 
 The list starts after your last catch-up here, else 30 days back; `--since` names a
 date, a date and time, a commit, or the token a long list prints for the rest. At your
@@ -180,19 +180,16 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     checkout = _checkout.find()
     in_checkout = checkout is not None and _checkout.reads_checkout(checkout, repo, args.namespace)
     kind: Kind = args.kind or guess_kind(scope, in_checkout=in_checkout)
-    if checkout is not None and in_checkout:
-        if kind != "symbol":
-            try:
+    try:
+        if checkout is not None and in_checkout:
+            if kind != "symbol":
                 scope = _in_repository(checkout, kind, scope)
-            except ValueError as e:
-                return _usage(str(e))
-        # the canonical remote, never a URL `--repo` named: it can hold a credential
-        repo = checkout.remote
-    else:
-        try:
-            repo = _checkout.repo_reference(repo)
-        except ValueError as e:
-            return _usage(str(e))
+            # what the checkout's origin sends, never the `--repo` that names it
+            repo = _checkout.checkout_sent(checkout)
+        else:
+            repo = _checkout.repo_sent(repo)
+    except ValueError as e:
+        return _usage(str(e))
     if not repo and not args.namespace:
         return _usage(_checkout.no_repository(checkout))
     remember = person_at_terminal() if args.remember is None else bool(args.remember)

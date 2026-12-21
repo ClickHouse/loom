@@ -8,15 +8,16 @@ from typing import Any, Final, Literal, get_args
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import declared_id
+from server.operations.reply_shape import ReplyChars
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
 # events-table scan (slower, but the only place those columns exist).
 # `instance_label` and `build_commit` name
 # the PROCESS that wrote the row — the deployment (`deploy:web:blue`) against
-# every isolated bench server — which `traffic_class` (a claim on the token)
-# does not: a bench replaying product-shaped questions with a service-account
-# token is `production` by class and a bench by label. Events-scan only.
+# every isolated bench server — which `traffic_class` (the class the request ran
+# under) does not: a bench with a service-account token on a namespace that is not a
+# bench is `production` by class and a bench by label. Events-scan only.
 # `model` books each model an op called, an embedder included, its own spend: an op of
 # two models counts in both rows. Events-scan only.
 # `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
@@ -58,7 +59,7 @@ def _default_group_by() -> list[GroupDim]:
     return ["operation"]
 
 
-class CostSummaryInput(BaseModel):
+class CostSummaryInput(ReplyChars):
     """Cost rollup over a date window.
 
     Set `namespace=None` (or omit) to aggregate across all the org's
@@ -81,7 +82,7 @@ class CostSummaryInput(BaseModel):
     operation: str | None = None
     # One end user only (forces an events scan); None or "-" = every user.
     user_id: str | None = None
-    # One class only (production | interactive | bench);
+    # One class only (production | interactive | bench | background);
     # forces an events scan like `user_id`.
     traffic_class: str | None = None
     # One launcher's processes (`deploy:web:blue`,
@@ -138,7 +139,7 @@ class CostSummaryRow(BaseModel):
     # A model the ops called, LLM or embedder, with its own cost and tokens ('' = ops that
     # called no model). Events-scan only.
     model: str | None = None
-    # Production | interactive | bench ('' when unrecorded). Events-scan only.
+    # Production | interactive | bench | background ('' when unrecorded). Events-scan only.
     traffic_class: str | None = None
     # The writing process's launcher label and build ('' when unrecorded).
     # Events-scan only.
@@ -259,7 +260,7 @@ class CostSummaryOutput(BaseModel):
 
 
 # namespace=None returns an org-wide rollup across every namespace in the org.
-class BudgetStatusInput(BaseModel):
+class BudgetStatusInput(ReplyChars):
     org: str
     namespace: str | None = None
     # Named end user's daily budget within namespace; omitted returns namespace totals.
@@ -368,7 +369,7 @@ class CostRecordTurnsOutput(BaseModel):
 AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]
 
 
-class CostAgentSummaryInput(BaseModel):
+class CostAgentSummaryInput(ReplyChars):
     """The coding agent's own spend (loom.agent_turn_usage)
     over a date window — the series `cost.summary` does not cover, which
     prices what LOOM spends upstream. `namespace=None` aggregates the

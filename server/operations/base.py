@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
@@ -17,6 +17,9 @@ from pydantic.config import JsonDict
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+if TYPE_CHECKING:
+    from server.operations.reply_shape import ReplyShape
 
 
 class Role(IntEnum):
@@ -211,6 +214,10 @@ class Operation:
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
     # op that waits out publishers.
     client_timeout_s: int = 0
+    # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
+    # in its largest top-level list or longest top-level text, found on the reply
+    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,
     # background past admission_share_background, interactive only when it is full.
@@ -257,6 +264,15 @@ class Operation:
         from server.operations.reach import op_reach
 
         return op_reach(self.name)
+
+    @property
+    def returns_content(self) -> bool:
+        """Whether the answer holds a content field (``server.operations.content``): text
+        or rows a document, memory, record, code file or upstream wrote. Derived from the
+        output model's tags and names, never declared."""
+        from server.operations.content import returns_content
+
+        return returns_content(self)
 
     @property
     def budget_p99_ms(self) -> int:

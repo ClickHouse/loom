@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
+from server.core.content_tag import CONTENT
 from server.identity.api.models import (
     ArchivedOnField,
     DownRankFactorField,
@@ -25,6 +26,7 @@ from server.identity.api.models_attribution import (
 from server.identity.domain.collection_names import SHAPING
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # Format characters a title keeps: the joiners emoji and some scripts need, the soft
 # hyphen, and the tag characters of subdivision flags. When titles are compared the soft
@@ -235,7 +237,7 @@ class CollectionDocumentRulesSetOutput(BaseModel):
     children_without: list[str]
 
 
-class CollectionListInput(BaseModel):
+class CollectionListInput(ReplyChars):
     """List the collections the caller can read, by name."""
 
     org: str
@@ -254,7 +256,7 @@ class _CollectionEntry(BaseModel):
     parent: str
     personal: bool
     role: str  # the caller's role there: viewer, writer or admin
-    description: str = ""  # what it holds, as `collection.create` was given it
+    description: Annotated[str, CONTENT] = ""  # what it holds, as `collection.create` was given it
     title: str = ""  # what it is called on screen; '' for none (then its name)
     document_count: int | None = Field(
         default=None,

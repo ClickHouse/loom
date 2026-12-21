@@ -74,9 +74,15 @@ authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
 answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names
 a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
-`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`
-and `person_authorization`. `person_authorization` is the operator's statement that the
-worker's profile carries an authorization block, so a person connects their own account
+`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`,
+`person_authorization` and `fields`. `fields` is the operator's statement of the
+profile's [field profile](mcp-source-worker.md#field-profiles), `keep` paths and
+`redact` lines as the worker's `profile_fields` prints them, at most 500 of each: Loom
+shows it to the administrator who approves the profile and enforces nothing with it,
+since the worker applies its own. A server one release behind refuses a routes file
+that holds the key, so it is added once every server replica runs a build that reads
+it. `person_authorization` is the operator's statement that the worker's profile
+carries an authorization block, so a person connects their own account
 on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
 file is refused when a worker entry holds such a profile and no
 `enrollment_verifier_file`, since the account is linked through an enrollment.
@@ -114,8 +120,9 @@ pages through the profiles the routes file provisions for the organization, up t
 a time, ordered by worker and digest. Each entry gives the provisioned modes and team
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
-provision no longer allows any of its modes, and the approval generation as exact
-decimal text, `0` when the collection has none. It returns opaque identifiers only,
+provision no longer allows any of its modes, the field profile the routes file states
+(`fields`, null for none), and the approval generation as exact decimal text, `0` when
+the collection has none. It returns opaque identifiers only,
 never origins, certificates, keys or upstream credentials. The pages also hold the
 collection's active approvals of profiles the routes file no longer provisions, in the
 same order, with no provisioned or approved modes and their stored generation, so the
@@ -368,6 +375,27 @@ step that sends the upstream more than one request, such as a sitemap fetch that
 page's Markdown source and then the page, sends the rest at the reader's own pace. A
 rate limit of the upstream ends the turn, and its last commit carries the upstream's
 answer to Loom as a status and its rate-limit headers alone.
+
+**Qualification.** A profile may hold a `conformance` block: the capability words its
+reader claims, of the thirteen the
+[source contract](source-contract.md#capability-words) names, the absolute directory of
+the fixtures recorded from its upstream, their digest and the scopes its credential was
+granted. The block is part of the profile, so its digest moves the profile's. A claim
+answered by a server that lists `contract_v2` in its `server_features` may name
+`qualify` on the turn. The worker then runs the conformance harness on the bound profile
+before the listing, on its fixtures and then against its upstream, within the turn and a
+bound of its own. A replayed reader's profile sends through the recording, credential
+included, so no request of the fixture stage reaches the upstream. Each call of a live
+check is a step of the turn's share. A rate limit the upstream answers, a stop and a lost
+claim end the turn once the report is made, as at any step, and no live check calls the
+upstream after one. The turn's last commit carries the report as `qualification`:
+per word an outcome, a reason that is a code and the fixture directory's name, never
+upstream text. The commit answers `stored`, `other_digest` for a report of another
+profile, or nothing from a server of the release before, which names the field in
+`ignored_args`; the worker logs the answer. A harness that fails fails each claimed word
+`harness_error` and costs the turn nothing, and a worker that sees no `contract_v2`
+sends no report. How the server reads a stored report is in
+[qualification](source-contract.md#qualification).
 
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked

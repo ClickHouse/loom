@@ -267,6 +267,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def queue_pending(item: retirement_queue.Retirement) -> bool:
         return item.source_id in fake.queue
 
+    async def no_mirror(org: str, namespace: str) -> str:
+        return ""
+
     @contextlib.asynccontextmanager
     async def turn_lease(name: str, **_: Any) -> AsyncIterator[None]:
         if fake.turn_busy:
@@ -293,6 +296,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(assigned.ch, "get_client", lambda: None)
     monkeypatch.setattr(retirement_queue, "write", queue_write)
     monkeypatch.setattr(retirement_queue, "pending", queue_pending)
+    # No namespace has a mirror unless a test gives it one.
+    monkeypatch.setattr(mirrors, "live_mirror", no_mirror)
     monkeypatch.setattr(cleanup, "store", fake)
     monkeypatch.setattr(cleanup.leases, "cluster_lease", turn_lease)
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
@@ -364,6 +369,10 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "items",
     # A closed choice of two words.
     "access",
+    # A bool: whether search shows org-wide and link-shared copies.
+    "discover_org_wide",
+    # At most 64 characters, compared with the hash the server computes and never stored.
+    "preview_sha256",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
@@ -778,11 +787,16 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
 
 
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
+    """Fails when an assignment is written beside a process without the `worker_subject`
+    column, or when its refusal does not say the rollout holds it back: the reason is how
+    a client tells an upgrade from load."""
     registry.fleet_ready = False
     with pytest.raises(LoomServerError) as refused:
         _assign()
-    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
-    assert refused.value.to_detail()["retry_after_s"] == 30
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert detail["message"] == machines.ROLLOUT_INCOMPLETE
     assert registry.written == []
     assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION]
     # A change waits too: a build without the column would drop the subject.
@@ -949,7 +963,7 @@ def test_an_assigned_source_states_its_access_rule(
     shown, decoded = source_ops._assignment(row, {})
     assert shown["items"] == [{"id": "space-1"}] and decoded is not None
     assert decoded.selection == selection
-    answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded.selection)
+    answered = source_ops._access_rule(row, items_shown=bool(shown), assignment=decoded)
     assert answered.reader_policy == "collection_wide" and answered.stores_copy is True
     assert answered.later_matches is later and answered.limits == []
     # A worker row that is not assigned states no rule.
@@ -1248,7 +1262,7 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
 ) -> None:
     """Fails when a mirrored assignment, or its preview, is written while a process that
     reads a copy's list as unread may run, a namespace one is held back by it, or a held
-    namespace source sent `access: mirrored` is told to retry a change it refuses for good."""
+    namespace source is switched to `access: mirrored` meanwhile."""
     registry.fleet_behind = {domain.ACCESS_LISTS_MIGRATION}
     for call in (_assign, _preview):
         with pytest.raises(LoomServerError) as refused:
@@ -1259,11 +1273,73 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
     assert registry.written == []
     assert _assign().created is True
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    written = len(registry.written)
     for call in (_assign, _preview):
         with pytest.raises(LoomServerError) as refused:
             call(access="mirrored")
-        assert refused.value.to_detail()["code"] == "BAD_CONFIG"
-        assert refused.value.to_detail()["message"].startswith("access: this source is namespace")
+        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
+    assert len(registry.written) == written
+    assert registry.queue == {}
+
+
+def test_a_mirrored_assignment_names_the_rollout_beside_a_process_without_the_subject_column(
+    registry: _Registry,
+) -> None:
+    """Fails when a mirrored assignment, or its preview, held back by the gate that
+    answers first beside a process older than the `worker_subject` column does not name
+    `rollout_incomplete`, the reason a mirrored assignment gives until every process
+    stores access lists."""
+    registry.fleet_ready = False
+    for call in (_assign, _preview):
+        with pytest.raises(LoomServerError) as refused:
+            call(access="mirrored")
+        detail = refused.value.to_detail()
+        assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+        assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert registry.written == []
+    assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION] * 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"paused": True},
+        {"paused": False},
+        {"discover_org_wide": True},
+        {"discover_org_wide": False},
+    ],
+    ids=["pause", "resume", "discovery-on", "discovery-off"],
+)
+def test_a_change_of_an_assigned_source_names_the_rollout_beside_a_process_without_the_column(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, change: dict[str, bool]
+) -> None:
+    """Fails when `knowledge.source.update` pauses or resumes an assigned source, or sets
+    its `discover_org_wide`, beside a process without the `worker_subject` column, or
+    when its refusal does not name `rollout_incomplete`."""
+
+    async def held(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
+        # The role the token carries: no grant store is read here.
+        auth = current_auth()
+        return auth is not None and role in auth.roles
+
+    async def update() -> Any:
+        with _as(HOST):
+            return await source_ops.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(org=ORG, namespace=HOME, name="notes", **change)
+            )
+
+    monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
+    _assign()
+    # Every other gate of the call passes, so the refusal is this gate's.
+    registry.fleet_behind = {domain.ASSIGNED_SOURCE_MIGRATION}
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(update())
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert detail["message"] == machines.ROLLOUT_INCOMPLETE
+    assert registry.fleet_asked[-1] == domain.ASSIGNED_SOURCE_MIGRATION
+    assert len(registry.written) == 1
 
 
 def test_a_mirrored_assignment_stores_its_access_and_bound(
@@ -1276,6 +1352,8 @@ def test_a_mirrored_assignment_stores_its_access_and_bound(
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 604_800)
     preview = _preview(access="mirrored")
     assert preview.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+    rule = preview.access_rule
+    assert (rule.permission_lag_bound_s, rule.capped) == (86_400, False)
     assert (
         preview.permission_lag_bound_min_s,
         preview.permission_lag_bound_max_s,
@@ -1310,7 +1388,7 @@ def test_a_call_without_access_keeps_the_held_access_and_bound(
 ) -> None:
     """Fails when an item change, a pause or a re-send without `access` switches a
     mirrored source back to its namespace or resets its bound, or when an explicit
-    other access is taken as a change."""
+    other access widens it without the hash of its preview."""
 
     async def no_mirror(org: str, namespace: str) -> str:
         return ""  # nothing uploaded yet: the namespace has no mirror
@@ -1328,8 +1406,9 @@ def test_a_call_without_access_keeps_the_held_access_and_bound(
     assert len(registry.written) == written
     with pytest.raises(LoomServerError) as refused:
         _assign(access="namespace", items=[{"id": "page-3"}])
-    assert refused.value.to_detail()["code"] == "BAD_CONFIG"
-    assert refused.value.to_detail()["message"].startswith("access: this source is mirrored")
+    assert refused.value.to_detail()["code"] == "PRECONDITION_FAILED"
+    assert refused.value.to_detail()["reason"] == "preview_required"
+    assert registry.rows["notes"].access == domain.MIRRORED_ACCESS
     # `access=mirrored` without a bound resets it to the default.
     assert _assign(access="mirrored", items=[{"id": "page-3"}]).changed is True
     assert decode_assigned_source(registry.rows["notes"])[0].permission_lag_bound_s is None

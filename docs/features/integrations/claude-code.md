@@ -60,9 +60,17 @@ end of this section are the exceptions. The plugin sends:
 
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
-- the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index, with the host of a remote on github.com;
-  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+- the repository's identity. The last two parts of each git remote's reduction to host
+  and path go to `code.repos` to find its code index: the owner and the name, after the
+  host for a remote on github.com, or the host and the name where the path has one
+  part. The scheme of a remote, whatever its name, and its port are no part of them,
+  and a `:` in an owner or a name stays in it. A repository whose owner holds a `:` is
+  not found by its two parts, which read as a host and a path: an operation takes its
+  `host/owner/name`, its `repo:<id>` or its code namespace. A remote that is a path on
+  the machine, written with `/` or with `\`, sends
+  nothing: `LOOM_REPO_REMOTE` names the repository of such a checkout and the configured
+  repository (`LOOM_CODE_REPO`, `code_repo`) its code index.
+  [The MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
   names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
@@ -70,7 +78,12 @@ end of this section are the exceptions. The plugin sends:
   observations also carry the working subdirectory. A remote's URL is read as
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
-  characters once read (its user info is not counted) names no repository, and at most
+  characters once read (its user info is not counted) names no repository, and neither
+  does one with no repository identity by that rule (a path on the machine, or an `@`, a
+  `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to host
+  and path): no part of such a
+  remote is sent, stored or shown, and
+  the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
@@ -1360,7 +1373,18 @@ matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOT
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
-file memory.
+file memory. The id is the one the server derives from the same remote. A remote with no
+repository identity by that rule, a path on the machine (`/srv/git/acme/api.git`) or an
+`@`, a `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to
+host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
+`host/owner/name%40v2`), names
+no repository: the rows of its checkout carry no `repo:` tag, its requests carry
+no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
+neither that remote nor a configured repository
+(`code_repo`) with no identity is asked about in the code index. Nor is a configured
+repository written as two parts with an `@` in the first and no `:` (`acme@corp/api`):
+the two parts after the `@` are the key of another repository. `LOOM_REPO_REMOTE` set to
+an address of the repository that has an identity tags the checkout by it.
 
 ## Modes
 
@@ -1489,7 +1513,8 @@ handling](#data-handling)).
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest, eight repositories at most with the configured one) through `code.repos`. The plugin names a remote on github.com as
-`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+`github.com/<owner>/<name>` and any other it asks about by its owner and name alone, or
+by its host and name where its path has one part. The server looks the
 names up among the repositories it indexes. When none has an index you can read, it asks
 GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
 its own resolves to its parent's index when you can read that one;
@@ -3480,18 +3505,19 @@ counts per repository ([agent use and session timelines](../code-index/agent-use
 
 ## Skills
 
-| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                                                                           |
-| -------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review, what changed in an area since the person last caught up, and a cited draft of a module's document (`code.draft_doc`, `loom docs from-code`)      |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the decisions a spec, plan or runbook rests on in `decisions`, the end-of-task review                                   |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                                                                   |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                                                                       |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                                                                     |
-| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | prints [the instruction block](#the-instruction-block) to add, update or remove in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`), and makes the change only with `--write`; where prompts get the index's pointers it adds none and shows the one to remove |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                                                               |
-| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                                                                           |
-| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it   | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                                                                           |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                                                                          |
+| Skill                      | Loads when                                                                      | Does                                                                                                                                                                                                                                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                            | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review, what changed in an area since the person last caught up, and a cited draft of a module's document (`code.draft_doc`, `loom docs from-code`)      |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task           | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the decisions a spec, plan or runbook rests on in `decisions`, the end-of-task review                                   |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"         | the situation → plane → op map and what each hint code means                                                                                                                                                                                                                                   |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line        | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                                                                       |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"                     | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                                                                     |
+| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it       | prints [the instruction block](#the-instruction-block) to add, update or remove in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`), and makes the change only with `--write`; where prompts get the index's pointers it adds none and shows the one to remove |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"          | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                                                               |
+| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it      | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                                                                           |
+| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it        | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                                                                           |
+| `loom-source-spec`         | only when you run `/clickhouse-loom:loom-source-spec`; the model cannot load it | drafts a read mapping from the API reference you give, with the credential only as a file path, and runs `loom-source-sync spec-check` until it passes ([draft and check a spec](../../guides/document-worker-as-a-service.md#draft-and-check-a-spec))                                         |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                             | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                                                                          |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.

@@ -16,6 +16,7 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
+import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -491,6 +492,62 @@ describe("SourceDetailsDialog", () => {
     expect(lastSync.textContent).toContain("2000");
   });
 
+  // Fails when the rate reads other words than the Library's Rate column, or shows to a
+  // caller the server answers no rate.
+  it("shows an admin the source's rate, its declared rate and its rate limits once; no line without a rate", async () => {
+    const until = new Date(Date.now() + 20 * 60_000).toISOString();
+    const rate = {
+      state: "paused",
+      declared_rps: 5,
+      learned_rps: null,
+      rate_rps: null,
+      paused_until: until,
+      rate_limited_24h: 3,
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate });
+    const dialog = () => (
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const { unmount } = render(dialog());
+    const line = (await screen.findByText("Rate")).nextElementSibling;
+    const { container } = render(<ListTime time={until} quiet />);
+    expect(line?.textContent).toBe(`Paused until ${container.textContent} · declared 5 req/s · 3 rate-limited in 24 h`);
+    unmount();
+    cleanup();
+    // A throttled source's words count its rate limits once.
+    const throttled = { ...rate, state: "throttled", paused_until: "", rate_limited_24h: 7 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: throttled });
+    const again = render(dialog());
+    const counted = (await screen.findByText("Rate")).nextElementSibling;
+    expect(counted?.textContent).toBe("Throttled · 7 in 24 h · declared 5 req/s");
+    again.unmount();
+    cleanup();
+    // The declared rate is named once: as the value, until a learned rate replaces it.
+    const ok = { ...rate, state: "ok", paused_until: "", rate_limited_24h: 0 };
+    for (const [learned_rps, words] of [
+      [null, "5 req/s"],
+      [3, "3 req/s · declared 5 req/s"],
+    ] as const) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: { ...ok, learned_rps } });
+      const shown = render(dialog());
+      expect((await screen.findByText("Rate")).nextElementSibling?.textContent).toBe(words);
+      shown.unmount();
+      cleanup();
+    }
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: null });
+    render(dialog());
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Rate")).toBeNull();
+  });
+
   it("shows what a source of items reads, which its config form cannot hold", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -594,6 +651,29 @@ describe("SourceDetailsDialog", () => {
       OWNER_LIVE,
     ]);
     expect(screen.queryByText(/read this destination/)).toBeNull();
+  });
+
+  it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      access_rule: {
+        reader_policy: "source_permission_checked",
+        reason: "",
+        stores_copy: true,
+        later_matches: false,
+        limits: [],
+        permission_lag_bound_s: 21_600,
+        capped: true,
+      },
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Who reads")).toEqual([
+      "Someone reads a copy only if they can see this collection and the provider's permissions, as Loom last listed them, also admit them.",
+      "Each copy's access list is trusted for 6 hours after the worker read it: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.",
+      TOKEN,
+    ]);
   });
 
   it("words a shared source's rule without the token line or the owner's live results", async () => {

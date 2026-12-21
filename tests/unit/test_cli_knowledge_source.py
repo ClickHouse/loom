@@ -251,6 +251,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         paused=True,
         access=None,
         permission_lag_bound_s=None,
+        preview_sha256="",
         dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
@@ -294,10 +295,10 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when an answer whose `ignored_args` names `access`, a server that stores
-    no list, exits 0, prints no not-applied line, or asks for a retry after the upgrade,
-    which the source's kept access would refuse: the assignment is stored, read by every
-    reader of the namespace, and only a new source changes that. A dry run stored
-    nothing, so it names the field alone."""
+    no list, exits 0, prints no not-applied line, or does not say that the assignment is
+    stored, read by every reader of the namespace until it is run again with --access
+    mirrored after the upgrade, which switches it. A dry run stored nothing, so it names
+    the field alone."""
 
     def post(url: str, op: str, request: dict[str, Any], token: str, *_: Any) -> Any:
         return 200, {"name": "notes", "created": True, "ignored_args": ["access"]}
@@ -311,11 +312,11 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     err = capsys.readouterr().err
     assert "not applied by this server: access; the server stored the source without it" in err
     assert "Every reader of the namespace reads this source's copies" in err
-    assert "remove the source and assign it again with --access mirrored" in err
+    assert "run the assignment again with --access mirrored" in err
     assert "try again after the upgrade" not in err
     assert _run([*assign, "--access", "mirrored", "--dry-run"]) == 1
     err = capsys.readouterr().err
-    assert "access" in err and "remove the source" not in err
+    assert "access" in err and "run the assignment again" not in err
 
 
 def _run(argv: list[str]) -> int:
@@ -1127,6 +1128,36 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     lines = printed.err.strip().split("\n")
     assert lines[0] == "Post this notice in each channel:" and lines[-2] == "Then add the source:"
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
+
+
+def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when `--private-channels` or `--audience-attested` is not sent as the
+    `kind_options` the server reads, or drops a `--kind-option` given beside them."""
+    extra = ["--members-notified", "--private-channels", "members"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    extra = ["--members-notified", "--private-channels", "namespace", "--audience-attested"]
+    extra += ["--kind-option", "author_tags=true"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    assert [body["kind_options"] for _, body in calls] == [
+        {"private_channels": {"access": "members"}},
+        {
+            "author_tags": True,
+            "private_channels": {"access": "namespace"},
+            "audience_attested": True,
+        },
+    ]
+    with pytest.raises(SystemExit):
+        _slack_args(tmp_path, extra=["--private-channels", "all"])
+
+
+def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--private-channels", "namespace", "--audience-attested"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert (again.private_channels, again.audience_attested) == ("namespace", True)
 
 
 def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
@@ -2368,7 +2399,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: author_tags, include_comments",
+            "later_option: not a kind option; known: audience_attested, author_tags, "
+            "include_comments, private_channels",
         ),
     ],
 )

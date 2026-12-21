@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
+from server.operations.reply_shape import ReplyChars
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
@@ -80,7 +82,7 @@ class MemorySchemaRegisterOutput(BaseModel):
     status: str
 
 
-class MemorySchemaListInput(BaseModel):
+class MemorySchemaListInput(ReplyChars):
     org: str
     namespace: str
     # False lists `active` schemas only; True lists every non-tombstoned status.
@@ -97,13 +99,13 @@ class SchemaFieldOutput(BaseModel):
     enum_values: list[str] = Field(default_factory=list)
     # The stored constraints object; {} when the field declares none.
     constraints: dict[str, Any] = Field(default_factory=dict)
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
 
 
 class MemorySchemaSummary(BaseModel):
     schema_id: str
     name: str
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     status: str = "active"
     fields: list[SchemaFieldOutput] = Field(default_factory=list)
 
@@ -208,7 +210,7 @@ class MemoryRecordWriteOutput(BaseModel):
     # fields the incoming record left empty and the stored record kept from
     # its predecessor; `changed` are the real disagreements, also written
     # to loom.memory_record_conflicts (memory.record.conflicts lists them).
-    fold: dict[str, Any] = Field(default_factory=dict)
+    fold: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The key's previously active record, now `superseded`; empty when there was none.
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
@@ -237,7 +239,7 @@ class RecordPredicate(BaseModel):
     value_state: Literal["value", "unknown", "rejected", "absent"] | None = None
 
 
-class MemoryRecordQueryInput(BaseModel):
+class MemoryRecordQueryInput(ReplyChars):
     org: str
     namespace: str
     # The schema whose active records are read.
@@ -262,7 +264,7 @@ class MemoryRecordRow(BaseModel):
     record_id: str
     memory_key: str = ""
     memory_id: str = ""
-    record: dict[str, Any] = Field(default_factory=dict)
+    record: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     field_states: dict[str, str] = Field(default_factory=dict)
     # The version's lifecycle state; memory.record.query selects active rows, or under
     # `as_of` the record that applied then; history also shows superseded versions and the
@@ -295,7 +297,7 @@ class MemoryRecordQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class MemoryRecordHistoryInput(BaseModel):
+class MemoryRecordHistoryInput(ReplyChars):
     org: str
     namespace: str
     # The record whose stored versions are listed.
@@ -309,7 +311,7 @@ class MemoryRecordHistoryOutput(BaseModel):
     rows: list[MemoryRecordRow]
 
 
-class MemoryRecordConflictsInput(BaseModel):
+class MemoryRecordConflictsInput(ReplyChars):
     """Field-level disagreements recorded when a typed record superseded the
     active record for its logical key: which field, both
     values, both record ids and both citing memories. Filter by schema
@@ -331,8 +333,8 @@ class MemoryRecordConflictRow(BaseModel):
     schema_name: str
     memory_key: str
     field_name: str
-    prior_value: Any = None
-    incoming_value: Any = None
+    prior_value: Annotated[Any, CONTENT] = None
+    incoming_value: Annotated[Any, CONTENT] = None
     prior_record_id: str
     incoming_record_id: str
     prior_memory_id: str = ""

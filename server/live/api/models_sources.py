@@ -11,6 +11,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.live.domain.model import (
     COLUMN_PATTERN,
@@ -26,6 +27,7 @@ from server.live.domain.model import (
 from server.live.domain.spec import LiveColumnIn, LiveParamIn
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import ascii_host
 
 # A name another part of the live plane keeps for itself.
@@ -222,7 +224,7 @@ class LiveCheckItem(BaseModel):
     code: str
     ok: bool
     # The item's title when it passed, its refusal when it failed.
-    sentence: str
+    sentence: Annotated[str, CONTENT]
     # The statement or setting the owner runs to fix it; "" when none.
     statement: str = ""
     # The approved operation a golden check failed on.
@@ -239,7 +241,7 @@ class LiveOperationCard(BaseModel):
     address: str
     kind: OpKind
     title: str
-    description: str
+    description: Annotated[str, CONTENT]
     tags: list[str] = Field(default_factory=list)
     params: list[LiveParamIn] = Field(default_factory=list)
     columns: list[LiveColumnIn] = Field(default_factory=list)
@@ -286,7 +288,7 @@ class LiveSourceRow(ProjectedRow):
     required_filters: dict[str, str] | None = None
 
 
-class LiveSourceListInput(BaseModel):
+class LiveSourceListInput(ReplyChars):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only."""
 

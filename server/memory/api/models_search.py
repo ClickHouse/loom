@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
@@ -31,6 +32,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.search
@@ -513,6 +515,9 @@ class MemorySearchFields(BaseModel):
     # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
     # the body budget cut is named no larger budget: its `next` is empty.
     _no_larger_budget: bool = False
+    # Internal: the page `page` names, as a caller that checked it read it
+    # (`search_pages.read_parked`, search.query), so it is read once.
+    _parked: Any = None
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one
     # round/wall-clock bound. Private attr so it survives model_copy without
@@ -534,6 +539,11 @@ class MemorySearchFields(BaseModel):
     # Internal: False serves this search's definitions without their dispute mark.
     # memory.ask sets it: it marks the definitions of its whole pool in one read.
     _dispute_mark: bool = True
+    # Internal: True also reads where each decision hit's outcome quote was said, the
+    # quoted document's facts among it, and keeps it on the hit (`_quote`). Set by
+    # search.query's memory section and passed on to its repository-decisions pass; a
+    # parked page never reads it.
+    _serve_quotes: bool = False
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -553,7 +563,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields):
+class MemorySearchInput(MemorySearchFields, ReplyChars):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -698,6 +708,10 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # The id of the head the guidance read found holding the served body, private: a
     # decision hit's trust fields name its own lineage edges by it. '' when none was read.
     _memory_id: str = ""
+    # A decision hit's trust fields with its quote and the quoted document's facts, read
+    # under an input's `_serve_quotes`, private and never parked: search.query's memory
+    # section serves the quote from them on its first page. None when not read.
+    _quote: Any = None
     # The stored memory's recorded writer as the head read gave it, private: another
     # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
     # None = no head was read.
@@ -757,7 +771,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
 
     memory_key: str
     memory_type: MemoryType
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     distance: float
     # The un-boosted score: `1 - distance`, the cosine of the
     # row to the query on every vector plane (fact, chunk, summary, …), in
@@ -784,7 +798,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
     # absent from the payload otherwise.
-    tags: list[str] | None = None
+    tags: Annotated[list[str] | None, CONTENT] = None
     # Reliance counters, present only under `include_usage=true`; absent from the
     # payload otherwise. A chunk / digest / derived hit reads 0 / false.
     # `reinforcement_count` is the folded rank signal the fact leg reads; the others are
@@ -823,11 +837,11 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # entities, seed first — ["alice"] when the hit names a query entity
     # itself, ["alice", "acme", "bob"] when it was reached by expansion.
     # [] in other modes and for hits ranked in for a non-graph reason.
-    via_path: list[str] = Field(default_factory=list)
+    via_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The row's own entities, when the request asked for them to be read
     # (entity coverage; the legs do not select the column, so
     # this is [] unless a coverage or boost step point-read it).
-    entities: list[str] = Field(default_factory=list)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The identity the row was written under, filled with
     # `entities` by the pool point-read; "" when not read. A store that writes
     # each actor under its own user_id says "User's Day 2 dinner is …" in the
@@ -935,7 +949,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # The newest such change: the upstream key, the change and when; off the wire otherwise.
     upstream_change: UpstreamFlag | None = None
     # Compact agent-facing provenance so a hit can be cited without search_trace.
-    explanation: str = ""
+    explanation: Annotated[str, CONTENT] = ""
     # Provenance: the `session_id` the memory was written under; "" when the
     # row has none or the hit is a summary / derived / code row (a chunk or
     # record hit carries its row's). Lets a caller group hits by conversation
@@ -984,7 +998,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # The stored name an asked entity matched this hit through, when the hit names none
     # of the asked name's own spellings but another name of its cluster in the hit
     # namespace's identity (`tommy` for an asked `Tom`); absent otherwise.
-    entity_via: str | None = None
+    entity_via: Annotated[str | None, CONTENT] = None
 
 
 class MemorySearchOutput(BaseModel):
@@ -1032,7 +1046,7 @@ class MemorySearchOutput(BaseModel):
     # served short ends with a mark naming the call that reads the rest, where one does. The
     # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
     # is empty.
-    reader_block: str = ""
+    reader_block: Annotated[str, CONTENT] = ""
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
     reader_instructions: str = ""
@@ -1089,7 +1103,7 @@ class MemorySearchOutput(BaseModel):
     # the session's (memory.ask reads the run's blocks too; this is the
     # same scratchpad on the search response). Not ranked, not counted
     # against top_k: the agent's own notes for the task, re-read every call.
-    scratchpad: str = ""
+    scratchpad: Annotated[str, CONTENT] = ""
     # How many working-memory blocks `scratchpad` rendered; 0 = none.
     scratchpad_blocks: int = 0
     # Whether this read's recall credit was written.
@@ -1202,7 +1216,7 @@ class MemorySearchOutput(BaseModel):
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold
     # top_k + 1 entries.
-    derived_aggregate: dict[str, Any] | None = None
+    derived_aggregate: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
 # ============================================================
@@ -1216,7 +1230,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity):
+class MemoryAggregateInput(_Identity, ReplyChars):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1241,14 +1255,15 @@ class MemoryAggregateInput(_Identity):
 
 class _AggregateRow(BaseModel):
     # group_by field values; empty dict when group_by was [].
-    group: dict[str, str] = Field(default_factory=dict)
+    group: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     metric: float  # float for sum/avg/min/max; int for count
 
 
 class MemoryAggregateOutput(BaseModel):
     # One row per group (a single row when `group_by` is empty).
     rows: list[_AggregateRow] = Field(default_factory=list)
-    sql_executed: str = ""  # the exact SQL run, for debugging without trace logs
+    # the exact SQL run, for debugging without trace logs
+    sql_executed: Annotated[str, CONTENT] = ""
 
 
 # ============================================================
@@ -1256,7 +1271,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields):
+class MemorySearchTraceInput(MemorySearchFields, ReplyChars):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1270,7 +1285,7 @@ class MemorySearchTraceInput(MemorySearchFields):
 class _SearchTraceHit(BaseModel):
     memory_key: str
     memory_type: MemoryType
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     distance: float
     similarity: float  # 1 - distance
     entity_boost: float = 0.0  # 0.5 if entity_filter intersects, else 0
@@ -1292,7 +1307,7 @@ class MemorySearchTraceOutput(BaseModel):
     entity_filter: list[str]
     # Query words embedded in the corpus's spelling instead of as typed
     # (`memory_search_query_spelling_max_words`); {} when none was.
-    query_spellings: dict[str, str] = Field(default_factory=dict)
+    query_spellings: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     # True when the query was embedded as typed because the spelling lookup
     # did not answer (failed, timed out, namespace backing off) or the
     # respelled text's embed failed.
@@ -1308,7 +1323,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(BaseModel):
+class SearchTraceLogInput(ReplyChars):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 
@@ -1326,7 +1341,7 @@ class SearchTraceLogInput(BaseModel):
 class _SearchTraceLogRow(BaseModel):
     ts: datetime
     agent: str
-    query: str
+    query: Annotated[str, CONTENT]
     returned_keys: list[str]
     returned_scores: list[float]
     top_k: int

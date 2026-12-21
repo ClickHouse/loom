@@ -42,10 +42,11 @@ access ([worker status](monitoring.md#worker-status)).
   15 minutes for a new release's pods to be scheduled, pull their image and export once. A
   rule that fires on a missing reading fires only while the release exports
   `loom.process.open_fds` and also exported it a startup probe's budget ago
-  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  (`failureThreshold` times the longer of `probes.startup.periodSeconds` and
+  `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter` and `sources` always render; `postgres` and `delivery`
+  `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
   render with `postgres.host`, under the Postgres memory authority. The thresholds are
   starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
   in `values.yaml`.
@@ -313,6 +314,36 @@ Causes and remedies:
   `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
+
+## LoomTranscriberQueueOld
+
+The oldest job of an audio or video format waiting for its transcript was queued more than
+an hour ago, and no route the format can go to declares it, for 10 minutes (gauge
+`loom.knowledge.stt.queue_age_seconds`, `route="down"`; the alert's `format` label names
+the format). The `knowledge_transcribe` pass reads both for each format at most once a
+minute, at its next turn (`knowledge_transcribe_idle_interval_seconds` apart while it is
+idle), behind the rollout gate too, and also when no audio or video route is set, so jobs
+queued before their route was removed page. A reading is reported until two of the pass's
+longest gaps between readings have passed, ten minutes at least, so the series stays up
+between readings. Jobs in a mirror are left out. A job that waits is
+never dropped: it runs once a transcriber answers. A job of a namespace past its daily
+audio quota or its spend share waits on purpose, and keeps that wait while the route is
+down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
+the org. Neither is in the age, so a short route restart beside them pages no one.
+
+First steps:
+
+- The route: the format's key (`audio` or `video`) of `document_extractors_json`, or the
+  keys of its media types (`audio/mpeg`), name the transcriber, and it must declare the
+  format in `/v1/capabilities`.
+- The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
+  for it.
+- `knowledge.formats` reads the format's own key alone: it answers the format with
+  `available` null while that route cannot be read, and false while it does not declare
+  the format or no such key is set. A route set by media type alone is read at its own
+  `/v1/capabilities`.
+- `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
+  try in `next_attempt_at`.
 
 ## LoomCatalogCardProbeFailing
 
@@ -1094,6 +1125,40 @@ Causes and remedies:
 - Too many sources on one credential: split them over credentials, or raise
   `upstream_budget_sync_weight` to favour sync turns over live reads.
 - A long `Retry-After`: nothing to do, the pause ends by itself.
+
+## LoomAccessListStale
+
+For 15 minutes, a mirrored source assigned to a worker subject held copies whose access
+list is older than the source's `permission_lag_bound_s`, or uploads to one were sent with
+such a list. A copy is shown only while its list is younger than the bound
+([per-document freshness](../architecture/access-lists.md#per-document-freshness)), so
+those copies are shown to no reader. Two counters say so, and neither names an org, a
+source or an address:
+
+- `loom.knowledge.access.stale_sources`: the copy age scan of the `knowledge_source_retire`
+  pass found, within the hour, a mirrored source (not paused) holding a copy whose list is
+  past the bound. Stored lists age when no turn reads them again: the worker is stopped,
+  blocked or failing, a refresh fails, or the source is too large to read again within the
+  bound.
+- `loom.knowledge.access.withheld`, `reason: acl_stale`, counted by each web process: the
+  worker sends lists already past the bound, so it reads them less often than the bound
+  allows.
+
+First step: as a namespace admin, the Library's Sources page shows each assigned source's
+stale count ("N copies withheld because their access list is older than its bound"), and
+`loom knowledge source list` answers `access_stale` in each entry's JSON and prints the
+same line on stderr. Run it in the namespaces that hold mirrored sources.
+
+Then, for the source it names:
+
+- Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
+  `withheld_n1` counts the documents the worker kept back because the server stored no
+  lists, which a server upgrade ends.
+- Upgrade the worker: a worker that reads each list again on every turn sends a list
+  younger than the bound.
+- Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
+  document that long after their access was removed: re-send its assignment with the
+  longer bound. The bound is how late a revoked reader may still be shown a copy.
 
 ## Related
 

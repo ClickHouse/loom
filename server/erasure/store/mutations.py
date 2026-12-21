@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import hashlib
 import json
 import logging
 import time
@@ -23,6 +22,7 @@ from server.core.ch import write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
 from server.erasure.store.predicates import NS_EQ, NS_IN
@@ -137,9 +137,35 @@ def recorded_at() -> datetime:
     return to_naive_utc(recorded())
 
 
+# When the completed erasure a reconcile runs again completed. An erasure covers what its
+# user wrote by its completion: a step that would rewrite what the same user wrote in a
+# later second leaves it. A saga names none.
+_COMPLETED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_completed", default=None
+)
+
+
+@contextlib.contextmanager
+def completed_scope(at: datetime) -> Iterator[None]:
+    """Inside the block, `completed()` is the second of `at`: when the erasure a replay
+    runs again completed, as its ledger row holds it."""
+    token = _COMPLETED.set(as_aware_utc(at).replace(microsecond=0))
+    try:
+        yield
+    finally:
+        _COMPLETED.reset(token)
+
+
+def completed() -> datetime | None:
+    """The second the erasure a replay runs again completed in; None in a saga, whose
+    steps bound nothing by it."""
+    return _COMPLETED.get()
+
+
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
-# `source_uri` column is here or in DOC_FILTER_EXEMPT (tests/unit/test_doc_filter_coverage.py).
+# `source_uri` or `owner_uri` column is here or in DOC_FILTER_EXEMPT
+# (tests/unit/test_doc_filter_coverage.py).
 DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
@@ -155,9 +181,20 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",
     "loom.dataset_rows": "doc",
+    "loom.knowledge_held_items": "doc",
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",
+    # A link, end or alias row belongs to the item that asserts it: a held owner keeps its
+    # rows, and links other items hold to it stay theirs.
+    "loom.item_links": "owner_doc",
+    "loom.item_link_ends": "owner_doc",
+    "loom.address_aliases": "owner_doc",
+    "loom.address_alias_owners": "owner_doc",
+    # An item's facet values and the record of what was derived from it.
+    "loom.document_facets": "doc",
+    "loom.document_facet_items": "doc",
+    "loom.item_derivations": "doc",
     "loom.chunk_terms": "version",
     "loom.document_blobs": "blob",
     "loom.blob_uploads": "blob",
@@ -165,7 +202,8 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.knowledge_ingestions": "pending",
     "loom.knowledge_ingest_cancels": "pending",
 }
-# Census tables with a `source_uri` column the hold filter does not apply to, and why.
+# Census tables with a `source_uri` or `owner_uri` column the hold filter does not apply
+# to, and why.
 DOC_FILTER_EXEMPT: dict[str, str] = {
     "loom.decision_sources": (
         "lineage of memory rows, which holds never cover; a decision mined from a held "
@@ -173,6 +211,10 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
     ),
     "loom.decision_proposals": (
         "versions of memory rows awaiting review, which holds never cover, as their lineage edges"
+    ),
+    "loom.link_audit_labels": (
+        "audit samples of a source's reference extractor: a sample is no document a hold "
+        "keeps, it names its item's addresses and a span of its text, not the text"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
@@ -223,8 +265,7 @@ def mutation_tag(
         return f"erasure:{uuid.uuid4().hex}"
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
-    digest = hashlib.sha1(statement.encode()).hexdigest()[:12]
-    return f"{prefix}{digest}"
+    return f"{prefix}{sha256_text(statement)}"
 
 
 def _saga_tags() -> str:
@@ -413,6 +454,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body
         "loom.session_summaries",
         "loom.entity_summaries",
         "loom.memory_evidence",
@@ -452,6 +494,22 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.decision_sources",
         "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
+        # Copies of a code namespace's declaration heads and member lines: every version
+        # goes at once, and the table has no projection.
+        "loom.ontology_code_refs",
+        # Links, aliases, facet values, derivation records and audit samples: unpartitioned,
+        # so a namespace's rows sit in every part and a mutation would rewrite them all; the
+        # user steps and the privacy purge delete them lightweight too. No projection, for
+        # good.
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
+        "loom.item_derivations",
+        "loom.link_audit_labels",
+        "loom.live_handles",  # wide rows of upstream rows, no projection
     }
 )
 
@@ -481,6 +539,17 @@ async def run_lightweight_delete(
         ch=ch or _default_client(),
         wait_s=wait_s,
     )
+
+
+async def delete_counted(ch: _CHClient, table: str, where: str, params: dict[str, Any]) -> int:
+    """Count the rows of `table` matching `where`, then delete them with a lightweight
+    delete when there are any: a step that deletes by whole key, whose keys it read first.
+    The rows counted."""
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params)
+    n = int((row or {}).get("n") or 0)
+    if n:
+        await run_lightweight_delete(table, where=where, params=params, ch=ch)
+    return n
 
 
 async def run_keeper_delete(

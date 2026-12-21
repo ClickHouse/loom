@@ -4,12 +4,14 @@ consolidate_apply, consolidations.list."""
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.code.domain.event_coverage import EventCoverage
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import IdentityName, _Identity
+from server.operations.reply_shape import ReplyChars
 
 
 class MemoryConsolidateInput(_Identity):
@@ -68,7 +70,7 @@ class MemoryConsolidateResult(BaseModel):
     # cluster's own key instead when that one is taken, or when the summary is 'high'
     # and a merged row sits there.
     canonical_key: str
-    canonical_value: str
+    canonical_value: Annotated[str, CONTENT]
     merged_keys: list[str]
     cluster_size: int
     # Under `dry_run`, the 64 hex digits `memory.consolidate_apply` takes to write this
@@ -191,7 +193,7 @@ class MemoryConsolidateApplyOutput(BaseModel):
 # ============================================================
 
 
-class ConsolidationsListInput(_Identity):
+class ConsolidationsListInput(_Identity, ReplyChars):
     """Namespace-scoped consolidation-run history. agent + user_id are
     optional — runs aggregate across them when omitted."""
 
@@ -230,7 +232,7 @@ class ConsolidationsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryAgentsListInput(_Identity):
+class MemoryAgentsListInput(_Identity, ReplyChars):
     """Distinct agent names that have ever written into (org, namespace).
     agent + user_id are forced sentinels — we aggregate ACROSS them to discover
     which agents exist."""
@@ -244,7 +246,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity):
+class MemoryHealthInput(_Identity, ReplyChars):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""
@@ -291,7 +293,7 @@ class EventStaleSample(BaseModel):
     event_at: datetime  # when the item merged or closed
     cue: str  # the in-flight wording's class, such as `until`
     by: str  # the memory's writer, as its actor names it
-    phrase: str  # "PR #4127 merged 2026-12-09"
+    phrase: Annotated[str, CONTENT]  # "PR #4127 merged 2026-12-09"
 
 
 class MemoryHealthStaleness(BaseModel):

@@ -121,6 +121,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.remove",
             "knowledge.source.exclude",
             "knowledge.source.set_rules",
+            "knowledge.source.held",
             "instance.import",
             "internal:repo-documents",
             "internal:source-sync",
@@ -133,10 +134,13 @@ ROUTES: tuple[Route, ...] = (
             "internal:privacy-removal",
             "internal:namespace-delete",
             "internal:attribution-opt-out",
+            "internal:held-release",
+            "internal:held-purge",
         ),
         "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, a privacy removal, namespace deletion, an attribution opt-out) or a "
-        "rewrite of the stored revision's own text: never refused",
+        "retention, a privacy removal, namespace deletion, an attribution opt-out, a "
+        "namespace admin's release or purge of a held value) or a rewrite of the stored "
+        "revision's own text: never refused",
     ),
 )
 
@@ -203,6 +207,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.access.explain",
             "knowledge.dedup_list",
             "knowledge.synthesize",
             "knowledge.corrections.get",

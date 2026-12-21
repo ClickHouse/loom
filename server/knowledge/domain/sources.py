@@ -84,6 +84,9 @@ LISTING_TITLE_RE = re.compile(
 # A Slack source's channels: public ones only, by id (C…); an old private (G…) or a
 # direct (D…) conversation is never read.
 SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
+# A channel of a source that reads private channels (`private_slack`): a private channel
+# made before Slack gave them C ids has a G id. A direct conversation (D…) never matches.
+PRIVATE_CHANNEL_ID_RE = re.compile(r"[CG][A-Z0-9]{6,20}")
 MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
 MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of backfill_days
@@ -124,6 +127,16 @@ SLACK_FOLLOW_MIGRATION = 299
 # `MIRRORED_ACCESS`, the claim answer's `access_lists` and a `checked_at` in a stored
 # access list: each is written only once every live process runs it.
 ACCESS_LISTS_MIGRATION = 306
+# The migration whose build first reads a source assigned to a worker whose `access` was
+# switched: it withholds the copies a switch to MIRRORED_ACCESS left in the namespace,
+# retires the entries a switch queues and starts no turn while either home holds one. A
+# source is switched only once every live process runs it.
+ACCESS_SWITCH_MIGRATION = 311
+# The migration whose build first reads a Slack source of private channels: its
+# `private_channels` and `audience_attested` options and a `slack` row with
+# MIRRORED_ACCESS. An older build would rewrite such a row without its options, and its
+# sync would check the token against the public scope set.
+SLACK_PRIVATE_MIGRATION = 320
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -278,6 +291,11 @@ class KnowledgeSource:
     # none; stored only when set. A source assigned to a worker keeps its own in its sync
     # detail instead.
     rate_budget: dict[str, Any] = field(default_factory=dict)
+    # Whether search and listing show the source's org-wide and link-shared copies
+    # (`access_list.UNDISCOVERABLE_CLASSES`) to every reader their list admits, set by a
+    # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
+    # when on, by every kind and mode.
+    discover_org_wide: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -564,12 +582,17 @@ def _recording_config(config: dict[str, Any]) -> dict[str, Any]:
     return {"provider": provider, "ids": ids}
 
 
-def parse_items(kind: str, items: list[Any], where: str = "items") -> list[dict[str, Any]]:
+def parse_items(
+    kind: str, items: list[Any], where: str = "items", *, private: bool = False
+) -> list[dict[str, Any]]:
     """The stored form of `items` for `kind`, duplicates dropped (a later item of the
     same type and id replaces the earlier one); BadConfigError when unusable, naming
     the field the caller sent them in (`where`). It does not count them: the op does, once
-    short ids are resolved. A Slack source takes one follow item at most."""
-    parsed = unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    short ids are resolved. A Slack source takes one follow item at most; one that reads
+    private channels (`private`) takes their G ids too."""
+    parsed = unique_items(
+        [_item(kind, raw, f"{where}[{n}]", private=private) for n, raw in enumerate(items)]
+    )
     if sum(i["type"] == "follow" for i in parsed) > 1:
         raise BadConfigError(f"{where}: one follow item per source")
     return parsed
@@ -612,7 +635,7 @@ def item_key(item: dict[str, Any]) -> str:
     return json.dumps(item, sort_keys=True)
 
 
-def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
+def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise BadConfigError(f"{where}: an object with a `type`")
     types = ITEM_FIELDS[kind]
@@ -627,7 +650,7 @@ def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
     if item_type == "project":
         return _project_item(raw, where)
     if item_type == "channel":
-        return _channel_item(raw, where)
+        return _channel_item(raw, where, private=private)
     if item_type == "follow":
         return _follow_item(raw, where)
     item_id = raw.get("id")
@@ -670,12 +693,16 @@ def channel_ids(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(v.strip().upper() for v in values))
 
 
-def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+def _channel_item(raw: dict[str, Any], where: str, *, private: bool = False) -> dict[str, Any]:
     """A Slack channel by its id, upper-cased; a `read_from` sent back as list answers it
     is dropped."""
     channel = raw.get("id")
     value = channel.strip().upper() if isinstance(channel, str) else ""
-    if not SLACK_CHANNEL_ID_RE.fullmatch(value):
+    if private and not PRIVATE_CHANNEL_ID_RE.fullmatch(value):
+        raise BadConfigError(
+            f"{where}.id: {shown(channel)} is not a channel id (C or G, then capitals and digits)"
+        )
+    if not private and not SLACK_CHANNEL_ID_RE.fullmatch(value):
         raise BadConfigError(
             f"{where}.id: {shown(channel)} is not a public channel id (C followed by capitals "
             "and digits)"
@@ -854,6 +881,12 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+def wire_kind(src: KnowledgeSource) -> str:
+    """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
+    can tell every worker row apart."""
+    return "mcp" if is_worker_source(src) else src.kind
+
+
 # The migration that adds `worker_subject`: an assigned source is written only once
 # every live process runs it.
 ASSIGNED_SOURCE_MIGRATION = 124
@@ -934,13 +967,35 @@ def mines(src: KnowledgeSource) -> bool:
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
-    folder-store source or a person's connected page/project source."""
+    folder-store source, a person's connected page/project source, or a chat source whose
+    private channels are read for their members."""
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
+        or (src.kind == "slack" and src.credential_mode == "shared")
     )
+
+
+def slack_mirrored(src: KnowledgeSource) -> bool:
+    """Whether `src` is a Slack source whose private channels' copies live in the
+    namespace's mirror, each read by the channel's current members."""
+    return src.kind == "slack" and mirror_synced(src)
+
+
+def private_access(kind: str, options: Mapping[str, Any]) -> str:
+    """Who reads the copies of a Slack source's private channels, from its
+    `private_channels` option (`members` or `namespace`); '' for a source that reads
+    none."""
+    private = options.get("private_channels") if kind == "slack" else None
+    return str(private.get("access") or "") if isinstance(private, Mapping) else ""
+
+
+def private_slack(src: KnowledgeSource) -> bool:
+    """Whether `src` is a Slack source that reads private channels, whoever reads their
+    copies."""
+    return bool(private_access(src.kind, src.kind_options))
 
 
 def turn_mapped(src: KnowledgeSource) -> bool:
@@ -1051,7 +1106,7 @@ def access_rule(
         return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
     if owner_only(src):
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
-    if src.kind == "linear":
+    if src.kind in ("linear", "slack"):
         return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
     if src.kind == "gdrive":
         # Only a crawl reads group members, and only of the groups it selects.
@@ -1091,6 +1146,18 @@ def json_object(raw: str) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# The key of a source's stored options (`options_json`) that turns `discover_org_wide`
+# on; written only as true, and only once every live process reads it
+# (`access_list.DISCOVERABILITY_MIGRATION`).
+DISCOVER_ORG_WIDE = "discover_org_wide"
+
+
+def discovers_org_wide(options_json: str) -> bool:
+    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
+    row an older build rewrote, or one that does not read, hides what it would hide."""
+    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
@@ -1160,6 +1227,10 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # What the secret screen did over the last turn's writes.
+    "secrets_masked": int,
+    "secrets_held": int,
+    "documents_refused": int,
 }
 
 
@@ -1311,6 +1382,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ACCESS_LISTS_MIGRATION",
+    "ACCESS_SWITCH_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
@@ -1324,6 +1396,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
@@ -1356,6 +1429,7 @@ __all__ = [
     "POLICY_OWNER_ONLY",
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
+    "PRIVATE_CHANNEL_ID_RE",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
@@ -1366,6 +1440,7 @@ __all__ = [
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
+    "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
@@ -1381,6 +1456,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "discovers_org_wide",
     "fits_id_list",
     "governed",
     "has_home",
@@ -1406,12 +1482,15 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "private_access",
+    "private_slack",
     "prompt_not_before",
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
     "served",
     "shown",
+    "slack_mirrored",
     "source_id_tag",
     "source_metadata",
     "source_tag",
@@ -1428,6 +1507,7 @@ __all__ = [
     "unknown_keys",
     "unread_file_note",
     "valid_name",
+    "wire_kind",
     "worker_source_marker",
     "write_home",
 ]

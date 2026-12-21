@@ -138,7 +138,8 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
-`journalled_by("erasure.request")`. `tests/unit/test_governance_removal_paths.py` finds
+`journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
+erasure's documents once their legal hold is released (`hold_waits.run_released`). `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
@@ -154,12 +155,18 @@ inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` a
 namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
 the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
-content table.
+content table. The whole-only deletes of a document purge (`document_purge._whole_only`)
+are held to `knowledge.document_purge`'s tables by the strict-guard cases in
+`tests/unit/test_document_purge_store.py`.
 
 ## Governance field changes
 
 Every write of a governance table runs through `governance_journal.governed_write(table,
 rows, write)`, which compares the stored row of each key with the row the write commits.
+A column the committed row omits is compared as what the insert commits: its DEFAULT,
+which the table's `TABLE_KEYS` entry names when it is not the type's empty value, and
+which the Postgres heads commit as ClickHouse does. A new row reads any other column it
+omits as its rule's default.
 The inventory in `governance_fields.py` names every column of the 21 governance tables:
 a **governed** field carries a rule that gives a change its effect, an **ordinary** one
 the reason no access or retention reads it. `classify` returns the changed governed fields
@@ -191,8 +198,9 @@ A body stays within the outbox's bounds by construction: a change too large for 
 is paged across records, each long member list in pages of its own, a row record carries a
 long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
 field for an old or new value over `TEXT_RECORD_MAX` bytes of JSON or one that holds a
-content key (`<part>_sha256`, `<part>_length`). A rule files its record on the row's
-namespace, its org or the deployment, and names the op or route that makes the change
+content key (`<part>_sha256`, `<part>_length`). Text with no UTF-8 form (a lone surrogate)
+is written as its JSON escape, as a control character is. A rule files its record on the
+row's namespace, its org or the deployment, and names the op or route that makes the change
 again. The comparison of a new row is
 against the columns' defaults, and records only what the row widens: a new private
 namespace records nothing. A removed row records only what it restricts. A table whose
@@ -205,14 +213,16 @@ that hash alone. A limit with no value is the unlimited end, and so is 0 where t
 reads it as none (a namespace's cost caps and retention, a memories or documents quota);
 a repository quota's 0 holds the org to no index, the tightest end. Two values a rule
 cannot compare (a value of the wrong type, an override with no value in force to compare
-with) record both effects, as does a value a `per_value` rule does not name (a namespace's
-`inherit` join policy, which its org's policy resolves). A limit of several parts, a rate
-limit's capacity and rate, has each part's effect. A grant's role counts only while the
-grant is live, an invitation's while it is open and a source rule only for the rule kinds
-that exclude content: a field that stops counting restricts, and one that starts widens. A
-runtime override is compared with the value in force without it, which its route passes
-(`default`), so a first override or a clear records only what it changes against that
-value.
+with) record both effects, as does a value a `per_value` rule lists as `both` (a namespace's
+`inherit` join policy, which its org's policy resolves). A value a `per_value` rule does not
+list is a classification error: that field records nothing and the guard counts the value,
+so the change that first writes a value of a governed field lists it with its effect. A
+limit of several parts, a rate limit's capacity and rate, has each part's effect. A grant's
+role counts only while the grant is live, an invitation's while it is open and a source
+rule only for the rule kinds that exclude content: a field that stops counting restricts,
+and one that starts widens. A runtime override is compared with the value in force without
+it, which its route passes (`default`), so a first override or a clear records only what it
+changes against that value.
 
 Every write of a namespace's directory row, from an op, a route, a worker or a command,
 goes through `server.auth.namespace_rows.write`, which writes the rows whole under either
@@ -226,15 +236,29 @@ nothing is recorded. A caller that holds the rows it just read passes them (`sto
 table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
 in-place update passes the columns it sets (`sets`) and the keys.
 
+### Governed settings
+
+A runtime override of a setting is ordinary unless `GOVERNED_SETTINGS` gives the setting a
+rule, and the [reference](../reference/governance-journal.md#governed-fields) lists each
+with its effect. Lowering `knowledge_source_permission_lag_max_seconds` restricts, since a
+mirrored source's access lists are then trusted for less time after they were read, and
+raising it widens. A rule may name a setting the catalog does not define yet:
+`PENDING_SETTINGS` lists each such key with what adds it. The unit test fails for a governed
+key in neither the catalog nor `PENDING_SETTINGS`, and for a listed key the catalog
+defines, so the change that adds the setting takes its key out and its rule applies from
+that change on.
+
 ## The guard
 
 The ClickHouse client and the Postgres statement logger show every write to the guard,
 which counts a write to a governance table outside `governed_write`, a removal from a
 content table outside its removal path, and a field the inventory does not classify (one
-missing from both lists, or a write-once column changed in place). It never refuses in
-production, since a refused revocation would leave access open: it logs the first of each
-at ERROR with the code site that wrote it, and `ops.health` reports them to a platform
-admin as the `governance_journal_bypass` check. The count is the answering process's own,
+missing from both lists, a write-once column changed in place, or a `per_value` field given
+a value its rule does not list, which the entry names). It never refuses in
+production, since a refused revocation would leave access open. It logs the first of each
+at ERROR with the code site, request ID and a registered table name or `<unknown>`.
+The `governance_journal_bypass` check in `ops.health` gives a platform admin the full
+entries, including unclassified fields and values. The count is the answering process's own,
 since it started: a bypass in a separate workers process or on another replica shows in
 that process's answer alone. The integration suite fails when the server reports any, or
 does not answer the check (`governance_bypass_none`), and the unit suite fails a

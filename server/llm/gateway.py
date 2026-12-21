@@ -45,6 +45,7 @@ from typing import Any
 import httpx
 
 from server.clients._http import refuse_off_gateway
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import LoomServerError, ModelCallDeferred, ModelCallRefused
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -398,7 +399,8 @@ def _route(request: httpx.Request) -> Route:
 
 def _hold(response: httpx.Response, entry: Mapping[str, Any], *, wait: bool) -> ModelCallRefused:
     """The answer's error, and the hold of its identity at its route started;
-    logged once a minute per answer."""
+    logged once a minute per answer, but not under private work or while a mirror-marked
+    request's HTTP owner is bound (`public_diagnostics`)."""
     request, status = response.request, response.status_code
     code = str(entry.get("code") or entry.get("type") or "")
     seconds = _retry_after(response) if wait else settings.inference_refusal_cooldown_seconds
@@ -409,7 +411,10 @@ def _hold(response: httpx.Response, entry: Mapping[str, Any], *, wait: bool) -> 
         routes[_route(request)] = _Hold(started + seconds, status, code, wait)
         _held.put(identity, routes, ttl_s=max(h.until for h in routes.values()) - started)
     now = time.monotonic()
-    if now - _logged_at.get((status, code), -_LOG_EVERY_S) >= _LOG_EVERY_S:
+    # Where diagnostics are not public, `public_log` drops the line: such an answer takes
+    # no slot, or the next public one within the minute goes unlogged.
+    last = _logged_at.get((status, code), -_LOG_EVERY_S)
+    if public_diagnostics() and now - last >= _LOG_EVERY_S:
         _logged_at[(status, code)] = now
         # The status and code, never the identity or the gateway's text: either can
         # name a person.

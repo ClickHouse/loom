@@ -22,7 +22,7 @@ from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
-from server.knowledge.domain.sources import follow_item, served
+from server.knowledge.domain.sources import follow_item, served, slack_mirrored
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import document_drafts, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -71,7 +71,9 @@ async def open_reports(
     total = (await open_report_counts(org, namespace)).total
     if limit == 0:
         return total, False, []
-    rows = await reports_store.list_reports(
+    # The page's `capped` is not passed on: `total` comes from open_counts, which counts
+    # every open report, so it is exact even when the page stopped at the scan cap.
+    page = await reports_store.list_reports(
         org,
         namespace,
         states=list(OPEN_STATES),
@@ -83,6 +85,7 @@ async def open_reports(
         limit=limit,
         oldest_first=True,
     )
+    rows = page.rows
     own = [
         str(r["target_key"])
         for r in rows
@@ -203,22 +206,24 @@ async def channels_waiting(
     channel's id and name and when it began to wait; never a message. One confirmed for
     a notice that changed since still waits, as the source's details show it: the notice
     is built, from the namespace title and the source's controls, only for a source with a
-    confirmation no sync turn has taken yet."""
+    confirmation no sync turn has taken yet. A source of private channels whose copies
+    live in the namespace's mirror keeps its channels' state there, where they are read
+    (`slack_sources.follow_states`); its admins confirm them, so they are named here."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
         followed = [
             (s, slack_follow.FollowItem.of(item))
             for s in await sources_store.list_sources(org, namespace)
-            if s.kind == "slack" and served(s) and (item := follow_item(s.items)) is not None
+            if s.kind == "slack"
+            and (served(s) or slack_mirrored(s))
+            and (item := follow_item(s.items)) is not None
         ]
         if not followed:
             return 0, False, []
-        states = await sources_store.read_follow_states(
-            org, namespace, {s.name: s.source_id for s, _ in followed}
-        )
+        states = await slack_sources.follow_states(org, namespace, [s for s, _ in followed])
         rows = []
         for s, follow in followed:
-            detail = states.get(s.name, {})
+            detail = states.get(s.source_id, {})
             digest = (
                 await slack_sources.follow_notice_sha256(s, detail)
                 if slack_follow.confirmed_waiting(detail)

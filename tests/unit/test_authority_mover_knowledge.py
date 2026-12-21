@@ -29,6 +29,9 @@ from tests.unit.clickhouse_local import LocalCH as _JsonCH
 NOW = datetime(2030, 1, 2, 3, 4, 5, 678901)
 VERSION = 1_900_000_000_123_456_789  # 2030-03-17 17:46:40 UTC
 AT_VERSION = datetime(2030, 3, 17, 17, 46, 40)
+# A mirror: the one namespace a document's access list is stored in.
+MIRROR = "acl-0123456789abcdef01234567"
+LISTED = '{"anyone": true}'
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="no clickhouse binary")
 
@@ -77,7 +80,6 @@ def _document(**over: Any) -> dict[str, Any]:
         "actor": "sa:w",
         "source_class": "direct",
         "revision": 3,
-        "access_json": '{"anyone": true}',
     }
     fields.update(over)
     return dict(build_document_row(prior=None, **fields))
@@ -133,7 +135,8 @@ async def _committed(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tu
     "over",
     [
         {},
-        {"superseded_at": NOW, "access_json": ""},
+        {"namespace": MIRROR, "access_json": LISTED},
+        {"superseded_at": NOW},
         {"content": "a\x00b", "tags": ["\x00"], "user_id": ""},
     ],
 )
@@ -148,7 +151,7 @@ async def test_a_document_converts_to_the_head_the_postgres_authority_writes(
         monkeypatch, written
     )
     head = mover.knowledge_head(mover.document_row(_from_clickhouse(written)))
-    assert (org, ns) == ("o", "n")
+    assert (org, ns) == ("o", written["namespace"])
     assert {c: head[c] for c in ("source_uri", "version", "revision", "deleted", "user_id")} == {
         "source_uri": uri,
         "version": version,
@@ -310,7 +313,7 @@ async def test_another_error_of_a_document_insert_reaches_the_operator_as_itself
 def _deleted(**over: Any) -> dict[str, Any]:
     """A deleted head as ClickHouse holds it, its tombstone written by a writer: the
     deletion time taken before the version."""
-    row = _from_clickhouse(_document(superseded_at=AT_VERSION, access_json=""))
+    row = _from_clickhouse(_document(superseded_at=AT_VERSION))
     return mover.document_row(row | over)
 
 
@@ -1125,13 +1128,13 @@ async def test_a_document_page_stops_at_its_byte_budget(monkeypatch: pytest.Monk
     monkeypatch.setattr(mover, "PAGE_ROWS", 3)
     monkeypatch.setattr(mover, "PAGE_BYTES", 100)
     # The last probe is short and the budget cuts it: the read goes on past its cut. Each
-    # text column counts: the title, access list and metadata as the content, and each row's
+    # text column counts: the title, description and metadata as the content, and each row's
     # 6 bytes of short text (`o`, `n`, its one-letter key and three `-`). `a` and `b` fill
     # the budget exactly, and stay on one page.
     sizes = {"a": 44, "b": 44, "e": 10, "f": 10, "g": 10, "j": 60}
     rows = [_doc_row(u, n) for u, n in sizes.items()] + [
         _doc_row("c", 0, title="x" * 30),
-        _doc_row("d", 0, access_json="x" * 200),
+        _doc_row("d", 0, description="x" * 200),
         _doc_row("i", 0, metadata="x" * 60),
     ]
     ch = LocalCH("USE loom", ddl("documents"), _insert("documents", *rows))
@@ -1182,13 +1185,18 @@ async def test_each_text_column_a_writer_does_not_bound_counts_in_a_page(
     """Fails when a page's byte budget leaves out a text column or list a writer accepts at
     any length: documents large in it alone fill one page past the budget."""
     monkeypatch.setattr(mover, "PAGE_BYTES", 100)
-    rows = [_doc_row("a", 10), _doc_row("b", 0, **{column: value}), _doc_row("c", 10)]
+    # In a mirror, where a document may hold an access list.
+    rows = [
+        _doc_row("a", 10, namespace=MIRROR),
+        _doc_row("b", 0, namespace=MIRROR, **{column: value}),
+        _doc_row("c", 10, namespace=MIRROR),
+    ]
     ch = LocalCH("USE loom", ddl("documents"), _insert("documents", *rows))
     pages = await _drain(
         mover._pages(
             ch,
             "documents",
-            ("o", "n"),
+            ("o", MIRROR),
             ("source_uri",),
             1,
             mover.ServerPin(),

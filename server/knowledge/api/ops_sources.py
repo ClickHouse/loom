@@ -84,7 +84,19 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")
     named += sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY)
+    # What a source does with the credentials its documents hold is an admin's choice.
+    if input.secret_policy is not None:
+        named.append("secret_policy")
+    if input.secret_allow_patterns is not None:
+        named.append("secret_allow_patterns")
     return tuple(named)
+
+
+def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
+    # A person's statement (an audience attestation) is theirs to give; a dry run stores none.
+    if input.dry_run:
+        return ()
+    return tuple(sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY))
 
 
 def _remove_person_fields(input: KnowledgeSourceRemoveInput) -> tuple[str, ...]:
@@ -125,6 +137,7 @@ knowledge_source_add = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_add_audit_subject,
+    person_fields=_add_person_fields,
 )
 knowledge_source_update = Operation(
     name="knowledge.source.update",

@@ -903,6 +903,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await queue.page(("", ""), ch=ch)
     await queue.pending(item, ch=ch)
+    # The copy freshness read: the sources whose switch to mirrored still waits for the
+    # retirement it queued in their namespace, several namespaces in one statement.
+    await queue.switched_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
     # An assigned source's copies, by the key range its id names: one page of addresses,
@@ -915,6 +918,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # A mirrored source's copies whose access list is past each source's own cutoff, in
+    # the namespace's mirror: several sources in one statement.
+    cut = datetime(2026, 1, 1, tzinfo=UTC)
+    await sources.count_stale_lists(
+        ORG, item.home, {item.source_id: cut, "00000000-0000-0000-0000-000000000002": cut}, ch=ch
     )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
@@ -973,6 +982,15 @@ async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await markers.read(ORG, NS, "decks", ch=ch)
     await markers.write(ORG, NS, "decks", pending=True, ch=ch)
     await markers.write(ORG, NS, "decks", pending=False, ch=ch)
+
+
+async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import ingestions
+    from server.knowledge.store.ingestions import Lane
+
+    # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
+    # quota and spend waits in force left out.
+    await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1062,6 +1080,12 @@ def cases() -> list[Case]:
             "workers.source_exclusions",
             "server.knowledge.store.source_exclusions",
             _source_exclusions,
+            {},
+        ),
+        Case(
+            "workers.transcribe_queue_age",
+            "server.knowledge.store.ingestions",
+            _transcribe_queue_age,
             {},
         ),
         Case(

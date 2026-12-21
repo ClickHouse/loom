@@ -7,6 +7,7 @@ import type {
   AccessRule,
   CapabilityKey,
   EffectiveRetention,
+  HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
   KnowledgeSourceCheckResult,
@@ -16,6 +17,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
   RemovalAsk,
@@ -87,7 +89,17 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's declared upstream rate, sent with no other change (beside
    *  `paused` for a source assigned to a worker); {} clears it. */
   rate_budget?: Partial<KnowledgeSourceRateBudget>;
+  /** A namespace admin's secret policy, sent with no other change but
+   *  `secret_allow_patterns`: "" follows the deployment default. */
+  secret_policy?: SecretPolicy;
+  /** RE2 patterns of identifiers that look like credentials and are kept as written;
+   *  [] clears them. Sent with no other change but `secret_policy`. */
+  secret_allow_patterns?: string[];
 }
+
+/** What a source's document writes do with a credential-shaped value; "" follows the
+ *  deployment default. */
+export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
@@ -144,12 +156,104 @@ export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Prom
   return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
 }
 
+/** One document source of an org as Health → Sources lists it (`knowledge.source.list_org`). */
+export interface OrgSourceRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  /** current · behind · not_syncing · paused · unknown, by the rule a read's coverage and the
+   *  catalogue card use; a row that shows its `rate` also reads paused while that budget is
+   *  paused. A later server may send another. */
+  state: string;
+  /** When its last sync turn ended; null before the first. */
+  last_synced_at: string | null;
+  /** The age its copies may reach before it reads as behind; null with none. */
+  lag_bound_s: number | null;
+  /** The last turn's error as the namespace's readers are shown it; "" for none. */
+  detail: string;
+  /** Its upstream budget, for an admin of the namespace; null for anyone else, when unread,
+   *  and for a connected source. */
+  rate: KnowledgeSourceRate | null;
+  /** Whether the caller administers the row's namespace. */
+  can_retry: boolean;
+}
+
+/** One live registration with a leg in the last 24 hours or a breaker change in the last 7
+ *  days, as Health → Sources lists it. */
+export interface OrgLiveRow {
+  namespace: string;
+  name: string;
+  engine: string;
+  /** closed · open · half_open. */
+  breaker: string;
+  opened_at: string | null;
+  /** Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>". */
+  outcomes_24h: Record<string, number>;
+  /** Live legs the org may run at once across the deployment; each process takes a share. */
+  org_cap: number;
+}
+
+export interface OrgSourcePage {
+  sources: OrgSourceRow[];
+  live: OrgLiveRow[];
+  /** The call that reads the next page; null on the last. */
+  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
+  degraded?: string[];
+}
+
+/** A page of the org's document sources (`rows: "synced"`) or live registrations
+ *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
+export function listOrgSources(
+  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<OrgSourcePage> {
+  return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
+}
+
+/** A namespace's live registration, the fields Health → Sources reads. */
+export interface LiveSourceEntry {
+  name: string;
+  engine: string;
+}
+
+/** The most live registrations one `live.source.list` call answers. */
+export const LIVE_SOURCES_MAX = 1000;
+
+/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
+export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
+  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
+}
+
 export async function inspectKnowledgeSource(
   id: Ns,
   name: string,
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceDetail> {
   return post("/v1/knowledge.source.inspect", { org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+/** Whether a person reads an item, and why, as reason codes only: the answer holds no title,
+ *  text or count. */
+export interface AccessExplanation {
+  reads: boolean;
+  codes: string[];
+  ignored_args?: string[] | null;
+}
+
+/** Why `principal` (an email or a sign-in subject) can or cannot read `item` (its address as
+ *  its source names it) in the place. */
+export async function explainAccess(
+  id: Ns,
+  item: string,
+  principal: string,
+  opts: RequestOpts = {},
+): Promise<AccessExplanation> {
+  return post<AccessExplanation>(
+    "/v1/knowledge.access.explain",
+    { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
 }
 
 /** `dryRun` probes the credential and stores nothing. */
@@ -295,6 +399,22 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
   return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
+/** Lists a source's held values (`cursor`: the last answer's `next_cursor`), or
+ *  releases or purges the one `item_id` names; `confirm` is the item id again, without
+ *  which the server describes the item and changes nothing. Not idempotent. */
+export function knowledgeSourceHeld(
+  id: Ns,
+  name: string,
+  body: { action?: "list" | "release" | "purge"; item_id?: string; confirm?: string; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<HeldAnswer> {
+  return post<HeldAnswer>(
+    "/v1/knowledge.source.held",
+    { ...body, org: id.org, namespace: id.namespace, name },
+    opts.signal,
+  );
+}
+
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,
  *  retiring their copies, and `remove` lets excluded documents back in. Each address is a
  *  document's `source_uri`. Not idempotent: a failed call may have written the list. */
@@ -414,11 +534,15 @@ export interface SourceAssignment {
   max_documents: number;
   paused: boolean;
   /** Who reads the copies: `namespace`, every reader of the namespace; `mirrored`, the
-   *  readers each upload's access list names. Left out, a held source keeps its own. */
+   *  readers each upload's access list names. Left out, a held source keeps its own;
+   *  another switches it, and a switch to `namespace` needs `preview_sha256`. */
   access?: "namespace" | "mirrored";
   /** With `mirrored`: seconds a copy's list is trusted after the worker read it; left
    *  out, the deployment's default. */
   permission_lag_bound_s?: number;
+  /** The `preview_sha256` of this assignment's preview: confirms a switch to
+   *  `namespace`, which widens who reads the copies. */
+  preview_sha256?: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -437,6 +561,16 @@ export interface AssignmentPreview {
   permission_lag_bound_min_s?: number;
   permission_lag_bound_max_s?: number;
   permission_lag_bound_default_s?: number;
+  /** A switch of a held source's access: `narrow` (namespace to mirrored) or `widen`
+   *  (mirrored to namespace), "" for none; then the copies the source holds now, of a
+   *  mirrored source's those whose list is past its bound, and for a widening the live
+   *  grants on the namespace and the `preview_sha256` that confirms it. Absent from an
+   *  older server. */
+  switch?: "" | "narrow" | "widen";
+  copies?: number;
+  access_stale?: number;
+  readers?: number;
+  preview_sha256?: string;
 }
 
 export interface AssignmentSaved {
@@ -444,6 +578,8 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** How the call switched who reads the copies; "" for no switch. */
+  switch?: "" | "narrow" | "widen";
 }
 
 /** Preview an assignment with the assignment's own checks; nothing is written. */

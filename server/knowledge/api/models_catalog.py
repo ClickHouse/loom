@@ -6,13 +6,23 @@ card of each source (`knowledge.catalog`; docs/features/knowledge.md, Catalogue)
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
+from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, SourceState
+from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
@@ -28,8 +38,10 @@ from server.knowledge.domain.catalog_card import (
     SourceAuthority,
     hidden_char,
 )
+from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.operations.reply_shape import ReplyChars
 
 
 def _key(key: str, shape: re.Pattern[str], form: str) -> str:
@@ -71,7 +83,7 @@ class CardLintFinding(BaseModel):
     # The field: description, item_descriptions.<key>, tags[<i>] or item_tags.<key>[<i>].
     field: str
     # The matched word, phrase, prefix or host; never the whole text.
-    detail: str
+    detail: Annotated[str, CONTENT]
 
 
 class CardLifecycle(BaseModel):
@@ -81,15 +93,36 @@ class CardLifecycle(BaseModel):
     archived_on: date | None = None
     # The sources that replace it, as namespace/name, only those the caller reaches.
     preferred: list[str] = Field(default_factory=list)
+    _named: tuple[str, ...] = PrivateAttr(default=())
+
+    @classmethod
+    def of_card(
+        cls,
+        status: Literal["current", "archived"],
+        archived_on: date,
+        preferred: list[str],
+        named: Sequence[str],
+    ) -> CardLifecycle:
+        """The lifecycle a card row holds, serving the replacements the caller reaches in
+        `preferred` and keeping every one the row names in `named`."""
+        out = cls(status=status, archived_on=archived_on, preferred=preferred)
+        out._named = tuple(named)
+        return out
+
+    @property
+    def named(self) -> tuple[str, ...]:
+        """Every replacement the card row names, the caller's reach aside: with
+        `archived_on`, what an edit of the card changes of its lifecycle. Never served."""
+        return self._named
 
 
 class SourceCardSummary(BaseModel):
     # The admin's description; None when none is set or a refusing finding holds now.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
     tags: list[str] = Field(default_factory=list)
     # Item descriptions by item key; inspect, to a namespace admin only.
-    item_descriptions: dict[str, str] | None = None
+    item_descriptions: Annotated[dict[str, str] | None, CONTENT] = None
     # Item tags by item key; inspect, to a namespace admin only.
     item_tags: dict[str, list[str]] | None = None
     # Findings on the stored card, and this call's advice; to a namespace admin only. A
@@ -211,12 +244,14 @@ CATALOG_FIELDS: tuple[CatalogField, ...] = get_args(CatalogField)
 class WordView(BaseModel):
     # Whether the source's reader declares the capability word.
     declared: bool
-    # Whether a qualification report of the source's current spec proves it.
+    # Whether a live qualification report of the source's current spec proves it, or for
+    # a native kind its release.
     proven: bool
-    # When the proving report ran; null while unproven.
+    # When the proving report ran; null while unproven and for a native kind's word.
     proven_at: datetime | None = None
-    # Why it is unproven (no_report, other_digest, not_claimed, failed:<rule>), or partial
-    # when it holds with a limit; '' otherwise.
+    # Why it is unproven (no_report, unreadable, other_digest, not_claimed, live_pending,
+    # no_release_proof, failed:<rule>), or partial when it holds with a limit; '' otherwise,
+    # and always '' for a caller who is no admin of the namespace.
     reason: str = ""
 
 
@@ -296,7 +331,7 @@ class CatalogItem(BaseModel):
     listing_state: str = ""
     # The admin's description of the item; null when none is set, a refusing lint finding
     # holds now, or the item is name_only.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the item, then for a chat channel the channel:<name> facet its
     # copies carry, which knowledge.search filters by; [] when name_only.
     tags: list[str] = Field(default_factory=list)
@@ -311,6 +346,24 @@ class CatalogItem(BaseModel):
     # current or behind (past the source's content bound), judged when read; null when
     # name_only.
     content_state: str | None = None
+
+
+class PendingItem(BaseModel):
+    # The namespace of the source.
+    namespace: str
+    # The source's name.
+    source: str
+    # The channel's item key, channel:<id>.
+    item_key: str
+    # Its name as the source reads it.
+    name: str
+    # Whether only admins see it: its source's copies are kept from other readers, or its
+    # source reads private channels.
+    private: bool = False
+    # When it began to wait for its notice; null when that was not recorded.
+    pending_since: datetime | None = None
+    # Seconds it has waited, judged when read; null when its start was not recorded.
+    age_s: int | None = None
 
 
 class ExampleResult(BaseModel):
@@ -378,7 +431,7 @@ class CatalogCard(BaseModel):
     # as a read's coverage names it.
     state: SourceState
     # The admin's description; null when none is set or a refusing lint finding holds now.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
     tags: list[str] = Field(default_factory=list)
     # What a hit's date means: updated.
@@ -401,8 +454,15 @@ class CatalogCard(BaseModel):
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
     # The items the caller may see, described ones first; [] when `include_items` is
-    # false or `fields` leaves `items` out.
+    # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
+    # channels a description names and leaves the others out; its `summary` line counts
+    # every followed channel the caller may see. A request whose `sources` names that
+    # source alone lists them all and has no line.
     items: list[CatalogItem] = Field(default_factory=list)
+    # The channels waiting for their notice, the longest waiting first: a public one to
+    # every reader, a private one to admins only; [] when `fields` leaves `pending_notice`
+    # out.
+    pending_notice: list[PendingItem] = Field(default_factory=list)
     # Whether some copies may not carry the card's tags yet; null for a mirrored source or
     # when it could not be read.
     tags_pending: bool | None = None
@@ -425,11 +485,23 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # True on the header of a card an earlier page served (the fields that name it, every
+    # other at its default), carrying this page's items or waiting channels of it; left
+    # out when false.
+    continued: bool = False
+
+    @model_serializer(mode="wrap")
+    def _continued_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.continued:
+            out.pop("continued", None)
+        return out
 
 
-class KnowledgeCatalogInput(BaseModel):
+class KnowledgeCatalogInput(ReplyChars):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
-    read and how current it is. A mirrored item shows only to readers its copies admit."""
+    read and how current it is, then the repository and pushed document sets. A mirrored
+    item shows only to readers its copies admit. A cut answer's `next` reads on."""
 
     org: str
     # The namespace to read.
@@ -446,8 +518,35 @@ class KnowledgeCatalogInput(BaseModel):
     include_items: bool = True
     # Namespace admins only: add the stored card's lint findings to each card.
     lint: bool = False
+    # The `cursor` of an earlier answer's `next`: reads on after the last entry it served.
+    cursor: str | None = Field(default=None, min_length=1, max_length=MAX_CURSOR_CHARS)
+
+
+class PushedSet(BaseModel):
+    # The namespace whose documents carry the tag.
+    namespace: str
+    # The tag: a set of documents written to the namespace that no source or repository
+    # wrote. A writer chose it, so it is content.
+    tag: Annotated[str, CONTENT]
+    # Its documents every reader of the namespace may read.
+    documents: int
+    # The newest date of those documents, a document's ingest time standing for the date
+    # it does not record.
+    newest_at: datetime
 
 
 class KnowledgeCatalogOutput(Envelope):
-    # One card a source, in namespace and name order.
+    # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
+    # One card a repository's document set, in namespace and name order; [] when
+    # `sources` names any, `kinds` names kinds but not `repository`, or `fields` leaves
+    # `items` out.
+    repository_sets: list[CatalogCard] = Field(default_factory=list)
+    # Each namespace's largest pushed sets, the most documents first; [] when `sources` or
+    # `kinds` names any or `fields` leaves `items` out.
+    pushed_sets: list[PushedSet] = Field(default_factory=list)
+    # One line a source whose items are not listed one by one, such as
+    # "<namespace>/<source>: follows 500 channels".
+    summary: list[str] = Field(default_factory=list)
+    # The call that reads on when the answer was cut; the same as `cut.next`.
+    next: NextCall | None = None

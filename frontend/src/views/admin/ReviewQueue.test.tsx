@@ -1346,6 +1346,14 @@ describe("ReviewQueue", () => {
     expect(OTHER_KINDS).toContain("recheck_due");
   });
 
+  it("counts the possibly stale terms on Other", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ stale_term: 2 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Other2"]), WAIT);
+  });
+
   // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they
   // wait and open where they are settled.
   it("lists what waits with no tab of its own under Other, each row opening where it is settled", async () => {

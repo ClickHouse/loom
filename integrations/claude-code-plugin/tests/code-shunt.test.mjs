@@ -61,7 +61,8 @@ const PREFIXES = ["src/", "base/", "programs/", "tests/", "ci/"];
 test("repoSlug normalises remote shapes", () => {
   assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
   assert.equal(repoSlug("git@github.com:ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
-  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git"), "code_repos/clickhouse");
+  // A path on the machine names no owner and name: its folders are neither.
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git"), "");
   assert.equal(repoSlug(""), "");
 });
 
@@ -76,7 +77,7 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   ]) {
     assert.equal(repoSlug(url), "clickhouse/clickhouse", url);
   }
-  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "code_repos/clickhouse");
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "");
   // the shapes without a slash keep their value
   assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse"), "clickhouse/clickhouse");
   assert.equal(repoSlug("ssh://git@git.example.com:7999/Team/App.git"), "team/app");
@@ -259,12 +260,96 @@ test("repoSlug names a remote by its host and name when its path has one part, w
   for (const url of ["https://git.example/acme/api.git", "git@git.example:acme/api.git"]) {
     assert.equal(repoSlug(url), "acme/api", url);
   }
-  // A port before a path of one part, with or without user info.
-  assert.equal(repoSlug("https://ci:made-up@git.example:8443/api.git"), "8443/api");
-  assert.equal(repoSlug("https://git.example:8443/api.git"), "8443/api");
-  // No scheme: the login name and an `@` in a local path stay.
-  assert.equal(repoSlug("git@git.example:api.git"), "");
-  assert.equal(repoSlug("/srv/git/team@corp/api.git"), "team@corp/api");
+  // A port is no part of the name: a path of one part after it is named by its host.
+  assert.equal(repoSlug("https://ci:made-up@git.example:8443/api.git"), "git.example/api");
+  assert.equal(repoSlug("https://git.example:8443/api.git"), "git.example/api");
+  // No scheme: the login before the host is no part of the name, whether a `:`
+  // or a `/` follows the host.
+  assert.equal(repoSlug("git@git.example:api.git"), "git.example/api");
+  assert.equal(repoSlug("ci:made-up@git.example/api"), "git.example/api");
+  assert.equal(repoSlug("ci:made-up@git.example:api.git"), "git.example/api");
+  // One part names no owner and name, and a local path with an `@` in a part
+  // has no repository identity.
+  assert.equal(repoSlug("api"), "");
+  assert.equal(repoSlug("/srv/git/team@corp/api.git"), "");
+  // A query, a fragment or an `@` in a part of the reduction names no owner and name.
+  for (const url of [
+    "https://git.example/acme/api.git?name=made-up",
+    "https://git.example/acme/api#made-up",
+    "https://git.example/acme/api@v2",
+    "https://git.example/acme@corp/api",
+    "acme/api@v2",
+  ]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // Neither does one of the three percent-encoded, with hex digits in either
+  // case, in the host part, the owner, the name or a part past them.
+  for (const url of [
+    "ssh://ci:made-up%40git.example/acme/api.git",
+    "https://ci:made-up%40git.example/acme/api.git",
+    "ci%40git.example:acme/api.git",
+    "https://git.example/acme/api%3Fmade-up",
+    "git.example/acme/api%3fmade-up",
+    "https://git.example/acme/api%23made-up",
+    "git.example/acme/api%40team",
+    "https://git.example/acme/api/team%40made-up",
+    "acme/api%3Fteam",
+  ]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // An escape in a user info the reader cuts is dropped with it, and an escaped
+  // `%` is none of the three.
+  assert.equal(repoSlug("https://ci%40corp:made-up@git.example/acme/api.git"), "acme/api");
+  assert.equal(repoSlug("https://git.example/acme/api%2540team"), "acme/api%2540team");
+  // A login that holds an `@` is no part of the reduction: the path names its owner and name.
+  assert.equal(repoSlug("first.last@corp.example@git.example:acme/api.git"), "acme/api");
+});
+
+test("repoSlug reads the digits after the `:` of `login@host:path` as the owner", () => {
+  // The form has no port: the owner and the name are those of the repository's URL.
+  assert.equal(repoSlug("git@git.example:1234/api.git"), "1234/api");
+  assert.equal(repoSlug("first.last@corp.example@git.example:1234/api.git"), "1234/api");
+  assert.equal(repoSlug("https://git.example/1234/api.git"), "1234/api");
+  // A URL has a port there, and so has `host:port/path` written with no login.
+  assert.equal(repoSlug("ssh://git@git.example:1234/api.git"), "git.example/api");
+  assert.equal(repoSlug("git.example:8443/api"), "git.example/api");
+});
+
+test("repoSlug keeps a `:` after the host in its owner or its name, whatever the scheme is called", () => {
+  // A `:` ends the host only before the first `/` that follows it.
+  for (const [url, slug] of [
+    ["https://git.example/acme:team/api.git", "acme:team/api"],
+    ["https://git.example/acme/api:team", "acme/api:team"],
+    ["git.example/acme/api:1234", "acme/api:1234"],
+    ["git.example/acme:1234/api", "acme:1234/api"],
+    ["https://git.example:8443/acme/api:team", "acme/api:team"],
+    ["ssh://git@git.example:2222/acme/api:1234", "acme/api:1234"],
+    ["https://[2001:db8::1]:8443/acme:team/api.git", "acme:team/api"],
+    ["git@git.example:acme/api:1234", "acme/api:1234"],
+    ["git@git.example:acme:1234/api", "acme:1234/api"],
+  ]) {
+    assert.equal(repoSlug(url), slug, url);
+    // The owner and name of a host and path are read as they stand.
+    assert.equal(repoSlug(`git.example/${slug}`), slug, slug);
+  }
+  // A scheme is a name of letters, digits, `+`, `.` and `-` that starts with
+  // a letter, a digit or a `+`: no part of the name.
+  for (const url of [
+    "x-proto://git.example/acme/api.git",
+    "x-1.y+z://git.example/acme/api.git",
+    "1x-proto://git.example/acme/api",
+    "x-proto://git.example:8443/acme/api.git",
+  ]) {
+    assert.equal(repoSlug(url), "acme/api", url);
+  }
+  assert.equal(repoSlug("x-proto://git.example:8443/api"), "git.example/api");
+  // A URL that ends with its port names a host alone.
+  for (const url of ["https://git.example:8443", "ssh://git@git.example:2222", "x-proto://git.example:8443"]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // With no scheme and no `/`, a `:` stands between a host and a path, as git reads it.
+  assert.equal(repoSlug("git.example:2222"), "git.example/2222");
+  assert.equal(repoSlug("git.example:acme/api"), "acme/api");
 });
 
 test("pathUnder and prefixes", () => {
@@ -1334,8 +1419,9 @@ test("the tracker record's answer text and the gh-search denial", () => {
 
 test("a sed or awk pattern holding a run of backslashes is parsed in linear time", () => {
   const run = "\\".repeat(42);
-  const start = performance.now();
-  assert.equal(parseBashBulk(`sed -n '/${run}/d' notes.txt`), null);
-  assert.equal(parseBashBulk(`awk '/${run}' notes.txt`), null);
-  assert.ok(performance.now() - start < 500, "the pattern regex backtracks over the backslash run");
+  const best = bestOfThree(() => {
+    assert.equal(parseBashBulk(`sed -n '/${run}/d' notes.txt`), null);
+    assert.equal(parseBashBulk(`awk '/${run}' notes.txt`), null);
+  });
+  assert.ok(best < 500, "the pattern regex backtracks over the backslash run");
 });

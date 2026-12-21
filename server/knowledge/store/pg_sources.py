@@ -21,6 +21,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
+from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 
@@ -155,6 +156,28 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
         limit,
     )
     return [dict(r) for r in found]
+
+
+async def org_page(
+    org: str, scope: pg.Scope, after: tuple[str, str], *, limit: int
+) -> list[dict[str, Any]]:
+    """The org's active rows past `after` by (namespace, name), `limit` at most, in the
+    namespaces `scope` admits, but for a mirror's or an inactive namespace's
+    (`sources.org_sources_page`)."""
+    if not _held(org, *after):
+        return []
+    args = pg.Args(org, *after)
+    scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
+    limited = args(limit)
+    found = await pg.fetch(
+        f"SELECT {_SELECT} FROM {TABLE} k WHERE org = $1 AND active AND {NOT_RESERVED_PG}"
+        " AND NOT EXISTS (SELECT 1 FROM loom.namespaces n"
+        " WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active)"
+        f" AND (namespace, name) > ($2, $3){scoped}"
+        f" ORDER BY namespace, name LIMIT {limited}",
+        *args.values,
+    )
+    return [_row(r) for r in found]
 
 
 async def configs(org: str, namespace: str) -> list[str]:
@@ -427,6 +450,25 @@ async def assigned_page(after: tuple[str, str, str], *, limit: int) -> list[dict
     return [dict(r) for r in found]
 
 
+# The active mirrored assignments whose stored bound is above $1 (`sources._BOUND_ABOVE`):
+# the bound is a JSON integer in the assignment's JSON text. Each text is cast only where
+# it parses, so one malformed row is left out rather than failing the count.
+_BOUND_ABOVE = f"""
+SELECT count(*) AS n FROM {TABLE},
+LATERAL (SELECT CASE WHEN pg_input_is_valid(config_json, 'jsonb')
+    THEN config_json::jsonb -> '{ASSIGNMENT}' END AS assignment) a,
+LATERAL (SELECT CASE WHEN jsonb_typeof(a.assignment) = 'string'
+        AND pg_input_is_valid(a.assignment #>> '{{}}', 'jsonb')
+    THEN ((a.assignment #>> '{{}}')::jsonb -> 'permission_lag_bound_s')::text END AS bound) b
+WHERE {ASSIGNED} AND access = '{MIRRORED_ACCESS}'
+  AND CASE WHEN pg_input_is_valid(b.bound, 'bigint') THEN b.bound::bigint > $1 END
+"""
+
+
+async def count_bound_above(cap_s: int) -> int:
+    return int(await pg.fetchval(_BOUND_ABOVE, cap_s) or 0)
+
+
 async def crawl_approval_page(
     after: tuple[str, str, str], *, limit: int
 ) -> list[tuple[str, str, str]]:
@@ -575,15 +617,25 @@ async def connected_history(
     return [dict(r) for r in found]
 
 
+# Whether a row's stored options set `discover_org_wide` to true, as
+# `sources.discovers_org_wide` reads them: options that do not parse set nothing.
+_DISCOVERS = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
+    "AS discover_org_wide"
+)
+
+
 async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its config and worker subject, which the caller filters (`source_access`)."""
+    its config, worker subject and `discover_org_wide`, which the caller filters
+    (`source_access`)."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json FROM {TABLE} WHERE org = $1 "
+        f"worker_subject, config_json, {_DISCOVERS} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
@@ -592,14 +644,18 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
     return [dict(r) for r in found]
 
 
-def _served(scope: str) -> str:
+def _served(scope: str, *, mirrored_slack: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
-    heads, inside."""
+    (`sources._served_states`): the registry's filters, `scope` and the namespace
+    heads, inside. `mirrored_slack` also admits a shared mirrored Slack source."""
+    slack = (
+        f" OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack')" if mirrored_slack else ""
+    )
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
-    WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+    WHERE org = $1 AND active AND (access = '{NAMESPACE_ACCESS}'{slack})
+      AND credential_mode = 'shared'
       AND NOT {WORKER_HISTORY} AND {NOT_RESERVED_PG}
       AND NOT EXISTS (
           SELECT 1 FROM loom.namespaces n
@@ -624,7 +680,7 @@ LIMIT $4
 # The served sources whose oldest followed channel waits for its notice since $3 or earlier
 # (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
 # upstream string's NUL or lone surrogate escape), so only the small object
-# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# `follow_pending_oldest` ({id, name, since}; {since} alone for private channels) is cast:
 # the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
 def _notice_waiting(scope: str) -> str:
     return f"""
@@ -632,7 +688,7 @@ SELECT s.namespace, s.name,
        coalesce(o.oldest ->> 'id', '') AS channel_id,
        coalesce(o.oldest ->> 'name', '') AS channel_name,
        o.oldest ->> 'since' AS waiting_since,
-       count(*) OVER () AS waiting{_served(scope)}
+       count(*) OVER () AS waiting{_served(scope, mirrored_slack=True)}
 CROSS JOIN LATERAL (
     SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
 ) o

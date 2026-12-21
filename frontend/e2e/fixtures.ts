@@ -476,6 +476,8 @@ export interface RecordedCalls {
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
+  /** Every `knowledge.access.explain` body — a source's Explain access sends one per press. */
+  explain: Record<string, unknown>[];
   other: string[];
 }
 
@@ -613,11 +615,17 @@ export interface CodeRepoFixture {
   primary_namespace?: string;
 }
 
-// `knowledge.formats` as a server answers it with the reference extractor (every format
-// available): each known format sorted by name, with the extensions and media types that
-// name it (`server/core/document_formats.py`).
+// `knowledge.formats` as a server answers it with the reference extractor and a transcriber
+// (every format available): each known format sorted by name, with the extensions and media
+// types that name it (`server/core/document_formats.py`).
 const KNOWLEDGE_FORMATS = {
   formats: [
+    {
+      format: "audio",
+      extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"],
+      media_types: ["audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a"],
+      available: true,
+    },
     {
       format: "csv",
       extensions: ["csv", "tsv"],
@@ -648,6 +656,12 @@ const KNOWLEDGE_FORMATS = {
     { format: "sql", extensions: ["sql"], media_types: ["application/sql"], available: true },
     { format: "text", extensions: ["log", "rst", "text", "txt"], media_types: ["text/plain"], available: true },
     { format: "toml", extensions: ["toml"], media_types: ["application/toml"], available: true },
+    {
+      format: "video",
+      extensions: ["m4v", "mov", "mp4", "webm"],
+      media_types: ["video/mp4", "video/quicktime", "video/webm"],
+      available: true,
+    },
     {
       format: "xlsx",
       extensions: ["xlsx"],
@@ -1569,6 +1583,9 @@ export interface InstallOptions {
   ignoring?: Partial<Record<string, string[]>>;
   /** Ops a server a release behind does not serve: answered 404 `UNKNOWN_OP`. */
   absentOps?: string[];
+  /** Answer `knowledge.access.explain` with this (default: the answer for an item the
+   *  namespace does not hold). */
+  accessExplain?: { reads: boolean; codes: string[] };
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -1616,6 +1633,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     knowledge: [],
     audit: [],
     browse: [],
+    explain: [],
     other: [],
   };
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
@@ -1980,6 +1998,11 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.source.list_org":
+        return json(orgSourcesPage(body));
+      case "/v1/knowledge.access.explain":
+        calls.explain.push(body);
+        return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
       case "/v1/knowledge.source.worker_accounts":
         // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
         return json({ status: "unavailable", profiles: [] });
@@ -2170,6 +2193,46 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     return json({ rows: [], entries: [], total: 0, today: 0, truncated: false });
   });
   return calls;
+}
+
+/** A synced source's last error, past the 120 characters Health → Sources shows before Show all. */
+export const ORG_SOURCE_ERROR =
+  "The provider refused the folder listing: the credential's scope no longer covers the shared drive. Reconnect the account with read access to that drive, then sync again.";
+
+/** `knowledge.source.list_org` as the server answers an org admin: one page of a synced
+ *  source that failed and one that is current, and a live source whose breaker opened. */
+function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> {
+  if (body.rows === "live")
+    return {
+      sources: [],
+      live: [
+        {
+          namespace: NAMESPACE,
+          name: "warehouse",
+          engine: "clickhouse",
+          breaker: "open",
+          opened_at: "2026-09-19T10:00:00Z",
+          outcomes_24h: { searched: 40, "unavailable:timeout": 6, "unavailable:breaker_open": 3 },
+          org_cap: 4,
+        },
+      ],
+      next: null,
+    };
+  const row = { namespace: NAMESPACE, kind: "gdrive", lag_bound_s: 10_800, rate: null, can_retry: true };
+  return {
+    sources: [
+      {
+        ...row,
+        name: "handbook",
+        state: "not_syncing",
+        last_synced_at: "2026-09-19T09:00:00Z",
+        detail: ORG_SOURCE_ERROR,
+      },
+      { ...row, name: "runbooks", state: "current", last_synced_at: "2026-09-19T10:00:00Z", detail: "" },
+    ],
+    live: [],
+    next: null,
+  };
 }
 
 /** namespace.inventory as the server sends it, for a namespace with one user and one agent. */
@@ -2993,6 +3056,7 @@ export const ROUTES = [
   "/tasks",
   "/admin/review_queue",
   "/admin/health",
+  "/admin/health?tab=sources",
   "/admin/guardrails",
   "/admin/policies",
   "/admin/suites",

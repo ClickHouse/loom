@@ -135,8 +135,8 @@ async def test_cache_misses_are_reported_as_estimated_tokens(
 
     reported: list[tuple[str, int, bool]] = []
     # The process cache keys by org: a call for no org is never cached.
-    monkeypatch.setattr("server.embedding._cache.request_org", lambda: "acme")
-    monkeypatch.setattr("server.observability.genai.request_org", lambda: "acme")
+    monkeypatch.setattr("server.embedding._cache.cache_org", lambda: "acme")
+    monkeypatch.setattr("server.observability.genai.cache_org", lambda: "acme")
     monkeypatch.setattr(
         "server.embedding.gemini.report_embed",
         lambda model, tokens, *, estimated=False: reported.append((model, tokens, estimated)),

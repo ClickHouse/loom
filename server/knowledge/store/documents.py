@@ -19,10 +19,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -1099,6 +1105,19 @@ async def copies_owed(
     )
 
 
+async def prefixes_owed(org: str, namespace: str, prefixes: list[str], actor: str) -> set[str]:
+    """Which of `prefixes` hold an address whose live newest commit, written by `actor`,
+    still waits on its publication to ClickHouse under the Postgres authority, in one
+    statement (`pg_documents.owed_prefixes`); none under the ClickHouse authority."""
+    from server.core import pg
+
+    if not pg.enabled() or not prefixes:
+        return set()
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_prefixes(org, namespace, prefixes, actor)
+
+
 async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
     """(address, revision, deleted) of the namespace's heads, any writer, whose newest
     commit still waits on its publication to ClickHouse under the Postgres authority
@@ -1891,7 +1910,10 @@ def build_document_row(
     its own stores none (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
     `content_sha256` is not settable: it is recomputed from the row's final title +
     content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
-    list: one passed `access_json` is refused.
+    list: one passed `access_json` is refused. A permission list is stored only in a
+    mirror, where each reader's own access decides: a row that holds one in any other
+    namespace, whose every reader would read it, is refused (422
+    `access_list_not_in_mirror`) before either authority's store is written.
     """
     unknown = set(fields) - (set(DOCUMENT_COLUMNS) - {"content_sha256"})
     if unknown:
@@ -1952,6 +1974,12 @@ def build_document_row(
     missing = [c for c in _REQUIRED_DOCUMENT_COLUMNS if c not in row]
     if missing:
         raise ValueError(f"build_document_row: missing {missing}")
+    if row["access_json"] and not is_mirror_name(row["namespace"]):
+        raise ValidationError(
+            f"a document with an access list is stored only in a mirror; {row['namespace']!r} "
+            "is an ordinary namespace, whose every reader would read it",
+            reason="access_list_not_in_mirror",
+        )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 

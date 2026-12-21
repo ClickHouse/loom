@@ -407,8 +407,8 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "otherwise, as the MCP tool `loom_<op>`. The identity "
         "fields (`org`, `namespace`, `agent`, `user_id`, `session_id`) are filled from the "
         "token and the MCP session when a transport can; for an HTTP call with no "
-        "token on a single-user server, the install's org on every op but `code.*` and "
-        "`tracker.*` (which keep their plane's), and on [some ops](../http-api.md#request) "
+        "token on a single-user server, the install's org on every op but `code.*` (which "
+        "keep their plane's), and on [some ops](../http-api.md#request) "
         "its namespace and agent; see "
         "[identities and namespaces](../../concepts/identities-and-namespaces.md). The "
         "[operations index](../operations.md) explains role, kind and the MCP `all` "
@@ -771,15 +771,17 @@ def render_journalled_removals() -> str:
 
 def render_journalled_fields() -> str:
     """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS`,
-    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS`: the rule that gives a change its effect,
-    where its record is filed, the op or route that makes a widening change again (or why
-    none does), and the migration from which it is journalled."""
+    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this build does not
+    define, `PENDING_SETTINGS`): the rule that gives a change its effect, where its record
+    is filed, the op or route that makes a widening change again (or why none does), and
+    the migration from which it is journalled."""
     from server.core.governance_fields import (
         GOVERNANCE_TABLES,
         GOVERNED_FIELDS,
         GOVERNED_SETTINGS,
         ORDINARY_FIELDS,
         OVERRIDE_LIMITS,
+        PENDING_SETTINGS,
         QUOTA_UNIT_RULES,
         FieldRule,
     )
@@ -788,7 +790,9 @@ def render_journalled_fields() -> str:
         notes = []
         if rule.kind == "per_value" and rule.values:
             named = ", ".join(f"{v} {e or 'nothing'}" for v, e in sorted(rule.values.items()))
-            notes.append(f"{named}; another value both")
+            notes.append(f"{named}; another value unclassified")
+        if rule.kind == "rank":
+            notes.append(" < ".join(rule.order))
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
             if 0 in rule.unlimited:
@@ -835,11 +839,12 @@ def render_journalled_fields() -> str:
         row("`loom.runtime_overrides`", f"`value.limit` of `tenant.quota` in `{unit}`", rule)
         for unit, rule in sorted(QUOTA_UNIT_RULES.items())
     ]
-    rows += [row("setting", f"`{name}`", rule) for name, rule in sorted(GOVERNED_SETTINGS.items())]
+    defined = {n: r for n, r in GOVERNED_SETTINGS.items() if n not in PENDING_SETTINGS}
+    rows += [row("setting", f"`{name}`", rule) for name, rule in sorted(defined.items())]
     return "\n".join(
         [
             f"{len(GOVERNANCE_TABLES)} governance tables, {len(GOVERNED_FIELDS)} governed fields, "
-            f"{len(OVERRIDE_LIMITS)} override kinds, {len(GOVERNED_SETTINGS)} governed settings "
+            f"{len(OVERRIDE_LIMITS)} override kinds, {len(defined)} governed settings "
             f"and {len(ORDINARY_FIELDS)} ordinary columns.\n",
             "| Table | Field | Rule | Filed on | Made again by | Since migration |",
             "| --- | --- | --- | --- | --- | --- |",

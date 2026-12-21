@@ -48,7 +48,8 @@ Reads take no lease: they read `FINAL`.
   address under `repo-doc:<id>:`, live or deleted, whatever its tags. It goes by the
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
-  `repo:<id>` tag, its 10-hex id or its git remote, and is stored as the id;
+  `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
+  and a name, and is stored as the id;
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 
@@ -102,8 +103,9 @@ read reaches a mirror.
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
-   `knowledge.move` and `knowledge.source.exclude` call `assert_not_held` before they
-   write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
+   `knowledge.move`, `knowledge.source.exclude` and a `knowledge.source.held` purge,
+   which deletes a document's versions below its rewrite, call `assert_not_held` before
+   they write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
@@ -360,10 +362,12 @@ has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
-`cityHash64(namespace, source_uri)`, a chunk version by its `version_id` (chunk-term
-posting rows store no address), an original by `(namespace, sha)`. `DOC_FILTER_KINDS`
+`cityHash64(namespace, source_uri)`, a row an item owns (a link or an alias) by
+`cityHash64(namespace, owner_uri)` over the same hashes, a chunk version by its
+`version_id` (chunk-term posting rows store no address), an original by
+`(namespace, sha)`. `DOC_FILTER_KINDS`
 names the kind of each document table; `DOC_FILTER_EXEMPT` names the census tables with a
-`source_uri` column that the filter leaves alone and why
+`source_uri` or `owner_uri` column that the filter leaves alone and why
 (`tests/unit/test_doc_filter_coverage.py` keeps both complete). Every statement of a
 document step, `count_then_mutate` and the explicit reads and deletes alike, appends the
 filter of its block (`doc_filter_sql`). A filter has three modes:
@@ -417,7 +421,8 @@ type): the document steps again under the `include` filter of exactly those docu
 namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
 ([authority migration](authority-migration.md)), then their residue per address
 (`census.document_residue`). The index is rebuilt once per call when any released document
-had vectors. A page whose documents overflow one filter runs as two halves, down to one
+had vectors. The runners and the rebuild run inside `journalled_by("erasure.request")`: the
+erasure's governance record covers what they delete, as it covers its saga's steps. A page whose documents overflow one filter runs as two halves, down to one
 document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
 (an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
 the next pass. A stopped pass writes nothing more, since another replica may hold the worker

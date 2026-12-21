@@ -89,6 +89,11 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: what its reader counted in the last turn that reported it,
    *  by name. Absent from an older server. */
   reader_stats?: Record<string, number>;
+  /** Only on an assigned source: true when its worker's field profile changed after copies
+   *  were made, so some may hold what the earlier one let leave, until a full listing sends
+   *  every document again or finds it current and runs its absence check. Absent from an
+   *  older server. */
+  profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -122,6 +127,17 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
+  /** How many values the source's documents hold aside, counted to 201; null for a
+   *  source whose copies are in a mirror or when the count could not be read, absent
+   *  from an older server. */
+  held_now?: number | null;
+  /** Credential-shaped values the last turn masked. Absent from an older server. */
+  secrets_masked?: number;
+  /** Credential-shaped values the last turn held apart behind a placeholder. */
+  secrets_held?: number;
+  /** Documents the last turn did not write because the source's secret policy refuses
+   *  a document that holds a credential-shaped value. */
+  documents_refused?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -137,6 +153,11 @@ export interface AccessRule {
   later_matches?: boolean | null;
   /** The provider's shares the permission check does not follow. */
   limits?: string[];
+  /** A mirrored source assigned to a worker: the seconds each copy's access list is
+   *  trusted, as reads apply it now; null or absent for any other source. */
+  permission_lag_bound_s?: number | null;
+  /** The source's own bound is above the deployment's cap, which reads apply instead. */
+  capped?: boolean;
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
@@ -399,6 +420,13 @@ export interface KnowledgeSource {
   access: string;
   /** Who reads the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
+  /** A source assigned to a worker subject, answered to a namespace admin alone: copies
+   *  whose access list is past the source's bound now (left out when they could not be
+   *  counted), documents its last turn could not store for want of a list, and those its
+   *  worker kept back because the server stored no lists. Absent to anyone else. */
+  access_stale?: number | null;
+  access_missing?: number | null;
+  withheld_n1?: number | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -421,6 +449,11 @@ export interface KnowledgeSource {
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
    *  any other kind, absent from an older server. */
   optout_reaction?: string;
+  /** What the source's document writes do with a credential-shaped value; "" follows the
+   *  deployment default. Absent from an older server. */
+  secret_policy?: string;
+  /** How many allow patterns the source keeps; the patterns are not answered. */
+  secret_allow_pattern_count?: number;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -503,7 +536,15 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** slack: who reads the copies of the private channels it reads; absent for public channels. */
+  private_channels?: { access: PrivateAccess } | null;
+  /** slack: a person stated that the namespace's readers are its private channels' audience. */
+  audience_attested?: boolean | null;
 }
+
+/** Who reads a private slack source's copies: each channel's current members, or every
+ *  reader of the namespace. Set when the source is added. */
+export type PrivateAccess = "members" | "namespace";
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
  *  the kind's default applies. */
@@ -674,6 +715,10 @@ export interface KnowledgeSourceList {
   accepts_sources?: boolean;
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
+  /** Whether a slack source may read private channels here, for a caller who may add
+   *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
+   *  older server. */
+  slack_private_channels?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
@@ -726,6 +771,22 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What an assigned source's access counts say to a namespace admin, as `loom knowledge
+ *  source list` words them: each part only when its count is above zero; "" when every
+ *  count is zero or the server answered none (any other caller). */
+export function accessCountsLine(
+  source: Pick<KnowledgeSource, "access_stale" | "access_missing" | "withheld_n1">,
+): string {
+  const parts: string[] = [];
+  const stale = source.access_stale ?? 0;
+  const missing = source.access_missing ?? 0;
+  const kept = source.withheld_n1 ?? 0;
+  if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
+  if (missing > 0) parts.push(`${missing} documents not stored because they have no list`);
+  if (kept > 0) parts.push(`${kept} kept back by the worker`);
+  return parts.join("; ");
 }
 
 export interface KnowledgeSourceProbe {
@@ -903,6 +964,9 @@ export interface AccessRuleWords {
   limits: string[];
   /** How a token that is no person reads; "" unless the provider's permissions decide. */
   token: string;
+  /** How long each copy's access list is trusted, and whether the deployment's cap cuts
+   *  the source's own bound; "" unless the server answers a bound. */
+  bound: string;
   /** Whether Loom keeps a copy; "" when the server does not say. */
   copy: string;
   /** Whether later matches are imported; "" when the server does not say. */
@@ -976,6 +1040,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       policy: "This server does not say who can read the copies.",
       limits: [],
       token: "",
+      bound: "",
       copy: "",
       later: "",
     };
@@ -1008,6 +1073,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       !worker && PERMISSION_POLICIES.includes(code)
         ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
         : "",
+    bound: boundWords(rule),
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -1023,6 +1089,16 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
             : "Only the files selected are imported."
           : "",
   };
+}
+
+/** How long a mirrored source's copies trust their access lists; "" without a bound. */
+function boundWords(rule: AccessRule): string {
+  const bound = rule.permission_lag_bound_s;
+  if (!bound) return "";
+  const trusted = `Each copy's access list is trusted for ${durationWords(bound)} after the worker read it`;
+  return rule.capped
+    ? `${trusted}: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.`
+    : `${trusted}.`;
 }
 
 /** Seconds as their largest whole unit: "5 minutes", "6 hours", "1 day". */
@@ -1825,6 +1901,10 @@ function documentsWord(n: number): string {
  *  turn may retire, and the label of that state in the source's details. */
 export const RETIREMENT_HELD = "Retirement held";
 
+/** The badge of an assigned source whose field profile changed after its copies were made
+ *  (`sync.profile_changed`). */
+export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
+
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -2028,6 +2108,10 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
+  if (sync.secrets_masked)
+    parts.push(`${sync.secrets_masked} ${sync.secrets_masked === 1 ? "secret" : "secrets"} masked`);
+  if (sync.secrets_held) parts.push(`${sync.secrets_held} ${sync.secrets_held === 1 ? "secret" : "secrets"} held`);
+  if (sync.documents_refused) parts.push(`${sync.documents_refused} refused for a secret`);
   return parts.join(" · ");
 }
 
@@ -2037,6 +2121,7 @@ const REASON_LABEL: Record<string, string> = {
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
+  profile_refused: "refused by the field profile",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -2097,6 +2182,28 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
 };
 
+/** A private slack source's description, in place of `KIND_FORM.slack.about`. */
+export const SLACK_PRIVATE_ABOUT =
+  "The threads of private Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history, channels:read, groups:history, groups:read, users:read and users:read.email. Add reactions:read for an opt-out reaction. Loom refuses a token that can read direct messages, or that can write. Invite the app to each channel.";
+
+/** What the Private channels section of a slack add says. */
+export const SLACK_PRIVATE_WORDS = {
+  legend: "Private channels",
+  read: "Read private channels instead of public ones",
+  readHelp:
+    "A namespace reads either the public or the private channels of one workspace. Who reads the copies is set now and cannot be changed later.",
+  access: "Who can find the copies",
+  members: "Members of each channel",
+  membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
+  namespace: (title: string) => `Everyone with access to ${title}`,
+  namespaceHint: "Includes people who are not members of the channel.",
+  attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
+  restrict:
+    "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
+  command: (namespace: string) => `loom namespace set ${namespace} classification=restricted --apply`,
+  guide: "Restricted namespaces",
+};
+
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
@@ -2149,6 +2256,10 @@ export interface SourceForm {
   backfillDays: string;
   /** slack: the person said each channel's members were told; cleared by `slackFormChange`. */
   membersNotified: boolean;
+  /** slack: who reads the copies of the private channels it reads; "" reads public channels. */
+  privateChannels: "" | PrivateAccess;
+  /** slack, namespace access: the person said the namespace's readers are the audience. */
+  audienceAttested: boolean;
   /** slack: a contact for removal requests, added to the notice shown; never sent. */
   contact: string;
   /** slack: Follow channels, and its include and exclude patterns as typed, one a line. */
@@ -2200,6 +2311,8 @@ export function emptySourceForm(): SourceForm {
     channels: "",
     backfillDays: "30",
     membersNotified: false,
+    privateChannels: "",
+    audienceAttested: false,
     contact: "",
     follow: false,
     followInclude: "",
@@ -2320,6 +2433,8 @@ function zoomProblems(ids: string[]): string[] {
 
 // A slack channel's id, and the links that name one (server/knowledge/domain/slack.py).
 const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
+// A private source's channel id also starts with G (PRIVATE_CHANNEL_ID_RE there).
+const PRIVATE_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
 const ARCHIVES_RE = /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
 const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
 // A message's link: its `p` and 16 digits, or a reply's `thread_ts`.
@@ -2442,12 +2557,13 @@ export function backfillDaysValid(days: string): boolean {
 /** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
  *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
  *  link, or anything else, is kept as typed so `configProblems` names it. Duplicates are
- *  dropped, the order kept. */
-export function slackChannelIds(text: string): string[] {
+ *  dropped, the order kept. A private source (`priv`) also takes a `G` id. */
+export function slackChannelIds(text: string, priv = false): string[] {
+  const id = priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE;
   return pieces(text, /[\r\n]+/, (line) => {
     const p = line.trim();
     if (!p || MESSAGE_LINK_RE.test(p)) return p;
-    if (CHANNEL_ID_RE.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
+    if (id.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
     const linked = ARCHIVES_RE.exec(p)?.[1] ?? CLIENT_RE.exec(p)?.[1];
     return linked ? linked.toUpperCase() : p;
   });
@@ -2457,18 +2573,19 @@ export function slackChannelIds(text: string): string[] {
  *  source with Follow channels on may name no channel, and its follow item takes one of
  *  the MAX_SLACK_CHANNELS items, as the server counts it. */
 function slackProblems(f: SourceForm): string[] {
-  const ids = slackChannelIds(f.channels);
+  const priv = f.privateChannels !== "";
+  const ids = slackChannelIds(f.channels, priv);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
   const cap = slackChannelCap(f.follow);
   if (ids.length > cap) {
     problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
   }
-  for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
+  for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
       MESSAGE_LINK_RE.test(line)
         ? `${line}: a message link; link the channel (…/archives/C…), or exclude the thread with an exclusion rule`
-        : `Not a public channel link or id: ${line}`,
+        : `Not a ${priv ? "" : "public "}channel link or id: ${line}`,
     );
   }
   if (!backfillDaysValid(f.backfillDays)) problems.push(BACKFILL_PROBLEM);
@@ -2640,6 +2757,18 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
   return Object.keys(options).length ? { kind_options: options } : {};
 }
 
+/** A slack add's `kind_options`: the author tags chosen and the private channels' access,
+ *  with the audience statement for namespace access; none for public channels and the
+ *  kind's default tags. */
+function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.privateChannels ? { private_channels: { access: f.privateChannels } } : {}),
+    ...(f.privateChannels === "namespace" && f.audienceAttested ? { audience_attested: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2651,7 +2780,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       name: normalisedName(f.name),
       kind: f.kind,
       items: [
-        ...slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+        ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
       ],
       credential: f.credential.trim(),
@@ -2659,7 +2788,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       members_notified: f.membersNotified,
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
-      ...authorTagsBody(f.authorTags),
+      ...slackKindOptions(f),
       dry_run: dryRun,
     };
   return {
@@ -2689,14 +2818,15 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
   // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check.
+  // changing them keeps the check. A slack source's private access is: the check reads
+  // other scopes and channels for it, and its notice names who finds the copies.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
-  return JSON.stringify(checked);
+  return JSON.stringify(f.kind === "slack" ? { ...checked, private_channels: f.privateChannels } : checked);
 }
 
 /** `next` with the members' statement cleared when what it was given for changed: the
@@ -3021,7 +3151,29 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   archived_on: "the archive date",
   preferred_sources: "the preferred sources",
+  secret_policy: "the secret policy",
+  secret_allow_patterns: "the allow patterns",
 };
+
+/** The secret policies a namespace admin picks from, in the order the dialog lists them. */
+export const SECRET_POLICY_OPTIONS = [
+  { value: "", label: "Deployment default", hint: "The policy the deployment sets for every source." },
+  { value: "redact", label: "Mask", hint: "The value is replaced with [secret removed: kind]." },
+  {
+    value: "hold",
+    label: "Hold apart",
+    hint: "The value is kept sealed apart behind a placeholder, out of search and fetch.",
+  },
+  { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
+] as const;
+
+/** The allow patterns a textarea holds: one per line, blank lines dropped. */
+export function allowPatterns(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
 
 /** An add's words: it sends the mining switch only to turn mining off. */
 export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
@@ -3913,7 +4065,7 @@ export const ASSIGN_WORDS = {
   trustWrong: "Enter a whole number from 1, or leave it empty.",
   limitsLater: "Limits show when you review",
   limits: (floor: number, ceiling: number, fallback: number) =>
-    `Between ${durationWords(floor)} and ${durationWords(ceiling)} on this deployment; ${durationWords(fallback)} when left empty`,
+    `Between ${durationWords(floor)} and ${durationWords(ceiling)}, the cap a platform admin sets for this deployment; ${durationWords(fallback)} when left empty`,
   ofThePeople: (title: string) => `Of the people who can see ${title}:`,
   named: (count: number, listed: boolean) =>
     listed
@@ -3936,4 +4088,43 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
+  widens: (copies: number, grants: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
+  reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
+
+/** One value a source's documents hold aside (`knowledge.source.held`). */
+export interface HeldItem {
+  item_id: string;
+  source_uri: string;
+  title: string;
+  kind: string;
+  revision: number;
+  chunk_idx: number;
+  /** The text around the value: its placeholder, every other credential masked. */
+  preview: string;
+  held_at: string;
+}
+
+/** A `knowledge.source.held` answer: a list's page, or a release's or a purge's result. */
+export interface HeldAnswer {
+  items: HeldItem[];
+  next_cursor: string;
+  item_id: string;
+  state: "" | "released" | "purged";
+  /** The document was rewritten now; false: its next write applies the decision. */
+  rewritten: boolean;
+  revision: number;
+}
+
+/** The toast after a release or a purge. */
+export function heldDoneWords(out: HeldAnswer): string {
+  const done = out.state === "purged" ? "Purged" : "Released";
+  return out.rewritten ? `${done} as revision ${out.revision}` : `${done}; the next write of this document applies it`;
+}
+
+/** The link of a source row's held values: "Held (N)", "Held (200+)" past a page. */
+export function heldLinkText(n: number): string {
+  return n > 200 ? "Held (200+)" : `Held (${n})`;
+}

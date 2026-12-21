@@ -32,9 +32,11 @@ _OBJECTS = [
     "tracker_restricted_repos_json",
     "process_cache_entries",
     "router_identity_lookup_keys",
+    "code_shard_group_namespaces",
 ]
 # An object whose entries the field also checks needs a sample with real entries.
 _OBJECT_SAMPLES = {
+    "code_shard_group_namespaces": ' {"a": ["code-b"]} ',
     "llm_max_tokens_overrides": ' {"hyde": 64} ',
     "latency_budget_overrides": ' {"memory.search": "2x"} ',
     "rerank_endpoints_json": ' {"gw": "https://rerank.example/v1"} ',

@@ -27,6 +27,16 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
+    ("server.knowledge.store.item_links", "LINK_COLUMNS", "loom.item_links", frozenset()),
+    ("server.knowledge.store.item_links", "ALIAS_COLUMNS", "loom.address_aliases", frozenset()),
+    (
+        "server.knowledge.store.item_links",
+        "DERIVATION_COLUMNS",
+        "loom.item_derivations",
+        frozenset(),
+    ),
+    ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
+    ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
     ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
@@ -35,7 +45,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.live.store.sources", "COLUMNS", "loom.live_sources", frozenset()),
     ("server.live.store.sources", "SPEC_COLUMNS", "loom.live_specs", frozenset()),
-    ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
+    ("server.knowledge.domain.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
         "server.identity.store.instance_transfers",
         "COLUMNS",
@@ -139,6 +149,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.code.store.index.paths_staging",
+        "BATCH_COLS",
+        "loom.code_paths_batches",
+        frozenset(),
+    ),
+    (
         "server.code.store.index.rows",
         "CODE_COVERAGE_FILE_COLS",
         "loom.code_coverage_files",
@@ -206,6 +222,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
     ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
     ("server.code.store.index.pr_decision_reads", "ReadRow", "loom.code_pr_decision_reads"),
+    ("server.identity.store.ontology_refs", "RefRow", "loom.ontology_code_refs"),
 ]
 
 

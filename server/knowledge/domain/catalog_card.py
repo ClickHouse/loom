@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic import ValidationError as ModelError
 
+from server.core.content_tag import CONTENT
 from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
@@ -61,6 +62,9 @@ LOOM_FIELDS = frozenset({"source", "source-kind", "source-id", "repo", "reposito
 # Item keys whose copies carry the key, so an item's tags reach them.
 TAGGABLE_ITEM_TYPES = ("channel",)
 CHANNEL_ITEM = "channel:"  # a chat channel's item key: `channel:<id>`
+# An item row's `confirmation`: read, or a followed channel waiting for its notice.
+CONFIRMED = "confirmed"
+PENDING_NOTICE = "pending_notice"
 
 
 def item_key_of(uri: str) -> str:
@@ -412,7 +416,7 @@ ExampleField = Annotated[
 
 
 class CardExample(ClosedModel):
-    query: str = Field(
+    query: Annotated[str, CONTENT] = Field(
         min_length=1,
         max_length=EXAMPLE_QUERY_MAX,
         description="A question the source answers, at most 200 characters.",
@@ -558,14 +562,21 @@ class Viewer:
     platform_admin: bool
 
 
-def visible_item(item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer) -> Visibility:
+def visible_item(
+    item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, *, pending: bool = False
+) -> Visibility:
     """What a viewer sees of a catalogue item, the one function that decides it. An item
     of a source shown to every reader of its namespace: full. A mirrored item: full to a
     reader its copies' access lists admit (counted from the rows that admit it) and to a
     platform admin (every row counted); name_only to a namespace admin otherwise (its
     name, confirmation, follow state and listing state); hidden to anyone else. A private
     item with no copies, or none counted under it (`counted_per_item`), is admitted to no
-    one."""
+    one. A channel waiting for its notice (`pending`) has no copies yet: a public one is
+    full to every reader, a private one full to a namespace or platform admin and hidden
+    to anyone else."""
+    if pending:
+        admin = viewer.namespace_admin or viewer.platform_admin
+        return "full" if not item_private or admin else "hidden"
     if not mirrored and not item_private:
         return "full"
     if (mirrored and admitted) or viewer.platform_admin:

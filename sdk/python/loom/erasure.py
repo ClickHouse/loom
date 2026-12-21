@@ -8,7 +8,7 @@ assert result["status"] == "completed"
 # What the person wrote under their own account is filed under another user id and stays
 left = result["memories_written_left"]  # [{"namespace": "team-x", "memories": 2}]
 
-# Erase one person's words in meetings and chats: preview, then erase what it answered
+# Erase one person's words and items across sources: preview, then erase what it answered
 ids = {"emails": ["ana@acme.com"], "slack_user_ids": [], "speaker_names": []}
 answer = await admin.erasure.speaker_preview(namespaces=["eng"], emails=ids["emails"])
 started = await admin.erasure.request_speaker_from_preview(
@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 _IDENTIFIER_KEYS = ("emails", "slack_user_ids", "speaker_names")
+CHAT_KIND = "slack"  # a matched id of this kind is a chat member id the erasure keys
+_NO_IDENTIFIER = (
+    "this preview names the person by upstream ids alone: an erasure needs an email, a "
+    "Slack member id or a name, and the change-history rows and mirror copies the preview "
+    "lists are for review only"
+)
 
 
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
@@ -56,9 +62,13 @@ def speaker_request_from_preview(
     record the server keeps for 90 days) and the namespaces the answer checked, never
     those it left unchecked; its selection holds only the edits, each listed document
     whose selected names are not all its matched names ([] leaves it out), so the body
-    never grows with the person's documents. `report_id` names the removal request the
-    erasure answers: the erasure takes it and resolves it when it finishes. ValueError for
-    a token that names no title of the preview, before anything is sent."""
+    never grows with the person's documents. Each chat member id the preview matched
+    joins `slack_user_ids`, as it keyed every block the request names; an id the preview
+    left out is matched in no block. The other matched ids, the change-history rows and
+    the mirror lines are answered for review and enter no request. `report_id` names the removal
+    request the erasure answers: the erasure takes it and resolves it when it finishes.
+    ValueError, before anything is sent, for a token that names no title of the preview, and
+    for a preview by upstream ids alone, which names no identifier an erasure takes."""
     request = preview.get("request") or {}
     answer = preview.get("answer") or {}
     given = request.get("identifiers") or {}
@@ -74,6 +84,8 @@ def speaker_request_from_preview(
             identifiers["slack_user_ids"] = _added(
                 identifiers["slack_user_ids"], list(r.get("member_ids") or [])
             )
+        chat = [m["id"] for m in block.get("matched_ids") or [] if m.get("kind") == CHAT_KIND]
+        identifiers["slack_user_ids"] = _added(identifiers["slack_user_ids"], chat)
         for d in block.get("documents") or []:
             names = list(d.get("selected_names") or [])
             if set(names) != set(d.get("matched_names") or []):
@@ -87,6 +99,8 @@ def speaker_request_from_preview(
     for token in keep_titles:
         if token not in listed:
             raise ValueError(f"keep_titles names no title of this preview: {token}")
+    if not any(identifiers.values()):
+        raise ValueError(_NO_IDENTIFIER)
     scope = {
         "preview_id": str(answer.get("preview_id") or ""),
         "namespaces": namespaces,
@@ -256,27 +270,42 @@ class ErasureClient:
         emails: Sequence[str] = (),
         slack_user_ids: Sequence[str] = (),
         speaker_names: Sequence[str] = (),
+        upstream_ids: Sequence[str] = (),
+        left_out_slack_user_ids: Sequence[str] = (),
         selection: Mapping[str, Mapping[str, list[str]]] | None = None,
         earlier: Mapping[str, Mapping[str, list[str]]] | None = None,
         earlier_revisions: Mapping[str, Mapping[str, int]] | None = None,
     ) -> dict[str, Any]:
-        """Preview one person's words in meetings and chats: the documents and turns that
-        match, what could not be checked, names they may appear under, titles naming
-        them, documents on legal hold, and the decisions that quote or name them.
-        `["*"]` searches every namespace with meetings or chats (org admin); past the
+        """Preview one person's words and items across sources: the meeting, chat and
+        written-thread documents and turns that match, each upstream id matched with the
+        step that found it (`matched_ids`, in clear for you only), a repository's
+        change-history rows by their login (`code_rows`), the mirrors of per-item sources,
+        what could not be checked, names they may appear under, titles naming them,
+        documents on legal hold, the decisions that quote or name them, and the forms a
+        text may name them by (`search_forms`). `upstream_ids` are KIND:ID accounts
+        (github:octo). `left_out_slack_user_ids` are member ids the preview found from an
+        email that are not this person's: no block matches by them, and the request
+        `speaker_request_from_preview` builds leaves them out. `["*"]` searches every
+        namespace with meetings, chats or their change history (org admin); past the
         setting `erasure_preview_org_max_namespaces` it is refused 422
-        `preview_org_too_large`, so name the namespaces, 500 a call. Changes nothing in
-        the sources: it writes an audit row with hashed identifiers and its record
-        (addresses and hashes, kept 90 days), and answers the record's `preview_id`,
-        which `speaker_request_from_preview` puts in the erasure request."""
+        `preview_org_too_large`, so name the namespaces, 500 a call.
+        Changes nothing in the sources: it writes an audit row with hashed identifiers and
+        its record (addresses and hashes, kept 90 days), and answers the record's
+        `preview_id`, which `speaker_request_from_preview` puts in the erasure request."""
+        identifiers: dict[str, Any] = {
+            "emails": list(emails),
+            "slack_user_ids": list(slack_user_ids),
+            "speaker_names": list(speaker_names),
+        }
+        # Sent only when given, so a preview without them works against an older server.
+        if upstream_ids:
+            identifiers["upstream_ids"] = list(upstream_ids)
+        if left_out_slack_user_ids:
+            identifiers["left_out_slack_user_ids"] = list(left_out_slack_user_ids)
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespaces": list(namespaces),
-            "identifiers": {
-                "emails": list(emails),
-                "slack_user_ids": list(slack_user_ids),
-                "speaker_names": list(speaker_names),
-            },
+            "identifiers": identifiers,
         }
         for key, value in (
             ("selection", selection),
@@ -344,4 +373,4 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.list", payload)
 
 
-__all__ = ["ErasureClient", "speaker_request_from_preview"]
+__all__ = ["CHAT_KIND", "ErasureClient", "speaker_request_from_preview"]

@@ -34,8 +34,8 @@ from tests.unit.docs_cli import (
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 ORIGIN = "https://git.example/acme/api.git"
 # What the lookup asks `code.repos` for in a checkout of ORIGIN, and how a line names
-# the repository: its `owner/name`, and its `host/owner/name`.
-ASKED, NAMED = "acme/api", "git.example/acme/api"
+# the repository: its host and path, the `host/owner/name`.
+ASKED = NAMED = "git.example/acme/api"
 
 
 @pytest.fixture
@@ -737,7 +737,7 @@ def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_use
     wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str], mode: tuple[str, ...]
 ) -> None:
     """Fails when `code.repos` is asked for more of an origin whose URL holds user info
-    than its `owner/name`, or when the line for a repository the server does not know
+    than its host and path, or when the line for a repository the server does not know
     names it otherwise than by its `host/owner/name`."""
     origin = ORIGIN.replace("://", "://ci:made-up@")
     subprocess.run(["git", "remote", "set-url", "origin", origin], cwd=branch, check=True)

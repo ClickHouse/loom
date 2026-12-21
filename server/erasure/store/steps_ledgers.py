@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -806,6 +806,26 @@ async def delete_code_search_trace_by_user(
     return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch)
 
 
+# The pages of cut live results: wide ZSTD rows with no projection, deleted by a
+# lightweight `DELETE FROM` (`LIGHTWEIGHT_PURGE_TABLES`).
+_LIVE_HANDLES = ("loom.live_handles",)
+
+
+async def delete_live_handles_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await _delete_many(_LIVE_HANDLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_live_handles_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The user's stored live result pages: those filed under the user id and those
+    stored with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_LIVE_HANDLES, org, CODE_CALLER, params, ch)
+
+
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.
 # Plain MergeTrees, no soft-delete → ALTER DELETE.
 
@@ -874,6 +894,19 @@ _REPORT_SCRUB = (
 )
 
 
+@asynccontextmanager
+async def _writers_fence(lease: str, ch: _CHClient | None) -> AsyncIterator[Callable[[bool], None]]:
+    """The write fence `lease` of the reports or the corrections, which ClickHouse-only
+    writers write inside. Under the Postgres authority no build writes either ClickHouse
+    table, so none is taken: its rows are the ones the first boot copied, frozen, and
+    `pg_reports.delete` and `pg_corrections.delete` erase the heads."""
+    if pg.enabled():
+        yield lambda _: None
+        return
+    async with lease_writes.fenced(lease, ch=ch) as uncertain:
+        yield uncertain
+
+
 async def delete_knowledge_reports_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -883,7 +916,7 @@ async def delete_knowledge_reports_by_user(
     and counts in sequence: a replica behind an acknowledged report counts none."""
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(report_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -907,7 +940,7 @@ async def delete_knowledge_reports_by_namespace(
 ) -> int:
     """Runs inside the reports' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(report_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -946,7 +979,7 @@ async def delete_corrections_by_user(
     client = ch or _default_client()
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
-    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(correction_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             resting = await client.query_all(
@@ -985,7 +1018,7 @@ async def delete_corrections_by_namespace(
 ) -> int:
     """Runs inside the corrections' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(correction_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(

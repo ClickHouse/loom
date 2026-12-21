@@ -16,20 +16,22 @@ write and is listed as no exception.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.operations.reply_shape import ReplyChars
 
 # What settles a marked conflict; `conflicts.propose_revision` suggests only these.
 SettleDecision = Literal["revise", "contract", "allow"]
 ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
-class ConflictsListInput(BaseModel):
+class ConflictsListInput(ReplyChars):
     org: str
     namespace: str
     # At most this many rows, 1-500, newest version first.
@@ -232,7 +234,7 @@ class ConflictsBulkAcceptOutput(BaseModel):
     failed: int
 
 
-class ConflictsProposeRevisionInput(BaseModel):
+class ConflictsProposeRevisionInput(ReplyChars):
     org: str
     namespace: str
     # The conflicted memory to advise on (an org-wide id).
@@ -255,7 +257,7 @@ class _ConflictRevisionSuggestion(BaseModel):
     decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     apply_operation: str = "conflicts.resolve"
 
 
@@ -271,7 +273,7 @@ class ConflictsProposeRevisionOutput(BaseModel):
     note: str = "No changes were applied."
 
 
-class ConflictsAllowlistListInput(BaseModel):
+class ConflictsAllowlistListInput(ReplyChars):
     org: str
     namespace: str
     # At most this many pairs, 1-1000, newest first.
@@ -283,7 +285,7 @@ class _AllowlistRow(BaseModel):
     memory_key_b: str
     allowed_at: datetime
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True when the pair exempts only the two texts it was allowed for; false for an
     # exception by key, which applies to any text under its two keys until removed.
     bound: bool = False

@@ -1616,7 +1616,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     ).toBeInTheDocument();
   });
 
-  // `code.repo.set_documents` refuses a repository whose remote names no host, owner and name.
+  // `code.repo.set_documents` refuses a repository whose entry names no host, owner and name.
   it("offers no turn-on for a repository whose files would have no address", () => {
     const { section } = mountWith({ ...OFF, ...SERVED, repo_id: "" });
     expect(within(section()).queryByText(EFFECTS)).toBeNull();
@@ -2037,6 +2037,7 @@ describe("RepositoryCard — sources", () => {
       "Sync now",
       "Push notifications",
       "Rotate credential",
+      "Rate…",
       "Privacy and retention…",
       "Retire",
     ]);

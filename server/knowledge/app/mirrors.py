@@ -3,7 +3,7 @@ and the sync writes a mirrored source's documents into one
 (docs/architecture/document-sources.md, The mirror)."""
 
 import dataclasses
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
@@ -38,11 +38,30 @@ async def assigned_home(src: KnowledgeSource) -> str:
     return await live_mirror(src.org, src.namespace)
 
 
+async def assigned_homes(src: KnowledgeSource) -> list[str]:
+    """Every place the copies of `src`, a source assigned to a worker subject, can live
+    whatever its access now: its namespace, and its namespace's live mirror when it has
+    one. A switch of its access leaves its copies at the previous home until they are
+    retired, and restorable there after. Never makes a mirror."""
+    mirror = await live_mirror(src.org, src.namespace)
+    return [src.namespace, mirror] if mirror else [src.namespace]
+
+
 async def live_mirror(org: str, namespace: str) -> str:
     """The namespace's live mirror, or "" when it has none."""
+    return (await live_mirrors(org, [namespace])).get(namespace, "")
+
+
+async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+    """Each of `namespaces` that has a live mirror -> that mirror, the first by name where
+    it has several, in one read on every replica's writes, so a mirror another replica
+    made is found."""
     with sequential_reads():
-        live = await mirrors_of(org, [namespace], live_only=True)
-    return next(iter(live), "")
+        live = await mirrors_of(org, list(namespaces), live_only=True)
+    homes: dict[str, str] = {}
+    for mirror, ns in live.items():  # in name order
+        homes.setdefault(ns, mirror)
+    return homes
 
 
 async def ensure_mirror(
@@ -70,9 +89,11 @@ async def _register_mirror(org: str, namespace: str) -> str:
 
 __all__ = [
     "assigned_home",
+    "assigned_homes",
     "ensure_mirror",
     "forget_frozen",
     "forget_mirrors",
     "live_mirror",
+    "live_mirrors",
     "mirrors_of",
 ]

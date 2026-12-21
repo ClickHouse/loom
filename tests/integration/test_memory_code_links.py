@@ -1163,6 +1163,11 @@ async def test_removed_code_that_returns_elsewhere_is_found_and_served_again(env
 async def test_code_gone_past_the_search_window_returns_only_in_its_own_file(
     env, ch_client
 ) -> None:
+    """A full recheck (a force-push) covers the lost link and keeps the time it was lost
+    at, so it does not restart the days the link is searched for in other files."""
+    from server.code.app import memory_links as code
+    from server.memory.store import code_links as store
+
     repo = env
     cpp = "namespace DB {\nint fetch_rows(int n) { return n; }\n}\n"
     c1 = repo.commit({"src/A.cpp": cpp})
@@ -1177,6 +1182,12 @@ async def test_code_gone_past_the_search_window_returns_only_in_its_own_file(
         "WHERE org = {o:String} AND namespace = {n:String} SETTINGS mutations_sync = 2",
         parameters={"o": ORG, "n": MEM},
     )
+    (lost,) = await store.for_memories(ORG, [mid])
+    await code.set_checked_head(ORG, TRUNK, "", mark=code.MEMORY_CHECKED)
+    await _pass()
+    (covered,) = await store.for_memories(ORG, [mid])
+    assert covered == lost | {"version": covered["version"], "covered": 1}
+    assert covered["version"] > lost["version"]
     c3 = repo.commit({"src/B.cpp": cpp})
     await _index(TRUNK, repo, c3, ["src/B.cpp"])
     await _pass()

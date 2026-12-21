@@ -22,6 +22,7 @@ from server.erasure.app import saga_steps
 from server.erasure.store import org_scope, steps_pg
 from server.knowledge.domain import reports as rules
 from server.settings import settings
+from tests.unit._pg_counts import counting, on_a_bitmap_read
 
 STEP = "pg_reports.delete"
 DECLINED = rules.resolution_action_text("declined", "", "not a meeting of yours")
@@ -112,6 +113,14 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
     assert tx[0][0] == f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}"
     assert tx[1] == (LOCK, ("o",))
     return tx[2:]
+
+
+def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+    """A user page's read and writes after its lock: the read alone runs under the settings
+    that keep it on the GIN index with a plan for the user's keys."""
+    bitmap_read, read, scans_back, *writes = _locked(tx)
+    assert (bitmap_read, scans_back) == ((steps_pg._BITMAP_READ, ()), (steps_pg._SCANS_BACK, ()))
+    return [read, *writes]
 
 
 def _ids(n: int, size: int, start: int = 0) -> list[dict[str, Any]]:
@@ -230,7 +239,7 @@ def test_a_user_page_deletes_what_the_user_filed_and_clears_the_user_from_the_re
     conn = _Conn([page])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1", "ünn", "u\x00"])) == 10
-    (read, drop, clear), mark = (_locked(tx) for tx in conn.transactions)
+    (read, drop, clear), mark = _planned(conn.transactions[0]), _locked(conn.transactions[1])
     assert read == (
         steps_pg._REPORTS_USER_PAGE,
         ("o", ["o/u1", "o/ünn"], settings.pg_erasure_page_rows),
@@ -282,7 +291,8 @@ def test_a_user_page_keeps_its_leading_rows_and_reads_the_rest_next(
     conn = _Conn([rows, rows[2:]])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1"])) == 3
-    first, second, mark = (_locked(tx) for tx in conn.transactions)
+    first, second = (_planned(tx) for tx in conn.transactions[:2])
+    mark = _locked(conn.transactions[2])
     assert first[1][1][2] == ["r0", "r1"] and second[1][1][2] == ["r2"]
     assert mark == [("MARK", ("o",))]
 
@@ -307,55 +317,19 @@ def test_a_user_with_no_spelling_postgres_can_store_sends_nothing(
     assert conn.transactions == []
 
 
-class _CountConn:
-    """A dedicated connection that answers every count with 1 and records each."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetchval(self, sql: str, *args: Any) -> int:
-        self.asked.append((sql, args))
-        return 1
-
-    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
-        return []
-
-    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
-        return ""
-
-    def transaction(self) -> contextlib.nullcontext[None]:
-        return contextlib.nullcontext()
-
-
-def _counting(monkeypatch: pytest.MonkeyPatch) -> _CountConn:
-    conn = _CountConn()
-
-    @contextlib.asynccontextmanager
-    async def _dedicated(**_: Any) -> AsyncIterator[_CountConn]:
-        yield conn
-
-    async def _held(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-        return set()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "dedicated", _dedicated)
-    monkeypatch.setattr(steps_pg, "_held_reports", _held)
-    return conn
-
-
 def test_a_users_residue_counts_the_reports_that_name_any_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The step's own lookup, which binds no user id, so a user id Postgres cannot store
-    is still counted through the user's other spellings."""
-    conn = _counting(monkeypatch)
+    is still counted through the user's other spellings, read as a user's page reads."""
+    conn = counting(monkeypatch)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u\x00", spellings=["u\x00", "Ann"]))
     assert out["pg:loom.knowledge_reports"] == 1
-    [(sql, args)] = [(s, a) for s, a in conn.asked if "knowledge_reports" in s]
-    assert sql == (
+    count = (
         "SELECT count(*) FROM loom.knowledge_reports WHERE org = $1 AND person_keys && $2::text[]"
     )
-    assert args == ("o", ["o/ann"])
+    i = conn.asked.index((count, ("o", ["o/ann"])))
+    assert conn.asked[i - 2 : i + 2] == on_a_bitmap_read(count, "o", ["o/ann"])
     # A namespace's reports are counted by namespace, as every table's.
     conn.asked.clear()
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))
@@ -370,17 +344,16 @@ def test_a_users_later_writes_count_the_reports_that_name_any_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without the names, a count of `user_id` alone misses every report the user took,
-    reasoned or wrote, or filed under another spelling."""
-    conn = _counting(monkeypatch)
+    reasoned or wrote, or filed under another spelling. It reads as a user's page reads."""
+    conn = counting(monkeypatch)
     after = datetime(2026, 1, 1, tzinfo=UTC)
     count = steps_pg.pg_written_after
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP}, spellings=["u1", "Ünn"])) == 1
-    [(sql, args)] = conn.asked
-    assert sql == (
+    sql = (
         "SELECT count(*) FROM loom.knowledge_reports WHERE org = $1"
-        " AND person_keys && $3::text[] AND updated_at > $2"
+        " AND person_keys && $2::text[] AND updated_at > $3"
     )
-    assert args == ("o", after, ["o/u1", "o/ünn"])
+    assert conn.asked == on_a_bitmap_read(sql, "o", ["o/u1", "o/ünn"], after)
     conn.asked.clear()
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP})) == 0
     assert conn.asked == []

@@ -29,7 +29,8 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.read_envelope import Applied, Coverage, CoverageView
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import Applied, Coverage, CoverageView, Cut, NextCall
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
@@ -41,14 +42,16 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
+from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
 SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
 
 
-class SearchInput(BaseModel):
+class SearchInput(ReplyChars):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -57,8 +60,8 @@ class SearchInput(BaseModel):
     `namespace` is the namespace the search addresses (and is authorized
     against); `namespace_scope="all_mine"` also reads the caller's own
     memory-kind namespaces, see
-    docs/concepts/identities-and-namespaces.md#reading-several-namespaces. `page` is a
-    `memory.next_page` handle from an earlier answer."""
+    docs/concepts/identities-and-namespaces.md#reading-several-namespaces. `page` is the
+    handle of an earlier answer's `cut.next` or `memory.cut.next`."""
 
     org: str
     namespace: str
@@ -153,8 +156,13 @@ class SearchInput(BaseModel):
             "default false leaves them out."
         ),
     )
-    # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
-    # empty = the first page.
+    # A page handle from an earlier answer, to read the hits it left out: the `page` of a
+    # cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory
+    # leg's next page. A cut reply's page runs no search: each hit is read again under the
+    # caller's current access, in its first place, and one that changed or that the caller
+    # may no longer read is counted in `coverage.withheld.changed_since_page`. One unknown,
+    # expired (after `search_page_ttl_s`) or parked for another caller answers no hits with
+    # `abstain_code: "page_expired"`: run the search again. Empty = the first page.
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
@@ -214,21 +222,67 @@ def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -
     return {key: parsed[key] for key in value if key in parsed}
 
 
+# The characters of a quoted document's title a search hit serves.
+SOURCE_TITLE_CHARS = 200
+
+
+class DecisionQuoteHit(BaseModel):
+    """Where a mined decision's outcome quote was said, without the quoted words."""
+
+    # The quoted document's title: the meeting, thread, ticket or page, cut at
+    # SOURCE_TITLE_CHARS characters.
+    source_title: Annotated[str, CONTENT] = ""
+    # Who said the quoted words, as the transcript or chat labels them; '' when unknown.
+    speaker: Annotated[str, CONTENT] = ""
+    # When the quoted turn was said, ISO 8601 UTC; null when unknown.
+    said_at: datetime | None = None
+    # Milliseconds from the start of the turn's recording file to the turn; null for chat.
+    offset_start_ms: int | None = None
+    # The recording file the turn is in, from 1; 0 for chat and a quote with no turn.
+    recording_file: int = 0
+    # Where the quote starts, for people: "12:34 into the recording"; '' with no offset.
+    offset_text: str = ""
+    # Where the quote can be opened: the recording, the transcript or the chat message;
+    # '' when none is known.
+    link: str = ""
+    # What `link` opens: recording, transcript or chat; '' with no link.
+    link_kind: LinkKind = ""
+    # The read of the quoted document, whole.
+    next: NextCall | None = None
+
+
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
-class SearchSectionHit(TypedDict, total=False):
-    """A plane's hit with guidance for the maintained revision it serves."""
+class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 `extra_items`
+    TypedDict, total=False, extra_items=Annotated[Any, CONTENT]
+):
+    """A plane's hit with guidance for the maintained revision it serves. Its other keys
+    are the plane's own hit, text included."""
 
     use_guidance: UseGuidance | None
     # A knowledge hit of a meeting or chat: who said the cited text and when.
     discussion: DiscussionHit | None
+    quote: Annotated[
+        DecisionQuoteHit | None,
+        Field(
+            description="Where a mined decision's quote was said; first page only, absent at "
+            "another time, for an unreadable document or past the guidance bound; memory.get "
+            "reads it."
+        ),
+    ]
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
-class SearchSection(TypedDict, total=False):
-    """A sparse plane result including its own fields, hits and leg errors."""
+class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `extra_items`
+    TypedDict, total=False, extra_items=Annotated[Any, CONTENT]
+):
+    """A sparse plane result including its own fields, hits and leg errors. Its other
+    keys are the plane's own answer, which may hold text."""
 
     results: list[Annotated[SearchSectionHit, WrapValidator(_preserve_section_order)]]
     error: str
+    # Where the section's own list stops short: the memory section's `cut.next` reads the
+    # memory leg's next page. Absent when the section holds every hit it found.
+    cut: Cut
 
 
 class SearchOutput(BaseModel):
@@ -246,6 +300,14 @@ class SearchOutput(BaseModel):
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
+    # On a parked page, the blob it was read from, the index in it of each served hit's
+    # ref and of the first ref the page did not read (None at the list's end): where a
+    # further cut continues (`parked.park`). Private, never on the wire.
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
+    # The repository namespace whose documents a code scope added to the knowledge
+    # section ("" for none): a cut parks it, and its pages read those documents' refs
+    # as that leg searched them (`parked.park`). Private, never on the wire.
+    _repo_namespace: str = PrivateAttr(default="")
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -255,6 +317,8 @@ class SearchOutput(BaseModel):
                 data.pop(key, None)
         if not data.get("applied"):
             data.pop("applied", None)
+        if data.get("abstain_code") is None:
+            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
@@ -269,12 +333,15 @@ class SearchOutput(BaseModel):
     # absent for empty general search or an unavailable, failed or timed-out leg. A match
     # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
     # when none was.
-    tracker: dict[str, Any] | None = None
+    tracker: Annotated[dict[str, Any] | None, CONTENT] = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)
+    # `page_expired` when the request's `page` is unknown, expired or parked for another
+    # caller, with no hits: run the search again. Absent otherwise.
+    abstain_code: str | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
@@ -285,6 +352,6 @@ class SearchOutput(BaseModel):
     # Its coverage is the answer's `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
-    profile: dict[str, Any] = Field(default_factory=dict)
+    profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.
-    conversations: dict[str, Any] = Field(default_factory=dict)
+    conversations: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)

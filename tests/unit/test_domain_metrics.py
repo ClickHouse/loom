@@ -870,6 +870,49 @@ def test_revalidation_recording_never_raises(monkeypatch) -> None:
     m.record_revalidation("notion", {"checked": 1})
 
 
+def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_source_qualification", counter)
+    m.record_source_qualification("live", "listing", "proven")
+    m.record_source_qualification("live", "document_permissions", "failed")
+    assert counter.calls == [
+        (1, {"stage": "live", "kind": "listing", "outcome": "proven"}),
+        (1, {"stage": "live", "kind": "document_permissions", "outcome": "failed"}),
+    ]
+    assert all(set(attrs) <= _ALLOWED_KEYS for _, attrs in counter.calls)
+
+
+def test_source_qualification_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_source_qualification", Broken())
+    m.record_source_qualification("live", "listing", "proven")
+
+
+def test_source_fields_count_by_kind_only_and_skip_zero(monkeypatch) -> None:
+    dropped, redactions, refused = _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_source_fields_dropped", dropped)
+    monkeypatch.setattr(m, "_source_redactions", redactions)
+    monkeypatch.setattr(m, "_source_profile_refused", refused)
+    m.record_source_fields(dropped=4, redactions={"domain": 2, "mask": 0, "drop": 1}, refused=0)
+    m.record_source_fields(dropped=0, redactions={}, refused=1)
+    assert dropped.calls == [(4, {})]
+    assert redactions.calls == [(2, {"kind": "domain"}), (1, {"kind": "drop"})]
+    assert refused.calls == [(1, {})]
+    assert all(set(attrs) <= _ALLOWED_KEYS for _, attrs in redactions.calls)
+
+
+def test_source_fields_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_source_fields_dropped", Broken())
+    m.record_source_fields(dropped=1, redactions={}, refused=0)
+
+
 def test_admission_sheds_are_exported_by_criticality_only() -> None:
     """The request pool's refusals by class: one series per class, whatever was refused,
     read from the process's own counts with no store touched."""

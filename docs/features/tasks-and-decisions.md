@@ -653,6 +653,10 @@ read).
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
 
+A `search.query` memory hit of a mined decision carries the same facts without the quoted words, with the quoted
+document's title and the read of that document, and only for a caller who reads the document
+([unified search](./unified-search.md#searchquery-over-http-and-the-sdks)).
+
 In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
 "From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
 recording 2 of 2 · Nov 3, 2026, 14:20 UTC", or for a quote with no turn "Said between 10:00 and 15:00 into the

@@ -1325,7 +1325,9 @@ async def test_code_search_keeps_its_fused_order_within_the_bound(
         )
     finally:
         gate.set()
+        await _loaded()  # the loader's write to `made` lands in this test, not a later one
     assert reranked is False and ordered == units
+    assert len(stub_model.made) == 1
 
 
 def _doc_hits(n: int) -> list[Any]:
@@ -1519,7 +1521,9 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
         out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
     finally:
         gate.set()
+        await _loaded()  # the loader's write to `made` lands in this test, not a later one
     assert ordered == 0 and out == hits
+    assert len(stub_model.made) == 1
 
 
 def _hit(key: str, score: float, text: str) -> _MemorySearchHit:
@@ -1548,7 +1552,7 @@ async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
     pinned.score_components["identifier_match"] = 1.0
     hits = [_hit("a", 0.8, "a 0.1"), pinned, _hit("b", 0.6, "b 0.9"), _hit("c", 0.5, "c 0.5")]
     ctx = SimpleNamespace(
-        input=SimpleNamespace(query="q", namespace="n", search_mode="semantic"),
+        input=SimpleNamespace(org="o", query="q", namespace="n", search_mode="semantic"),
         endpoint="builtin:local",
         prompt_template="",
         all_hits=hits,

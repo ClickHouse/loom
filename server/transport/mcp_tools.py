@@ -10,13 +10,15 @@ ledger row (`_emit_mcp_event`). Never imports ``mcp_call`` or ``server.transport
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Callable, Iterator, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
-from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
+from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
@@ -49,6 +51,7 @@ from server.memory.domain.entity_identity import hidden_name_line
 from server.memory.domain.recheck import RECHECK_NOTE
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.reply_shape import NARROW_HINTS
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -276,10 +279,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "use it; if empty, answer from this conversation. Coverage says what "
                 f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
-                "**Paging.** When `memory.next_page` is set AND the answer is "
-                "not in hand (a list, a count), call again with "
-                "it as `page`; stop when it is empty or the "
-                "answer is complete.\n\n"
+                "**Paging.** When `cut.next` or `memory.cut.next` is set AND the "
+                "answer is not in hand (a list, a count), make that call; stop when "
+                "none is set or the answer is complete.\n\n"
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
@@ -335,7 +337,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         # The tool's description says what a page is.
-                        "description": "`memory.next_page` of a previous response.",
+                        "description": "The `page` of a previous response's `next`.",
                     },
                     "explain": {
                         "type": "boolean",
@@ -746,7 +748,7 @@ def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
     for descriptor in descriptors:
         if descriptor["name"] in LARGE_REPLY_TOOLS:
             descriptor.setdefault("_meta", {})["anthropic/maxResultSizeChars"] = (
-                RESULT_SIZE_HINT_CHARS
+                result_size_hint_chars()
             )
 
 
@@ -1099,15 +1101,27 @@ _INSTRUCTED: TtlCache[CallerSession, bool] = TtlCache(
 )
 
 
-def _instructions_due(session: CallerSession) -> bool:
+def reading_rule_due(session: CallerSession) -> bool:
     """True when this caller's MCP session has not yet received the reading rule (or
-    the client has no session id). Marks the session on a True answer."""
-    if not session.session_id:
-        return True
-    if session in _INSTRUCTED:
-        return False
-    _INSTRUCTED.put(session, True)
-    return True
+    the client has no session id)."""
+    return not session.session_id or session not in _INSTRUCTED
+
+
+def reading_rule_sent(session: CallerSession) -> None:
+    """Mark this caller's MCP session as having received the reading rule."""
+    if session.session_id:
+        _INSTRUCTED.put(session, True)
+
+
+def prints_reading_rule(memory: dict[str, Any]) -> bool:
+    """Whether the memory section of a search answer prints the reading rule, or its
+    pointer once the session has it: it holds hits read as a reader block with
+    instructions (`_memory_section_lines`)."""
+    return bool(
+        memory.get("results")
+        and str(memory.get("reader_block") or "").strip()
+        and str(memory.get("reader_instructions") or "").strip()
+    )
 
 
 def forget_reading_rule(session: CallerSession) -> None:
@@ -1175,8 +1189,8 @@ def _memory_section_lines(
             )
         total = int(memory.get("candidates_total") or 0)
         head = "\nMemory hits"
-        if memory.get("next_page"):
-            head += f" ({len(mem_hits)} of {total}; next_page serves the rest)"
+        if memory.get("cut"):
+            head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
         out.append(head + ":")
         out.append(block)
         if explain:
@@ -1323,17 +1337,56 @@ _COUNTED = (
 )
 
 
-def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, int]]:
-    """The word and hits (`counts`, in `_COUNTED`'s order) of each section the count line
-    counts: those whose coverage leg served a search, and at another time the memory
-    section alone. A section the request left out, or one skipped, cut off or failed,
-    gets no count, since a zero would read as "searched, nothing found": the coverage
-    summary the text starts with names it."""
+def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
+    """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
+    count line counts: those whose coverage leg served a search, and at another time the
+    memory section alone. A section the request left out, or one skipped, cut off or
+    failed, gets no count, since a zero would read as "searched, nothing found": the
+    coverage summary the text starts with names it."""
     cov = payload.get("coverage") or {}
     if cov.get("clock") is not None:
-        return [("memory", counts[0])]
+        return [("memory", "memory", counts[0])]
     served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
-    return [(word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served]
+    return [
+        (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
+    ]
+
+
+@dataclass(frozen=True)
+class SearchCut:
+    """What a reply budget cut from a `loom_search` answer, for its text: the reply's
+    `cut`, the hits it left out of each section, by section, and the input fields that
+    make the reply smaller."""
+
+    cut: Mapping[str, Any]
+    left_out: Mapping[str, int]
+    narrow: Sequence[str] = ()
+
+
+def _cut_line(cut: SearchCut) -> str:
+    """The line of a cut answer: what bound it, the hits it left out and clipped, and the
+    call that reads the rest or the fields that narrow the call."""
+    reply = cut.cut
+    bound = (
+        "the transport ceiling mcp_reply_max_chars"
+        if reply.get("reason") == "transport_ceiling"
+        else "its reply_chars"
+    )
+    dropped, clipped = int(reply.get("dropped") or 0), int(reply.get("clipped") or 0)
+    line = f"Cut to fit {bound}: {dropped} hit{'' if dropped == 1 else 's'} left out"
+    line += f", {clipped} clipped." if clipped else "."
+    steps = []
+    resume = reply.get("next")
+    if isinstance(resume, dict) and resume.get("tool"):
+        steps.append(f"read the rest with {resume['tool']} {json.dumps(resume.get('arguments'))}")
+    if cut.narrow:
+        steps.append(
+            f"narrow the call with {' or '.join(NARROW_HINTS.get(n, n) for n in cut.narrow)}"
+        )
+    if steps:
+        step = ", or ".join(steps)
+        line += f" {step[0].upper()}{step[1:]}."
+    return line
 
 
 def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
@@ -1356,16 +1409,21 @@ def _count_lines(
     counts: tuple[int, int, int, int],
     *,
     reviewed_only: bool,
+    left_out: Mapping[str, int],
 ) -> list[str]:
     """The lines the text starts with: the tracker verdict and the hits of each section
     that served a search (`_counted`; `counts`: memory, profile, knowledge,
-    conversations). A `reviewed_only` answer says its hits were verified by another
-    person and names what it did not search."""
+    conversations), each with the hits a reply budget's cut left out of it (`left_out`),
+    so a count the cut lowered never reads as all there is. A `reviewed_only` answer says
+    its hits were verified by another person and names what it did not search."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
     if counted := _counted(payload, counts):
-        hits = sum(n for _, n in counted)
-        each = ", ".join(f"{n} {word}" for word, n in counted)
+        hits = sum(n for _, _, n in counted)
+        each = ", ".join(
+            f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")
+            for name, word, n in counted
+        )
         verified = " verified by another person" if reviewed_only else ""
         lines.append(
             f"loom_search '{query}': {each} hit{'' if hits == 1 else 's'}{verified}."
@@ -1447,19 +1505,23 @@ def search_answer(
     payload: dict[str, Any],
     arguments: dict[str, Any],
     namespace: str,
-    session: CallerSession,
     *,
+    instructions: bool = True,
     reviewed_only: bool = False,
     reads_by_address: bool = True,
+    cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, a line for each
-    name a person marked not an entity, then each section's hits — and the lean
-    structured result. `payload` is the op's output as the handler assembled it;
-    `namespace` the one it addressed; `reviewed_only` the validated input's flag, which
+    summary clients read first — the tracker verdict, the counts, the reply budget's cut,
+    a line for each name a person marked not an entity, then each section's hits — and
+    the lean structured result. `payload` is the op's output as the handler assembled it;
+    `namespace` the one it addressed; `instructions` whether a reader block is preceded
+    by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
+    the session once the answer is sent); `reviewed_only` the validated input's flag, which
     the raw `arguments` may spell as a string or a number; `reads_by_address` whether
     the connection's listing tells the reader to read a document hit without `next` by
-    its address (`lean_results.lean_evidence`).
+    its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
+    answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
     answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
@@ -1475,7 +1537,10 @@ def search_answer(
         top_k,
         (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits)),
         reviewed_only=reviewed_only,
+        left_out=cut.left_out if cut is not None else {},
     )
+    if cut is not None:
+        lines.append(_cut_line(cut))
     if not_read := _not_read(payload):
         lines.append(not_read)
     # The memory section's `identity` block prints nothing but one line for each name a
@@ -1493,13 +1558,12 @@ def search_answer(
             lines.append(f"  - [{h.get('label')}] (ns={ns_label}) {val[:200]}")
     indexed_said = False
     if mem_hits:
-        _due = _instructions_due(session)  # The rule once per session
         memory_lines = _memory_section_lines(
             payload["memory"],
             mem_hits,
             top_k,
             explain=explain,
-            instructions=_due,
+            instructions=instructions,
             namespace=namespace,
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)

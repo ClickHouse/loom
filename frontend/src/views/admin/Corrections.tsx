@@ -18,6 +18,7 @@ import {
   CORRECTIONS_ABSENT,
   distinctNames,
   INTERRUPTED,
+  NONE_ON_PAGE,
   planWords,
   REMOVE_REPORT_FILTER,
   resultWords,
@@ -90,11 +91,13 @@ function correctionName(row: CorrectionRow, reportName: (id: string) => string):
  *
  * It reads when the tab opens, for a role that reaches the list, when the filter changes,
  * on Retry and after a cancel, and a page at a time past the first. A later page that
- * fails keeps the rows on hand. The open correction is the address's (`correction`), so a
- * link, a reload and Back reopen it. The address also carries the report whose corrections
- * are listed (`for_report`), which an opened report links to: the server filters by it,
- * under every preset and on every page. A row and that filter name the report by what it is
- * about (`useReportNames`): the list answers its id alone.
+ * fails keeps the rows on hand. A page can hold no row and still go on, since the server
+ * reads a bounded stretch of the list a page: the panel says so and offers the next. The
+ * open correction is the address's (`correction`), so a link, a reload and Back reopen it.
+ * The address also carries the report whose corrections are listed (`for_report`), which
+ * an opened report links to: the server filters by it, under every preset and on every
+ * page. A row and that filter name the report by what it is about (`useReportNames`): the
+ * list answers its id alone.
  */
 export function CorrectionsPanel() {
   const identity = useIdentity();
@@ -126,7 +129,11 @@ export function CorrectionsPanel() {
     loading: loadingMore,
     more: cursor !== "",
     rows: () => openers().map((el) => [el.dataset.key ?? "", el]),
-    fallback: () => null,
+    // A last page after a page with no match can hold none either: no row to land on.
+    fallback: () => {
+      focusViewHeading();
+      return null;
+    },
   });
   const scope = { org: identity.org, namespace: identity.namespace };
   const ask: CorrectionAsk = forReport ? { ...ASK[filter], report_id: forReport } : ASK[filter];
@@ -252,14 +259,14 @@ export function CorrectionsPanel() {
         )
       ) : rows === null ? (
         <TableSkeleton label="Loading corrections" />
-      ) : rows.length === 0 && filter === "all" && !forReport ? (
+      ) : rows.length === 0 && !cursor && filter === "all" && !forReport ? (
         <ListState
           kind="empty"
           icon="pencil"
           title="No corrections"
           description="A host opens a correction when it investigates doubtful shared knowledge, and records each stage of its work on it."
         />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !cursor ? (
         <ListState
           kind="filtered"
           things="corrections"
@@ -270,50 +277,54 @@ export function CorrectionsPanel() {
         />
       ) : (
         <>
-          <div ref={nav}>
-            <div ref={listBox}>
-              <Table
-                aria-label="Corrections"
-                aria-busy={loadingMore || undefined}
-                size="sm"
-                headers={HEADERS}
-                rows={rows.map((r, i) => ({
-                  id: r.correction_id,
-                  items: [
-                    {
-                      label: (
-                        <Link
-                          component="button"
-                          type="button"
-                          data-row-open=""
-                          data-key={r.correction_id}
-                          size="sm"
-                          className="min-w-0 max-w-full text-left [overflow-wrap:anywhere]"
-                          onClick={() => open(r.correction_id)}
-                        >
-                          {rowNames[i]}
-                        </Link>
-                      ),
-                      overflowMode: "wrap" as const,
-                    },
-                    { label: <ListTime time={r.updated_at} quiet /> },
-                    {
-                      label: (
-                        <span className="flex flex-wrap items-center gap-1.5">
-                          {stateWords(r.state)}
-                          {r.interrupted && <Badge text={INTERRUPTED} state="warning" size="sm" />}
-                        </span>
-                      ),
-                    },
-                    { label: r.result ? resultWords(r.result) : NONE },
-                    { label: r.plan_state ? planWords(r) : NONE },
-                    { label: r.opened_by ? <NameBadge name={r.opened_by} quiet /> : NONE },
-                    { label: <span className="tabular">{usd(r.cost_usd)}</span> },
-                  ],
-                }))}
-              />
+          {rows.length === 0 ? (
+            <p className="m-0 text-sm text-text-muted">{NONE_ON_PAGE}</p>
+          ) : (
+            <div ref={nav}>
+              <div ref={listBox}>
+                <Table
+                  aria-label="Corrections"
+                  aria-busy={loadingMore || undefined}
+                  size="sm"
+                  headers={HEADERS}
+                  rows={rows.map((r, i) => ({
+                    id: r.correction_id,
+                    items: [
+                      {
+                        label: (
+                          <Link
+                            component="button"
+                            type="button"
+                            data-row-open=""
+                            data-key={r.correction_id}
+                            size="sm"
+                            className="min-w-0 max-w-full text-left [overflow-wrap:anywhere]"
+                            onClick={() => open(r.correction_id)}
+                          >
+                            {rowNames[i]}
+                          </Link>
+                        ),
+                        overflowMode: "wrap" as const,
+                      },
+                      { label: <ListTime time={r.updated_at} quiet /> },
+                      {
+                        label: (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            {stateWords(r.state)}
+                            {r.interrupted && <Badge text={INTERRUPTED} state="warning" size="sm" />}
+                          </span>
+                        ),
+                      },
+                      { label: r.result ? resultWords(r.result) : NONE },
+                      { label: r.plan_state ? planWords(r) : NONE },
+                      { label: r.opened_by ? <NameBadge name={r.opened_by} quiet /> : NONE },
+                      { label: <span className="tabular">{usd(r.cost_usd)}</span> },
+                    ],
+                  }))}
+                />
+              </div>
             </div>
-          </div>
+          )}
           {/* Under the rows, which stay. The button asks for the page that failed again, and
               is one element through both labels, so it keeps the focus. */}
           {moreError !== null && (

@@ -7,15 +7,21 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  CHAT_KIND,
   SPEAKER_PREVIEW_MS,
+  erasable,
   requestSpeakerErasure,
   speakerPreview,
   speakerRequestFromPreview,
+  type MatchStep,
   type PerDocument,
+  type SpeakerMatchedId,
+  type SpeakerMirrorLine,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
   type SpeakerPreviewNamespace,
+  type SpeakerResolved,
 } from "../../api/speakerErasure";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
@@ -34,7 +40,29 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
   meeting_transcript: ["transcript", "transcripts"],
   slack_thread: ["Slack thread", "Slack threads"],
   slack_channel_day: ["Slack channel day", "Slack channel days"],
+  issue_thread: ["issue", "issues"],
 };
+const STEPS: Record<MatchStep, string> = {
+  email: "stored beside the email",
+  slack_id: "found from the email by the Slack workspace",
+  supplied: "given",
+};
+const ROW_KINDS: Record<string, string> = {
+  change: "Change",
+  review_comment: "Review comment on",
+  issue: "Issue",
+  read_back: "Description read back of",
+};
+const NO_DISPLAY_NAME =
+  "No display name in the turns this preview lists or from the chat source for this member ID; add the name others mention them by as a name.";
+const LEFT_OUT_HELP =
+  "An ID left out matches no document in the next preview, though a document that stores the email beside it still matches by the email.";
+// Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
+// about those that previewing it again at once does not change.
+const UNCHECKED_WHY =
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+const NOTHING_TO_ERASE =
+  "This preview names the person by accounts in other sources alone, which an erasure does not take: the change-history rows and mirror copies it lists are for review only.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   email: "email",
   uid: "account",
@@ -224,9 +252,11 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
     );
   }
   for (const b of answer.namespaces) {
-    for (const u of b.unchecked.filter((x) => x.reason === "mirrored_source")) {
+    for (const m of b.mirrors ?? []) lines.push(mirrorLine(m));
+    const rows = (b.code_rows ?? []).length + (b.code_rows_more ?? 0);
+    if (rows > 0) {
       lines.push(
-        `${u.source_name} keeps its Google Drive files for the people each file is shared with: Meet exports it holds are not changed by this erasure. Later syncs drop this person's turns. Erasing the namespace removes them.`,
+        `${plural(rows, "change-history row", "change-history rows")} by this person's login in ${b.namespace} ${rows === 1 ? "is" : "are"} listed for review: this erasure does not change them.`,
       );
     }
   }
@@ -237,6 +267,94 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
     );
   }
   return lines;
+}
+
+/** What a mirror line says: the per-item copies a person erasure leaves, and those of a
+ *  source no longer mirrored, which the switch is retiring. */
+export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">, count?: number | null): string {
+  const retiring = new Set(line.retiring ?? []);
+  const kept = line.sources.filter((s) => !retiring.has(s));
+  const switched = line.sources.filter((s) => retiring.has(s));
+  // The count is of the person's documents in the whole mirror, whichever source wrote them.
+  const mirror =
+    count == null ? "a mirror" : `a mirror holding ${plural(count, "document", "documents")} of this person's`;
+  const said: string[] = [];
+  if (kept.length > 0) {
+    said.push(
+      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in ${mirror}: this erasure does not change them. Removing the source or erasing the namespace removes them.`,
+    );
+  }
+  if (switched.length > 0) {
+    const one = switched.length === 1;
+    said.push(
+      `${switched.join(", ")} ${one ? "is" : "are"} no longer mirrored: ${one ? "its" : "their"} copies ${kept.length > 0 ? "there" : `in ${mirror}`} are being retired by the switch and need no action.`,
+    );
+  }
+  return said.join(" ");
+}
+
+/** One matched account, once for every block that answers it, with the namespaces it was
+ *  answered in. */
+export interface MatchedAccount extends SpeakerMatchedId {
+  namespaces: string[];
+}
+
+/** Each matched account once, by kind and ID: every block that its documents may key
+ *  answers a chat member ID, so the blocks repeat it. Its display names are those of every
+ *  block, and it has no display name only where no block shows one. */
+export function matchedAccounts(answer: SpeakerPreview): MatchedAccount[] {
+  const out = new Map<string, MatchedAccount>();
+  for (const b of answer.namespaces) {
+    for (const m of b.matched_ids ?? []) {
+      const key = `${m.kind}:${m.id}`;
+      const seen = out.get(key);
+      if (!seen) {
+        out.set(key, { ...m, display_names: [...m.display_names], namespaces: [b.namespace] });
+        continue;
+      }
+      seen.namespaces.push(b.namespace);
+      seen.display_names.push(...m.display_names.filter((n) => !seen.display_names.includes(n)));
+      seen.current_name ||= m.current_name;
+      seen.no_display_name ||= m.no_display_name;
+    }
+  }
+  return [...out.values()].map((a) => ({
+    ...a,
+    display_names: a.display_names.sort(),
+    no_display_name: a.no_display_name && a.display_names.length === 0 && !a.current_name,
+  }));
+}
+
+/** The member IDs each workspace's lookup found for an email, each line once. A line with
+ *  no workspace holds IDs only a stored chat holds beside the email: `matched_ids` shows
+ *  those, with how they were found. */
+export function resolvedLines(answer: SpeakerPreview): SpeakerResolved[] {
+  const out = new Map<string, SpeakerResolved>();
+  for (const b of answer.namespaces) {
+    for (const r of b.resolved ?? []) {
+      const key = `${r.email}/${r.workspace}`;
+      if (r.workspace && !out.has(key)) out.set(key, r);
+    }
+  }
+  return [...out.values()];
+}
+
+const NAMESPACES_SHOWN = 5;
+
+function inNamespaces(names: string[]): string {
+  if (names.length <= NAMESPACES_SHOWN) return `In ${names.join(", ")}.`;
+  const rest = names.length - NAMESPACES_SHOWN;
+  return `In ${plural(names.length, "namespace", "namespaces")}: ${names.slice(0, NAMESPACES_SHOWN).join(", ")} and ${rest.toLocaleString()} more.`;
+}
+
+/** One matched account as the preview shows it: the id in clear, how it was found, and
+ *  the names it shows. */
+export function matchedLine(m: SpeakerMatchedId): string {
+  const parts = [`${m.kind} ${m.id}: ${STEPS[m.step]}`];
+  if (m.display_names.length > 0) parts.push(`shown as ${m.display_names.join(", ")}`);
+  if (m.current_name) parts.push(`now ${m.current_name}`);
+  const line = parts.join("; ");
+  return m.no_display_name ? `${line}. ${NO_DISPLAY_NAME}` : `${line}.`;
 }
 
 /** Why the erasure was refused, in the words its page shows; `stale` sends it back to the
@@ -277,8 +395,8 @@ export interface SpeakerStart {
   reportId?: string;
 }
 
-/** The page that erases one person's words in meetings and chats: who, then where their
- *  words are and what an erasure would change, then a confirm step whose summary is built
+/** The page that erases one person's words and items across sources: who, then where their
+ *  words and items are and what an erasure would change, then a confirm step whose summary is built
  *  from the answer on screen. Identifiers and the answer stay in component state only: a
  *  reload returns to the erasures table. `onAlsoUser`, given to an org admin, is offered
  *  with the started toast to erase the first email's user across the org. */
@@ -307,6 +425,7 @@ export function SpeakerErasure({
   ];
   const [emails, setEmails] = useState(start.email ?? "");
   const [slackIds, setSlackIds] = useState("");
+  const [accounts, setAccounts] = useState("");
   const [names, setNames] = useState("");
   const [reference, setReference] = useState("");
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
@@ -325,6 +444,8 @@ export function SpeakerErasure({
   const [askedNames, setAskedNames] = useState<string[]>([]);
   const [selection, setSelection] = useState<PerDocument<string[]>>({});
   const [suggested, setSuggested] = useState<string[]>([]);
+  // Slack member IDs the admin marked as not this person's: the next preview leaves them out.
+  const [leftOut, setLeftOut] = useState<string[]>([]);
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -333,12 +454,21 @@ export function SpeakerErasure({
   useEffect(() => () => call.current?.abort(), []);
 
   const typedNames = listed(names, false);
+  const upstreamIds = listed(accounts, true);
   const identifiers = {
     emails: listed(emails, true),
     slack_user_ids: listed(slackIds, true),
     speaker_names: [...typedNames, ...suggested.filter((s) => !typedNames.includes(s))],
+    // Each sent only when there is one, as the Python SDK sends them.
+    ...(upstreamIds.length > 0 ? { upstream_ids: upstreamIds } : {}),
+    ...(leftOut.length > 0 ? { left_out_slack_user_ids: leftOut } : {}),
   };
-  const someone = identifiers.emails.length + identifiers.slack_user_ids.length + identifiers.speaker_names.length > 0;
+  const someone =
+    identifiers.emails.length +
+      identifiers.slack_user_ids.length +
+      identifiers.speaker_names.length +
+      upstreamIds.length >
+    0;
   const named = where === "all" ? ["*"] : where === "chosen" ? chosen : identity.namespace ? [identity.namespace] : [];
   const ready = someone && named.length > 0 && named.length <= MAX_NAMED && busy === null;
 
@@ -523,6 +653,13 @@ export function SpeakerErasure({
             disabled={busy !== null}
           />
           <Field
+            label="Accounts in other sources"
+            helper="KIND:ID as the source writes it, one per line, such as the code-host login github:octo."
+            value={accounts}
+            onChange={setAccounts}
+            disabled={busy !== null}
+          />
+          <Field
             label="Names as they appear in transcripts"
             helper="Exact match, one per line. It can include other people with the same name. After the first preview, Loom suggests names this person appears under."
             value={names}
@@ -555,6 +692,11 @@ export function SpeakerErasure({
             setSuggested((s) => (s.includes(label) ? s.filter((x) => x !== label) : [...s, label]));
             setChanged(true);
           }}
+          leftOut={leftOut}
+          onLeaveOut={(id) => {
+            setLeftOut((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+            setChanged(true);
+          }}
           changed={changed}
           busy={busy !== null}
           onAgain={previewAgain}
@@ -565,6 +707,7 @@ export function SpeakerErasure({
               answer.unchecked_namespaces.slice(MAX_NAMED),
             )
           }
+          erasable={erasable(answer, { ...identifiers, speaker_names: askedNames })}
           onContinue={() => setConfirming(true)}
           onBack={() => void leave()}
         />
@@ -632,10 +775,13 @@ function PreviewStep({
   onChoose,
   suggested,
   onSuggest,
+  leftOut,
+  onLeaveOut,
   changed,
   busy,
   onAgain,
   onUnchecked,
+  erasable,
   onContinue,
   onBack,
 }: {
@@ -644,10 +790,14 @@ function PreviewStep({
   onChoose: (next: PerDocument<string[]>) => void;
   suggested: string[];
   onSuggest: (label: string) => void;
+  leftOut: string[];
+  onLeaveOut: (id: string) => void;
   changed: boolean;
   busy: boolean;
   onAgain: () => void;
   onUnchecked: () => void;
+  /** Whether an erasure built from the answer names the person by anything it takes. */
+  erasable: boolean;
   onContinue: () => void;
   onBack: () => void;
 }) {
@@ -679,21 +829,28 @@ function PreviewStep({
           <Button type="secondary" htmlType="button" disabled={busy} onClick={onUnchecked}>
             Preview those namespaces
           </Button>
+          <p className="text-xs text-text-muted">{UNCHECKED_WHY}</p>
         </Notice>
       )}
-      {blocks.flatMap((b) =>
-        b.resolved.map((r) => (
-          <p key={`${b.namespace}/${r.workspace}/${r.email}`} className="text-sm">
-            {where(b.namespace)}
-            {r.email} is {r.member_ids.join(", ")} in the Slack workspace {r.workspace}.
-          </p>
-        )),
+      {resolvedLines(answer).map((r) => (
+        <p key={`${r.workspace}/${r.email}`} className="text-sm">
+          {r.email} is {r.member_ids.join(", ")} in the Slack workspace {r.workspace}.
+        </p>
+      ))}
+      <MatchedIds answer={answer} leftOut={leftOut} busy={busy} onLeaveOut={onLeaveOut} />
+      <LeftOut answer={answer} leftOut={leftOut} busy={busy} onLeaveOut={onLeaveOut} />
+      {(answer.search_forms ?? []).length > 0 && (
+        <p className="text-sm">Forms a text may name this person by: {answer.search_forms?.join(", ")}</p>
       )}
       {blocks.map((b) => (
         <HeldLine key={b.namespace} block={b} />
       ))}
       <p className="text-sm font-medium">
-        {docs.length > 0 ? foundLine(answer) : "No match by these identifiers in the documents Loom could check."}
+        {docs.length > 0
+          ? foundLine(answer)
+          : blocks.some((b) => (b.code_rows ?? []).length > 0)
+            ? "No document matches; the change history below does."
+            : "No match by these identifiers in the documents Loom could check."}
       </p>
       {suggestions.length > 0 && (
         <fieldset className="space-y-1">
@@ -731,6 +888,18 @@ function PreviewStep({
             name-only ones.
           </p>
         ))}
+      {blocks.map((b) => (
+        <CodeRows key={b.namespace} block={b} />
+      ))}
+      {blocks.flatMap((b) =>
+        (b.mirrors ?? []).map((m) => (
+          <Alert
+            key={`${b.namespace}/${m.code}`}
+            state="info"
+            text={`${where(b.namespace)}${mirrorLine(m, m.count)}`}
+          />
+        )),
+      )}
       <Titles blocks={blocks} />
       <Decisions blocks={blocks} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
@@ -749,8 +918,8 @@ function PreviewStep({
         <Button
           type="primary"
           htmlType="button"
-          disabled={changed || busy}
-          aria-describedby={changed ? helperId : undefined}
+          disabled={changed || busy || !erasable}
+          aria-describedby={changed || !erasable ? helperId : undefined}
           onClick={onContinue}
         >
           Continue
@@ -759,9 +928,9 @@ function PreviewStep({
           Back to erasures
         </Button>
       </div>
-      {changed && (
+      {(changed || !erasable) && (
         <p id={helperId} className="text-xs text-text-muted">
-          Preview again to see what this selection erases.
+          {changed ? "Preview again to see what this selection erases." : NOTHING_TO_ERASE}
         </p>
       )}
     </div>
@@ -984,10 +1153,117 @@ function DocumentGroup({
   );
 }
 
+/** A Slack member ID the preview found from an email: the admin may leave it out. A given
+ *  one is removed from the Slack member IDs field instead. */
+function leavable(m: SpeakerMatchedId): boolean {
+  return m.kind === CHAT_KIND && m.step !== "supplied";
+}
+
+function MatchedIds({
+  answer,
+  leftOut,
+  busy,
+  onLeaveOut,
+}: {
+  answer: SpeakerPreview;
+  leftOut: string[];
+  busy: boolean;
+  onLeaveOut: (id: string) => void;
+}) {
+  const accounts = matchedAccounts(answer);
+  if (accounts.length === 0) return null;
+  // With several namespaces an account says where it was answered.
+  const several = answer.namespaces.length > 1;
+  return (
+    <section className="space-y-1">
+      <p className="text-sm font-medium">Accounts matched (check that each is this person's)</p>
+      {accounts.some(leavable) && <p className="text-xs text-text-muted">{LEFT_OUT_HELP}</p>}
+      <ul className="list-disc pl-5 text-sm">
+        {accounts.map((m) => (
+          <li key={`${m.kind}:${m.id}`}>
+            {several ? `${matchedLine(m)} ${inNamespaces(m.namespaces)}` : matchedLine(m)}
+            {leavable(m) && (
+              <Checkbox
+                label={`${m.id} is not this person's: leave it out`}
+                checked={leftOut.includes(m.id)}
+                disabled={busy}
+                onCheckedChange={() => onLeaveOut(m.id)}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The Slack member IDs left out that the answer no longer matches: clearing one matches it
+ *  again in the next preview. */
+function LeftOut({
+  answer,
+  leftOut,
+  busy,
+  onLeaveOut,
+}: {
+  answer: SpeakerPreview;
+  leftOut: string[];
+  busy: boolean;
+  onLeaveOut: (id: string) => void;
+}) {
+  const matched = new Set(answer.namespaces.flatMap((b) => (b.matched_ids ?? []).map((m) => m.id)));
+  const shown = leftOut.filter((id) => !matched.has(id));
+  if (shown.length === 0) return null;
+  return (
+    <fieldset className="space-y-1">
+      <legend className="text-sm font-medium">Slack member IDs left out as not this person's</legend>
+      {shown.map((id) => (
+        <Checkbox key={id} label={id} checked disabled={busy} onCheckedChange={() => onLeaveOut(id)} />
+      ))}
+    </fieldset>
+  );
+}
+
+function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
+  const [shown, setShown] = useState(GROUP_PAGE);
+  const rows = block.code_rows ?? [];
+  if (rows.length === 0) return null;
+  const total = rows.length + (block.code_rows_more ?? 0);
+  return (
+    <section className="space-y-1">
+      <p className="text-sm font-medium">
+        {block.namespace} · {rows[0].repository} · {plural(total, "change-history row", "change-history rows")} by this
+        person's login
+        {block.code_rows_more ? ` (${rows.length.toLocaleString()} listed)` : ""}
+      </p>
+      <ul className="list-disc pl-5 text-sm">
+        {rows.slice(0, shown).map((r, i) => (
+          <li key={`${r.row_kind}/${r.number}/${i}`}>
+            {ROW_KINDS[r.row_kind] ?? r.row_kind} #{r.number} · {day(r.time)}
+          </li>
+        ))}
+      </ul>
+      {rows.length > shown && (
+        <Button type="secondary" htmlType="button" onClick={() => setShown((n) => n + GROUP_PAGE)}>
+          Show {Math.min(GROUP_PAGE, rows.length - shown)} more
+        </Button>
+      )}
+    </section>
+  );
+}
+
+// No badge for a speaker or a participant: the turn count or "Participant only" says it.
+const ROLES: Record<NonNullable<SpeakerPreviewDocument["role"]>, string> = {
+  authored: "Author",
+  commented: "Commenter",
+  spoke: "",
+  participant: "",
+};
+
 function DocumentState({ doc, on }: { doc: SpeakerPreviewDocument; on: boolean }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1 text-xs">
       {!on ? "Left out" : doc.participant_only ? "Participant only" : plural(doc.turns, "turn", "turns")}
+      {doc.role && ROLES[doc.role] ? <Badge text={ROLES[doc.role]} state="neutral" size="sm" /> : null}
       {doc.deleted && (
         <TipTarget tip="Erasing removes it for good: it can no longer be restored">
           <Badge text="Deleted, still restorable" state="neutral" size="sm" />

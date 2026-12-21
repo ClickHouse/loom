@@ -195,6 +195,16 @@ module ClickHouse
       CODE = "BAD_TIME"
     end
 
+    # `BATCH_CONFLICT`: Server code
+    class BatchConflict < Error
+      CODE = "BATCH_CONFLICT"
+    end
+
+    # `BATCH_NOT_STARTED`: Server code
+    class BatchNotStarted < Error
+      CODE = "BATCH_NOT_STARTED"
+    end
+
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -345,12 +355,12 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
-    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters: send those, or start again without it.
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters, or for another…
     class CursorFiltersChanged < Error
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again without a cursor.
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again…
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -365,7 +375,7 @@ module ClickHouse
       CODE = "CURSOR_ORDER_CHANGED"
     end
 
-    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form this build does not read: start again without a cursor.
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form this build does not read: start…
     class CursorVersionUnknown < Error
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
@@ -555,7 +565,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end
@@ -573,6 +583,16 @@ module ClickHouse
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
+    end
+
+    # `INDEXED_HERE`: Server code
+    class IndexedHere < Error
+      CODE = "INDEXED_HERE"
+    end
+
+    # `INDEXER_MISMATCH`: Server code
+    class IndexerMismatch < Error
+      CODE = "INDEXER_MISMATCH"
     end
 
     # `INTEGRATION_NOT_CONFIGURED`: Server code
@@ -1175,6 +1195,11 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
+    # `SECRET_REFUSED`: HTTP 422. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored.
+    class SecretRefused < Error
+      CODE = "SECRET_REFUSED"
+    end
+
     # `SECTION_NOT_FOUND`: Server code
     class SectionNotFound < Error
       CODE = "SECTION_NOT_FOUND"
@@ -1223,6 +1248,11 @@ module ClickHouse
     # `SHARED_CONFLICT`: Server code
     class SharedConflict < Error
       CODE = "SHARED_CONFLICT"
+    end
+
+    # `SHIPMENTS_OFF`: Server code
+    class ShipmentsOff < Error
+      CODE = "SHIPMENTS_OFF"
     end
 
     # `SIGNUP_IN_PROGRESS`: Server code
@@ -1300,7 +1330,7 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
-    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the copies of a source assigned to a worker subject are still being retired.
     class SourceRetiring < Error
       CODE = "SOURCE_RETIRING"
     end
@@ -1465,6 +1495,8 @@ module ClickHouse
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
       "BAD_TIME" => BadTime,
+      "BATCH_CONFLICT" => BatchConflict,
+      "BATCH_NOT_STARTED" => BatchNotStarted,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
@@ -1541,6 +1573,8 @@ module ClickHouse
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
+      "INDEXED_HERE" => IndexedHere,
+      "INDEXER_MISMATCH" => IndexerMismatch,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
@@ -1661,6 +1695,7 @@ module ClickHouse
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
+      "SECRET_REFUSED" => SecretRefused,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_LINK" => SelfLink,
@@ -1671,6 +1706,7 @@ module ClickHouse
       "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
       "SHARED_CONFLICT" => SharedConflict,
+      "SHIPMENTS_OFF" => ShipmentsOff,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,
       "SIGNUP_UNAVAILABLE" => SignupUnavailable,

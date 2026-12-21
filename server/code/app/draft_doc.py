@@ -62,6 +62,7 @@ from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.code_doc_meta import PURPOSE_LINE_CHARS_MAX, CodeDocMeta, meta_json
 from server.knowledge.domain.decision_links import DECISION_LINKS_MIGRATION
+from server.llm import endpoint_posture
 from server.llm.client import LLMClient, get_llm_client_for_model, provider_key_missing
 from server.memory.app import code_plane_reads
 from server.memory.domain import decision_digest, sensitivity
@@ -179,7 +180,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         target=target,
         in_trunk=target == trunk,
         repo_label=rr.repository.name,
-        repo_ref=dd.repo_ref(str(rr.cfg.git_remote or rr.cfg.repo or ""), rid),
+        repo_ref=dd.repo_ref(str(rr.cfg.git_remote or ""), str(rr.cfg.repo or ""), rid),
         requester=document_rules.review_actor(),
         link_template=targets[rid].options.link_template if rid in targets else "",
         model=_model(),
@@ -582,7 +583,9 @@ async def _model_purpose(call: _Call, scope: Scope, cut: dd.Cut) -> ModelPurpose
     left = max(1.0, CALL_BUDGET_S - call.elapsed())
     try:
         async with asyncio.timeout(min(PURPOSE_TIMEOUT_S, left)):
-            answer = await _ask(call.model, purpose_prompt(scope, call.repo_label, sent))
+            # The facts are the trunk's index, whose namespace the target need not be.
+            with endpoint_posture.carrying([(call.org, call.trunk)]):
+                answer = await _ask(call.model, purpose_prompt(scope, call.repo_label, sent))
     except Exception as e:  # noqa: BLE001 — a failed purpose call leaves the purpose unstated, never the draft
         degradations.partial("llm", "purpose_model_failed", e)
         call.degrade("purpose_model_skipped")

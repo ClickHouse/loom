@@ -142,7 +142,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `ns_roles`                                             | Scoped tokens only: namespace → role. Authoritative: it replaces `roles` and the grant lookup for those namespaces.                                                                                                                           |
 | `ns_write`                                             | Optional writable subset of `namespaces`, set through `mint_token(write_namespaces=…)` in `server/auth/jwt.py`; no CLI flag. Absent = writes follow reads.                                                                                    |
 | `read_scope`, `read_user_id`                           | The read ceiling and the pinned end user.                                                                                                                                                                                                     |
-| `traffic_class`, `consumer`                            | Bound traffic class and consumer tag.                                                                                                                                                                                                         |
+| `traffic_class`, `consumer`                            | Bound traffic class and consumer tag. An assistant answer token carries the class of the answer it serves; ordinary delegation never copies the class.                                                                                        |
 | `sa`                                                   | `true` for a service account, `false` for a user token.                                                                                                                                                                                       |
 | `jti`                                                  | The token's id: stamped on the audit and exposure ledgers as `token_id`, and the handle `loom revoke-token --jti` takes. Not a secret.                                                                                                        |
 | `parents`, `parent_subjects`, `parent_iats`, `creator` | Delegated tokens only: the ids, `sub`s and `iat`s of every ancestor token (`parents` also names a third-party MCP client's session), and the person whose live grants the token is rechecked against ([delegated tokens](#delegated-tokens)). |
@@ -167,6 +167,13 @@ creator's grant; `namespace.list_mine` answers such a token's role on each of it
 `token_role`, the gate's own answer, which the dashboard acts on and `loom namespace list`
 prints beside a higher grant (`admin (token: writer)`, or `admin (token: none)` where the
 token holds no role there).
+
+To check what the current token can access, call
+[`namespace.list_accessible`](../reference/operations/namespace.md#namespacelist_accessible).
+It lists readable namespaces and the token's highest role in each.
+For a wildcard token, `wildcard_role` gives the default role on standard
+namespaces covered by the wildcard. Restricted namespaces and collections
+have separate access rules.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -876,6 +883,33 @@ A person who holds a direct grant can also add the namespace to a token minted f
 dashboard: the mint names it in the claim and writes a direct grant for the token's own
 `sa:` subject (`viewer` on a repository index, else the token's role capped at `writer`).
 That grant is revoked with the token, and when the person's own grant is revoked.
+
+### Restrict a namespace
+
+A repository's namespace is restricted with `code.repo.set_access`, and a tracker
+namespace by its tracker source's namespace mapping. Any other registered namespace is
+restricted with `namespace.register`'s `classification: "restricted"`, which the CLI
+sends:
+
+```bash
+loom namespace set research classification=restricted          # what changes; sends nothing
+loom namespace set research classification=restricted --apply  # asks you to type the name
+```
+
+- Only a person sends it, over HTTP, on a server that requires sign-in: an agent token, a
+  bot and MCP are refused. The person's token names the namespace, and the person holds a
+  live direct admin grant there of their own, so they still pass the four checks above
+  once it is restricted; otherwise the call is refused with `restrict_would_lock_out` and
+  nothing changes.
+- The row becomes `private`, and its join policy `approval` unless it is `closed` or
+  `approval`. The change writes a `namespace.classification` audit row naming the person.
+- After it, grants that are not direct (a group's or one a service account inherits),
+  tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace.
+  The dry run counts the people who hold a direct grant there.
+- Nothing returns a namespace to standard. A person who loses access asks an admin of the
+  namespace who holds a direct grant for a direct grant of their own, then uses a token
+  that names the namespace. Content that the whole org must read goes to another
+  namespace.
 
 ## Add history policy
 

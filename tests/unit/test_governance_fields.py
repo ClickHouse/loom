@@ -4,34 +4,52 @@ rule names."""
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import re
 import uuid
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
+from server.code.app import repo_admin
 from server.core import governance_fields as gf
+from server.core import pg_grants
 from server.core.governance_fields import classify
+from server.identity.api.models import VisibilityStr
+from server.identity.app import namespace_classification
+from server.identity.domain import join_policy
+from server.identity.domain.grants import GrantStatus
+from server.identity.domain.invites import Invite
+from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.operations.base import GRANT_ROLES
 from server.settings import Settings
 
-SCHEMA = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
+SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
+SCHEMA = (SCHEMAS / "schema.sql").read_text()
 
 NOW = datetime(2026, 1, 1)
 
 
-def _columns(table: str) -> set[str]:
+def _column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of `table` in schemas/schema.sql, with the rest of its line."""
     m = re.search(
         rf"CREATE TABLE IF NOT EXISTS {re.escape(table)}\n\((.*?)\n\)\nENGINE", SCHEMA, re.S
     )
     assert m, f"{table} is not in schemas/schema.sql"
+    return re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+
+
+def _columns(table: str) -> set[str]:
     return {
         name
-        for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+        for name, rest in _column_lines(table)
         if " MATERIALIZED " not in rest and " ALIAS " not in rest
     }
 
@@ -66,6 +84,65 @@ def test_every_governance_table_has_a_key_in_its_order_by() -> None:
         assert list(spec.names) == order, (table, order)
 
 
+# The DEFAULTs that are a column type's empty value, which an omitted column reads as
+# anyway; a Postgres array's is '{}'.
+_EMPTY_DEFAULTS = frozenset({"''", "0", "0.", "false", "[]", "map()", "NULL"})
+
+
+def _compared(table: str) -> set[str]:
+    """The columns the guard compares: the governed and the write-once ones."""
+    return {f for t, f in gf.GOVERNED_FIELDS if t == table} | {
+        f for (t, f), why in gf.ORDINARY_FIELDS.items() if t == table and why == gf.WRITE_ONCE
+    }
+
+
+def _defaults(table: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
+    """The DEFAULT of each compared column of `columns` that is not its type's empty value."""
+    return {
+        name: text[1:-1] if text.startswith("'") else json.loads(text)
+        for name, rest in columns
+        if name in _compared(table)
+        and (m := re.search(r" DEFAULT ('[^']*'|[^\s,]+)", rest))
+        and (text := m[1]) not in _EMPTY_DEFAULTS
+        and not (text == "'{}'" and "[] " in rest)
+    }
+
+
+def _pg_column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of `table` in schemas/pg_migrations, created or added later, with the
+    rest of its definition."""
+    out: list[tuple[str, str]] = []
+    for path in sorted((SCHEMAS / "pg_migrations").glob("*.sql")):
+        text = path.read_text()
+        name = re.escape(table)
+        if m := re.search(rf"CREATE TABLE IF NOT EXISTS {name} \((.*?)\n\)", text, re.S):
+            out += re.findall(r"(?m)^\s{4}(\w+) (.*)$", m[1])
+        out += re.findall(rf"ALTER TABLE {name}\s+ADD COLUMN IF NOT EXISTS (\w+) ([^;]*)", text)
+    return out
+
+
+@pytest.mark.parametrize("table", sorted(gf.TABLE_KEYS))
+def test_a_tables_defaults_are_its_schema_defaults(table: str) -> None:
+    """Each governed or write-once column whose DEFAULT is not its type's empty value is in
+    the table's `defaults` with that value, and no other column is: the guard reads a
+    column a committed row omits as what the insert commits."""
+    assert dict(gf.TABLE_KEYS[table].defaults) == _defaults(table, _column_lines(table))
+
+
+@pytest.mark.parametrize(
+    "table", sorted(t for t, spec in gf.TABLE_KEYS.items() if spec.in_postgres)
+)
+def test_a_postgres_head_commits_the_tables_defaults(table: str) -> None:
+    """Under the Postgres authority a head commits an omitted column at its DEFAULT in
+    schemas/pg_migrations, and the grant head at its own (`pg_grants.head_values`): the
+    table's `defaults`, as in ClickHouse."""
+    defaults = dict(gf.TABLE_KEYS[table].defaults)
+    assert _defaults(table, _pg_column_lines(table)) == defaults
+    if table == "loom.namespace_grants":
+        head = {c: v for c, v in pg_grants._DEFAULTS.items() if c in _compared(table) and v}
+        assert head == defaults
+
+
 def test_an_expected_governance_table_is_classified_once_it_exists() -> None:
     """A table a later change creates as a governance table: once its DDL is in the schema,
     its columns are classified and it is no longer expected."""
@@ -84,11 +161,42 @@ def test_the_role_order_is_the_grant_roles() -> None:
     assert gf._GRANT_ROLES == GRANT_ROLES
 
 
-@pytest.mark.parametrize("name", sorted(gf.GOVERNED_SETTINGS))
+@pytest.mark.parametrize("name", sorted(set(gf.GOVERNED_SETTINGS) - set(gf.PENDING_SETTINGS)))
 def test_a_governed_setting_reads_its_default(name: str) -> None:
     rule = gf.GOVERNED_SETTINGS[name]
     default = Settings.model_fields[name].default
     assert gf.canon(rule.default) == gf.canon(default), name
+
+
+def _setting_gaps(
+    governed: Collection[str], pending: Mapping[str, str], defined: Collection[str]
+) -> list[str]:
+    """Where the governed settings and the catalog disagree: a governed key the catalog
+    lacks and `PENDING_SETTINGS` does not name, and a pending key the catalog defines."""
+    gaps = [
+        f"{name} is governed but not in the catalog: define it or list it in PENDING_SETTINGS"
+        for name in sorted(set(governed) - set(defined) - set(pending))
+    ]
+    return gaps + [
+        f"{name} is in the catalog: take it out of PENDING_SETTINGS ({by})"
+        for name, by in sorted(pending.items())
+        if name in defined
+    ]
+
+
+def test_a_governed_setting_is_in_the_catalog_or_pending() -> None:
+    """Once the catalog defines a pending setting, the change that defines it takes its key
+    out of `PENDING_SETTINGS`, and its rule applies from that change on."""
+    assert set(gf.PENDING_SETTINGS) <= set(gf.GOVERNED_SETTINGS)
+    assert not _setting_gaps(gf.GOVERNED_SETTINGS, gf.PENDING_SETTINGS, Settings.model_fields)
+
+
+def test_the_catalog_check_names_each_gap() -> None:
+    gaps = _setting_gaps(["lost", "landed"], {"landed": "per-item reads"}, ["landed"])
+    assert gaps == [
+        "lost is governed but not in the catalog: define it or list it in PENDING_SETTINGS",
+        "landed is in the catalog: take it out of PENDING_SETTINGS (per-item reads)",
+    ]
 
 
 def test_every_override_limit_is_filed_on_an_org_or_the_deployment() -> None:
@@ -158,6 +266,22 @@ def test_an_unknown_field_is_unclassified() -> None:
     assert found.unclassified == ("surprise",)
 
 
+def test_a_column_the_committed_row_omits_reads_as_its_default() -> None:
+    """A grant written without its status commits the column's DEFAULT, 'active', not the
+    empty text: over a live grant it changes nothing, its role staying live, over a
+    revoked one it is a re-grant, and as a new row it widens by its role."""
+    regrant = {k: v for k, v in _grant(version=2).items() if k != "status"}
+    found = classify("loom.namespace_grants", _grant(), regrant)
+    assert not (found.restrictive or found.widening or found.unclassified or found.unlisted)
+    revoked = _grant(status="revoked", revoked_at=NOW)
+    found = classify("loom.namespace_grants", revoked, regrant)
+    assert set(found.widening) == {"status", "revoked_at", "role"} and not found.unlisted
+    assert found.widening["status"] == {"old": "revoked", "new": "active"}
+    # A new grant without its status is live, as one that names it is.
+    found = classify("loom.namespace_grants", None, regrant)
+    assert found.widening == {"role": {"old": "", "new": "writer"}} and not found.restrictive
+
+
 def _namespace(**kw: Any) -> dict[str, Any]:
     return {
         "org": "acme",
@@ -191,6 +315,15 @@ def test_an_unset_limit_is_the_unlimited_end() -> None:
 def test_a_new_private_namespace_records_nothing() -> None:
     found = classify("loom.namespaces", None, _namespace())
     assert not found.restrictive and not found.widening
+
+
+def test_a_namespace_written_without_its_visibility_is_private() -> None:
+    """A namespace written again without `visibility` commits its DEFAULT, 'private', not
+    the empty text: over a public one that is a restrictive change."""
+    rewritten = {k: v for k, v in _namespace().items() if k != "visibility"}
+    found = classify("loom.namespaces", _namespace(visibility="public"), rewritten)
+    assert found.restrictive == {"visibility": {"old": "public", "new": "private"}}
+    assert not (found.widening or found.unclassified or found.unlisted)
 
 
 def _hold(**kw: Any) -> dict[str, Any]:
@@ -336,6 +469,32 @@ def test_a_signup_limit_of_zero_is_no_limit(name: str, old: int, new: int, effec
     assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "effect"),
+    [
+        (21_600, 86_400, "widening"),
+        (86_400, 21_600, "restrictive"),
+        (None, 43_200, "widening"),  # a first override above the default
+        (43_200, None, "restrictive"),  # cleared: back to the default
+    ],
+)
+def test_raising_the_permission_bound_cap_widens_and_lowering_it_restricts(
+    old: int | None, new: int | None, effect: str
+) -> None:
+    """A higher cap lets a mirrored source trust a copy's access list for longer."""
+    name = "knowledge_source_permission_lag_max_seconds"
+    cleared = {**_setting(name, None), "value": "null", "deleted": 1}
+    found = classify(
+        "loom.runtime_overrides",
+        None if old is None else _setting(name, old),
+        cleared if new is None else _setting(name, new),
+        default=21_600,
+    )
+    assert found.filed_on == {effect: "deployment"}
+    assert getattr(found, effect) == {"value": {"old": old or 21_600, "new": new or 21_600}}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+
+
 def test_a_public_mail_domain_added_restricts_and_removed_widens() -> None:
     name = "platform_public_email_domains"
     found = classify(
@@ -345,6 +504,74 @@ def test_a_public_mail_domain_added_restricts_and_removed_widens() -> None:
     )
     assert found.restrictive == {"value": {"added": ["new.example.com"]}}
     assert found.widening == {"value": {"removed": ["old.example.com"]}}
+
+
+_PER_ITEM = ("off", "people", "any")
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "lower_restricts", "order"),
+    [
+        ("knowledge_source_permission_lag_max_seconds", "limit", True, ()),
+        ("labels_token_run_window_s", "limit", False, ()),
+        ("write_label_max_items", "limit", True, ()),
+        ("kept_label_max_items", "limit", True, ()),
+        ("knowledge_recall_per_item_default", "rank", True, _PER_ITEM),
+        ("knowledge_bulk_per_item_default", "rank", True, _PER_ITEM),
+    ],
+)
+def test_a_knowledge_setting_has_its_rule(
+    name: str, kind: str, lower_restricts: bool, order: tuple[str, ...]
+) -> None:
+    rule = gf.GOVERNED_SETTINGS[name]
+    assert (rule.kind, rule.lower_restricts, rule.order) == (kind, lower_restricts, order)
+    assert (rule.filed_on, rule.redo) == ("deployment", "/v1/admin/settings.set")
+
+
+def _effects(found: gf.Classified) -> set[str]:
+    return {e for e in ("restrictive", "widening") if getattr(found, e)}
+
+
+@pytest.mark.parametrize(
+    ("name", "low", "high", "raised"),
+    [
+        ("knowledge_source_permission_lag_max_seconds", 3600, 86_400, "widening"),
+        # a longer window attributes more writes to the per-item reads of a run
+        ("labels_token_run_window_s", 3600, 86_400, "restrictive"),
+        ("write_label_max_items", 16, 64, "widening"),
+        ("kept_label_max_items", 1024, 4096, "widening"),
+    ],
+)
+def test_a_knowledge_limit_records_its_direction(
+    name: str, low: int, high: int, raised: str
+) -> None:
+    lowered = "restrictive" if raised == "widening" else "widening"
+    table = "loom.runtime_overrides"
+    up = classify(table, _setting(name, low), _setting(name, high))
+    assert _effects(up) == {raised} and getattr(up, raised) == {"value": {"old": low, "new": high}}
+    assert _effects(classify(table, _setting(name, high), _setting(name, low))) == {lowered}
+    assert _effects(classify(table, _setting(name, low), _setting(name, low))) == set()
+
+
+def test_clearing_the_permission_lag_cap_reads_its_default() -> None:
+    name = "knowledge_source_permission_lag_max_seconds"
+    cleared = {**_setting(name, None), "deleted": 1}
+    found = classify("loom.runtime_overrides", _setting(name, 3600), cleared, default=21_600)
+    assert found.widening == {"value": {"old": 3600, "new": 21_600}}
+    assert not found.restrictive
+
+
+@pytest.mark.parametrize(
+    "name", ["knowledge_recall_per_item_default", "knowledge_bulk_per_item_default"]
+)
+@pytest.mark.parametrize(("old", "new"), list(itertools.product(_PER_ITEM, repeat=2)))
+def test_a_per_item_default_ranks_off_below_people_below_any(name: str, old: str, new: str) -> None:
+    found = classify("loom.runtime_overrides", _setting(name, old), _setting(name, new))
+    rank = _PER_ITEM.index
+    if old == new:
+        assert _effects(found) == set()
+    else:
+        assert _effects(found) == {"widening" if rank(new) > rank(old) else "restrictive"}
 
 
 def test_an_override_with_no_default_records_both() -> None:
@@ -423,8 +650,85 @@ def test_a_presence_record_never_carries_the_value() -> None:
     assert "secret" not in json.dumps(found.restrictive)
 
 
-def _source(config: dict[str, Any]) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "team", "name": "drive", "config_json": json.dumps(config)}
+def _source(config: dict[str, Any], access: str = "namespace") -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "team",
+        "name": "drive",
+        "access": access,
+        "config_json": json.dumps(config),
+    }
+
+
+@pytest.mark.parametrize("old", ["namespace", "mirrored"])
+def test_moving_a_source_to_observed_access_restricts(old: str) -> None:
+    found = classify("loom.knowledge_sources", _source({}, old), _source({}, "observed"))
+    assert found.restrictive == {"access": {"old": old, "new": "observed"}}
+    assert not found.widening and not found.unlisted
+
+
+def test_a_value_a_per_value_rule_does_not_list_records_nothing() -> None:
+    found = classify("loom.knowledge_sources", _source({}), _source({}, "elsewhere"))
+    assert found.unlisted == (("access", "elsewhere"),)
+    assert not found.restrictive and not found.widening and not found.unclassified
+    new = classify("loom.knowledge_sources", None, _source({}, "elsewhere"))
+    assert new.unlisted == (("access", "elsewhere"),) and not new.widening
+    rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", "access")]
+    effects, _ = gf.effect_of(rule, "namespace", "elsewhere")
+    assert not effects
+
+
+def test_a_value_listed_with_none_records_nothing_and_is_listed() -> None:
+    accepted = classify("loom.namespace_invites", _invite(), _invite(state="accepted"))
+    assert not accepted.restrictive and not accepted.widening and not accepted.unlisted
+
+
+def test_a_new_row_a_row_rule_does_not_record_still_counts_a_value_no_rule_lists() -> None:
+    """A hold, invitation or keep-out entry created in a state its rule does not list is
+    no live row, so its row rule records nothing; the state still counts."""
+    for table, row, listed in (
+        ("loom.legal_holds", _hold, "active"),
+        ("loom.namespace_invites", _invite, "open"),
+        ("loom.speaker_suppressions", _suppression, "active"),
+    ):
+        found = classify(table, None, row(state="scheduled"))
+        assert found.unlisted == (("state", "scheduled"),), table
+        assert not found.restrictive and not found.widening, table
+        assert not classify(table, None, row(state=listed)).unlisted, table
+
+
+def _written() -> dict[tuple[str, str], Collection[str]]:
+    """Every value each `per_value` column's writers commit, from their own constants."""
+    invite = Invite("acme", "team", "inv-1", "ada@example.com", "viewer", "user:bo", NOW, 0)
+    return {
+        ("loom.namespace_grants", "status"): get_args(GrantStatus),
+        ("loom.namespaces", "visibility"): get_args(VisibilityStr),
+        ("loom.namespaces", "join_policy"): (join_policy.INHERIT, *join_policy.EXPLICIT_POLICIES),
+        ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
+        ("loom.legal_holds", "state"): HOLD_STATES,
+        ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
+        ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
+        ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
+        ("loom.namespace_invites", "state"): (
+            invite.state,
+            invite.accepted("user:cy").state,
+            invite.cancelled().state,
+        ),
+        # the entry store's own words (server/erasure/store/speaker_suppressions.py)
+        ("loom.speaker_suppressions", "state"): ("active", "removed"),
+    }
+
+
+def test_every_value_a_writer_commits_is_listed() -> None:
+    """A writer's value missing from its field's rule would be unclassified on every write:
+    a new `per_value` field names its writers' values here, and a new value is listed with
+    its effect."""
+    written = _written()
+    per_value = {key for key, rule in gf.GOVERNED_FIELDS.items() if rule.kind == "per_value"}
+    assert set(written) == per_value
+    for key, values in written.items():
+        missing = sorted(set(values) - set(gf.GOVERNED_FIELDS[key].values))
+        assert not missing, f"{key}: list {missing} with their effects"
 
 
 def test_a_paused_assignment_restricts_and_names_the_assignment_key() -> None:
@@ -436,6 +740,25 @@ def test_a_paused_assignment_restricts_and_names_the_assignment_key() -> None:
     assert set(classify("loom.knowledge_sources", running, paused).restrictive) == {"paused"}
     assert set(classify("loom.knowledge_sources", paused, running).widening) == {"paused"}
     assert not classify("loom.knowledge_sources", _source({}), running).widening
+
+
+def test_discovery_turned_on_widens_and_turned_off_restricts() -> None:
+    """Fails when a namespace administrator's `discover_org_wide`, which shows org-wide and
+    link-shared copies to every reader their list admits, changes with no record."""
+    from server.knowledge.domain.sources import DISCOVER_ORG_WIDE
+
+    rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", DISCOVER_ORG_WIDE)]
+    assert rule.json_path == ("options_json", DISCOVER_ORG_WIDE)
+    off = {**_source({}), "options_json": json.dumps({"repo": "acme/docs"})}
+    on = {**off, "options_json": json.dumps({"repo": "acme/docs", DISCOVER_ORG_WIDE: True})}
+    widened = classify("loom.knowledge_sources", off, on)
+    assert widened.widening == {DISCOVER_ORG_WIDE: {"new": True}} and not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", on, off)
+    assert narrowed.restrictive == {DISCOVER_ORG_WIDE: {"new": False}}
+    assert not narrowed.widening
+    # A new source records the switch only when it is added on.
+    assert set(classify("loom.knowledge_sources", None, on).widening) == {DISCOVER_ORG_WIDE}
+    assert not classify("loom.knowledge_sources", None, off).widening
 
 
 def _invite(**kw: Any) -> dict[str, Any]:
@@ -494,10 +817,21 @@ def test_a_keep_out_entry_restricts_with_its_row_and_a_removal_widens() -> None:
 
 
 def test_a_keep_out_entry_carries_a_long_value_by_its_digest() -> None:
+    """A text value holding half a UTF-16 pair, which has no strict UTF-8 form, is hashed
+    as `governance_journal.text_field` hashes it."""
     selected = {f"turn-{i:04d}": "ab" * 32 for i in range(300)}
-    created = classify("loom.speaker_suppressions", None, _suppression(selected=selected))
+    reference = "ada\ud800" * 300
+    created = classify(
+        "loom.speaker_suppressions",
+        None,
+        _suppression(selected=selected, reference=reference),
+    )
     row = created.restrictive["row"]["row"]
     assert set(row["selected"]) == {"sha256", "length"} and row["selected"]["length"] == 300
+    assert row["reference"] == {
+        "sha256": hashlib.sha256(b"ada\xed\xa0\x80" * 300).hexdigest(),
+        "length": 1200,
+    }
     assert len(json.dumps(row)) < gf._ROW_RECORD_MAX
 
 

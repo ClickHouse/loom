@@ -9,64 +9,25 @@ namespace admin a no list admits, by a platform admin and by a viewer n no list 
 from __future__ import annotations
 
 import json
-import os
 import time
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
-from tests.integration import _in_process, _mirrored_copy
+from tests.fixtures.catalog import standing_body
+from tests.integration import _mirrored_copy
+from tests.integration._catalog import counted, post
+from tests.integration._catalog import served as served  # the fixture
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 
 SENTINEL = "sealed-credential-sentinel"
 
 
-@pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The real operations, gates, handlers and request tail on a server that requires a
-    token, in this process, beside this process's ClickHouse client."""
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    import httpx
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
-    from server.auth.context import set_current_auth
-    from server.settings import settings
-    from server.transport import http as http_transport
-
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(settings, "identity_provider", "")
-
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
-    async with _in_process.stores():
-        await revocation.refresh()
-        app = FastAPI()
-        http_transport.attach(app)  # the router behind the request tail, as served
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    set_current_auth(None)
-
-
 def _token(mint: Any, org: str, ns: str, role: str) -> str:
     return mint(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}@example.com")
-
-
-async def _post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
-    return await client.post(
-        "/v1/knowledge.catalog",
-        json=body,
-        headers={"Authorization": f"Bearer {bearer}"},
-        timeout=60.0,
-    )
 
 
 async def _chat_source(org: str, ns: str) -> Any:
@@ -133,7 +94,7 @@ async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     src = await _chat_source(org, ns)
     viewer = _token(mint_test_token, org, ns, "viewer")
 
-    r = await _post(served, viewer, {"org": org, "namespace": ns, "lint": True})
+    r = await post(served, viewer, {"org": org, "namespace": ns, "lint": True})
 
     assert r.status_code == 200, r.text[:500]
     answer = r.json()
@@ -161,7 +122,12 @@ async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     assert card["clocks"]["deletion"]["state"] == "behind"  # no full listing yet
     assert card["mode"]["computed"]["name"] and card["data_sets"][0]["name"] == "documents"
     assert card["card_lint"] is None and answer["ignored_args"] == ["lint"]
-    assert answer["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
+    # The namespace's first read starts the count of its document sets and says so.
+    assert answer["coverage"]["legs"] == [
+        {"leg": "catalog", "state": "partial", "reason": "sets_pending", "namespaces": [ns]}
+    ]
+    later = await counted(lambda: post(served, viewer, {"org": org, "namespace": ns}))
+    assert later["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
     # Nothing of the registration's configuration or credential.
     assert SENTINEL not in r.text and '"config"' not in r.text
     assert "credential_mode" not in r.text
@@ -177,10 +143,12 @@ async def test_knowledge_catalog_out_of_reach_answers_as_missing(
     ns_a, ns_b = f"cat-a-{tag}", f"cat-b-{tag}"
     await _chat_source(org, ns_a)
     viewer_b = _token(mint_test_token, org, ns_b, "viewer")
+    # B's document sets counted first, so both answers read the same.
+    await counted(lambda: post(served, viewer_b, {"org": org, "namespace": ns_b}))
 
-    theirs = await _post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [ns_a]})
+    theirs = await post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [ns_a]})
     nobody = f"cat-x-{tag}"
-    absent = await _post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [nobody]})
+    absent = await post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [nobody]})
 
     assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
     assert theirs.json() == absent.json()
@@ -188,22 +156,11 @@ async def test_knowledge_catalog_out_of_reach_answers_as_missing(
 
     # The holder of A reads its card; another org's token is refused on A.
     reader_a = _token(mint_test_token, org, ns_a, "viewer")
-    seen = await _post(served, reader_a, {"org": org, "namespace": ns_a})
+    seen = await post(served, reader_a, {"org": org, "namespace": ns_a})
     assert [c["name"] for c in seen.json()["sources"]] == ["chat"], seen.text[:300]
     foreign = _token(mint_test_token, unique_org("catalog-foreign"), ns_a, "viewer")
-    refused = await _post(served, foreign, {"org": org, "namespace": ns_a})
+    refused = await post(served, foreign, {"org": org, "namespace": ns_a})
     assert refused.status_code == 403, refused.text[:300]
-
-
-def _standing_body(at: datetime) -> str:
-    """A clocks row's body naming the item and count generations written at `at`."""
-    when = at.isoformat()
-    return json.dumps(
-        {
-            "items": {"at": when, "digest": "i"},
-            "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
-        }
-    )
 
 
 async def test_a_stats_row_reads_back_by_its_key_and_a_namespace_erasure_deletes_it(
@@ -240,7 +197,7 @@ async def test_a_stats_row_reads_back_by_its_key_and_a_namespace_erasure_deletes
         newest_at=at,
     )
     await store.write_stats([row("count", older, item_key="channel:C1", documents=1)])
-    await store.write_stats([counted, row("clocks", at, body=_standing_body(at))])
+    await store.write_stats([counted, row("clocks", at, body=standing_body(at))])
     with own_write_reads():
         [(newest, body)] = (await store.newest_clocks_of(org, [ns], ["src-1"])).values()
         standing = catalog_stats.standing(body)
@@ -399,8 +356,6 @@ class _Mirrored:
                 newest_at=at - timedelta(days=1),
             )
 
-        clock = {"at": at.isoformat(), "bound_s": 3600, "state": "current"}
-        clocks = {n: clock for n in ("content", "permissions", "discoverability", "deletion")}
         await store.write_stats(
             [
                 row(
@@ -415,10 +370,7 @@ class _Mirrored:
                 ),
                 counted(self.member, 4),
                 counted("other-person", 9),
-                row(
-                    "clocks",
-                    body=json.dumps({**json.loads(_standing_body(at)), "clocks": clocks}),
-                ),
+                row("clocks", body=standing_body(at, clocks=True)),
             ]
         )
 

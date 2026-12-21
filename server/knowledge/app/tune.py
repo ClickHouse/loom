@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core import pg
-from server.core.document_formats import format_of, format_of_media_type
+from server.core.document_formats import MEDIA_FORMATS, format_of_media_type, read_format
 from server.core.token_counter import TokenCounter
 from server.embedding import Embedder, get_embedder, input_token_limit
 from server.identity.api.models_namespace_tune import (
@@ -59,6 +59,7 @@ from server.identity.api.models_namespace_tune import (
 )
 from server.knowledge.app import copy_freshness, discussion_reads, extractors, window_settings
 from server.knowledge.app.ingest_run import JOB_LEASE_S, render_text
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_document, turn_spans
 from server.knowledge.domain.content_class import ContentClass, content_class
 from server.knowledge.domain.extract import Artifact, parse_artifact
@@ -275,11 +276,13 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
             if data is None:
                 unread += 1
                 continue
+            # The stored artifact carries the screen's marks beside the extractor's.
             artifact = await asyncio.to_thread(
                 parse_artifact,
                 data,
                 fmt=str(r["doc_format"]),
                 max_bytes=settings.document_extractor_max_artifact_bytes,
+                reasons=hidden_text.DETECTED,
             )
         except Exception as e:  # noqa: BLE001 — one unreadable artifact must not sink the sample
             degradations.partial("knowledge", "tune_artifacts_unread", e)
@@ -486,14 +489,14 @@ async def _embedder() -> Embedder:
 
 def _failing_formats(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
     """format -> the URL of the service its sources go to -> the source_uris whose current
-    job failed format_unavailable: the format and the service read as knowledge.ingest
-    read them, from the job's name, media type and declared format."""
+    job failed format_unavailable (no_extractor for audio and video): the format and the
+    service read as knowledge.ingest read them, from the job's name, media type and declared
+    format (an audio or video job's is its row's, so one with no file name groups too)."""
     out: dict[str, dict[str, list[str]]] = {}
     for r in rows:
         media = str(r["content_type"])
-        try:
-            fmt = format_of(str(r["filename"]), media, str(r["declared_format"]))
-        except ValueError:  # refused by name: unsupported_format, never format_unavailable
+        fmt = read_format(str(r["filename"]), media, str(r["declared_format"]))
+        if not fmt:  # refused by name: unsupported_format, never format_unavailable
             continue
         url = extractors.endpoint_for(fmt, media)
         out.setdefault(fmt, {}).setdefault(url, []).append(str(r["source_uri"]))
@@ -575,12 +578,13 @@ def _judge_format(
         return {extractors.endpoint_for(fmt, str(m)) for m in row[key]} if row else set()
 
     producers, whole = served("incomplete_types"), served("complete_types")
+    code = "no_extractor" if fmt in MEDIA_FORMATS else "format_unavailable"
     now = {u for u in by_url if u in declared}
     if now:
         n = sum(len(by_url[u]) for u in now)
         them, each = ("it goes", "its original") if n == 1 else ("they go", "each original")
         skipped.append(
-            f"extractor.{fmt}: {_sources(n)} (format_unavailable), and the service {them} to "
+            f"extractor.{fmt}: {_sources(n)} ({code}), and the service {them} to "
             f"declares {fmt} now: upload {each} again and ingest it "
             "(POST /v1/knowledge.upload, knowledge.ingest)"
         )
@@ -596,7 +600,7 @@ def _judge_format(
         unread = sum(1 for s in services if s.formats is None)
         note = f" ({unread} configured could not be read)" if unread else ""
         what = (
-            f"{failed} (format_unavailable), and no configured extractor declares {fmt}{note}: "
+            f"{failed} ({code}), and no configured extractor declares {fmt}{note}: "
             "deploy one that "
             f"does (the extractor contract) and route {fmt} to it in the deployment's "
             "extractor routes (LOOM_DOCUMENT_EXTRACTORS_JSON)"
@@ -674,8 +678,8 @@ async def _routes(
         jobs = jobs[: inspect_store.MAX_FORMAT_SOURCES]
         skipped.append(
             f"extractor.jobs: more than {inspect_store.MAX_FORMAT_SOURCES} sources failed "
-            "because no extractor took their format (format_unavailable); the counts cover the "
-            "first"
+            "because no extractor took their format (format_unavailable, or no_extractor for audio "
+            "and video); the counts cover the first"
         )
     if coverage is not None and len(coverage) > inspect_store.MAX_GROUPS:
         coverage = coverage[: inspect_store.MAX_GROUPS]

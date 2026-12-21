@@ -109,6 +109,21 @@ async def test_expiry_requeries(patch_ch, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_read_under_way_across_a_flush_keeps_nothing(patch_ch) -> None:
+    """The read may have begun before the change the flush was for."""
+
+    class _FlushingCH(_FakeCH):
+        async def query_all(self, sql: str, params: dict | None = None):
+            nv.reset()
+            return await super().query_all(sql, params)
+
+    ch = patch_ch(_FlushingCH([{"namespace": "pub", "visibility": "public"}]))
+    for _ in range(2):
+        assert await nv.visibility_map("org", ["pub"]) == {"pub": "public"}
+    assert ch.calls == 2
+
+
+@pytest.mark.asyncio
 async def test_query_failure_returns_empty_not_raise(patch_ch) -> None:
     """Fail open. An empty map routes the caller to the flat fan-out, which
     searches every namespace — more work, never less visibility."""

@@ -47,7 +47,7 @@ def deletes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict[str, A
     async def delete(table: str, *, where: str, params: dict[str, Any], ch: Any) -> None:
         ran.append((table, where, params))
 
-    monkeypatch.setattr(living_steps, "run_lightweight_delete", delete)
+    monkeypatch.setattr(erasure_mutations, "run_lightweight_delete", delete)
     return ran
 
 

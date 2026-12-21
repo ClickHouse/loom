@@ -35,8 +35,10 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     CoverageNotes,
+    Cut,
     LegCoverage,
     LegState,
+    NextCall,
     coverage_add_leg,
     coverage_notes,
     coverage_trim,
@@ -57,10 +59,17 @@ from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
 from server.live.domain.model import LegResult
-from server.memory.api.models_loom_search import LiveSearchHit, LiveSearchResults
+from server.memory.api.models_loom_search import (
+    SOURCE_TITLE_CHARS,
+    DecisionQuoteHit,
+    LiveSearchHit,
+    LiveSearchResults,
+    SearchInput,
+)
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
     TURNS_BESIDE_A_LEAD,
@@ -513,7 +522,7 @@ def _exact_text(plan: SearchPlan) -> bool:
 
 
 def _memory_input(plan: SearchPlan) -> MemorySearchInput:
-    return MemorySearchInput(
+    asked = MemorySearchInput(
         org=plan.org,
         namespace=plan.namespace,
         # Cross-agent: a search spans what every tool wrote; one agent's would miss most hits.
@@ -540,20 +549,31 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         since=plan.input.since,
         until=plan.input.until,
     )
+    # Each decision hit of the first page says where its outcome quote was said.
+    asked._serve_quotes = True
+    asked._parked = plan.parked
+    return asked
+
+
+def conversation_words(input: SearchInput) -> tuple[str, str | None]:
+    """The query and the phrase the conversation section of `input` searches with: the
+    literal alone when it names one, since with the question's words session search would
+    also want one of them in each turn, and a turn holding only the literal would be
+    lost."""
+    literal = input.contains
+    return ("" if literal is not None else input.query), literal
 
 
 def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
     from server.knowledge.api.models_conversations import ConversationSearchInput
 
-    literal = plan.input.contains
+    query, phrase = conversation_words(plan.input)
     return ConversationSearchInput(
         org=plan.org,
         namespace=plan.namespace,
         agent="*",
-        # The literal alone: with the question's words, session search would also want one
-        # of them in each turn, and a turn holding only the literal would be lost.
-        query="" if literal is not None else plan.query,
-        phrase=literal,
+        query=query,
+        phrase=phrase,
         search_mode="lexical" if _exact_text(plan) else "hybrid",
         top_k=plan.top_k,
         namespace_scope=plan.namespace_scope,
@@ -957,17 +977,60 @@ _Models = dict[int, tuple[dict[str, Any], _MemorySearchHit]]
 def _served_memory(
     plan: SearchPlan, result: SectionResult | None
 ) -> tuple[dict[str, Any], _Models, MemorySearchInput | None, frozenset[int]]:
-    """The memory section as the payload carries it, its rows' search models, the input
-    the search ran (the block renders with its sanitized query, as memory.search does;
-    None when the section served no search) and the ids of the rows the search moved for
-    stale code."""
+    """The memory section as the payload carries it, each decision row with where its
+    quote was said (`decision_quote`), its rows' search models, the input the search ran
+    (the block renders with its sanitized query, as memory.search does; None when the
+    section served no search) and the ids of the rows the search moved for stale code."""
     if result is None or result.leg.state not in SERVED_STATES:
         return _unserved(plan, result), {}, None, frozenset()
     found = result.value
     dumped = found.model_dump()
-    models = {id(d): (d, m) for d, m in zip(dumped["results"], found.results, strict=True)}
+    models: _Models = {}
+    for d, m in zip(dumped["results"], found.results, strict=True):
+        models[id(d)] = (d, m)
+        if (quote := decision_quote(m._quote)) is not None:
+            d["quote"] = quote.model_dump()
     moved = frozenset(i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m))
-    return drop_flagged_hits(dumped), models, found._settled_input, moved
+    section = memory_section(dumped, plan.query, plan.namespace)
+    return drop_flagged_hits(section), models, found._settled_input, moved
+
+
+def memory_section(dumped: dict[str, Any], query: str, namespace: str) -> dict[str, Any]:
+    """A dumped `memory.search` answer as the memory section of a `search.query` answer
+    to `query` in `namespace`: its `next_page` handle as the section's `cut`, whose `next`
+    reads the memory leg's next page; no `cut` when it has none."""
+    out = dict(dumped)
+    if next_page := out.pop("next_page", ""):
+        arguments = {
+            "page": next_page,
+            "query": query,
+            "namespace": namespace,
+            "sections": ["memory"],
+        }
+        cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
+        out["cut"] = cut.model_dump(exclude_none=True)
+    return out
+
+
+def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
+    """Where a decision hit's outcome quote was said, from its trust fields read with the
+    quote, and the read of the quoted document; None for a hit with no quote or whose
+    document the caller cannot read (`TrustFields.quote_source`). The quoted words are
+    left out: memory.get of the decision serves them."""
+    if t is None or t.quote is None or t.quote_source is None:
+        return None
+    q, (namespace, uri) = t.quote, t.quote_source
+    return DecisionQuoteHit(
+        source_title=t.source_title[:SOURCE_TITLE_CHARS],
+        speaker=q.speaker,
+        said_at=q.said_at,
+        offset_start_ms=q.offset_start_ms,
+        recording_file=q.recording_file,
+        offset_text=q.offset_text,
+        link=q.link,
+        link_kind=q.link_kind,
+        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace}),
+    )
 
 
 def _serve_the_others(

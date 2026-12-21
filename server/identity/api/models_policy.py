@@ -10,9 +10,12 @@ values — so an operator (or an agent) can see what a rule would do before
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
+
+from server.core.content_tag import CONTENT
+from server.operations.reply_shape import ReplyChars
 
 
 class PolicySetInput(BaseModel):
@@ -57,7 +60,7 @@ class PolicyRuleOut(BaseModel):
     # judge. The rule is stored and enforced with them; they judge no call.
     unjudged_actions: list[str] = []
     condition: dict[str, Any]
-    description: str
+    description: Annotated[str, CONTENT]
     enabled: bool
     mode: str = "inherit"
     created_by: str
@@ -81,7 +84,7 @@ class PolicySetOutput(BaseModel):
     change: list[str] = []
 
 
-class PolicyListInput(BaseModel):
+class PolicyListInput(ReplyChars):
     org: str
     namespace: str
     # False leaves out rules with `enabled` false; deleted rules never appear.
@@ -113,7 +116,7 @@ class PolicyDeleteOutput(BaseModel):
     widening: bool = False
 
 
-class PolicyCheckInput(BaseModel):
+class PolicyCheckInput(ReplyChars):
     """A hypothetical call: what would the rules decide right now?"""
 
     org: str
@@ -160,7 +163,7 @@ class PolicyCheckOutput(BaseModel):
     latency_ms: int
 
 
-class PolicyDecisionsInput(BaseModel):
+class PolicyDecisionsInput(ReplyChars):
     org: str
     namespace: str
     # Only decisions with this verdict; None returns both.

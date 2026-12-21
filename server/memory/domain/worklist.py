@@ -41,6 +41,9 @@ class Kind:
 EVIDENCE_CHANGED = "evidence_changed"
 # The kind of the document sections with an open mark, listed by the knowledge plane.
 STALE_SECTION = "stale_section"
+# The kind of the accepted vocabulary entries whose code refs read renamed, changed or
+# missing, listed by the identity plane: one entry a vocabulary entry.
+STALE_TERM = "stale_term"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
@@ -151,6 +154,19 @@ KINDS: tuple[Kind, ...] = (
         settle_role="writer",
         row=False,
         listing_role="viewer",
+    ),
+    Kind(
+        kind=STALE_TERM,
+        reason=(
+            "A team vocabulary term may no longer match its code: a code ref it points at was "
+            "renamed, changed or removed since the term was accepted or last confirmed. A "
+            "namespace admin reads what changed, then confirms it still holds "
+            "(namespace.confirm_ontology) or edits the term (namespace.register_ontology)."
+        ),
+        settle_op="namespace.confirm_ontology",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind="report",
@@ -511,7 +527,8 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task` or `channel` (its key is the Slack source).
+    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

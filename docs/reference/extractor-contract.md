@@ -246,25 +246,33 @@ It lists a format, and sets `speakers` and `word_times`, only when its qualifica
 }
 ```
 
-| Field               | Meaning                                                                    |
-| ------------------- | -------------------------------------------------------------------------- |
-| `speakers`          | turns are labelled by speaker (`Speaker 1`, `Speaker 2`, ...)              |
-| `word_times`        | each word carries its start in seconds from the recording's start          |
-| `word_confidence`   | each word carries a confidence from 0 to 1                                 |
-| `languages`         | the languages it recognizes                                                |
-| `max_media_seconds` | the longest media it transcribes                                           |
-| `backend`, `model`  | where the recognition runs and the model it runs, both in `parser_version` |
-| `profile`           | the transcriber's profile, `cpu`                                           |
+| Field               | Meaning                                                                                                                                                         |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speakers`          | turns are labelled by speaker (`Speaker 1`, `Speaker 2`, ...)                                                                                                   |
+| `word_times`        | each word carries its start in seconds from the recording's start                                                                                               |
+| `word_confidence`   | each word carries a confidence from 0 to 1                                                                                                                      |
+| `languages`         | the languages it recognizes; `*` for any language tag                                                                                                           |
+| `max_media_seconds` | the longest media it transcribes                                                                                                                                |
+| `backend`, `model`  | where the recognition runs and the model it runs, both in `parser_version`: `local` runs the image's models, `openai_compatible` an endpoint the operator names |
+| `profile`           | the transcriber's profile, `cpu`                                                                                                                                |
+
+On the `openai_compatible` backend each format also lists `vocabulary`, `word_confidence` is `false`, and `languages`
+and `model` are the operator's settings: the service posts each speech region to that endpoint and keeps the speaker
+clustering ([the remote backend](../architecture/document-extraction.md#the-transcriber)).
 
 `POST /v1/extract` takes the media in the body and these options in the query, each refused as `invalid_option` when it
 is out of its bound or the format does not list it:
 
-| Parameter           | Meaning                                                                                         |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| `language`          | `auto` (the default) or one of `languages`                                                      |
-| `diarize`           | `true` or `false`; `true` by default when the format has `speakers`, refused when it has none   |
-| `max_media_seconds` | `1` to the format's `max_media_seconds`: longer media is refused as `too_long`                  |
-| `deadline_factor`   | `0.1` to `4.0`, `1` by default: the job's deadline is the media's length times this, plus 240 s |
+| Parameter           | Meaning                                                                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `language`          | `auto` (the default) or one of `languages`, or any language tag when `languages` holds `*`                                                                                              |
+| `diarize`           | `true` or `false`; `true` by default when the format has `speakers`, refused when it has none                                                                                           |
+| `vocabulary`        | a JSON list of at most 100 terms of 1 to 64 characters with no control character, which an `openai_compatible` transcriber sends as the endpoint's prompt; listed by that backend alone |
+| `max_media_seconds` | `1` to the format's `max_media_seconds`: longer media is refused as `too_long`                                                                                                          |
+| `deadline_factor`   | `0.1` to `4.0`, `1` by default: the job's deadline is the media's length times this, plus 240 s                                                                                         |
+
+The transcriber reads a request line and headers of up to 256 KiB, enough for the longest `vocabulary` however its
+terms are escaped.
 
 The artifact has no blocks. It carries the transcript in `transcript`, in the form of a
 [transcript upload](../guides/transcript-uploads.md) (`turns`, each with `speaker`, `start`, `end`, `text`,
@@ -281,14 +289,15 @@ and `extracted` are both the decoded length rounded up. `coverage.lost` names wh
 `attrs` holds `speech_seconds`, `speakers` and `repeats_dropped` (words dropped as a recognizer's repetition loop), and
 `options` the `language` and `diarize` the job ran with. Besides the codes above, a transcriber answers:
 
-| Status and code            | Meaning                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------ |
-| `422` `too_long`           | the media is longer than `max_media_seconds`                                         |
-| `422` `no_speech`          | the media holds no audio stream, or no speech was found in it                        |
-| `422` `unsupported_format` | the audio is in a codec it does not decode                                           |
-| `422` `resource_limit`     | decoding or the model reached its CPU or memory limit                                |
-| `429` `busy`               | every job slot is taken; `Retry-After` gives the seconds to wait before trying again |
-| `503` `timeout`            | the job ran past its deadline                                                        |
+| Status and code            | Meaning                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `422` `too_long`           | the media is longer than `max_media_seconds`                                          |
+| `422` `no_speech`          | the media holds no audio stream, or no speech was found in it                         |
+| `422` `unsupported_format` | the audio is in a codec it does not decode                                            |
+| `422` `resource_limit`     | decoding or the model reached its CPU or memory limit                                 |
+| `429` `busy`               | every job slot is taken; `Retry-After` gives the seconds to wait before trying again  |
+| `503` `timeout`            | the job ran past its deadline                                                         |
+| `503` `remote_unavailable` | an `openai_compatible` transcriber's endpoint gave no usable answer after its retries |
 
 ### What the server checks
 

@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions | parity`:
+rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -59,8 +59,8 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 with `--kind` one kind's rows, then how many join requests wait for you
 (`loom worklist --help`).
 
-`loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker preview` lists where one person's words and items are across a
+namespace's sources and what an erasure would change, and changes nothing in the sources;
 `loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
 status` and `list` follow the erasures (`loom erasure --help`).
 
@@ -82,11 +82,12 @@ creates a group or sets or changes its members, and `loom repo-group delete` del
 (`loom repo-group --help`).
 
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
-document or a range of its lines, and `loom docs grep` prints the lines that match a
-pattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since
-they were written, `loom docs confirm` records that one still holds, `loom docs enable`
-turns a repository's Markdown files into documents, and `loom docs check` checks stored
-documents, or a branch's Markdown files before they merge (`loom docs --help`).
+document or a range of its lines or characters, and `loom docs grep` prints the lines that
+match a pattern as `path:line:text`. `loom docs stale` lists the sections whose code
+changed since they were written, `loom docs confirm` records that one still holds,
+`loom docs enable` turns a repository's Markdown files into documents, and
+`loom docs check` checks stored documents, or a branch's Markdown files before they merge
+(`loom docs --help`).
 
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository
@@ -236,6 +237,7 @@ from loom import (
     cli_lookup,
     cli_memory,
     cli_namespace,
+    cli_ontology,
     cli_output,
     cli_parity,
     cli_pr_decisions,
@@ -300,6 +302,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("lookup", cli_lookup),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("ontology", cli_ontology),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),

@@ -69,6 +69,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person confirms a decision or withdraws their confirmation: an agent on their
         # token is them, and a confirm says the person read it.
         "decision.review",
+        # A person confirms a vocabulary entry still matches its code: an agent on their
+        # token is them, and a confirm says the person read the change.
+        "namespace.confirm_ontology",
         # A person removes a live source and its stored credential.
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
@@ -82,6 +85,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides what history a chat source imports; an agent reads the job with
         # knowledge.source.inspect.
         "knowledge.source.import_archive",
+        # A namespace admin releases or purges a held secret on the dashboard or with
+        # `loom sources held`; an agent never lets a credential back in.
+        "knowledge.source.held",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -89,6 +95,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard's Trackers list on the Repositories page: a person decides what the
         # namespace reads.
         "tracker.source.set_audience",
+        # A person proves their own email alias by signing in with it, from a form their
+        # browser posts: a ticket in a chat proves nothing.
+        "person.alias_confirm",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -108,7 +117,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "memory.bulk_set",
         "memory.bulk_get",
         # A sync job's reads and deletes: one answer of every key in the namespace, and a
-        # delete of one exact version (import-okf --prune).
+        # delete of one exact version (`loom import --prune`).
         "memory.keys",
         "memory.delete_version",
         # Deferred-batch lifecycle across the namespace (every agent's and user's
@@ -173,6 +182,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
+        # An org-wide operator view; an agent reads one namespace's sources.
+        "knowledge.source.list_org",
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The
@@ -201,6 +212,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.coverage.unwatch",
         "code.scip_ingest",
         "code.scip_status",
+        "code.paths_ingest",
+        "code.paths_status",
         "code.reindex",
         "code.calibrate",
         # Adding a repository or a branch clones it, stores and embeds its files and
@@ -247,11 +260,14 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
 )
 
 
-# The compiler-tier upload ops. Hidden with the rest of the ingest surface, except on a
-# deployment whose uploader reaches Loom through MCP only (LOOM_MCP_CODE_UPLOAD_TOOLS=true):
-# there both are callable by tool name and through loom_op, and `all` lists them by its
-# own rules. No curated roster names them, so the default listings stay as they are.
-_MCP_CODE_UPLOAD_OPS: frozenset[str] = frozenset({"code.scip_ingest", "code.scip_status"})
+# The upload ops: a compiler tier's, and an index another Loom instance ships. Hidden with
+# the rest of the ingest surface, except on a deployment whose uploader reaches Loom through
+# MCP only (LOOM_MCP_CODE_UPLOAD_TOOLS=true): there they are callable by tool name and
+# through loom_op, and `all` lists them by its own rules. No curated roster names them, so
+# the default listings stay as they are.
+_MCP_CODE_UPLOAD_OPS: frozenset[str] = frozenset(
+    {"code.scip_ingest", "code.scip_status", "code.paths_ingest", "code.paths_status"}
+)
 
 
 # Code-intelligence tools joining the core listing when the deployment
@@ -513,8 +529,12 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
-    # No chat turn waits on the entity-type model call either.
-    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
+    # No chat turn waits on the entity-type model call, nor on the drafts from code.
+    "namespace.tune": {
+        "max_ontology_proposals": 0,
+        "draft_entity_types": False,
+        "sources": ["memories"],
+    },
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

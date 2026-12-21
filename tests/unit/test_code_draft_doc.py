@@ -40,6 +40,7 @@ from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Re
 from server.knowledge.domain import code_doc_meta
 from server.memory.app import code_plane_reads
 from server.observability import cost_accumulator
+from server.observability.event_args import bounded_error
 from server.transport import gates
 
 pytestmark = pytest.mark.asyncio
@@ -379,6 +380,47 @@ async def test_a_missing_repository_whose_reduction_holds_an_at_sign_is_not_name
     assert missing.value.message == "No repository of that name here, or you can't read it."
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/git/acme/nothing.git",
+        "file:///srv/git/acme/nothing.git",
+        "C:/Users/ci/acme/nothing",
+    ],
+)
+async def test_a_missing_repository_named_by_a_path_on_the_machine_is_not_named(
+    world: World, path: str
+) -> None:
+    """Fails when the refusal names a reference that is a path on the machine, plain, as
+    a `file` URL or with a drive letter: it then holds a folder of the path."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(CodeDraftDocInput(org="acme", repo=path))
+    assert missing.value.message == "No repository of that name here, or you can't read it."
+
+
+# References that hold a percent-encoded `@`, `?` or `#`, with a scheme and without one.
+ESCAPED_REFS = (
+    "ssh://ci:made-up%40git.example/acme/nothing.git",
+    "ci%40git.example:acme/nothing.git",
+    "git.example/acme/nothing%3Fmade-up",
+    "https://git.example/acme/nothing%23made-up",
+)
+
+
+@pytest.mark.parametrize("sent", ESCAPED_REFS)
+async def test_a_missing_repository_named_with_a_percent_encoded_character_is_not_named(
+    world: World, sent: str
+) -> None:
+    """Fails when the refusal, or the first line the ledger keeps of it, names a
+    reference that holds a percent-encoded `@`, `?` or `#`: either then holds a part of
+    the value sent."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(CodeDraftDocInput(org="acme", repo=sent))
+    refusal = "No repository of that name here, or you can't read it."
+    assert missing.value.message == refusal
+    assert bounded_error(missing.value) == ("NotFoundError", refusal)
+
+
 async def test_a_branch_index_is_no_target(world: World) -> None:
     with pytest.raises(ValidationError, match="code-shop-feature is a branch index of acme/shop"):
         await _call(path="svc", namespace="code-shop-feature")
@@ -548,6 +590,29 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
     assert replaced.documents[0].note.startswith(
         "Held as a draft; nobody's search returns it until a writer of team-arch publishes it."
     )
+
+
+async def test_a_draft_of_a_repository_over_a_path_names_it_by_its_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document drafted outside the trunk for a repository whose remote is a
+    path on the machine holds a folder of that path in its address or its `loom-repo`:
+    both name the `host/owner/name` of the entry's name."""
+
+    async def readable(org: str, *, repo: str, namespace: str) -> Any:
+        cfg = SimpleNamespace(
+            git_remote="/srv/git/acme/shop.git", repo="git.example/acme/shop", pr_source=""
+        )
+        repository = repo_scope.Repository(RID, "acme/shop", TRUNK)
+        return repo_scope.ReadableRepository(repository, TRUNK, cfg)
+
+    monkeypatch.setattr(repo_scope, "readable_repository", readable)
+    (row,) = (await _call(path="svc", namespace="team-arch")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    assert write["uri"] == "code-doc:git.example/acme/shop/svc"
+    assert 'loom-repo: "git.example/acme/shop"\n' in write["content"]
+    assert "srv" not in write["uri"] and "srv" not in write["content"]
 
 
 # ---- the purpose model ----

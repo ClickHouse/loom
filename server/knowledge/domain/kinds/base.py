@@ -96,6 +96,10 @@ class KindSpec:
     # the hook reading a listed record's item meta; empty for a kind that takes none.
     admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
+    # Its items name their authors by an upstream account its turn maps do not key: a
+    # person preview cannot find the person's items of the kind by email or upstream id,
+    # and answers each such source as `no_author_ids`.
+    authors_unkeyed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +149,12 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
+def answer_attested(stored: Any) -> bool | None:
+    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
+    time and the hash stay in the registry and the audit row."""
+    return True if isinstance(stored, Mapping) and stored.get("at") else None
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
@@ -168,6 +178,7 @@ __all__ = [
     "Stage",
     "Status",
     "Support",
+    "answer_attested",
     "by_item_id",
     "capabilities",
     "last_complete",

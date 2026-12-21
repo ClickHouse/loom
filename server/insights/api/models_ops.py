@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.insights.domain.objectives import BurnState, ObjectiveName
+from server.operations.reply_shape import ReplyChars
 
 
 class OpsHealthInput(BaseModel):
@@ -65,7 +67,7 @@ class ProjectionFailureRow(BaseModel):
     # A Loom-written reason whole; for an exception, `abandoned: <reason>` once a retry
     # gave up on the row, `""` otherwise (its text stays in the table for an operator).
     error_message: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     status: str = "active"
     created_at: str | None = None
     resolved_at: str | None = None
@@ -125,12 +127,15 @@ class ProjectionFailureRetryOutput(BaseModel):
 # ============================================================
 
 
-class OpsCapabilitiesInput(BaseModel):
+class OpsCapabilitiesInput(ReplyChars):
     """Identity is optional: a client discovers the surface with whatever
     token it holds (role check only; no namespace is addressed)."""
 
     org: str = ""
     consumer: str = Field(default="", max_length=64)
+    # The `next_cursor` of the reply before: the ops after it, by name. Unset lists from
+    # the first.
+    cursor: str | None = Field(default=None, max_length=128)
 
 
 class OpCapability(BaseModel):
@@ -190,8 +195,12 @@ class OpsCapabilitiesOutput(BaseModel):
     build_commit: str = ""
     # The wire schema version, as the `X-Schema-Version` header names it.
     schema_version: str = ""
-    # Every registered operation, sorted by name, hidden ones included.
+    # The registered operations after `cursor`, sorted by name, hidden ones included; a
+    # reply cut to its budget ends early and names the rest in `next_cursor`.
     ops: list[OpCapability] = Field(default_factory=list)
+    # Pass as `cursor` to list the ops a reply cut to its budget left out; None when it
+    # left none out.
+    next_cursor: str | None = None
     # Every field of every request model that names the consumer — the
     # tag stored on every ledger row.
     consumer_field: str = "consumer"
@@ -215,7 +224,7 @@ class OpsCapabilitiesOutput(BaseModel):
 # ============================================================
 
 
-class OpsIncidentsInput(BaseModel):
+class OpsIncidentsInput(ReplyChars):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
     It lists failing readiness checks, providers and workers, the share of the org's

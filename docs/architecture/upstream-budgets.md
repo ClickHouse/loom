@@ -216,8 +216,9 @@ down lets no call out.
 
 A client passes its upstream's published rate as `documented`, used for a method class
 the source declares nothing for: the chat client draws each method as its own class, at
-50 a minute (`conversations.*`, `users.conversations`, `users.lookupByEmail`) or 100 a
-minute (`users.info`), one at a time, and `auth.test` at the unknown-limit rate; the page
+50 a minute (`conversations.*`, `users.conversations`, `users.lookupByEmail`), 100 a
+minute (`users.info`, `conversations.members`) or 20 a minute (`users.list`), one at a
+time, and `auth.test` at the unknown-limit rate; the page
 store draws at one request every 0.35 seconds. A chat answer that says `ratelimited` in a
 200 body, and a refusal that names a rate limit, report as a 429; a chat rate limit that
 names no wait reports the minute the chat upstream advises. The tracker and drive clients

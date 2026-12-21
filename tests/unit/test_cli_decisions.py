@@ -1,7 +1,8 @@
 """`loom decisions extract-pr` (server/cli/decisions.py): what it checks before it calls the
 extractor over one merged PR's description; and the repository `loom decisions extract
---repo` names, read without the user info of a URL, and refused before the command
-connects when the wire type of a repository reference refuses it."""
+--repo` names, read without the user info of a URL, refused before the command
+connects when the wire type of a repository reference refuses it, and named in the
+refusal for a repository that is not configured as an op's refusal names one."""
 
 from __future__ import annotations
 
@@ -181,17 +182,16 @@ def test_extract_pr_off_github_and_forgejo_exits_1(
     assert stub.forge_reads == 0 and stub.extracted == []
 
 
-def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when `loom decisions extract --repo` hands the extractor the user info of a
-    URL, or quotes it in the refusal for a repository that is not configured."""
+def _extract_unconfigured(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str
+) -> tuple[str, list[str], Any]:
+    """`loom decisions extract --repo <typed>` in an org that configures no repository:
+    the value the option's type read, the values the registry was asked for, and what
+    the command printed."""
     parser = argparse.ArgumentParser()
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
-    typed = "https://ci:made-up@git.example/acme/api.git"
     scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
     args = parser.parse_args(["decisions", "extract", *scope, "--repo", typed])
-    assert args.repo == "https://git.example/acme/api.git"
 
     async def may(org: str, namespace: str, role: Any) -> bool:
         return True
@@ -207,12 +207,60 @@ def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
     monkeypatch.setattr(repo_scope, "repo_trunk", no_trunk)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     assert cli._cmd_extract(args) == 1
-    printed = capsys.readouterr()
+    return args.repo, asked, capsys.readouterr()
+
+
+def test_extract_reads_a_repo_url_without_its_user_info_and_names_its_host_owner_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom decisions extract --repo` hands the extractor the user info of a
+    URL, or when the refusal for a repository that is not configured names the URL by
+    anything but its `host/owner/name`, as a quoted name."""
+    read, asked, printed = _extract_unconfigured(
+        monkeypatch, capsys, "https://ci:made-up@git.example/acme/api.git"
+    )
+    assert read == "https://git.example/acme/api.git"
     assert printed.err == (
-        "error: no repository 'https://git.example/acme/api.git' you may read is configured "
-        "in made-up-org\n"
+        "error: no repository 'git.example/acme/api' you may read is configured in made-up-org\n"
     )
     assert asked == ["https://git.example/acme/api.git"] and "made-up@" not in printed.out
+
+
+@pytest.mark.parametrize(
+    ("typed", "named"),
+    [
+        ("ci@git.example:acme/api", "'git.example/acme/api'"),
+        ("git@git.example:acme/api.git", "'git.example/acme/api'"),
+        ("ssh://git@git.example:2222/acme/api.git", "'git.example/acme/api'"),
+        ("https://git.example:8443/acme/api.git", "'git.example/acme/api'"),
+        ("https://git.example/acme/api?x=made-up", "of that name"),
+        ("/team/acme/api", "of that name"),
+        ("acme/api", "'acme/api'"),
+    ],
+    ids=[
+        "login-host-path",
+        "login-host-path-dot-git",
+        "ssh-url-with-a-port",
+        "https-url-with-a-port",
+        "query",
+        "path-on-the-machine",
+        "owner-name",
+    ],
+)
+def test_extract_names_a_repo_that_is_not_configured_as_an_op_names_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str, named: str
+) -> None:
+    """Fails when the refusal of `loom decisions extract --repo` for a repository that is
+    not configured names the value by anything but `written_ref`'s reading of it as a
+    quoted name: a remote as its `host/owner/name`, an `owner/name` as given, and a value
+    that reading names by no text (one with a query, a path on the machine) by none. The
+    line is the whole of the error stream, and the registry is asked for the value the
+    option's type read."""
+    read, asked, printed = _extract_unconfigured(monkeypatch, capsys, typed)
+    assert printed.err == (
+        f"error: no repository {named} you may read is configured in made-up-org\n"
+    )
+    assert asked == [read] and printed.out == ""
 
 
 # What the wire type of a repository reference answers for a value that, as read, may

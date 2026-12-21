@@ -27,7 +27,9 @@ from server.erasure.domain.held_scope import (
     Kind,
     include,
 )
-from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON
+from server.erasure.store.mutations import DOC_FILTER_KINDS
+from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, person_ends
+from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.legal_holds import (
     HELD_DOCUMENTS_SQL,
     HeldSet,
@@ -41,7 +43,11 @@ from server.knowledge.domain.legal_holds import (
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
 # less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
-# its chunk rows (term = '', which carry source_uri).
+# its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
+# its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
+# (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
+# table, which every delete reaches after it, so a stopped run leaves its rows there: its
+# sort key puts an address key or a field before the owner, which no page read prunes.
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
     "loom.chunks",
@@ -55,34 +61,48 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.document_link_targets",
     "loom.datasets",
     "loom.dataset_rows",
+    "loom.knowledge_held_items",
     "loom.discussion_turns",
     "loom.document_drafts",
+    "loom.document_facet_items",
+    "loom.item_derivations",
+    "loom.item_links",
+    "loom.address_alias_owners",
 )
 _HELD_NS = "{held_ns:Array(String)}"
 _UIDS = "lowerUTF8(user_id) IN {uids:Array(String)}"
 _LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
 # The user's rows of a table beyond its writer column, as the user's steps reach them: a
 # link row naming them as its target's writer, a draft they acted on, decided or
-# authorized (`DRAFT_PERSON`), and a document version naming them as its publisher,
+# authorized (`DRAFT_PERSON`), a document version naming them as its publisher,
 # protector or hidden-passage reviewer (`DOCUMENT_PERSON`), whose names the documents
-# step blanks.
+# step blanks, and an item's links, aliases and facet values naming their person entity
+# or asserted by them (`steps_item_links`).
 _USER_ROWS = {
     "loom.document_links": _LINK_USER,
     "loom.document_link_targets": _LINK_USER,
     "loom.document_drafts": DRAFT_PERSON,
     "loom.documents": f"({_UIDS} OR {DOCUMENT_PERSON})",
+    "loom.item_links": LINK_USER,
+    "loom.address_alias_owners": ALIAS_USER,
+    "loom.document_facet_items": FACET_USER,
+    "loom.item_derivations": SPELLED,
 }
 
 
 def _branch(table: str, *, user: bool, after: bool) -> str:
+    # A link or alias row belongs to the item that asserts it, its `owner_uri`.
+    owned = DOC_FILTER_KINDS.get(table) == "owner_doc"
+    uri = "owner_uri" if owned else "source_uri"
     where = f"org = {{org:String}} AND namespace IN {_HELD_NS}"
     if table == "loom.chunk_terms":
         where += " AND term = ''"
     if user:
         where += f" AND {_USER_ROWS.get(table, _UIDS)}"
     if after:
-        where += " AND (namespace, source_uri) > ({a_ns:String}, {a_uri:String})"
-    return f"SELECT namespace, source_uri FROM {table} WHERE {where}"
+        where += f" AND (namespace, {uri}) > ({{a_ns:String}}, {{a_uri:String}})"
+    named = "owner_uri AS source_uri" if owned else "source_uri"
+    return f"SELECT namespace, {named} FROM {table} WHERE {where}"
 
 
 def scope_addresses_sql(*, user: bool, after: bool = False) -> str:
@@ -116,6 +136,7 @@ def _params(
             # Without them a user's held documents would be read under one spelling only.
             raise TypeError("a user scope's held documents need the user's spellings")
         params["uids"] = params["spellings"] = sorted({s.lower() for s in spellings})
+        params |= person_ends(org, params["spellings"])
     return params
 
 
@@ -367,6 +388,8 @@ def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
     a document."""
     if kind == "doc":
         return f"(namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})"
+    if kind == "owner_doc":
+        return f"(namespace, owner_uri) IN ({HELD_DOCUMENTS_SQL})"
     if kind == "version":
         return (
             "version_id IN (SELECT DISTINCT version_id FROM loom.chunk_terms "
@@ -386,8 +409,6 @@ def held_exclusion(table: str, scope_type: str, held_ns: Sequence[str] | None) -
     """` AND NOT (<the rows a legal hold keeps>)` for a document table of a scope with
     held namespaces (binds `{org}`, `{held_ns}`, `{uid}` for a user's blob rows), else
     ''."""
-    from server.erasure.store.mutations import DOC_FILTER_KINDS
-
     kind = DOC_FILTER_KINDS.get(table)
     if not held_ns or kind is None or kind == "pending" or scope_type == "session":
         return ""

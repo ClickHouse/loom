@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import Coverage
@@ -68,9 +69,10 @@ from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryGetInput(_Identity):
+class MemoryGetInput(_Identity, ReplyChars):
     # The agent whose row is tried first; none named ('-') tries the row written under no agent.
     agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
@@ -145,8 +147,8 @@ class CodeLink(BaseModel):
     or `missing` (the code is gone)."""
 
     code_namespace: str
-    path: str
-    symbol: str = ""  # '' for a file link
+    path: Annotated[str, CONTENT]
+    symbol: Annotated[str, CONTENT] = ""  # '' for a file link
     # The definition's first and last line at the link's last check; 0 for a file link and
     # for code that was not found.
     start_line: int = 0
@@ -154,12 +156,12 @@ class CodeLink(BaseModel):
     state: CodeState
     changed_since: str = ""
     # the `revise` policy's corrected claim; '' when none
-    suggestion: str = ""
+    suggestion: Annotated[str, CONTENT] = ""
     # The path and symbol the memory was written against, when the link is now at another
     # (`was_symbol` '' for a file link): the memory's text still names these. Both '' for a
     # link where it was written, and for code that was not found.
-    was_path: str = ""
-    was_symbol: str = ""
+    was_path: Annotated[str, CONTENT] = ""
+    was_symbol: Annotated[str, CONTENT] = ""
 
 
 class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
@@ -250,7 +252,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Post-action on expiry ('' = tombstone) and its reason.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # Real-world time the fact became true (distinct from created_at = when recorded).
     # NULL when neither caller nor extractor supplied one.
     valid_at: datetime | None = None
@@ -367,9 +369,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     resolved_from: str | None = None
     # Surfaced so an in-place tag edit can preserve existing tags/entities
     # rather than clobbering them.
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Entity names stored on the row (lowercased), internal sentinels left out.
-    entities: list[str] = Field(default_factory=list)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""
@@ -404,7 +406,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     stage: MemoryStage = ""
     # The tags to write in place of `tags` when a person decides this row, which reads
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
-    kept_tags: list[str] = Field(default_factory=list)
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person`
     # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
@@ -418,7 +420,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
     # Why the lock was set, as the locker gave it; '' when unlocked.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -857,7 +859,7 @@ class MemoryRestoreOutput(BaseModel):
     from_status: str = ""
 
 
-class MemoryStatusesInput(BaseModel):
+class MemoryStatusesInput(ReplyChars):
     """The current status of some memories, by id: which automatic retirements still
     stand (the Review queue's Auto-resolved tab reads it)."""
 
@@ -885,7 +887,7 @@ class MemoryStatusesOutput(BaseModel):
     rows: list[MemoryStatus] = Field(default_factory=list)
 
 
-class MemoryAutoRetirementsInput(BaseModel):
+class MemoryAutoRetirementsInput(ReplyChars):
     """The memories Loom retired on its own (the conflict resolver, `newest_wins`),
     newest record first, inside the request's read scope."""
 
@@ -922,7 +924,7 @@ class MemoryAutoRetirement(BaseModel):
     # The re-read after the write could not confirm the retirement took effect.
     unconfirmed: bool = False
     # The conflict resolver's judgement; empty (None for the confidence) on other paths.
-    judge_verdict: str = ""
+    judge_verdict: Annotated[str, CONTENT] = ""
     judge_confidence: float | None = None
     judge_model: str = ""
     judge_prompt_version: str = ""
@@ -1030,7 +1032,7 @@ class MemoryTouchOutput(BaseModel):
     touched_count: int = 0
 
 
-class MemoryListInput(_Identity):
+class MemoryListInput(_Identity, ReplyChars):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1210,8 +1212,8 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
-    tags: list[str] = Field(default_factory=list)
-    entities: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Writer's identity tuple, so cross-agent list views (agent="*") can re-issue
     # per-row memory.get with the strict identity that wrote each row.
     agent: str = ""
@@ -1312,7 +1314,7 @@ class MemoryListOutput(BaseModel):
 MEMORY_KEYS_MAX = 100_000  # not a setting: a wire bound the request schema and SDKs publish
 
 
-class MemoryKeysInput(BaseModel):
+class MemoryKeysInput(ReplyChars):
     org: str
     namespace: str
     # The most keys to answer; `truncated` says when the namespace holds more.
@@ -1336,7 +1338,7 @@ class MemoryKeysOutput(BaseModel):
     truncated: bool = False
 
 
-class MemoryGetByIdInput(BaseModel):
+class MemoryGetByIdInput(ReplyChars):
     org: str
     memory_id: str  # UUID returned by memory.set
     # Record time and world time, as on memory.get: the answer comes from the version
@@ -1432,7 +1434,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Lock in force and expiry post-action.
     lock_mode: str = ""
     # Why the lock was set; '' when unlocked or lapsed.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -1441,7 +1443,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # anonymize; '' = tombstone.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Left out when there is none.
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
@@ -1937,7 +1939,8 @@ class MemoryVerifyInput(BaseModel):
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
     # Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you`
-    # on a single-user server's own HTTP call), while under auth the token decides.
+    # on an HTTP call from the machine that runs a single-user server only that machine
+    # reaches), while under auth the token decides.
     actor: str = ""
 
 

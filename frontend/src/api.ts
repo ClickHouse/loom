@@ -22,8 +22,9 @@ export function getSavedNamespace(): string | null {
 }
 
 /** Save the pick in this browser and, signed in, as the person's server-side default. With
- *  auth off it stays in this browser: a call that names no namespace keeps landing in
- *  LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets agent writes. */
+ *  auth off it stays in this browser: on a single-user server a call without a token that
+ *  names no namespace keeps landing in LOOM_DEFAULT_NAMESPACE, so a dashboard pick never
+ *  retargets agent writes. */
 export function setSavedNamespace(ns: string): void {
   keepSavedNamespace(ns);
   if (!isAuthDisabled()) postDefaultNamespace(ns);
@@ -47,8 +48,9 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts every call
-// without a token, as its single user. The SPA skips the TokenGate and acts as that user.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false or LOOM_IDENTITY_PROVIDER=single-user,
+// the server accepts a call without a token. The SPA skips the TokenGate and acts as the
+// server's single user, naming its org.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
@@ -64,18 +66,19 @@ export function isSingleUser(): boolean {
   return _SINGLE_USER;
 }
 
-// Where an auth-disabled deployment's calls that name no namespace land
-// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
-// default for `npm run dev` against the static globals.
+// Where a single-user server puts a call without a token that names no namespace, on
+// the ops whose transport fills one (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's
+// boot snippet). "local" is the default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {
   return _DEFAULT_NAMESPACE;
 }
 
-/** The single user an auth-disabled page acts as: the subject and org every call without a
- *  token acts as on the server (the boot snippet names both; "you" in "dev" for `npm run
- *  dev`). Every namespace is the user's to read, so the role is the platform's. */
+/** The single user an auth-disabled page acts as: the subject and org the boot snippet
+ *  names ("you" in "dev" for `npm run dev`). A single-user server gives a call without a
+ *  token that org, and that subject where only this machine reaches it. Every namespace
+ *  is the user's to read, so the role is the platform's. */
 export function authOffWhoami(): WhoAmI {
   return {
     // As the server's /v1/whoami answers with no token: every gate that reads it admits
@@ -578,24 +581,25 @@ function asDashboardCall(path: string, body: unknown): unknown {
  *  call count, the bounded signal, the session protection declaration, one resend of a
  *  call the server's request pool refused, and a typed ApiError (status, server code,
  *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
- *  Response. */
+ *  Response. `keepalive`: the request may outlive the page (one sent on `pagehide`). */
 export async function request(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   headers: Record<string, string> = {},
+  keepalive = false,
 ): Promise<Response> {
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
     try {
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     } catch (e) {
       const pause = refusedPauseMs(e);
       if (pause === null) throw e;
       await wait(pause, signal);
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     }
   } finally {
     _bump(-1);
@@ -619,6 +623,7 @@ async function send(
   signal: AbortSignal | undefined,
   retried: boolean,
   headers: Record<string, string>,
+  keepalive = false,
 ): Promise<Response> {
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
@@ -644,6 +649,7 @@ async function send(
           },
           body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
           signal: boundedSignal(signal),
+          ...(keepalive ? { keepalive } : {}),
         }
       : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
   );
@@ -654,7 +660,7 @@ async function send(
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
     // concurrent one dropped it), so the call goes again without it.
-    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers);
+    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers, keepalive);
     // A call raced by another tab's sign-in is not sent again under a token this tab has
     // not checked: Retry sends it, and the error says so instead of "sign in again".
     if (!ending && token() && ownsToken(token())) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
@@ -687,15 +693,16 @@ export async function readJson<T>(r: Response): Promise<T> {
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
  *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
- *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it.
+ *  `keepalive` lets the call finish after the page is gone. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void; keepalive?: boolean } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  const r = await request("POST", path, body, signal, headers);
+  const r = await request("POST", path, body, signal, headers, opts.keepalive);
   opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
   return readJson(r);
 }
