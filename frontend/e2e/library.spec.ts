@@ -360,7 +360,11 @@ test("the rail's Document sources opens the Sources panel, whose tabs the arrow 
   await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/sources_tab=live/);
   await page.keyboard.press("ArrowLeft");
+  await expect(catalogue).toBeFocused();
+  await expect(catalogue).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=catalogue/);
   await page.keyboard.press("ArrowLeft");
+  await expect(sources).toBeFocused();
   await expect(sources).toHaveAttribute("aria-selected", "true");
   await expect(page).not.toHaveURL(/sources_tab=/);
 });
