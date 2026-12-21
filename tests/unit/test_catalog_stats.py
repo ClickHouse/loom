@@ -534,6 +534,33 @@ def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
     assert notices == ["chat"]
 
 
+@pytest.mark.parametrize("access", ["namespace", "members"])
+def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
+    stores: Stores, access: str
+) -> None:
+    """No viewer of the namespace learns of a channel a source that reads private
+    channels waits to read: its row is private, so only admins see it, whoever reads the
+    source's copies. A channel it reads keeps the source's own rule."""
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": NOW.isoformat()},
+        },
+    }
+    options = {"private_channels": {"access": access}, "audience_attested": True}
+    mirrored = access == "members"
+    over: dict[str, Any] = {"access": MIRRORED_ACCESS, "mirror": MIRROR} if mirrored else {}
+    src = source(
+        kind="slack",
+        kind_options=options,
+        items=[{"type": "follow", "include": ["*"], "exclude": []}],
+        **over,
+    )
+    _refresh(src)
+    items = {r["item_key"]: r["item_private"] for r in stores.rows("item")}
+    assert items == {"channel:CA": mirrored, "channel:CW": True}
+
+
 def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:

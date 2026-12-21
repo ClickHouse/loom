@@ -357,7 +357,8 @@ class PendingItem(BaseModel):
     item_key: str
     # Its name as the source reads it.
     name: str
-    # Whether its copies would be kept from other readers: only admins see such a one.
+    # Whether only admins see it: its source's copies are kept from other readers, or its
+    # source reads private channels.
     private: bool = False
     # When it began to wait for its notice; null when that was not recorded.
     pending_since: datetime | None = None

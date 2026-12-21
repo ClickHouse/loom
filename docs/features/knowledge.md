@@ -2184,8 +2184,9 @@ it to choose where to search.
 - A channel a follow item matched that waits for its notice is in the card's
   `pending_notice`, never among its items, with `pending_since`, when it began to wait,
   and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
-  to each of them; one of a mirrored source (`private`) shows to a platform admin, and to
-  a namespace admin only where it is shown the source's mirrored items by name (below).
+  to each of them, unless the source reads private channels; one of a mirrored source,
+  or of a source that reads private channels (`private`), shows to a platform admin, and
+  to a namespace admin only where it is shown the source's items by name (below).
   It leaves the list at the first catalogue refresh after its notice is confirmed.
 - A follow-mode chat source lists its own channel items and the followed channels a
   description names, and counts every channel it follows that the reader may see, listed

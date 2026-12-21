@@ -57,6 +57,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     item_key,
     json_object,
+    private_slack,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -686,12 +687,16 @@ async def refresh(
         )
 
     listed = listing_state(clocks, mirrored)
+    # No viewer learns of a channel a source of private channels waits to read before its
+    # notice is confirmed: such a waiting channel shows to admins alone.
+    hides_waiting = private_slack(src)
     items = [
         row(
             "item",
             item_key=i.key,
             item_name=i.name,
-            item_private=mirrored,
+            item_private=mirrored
+            or (hides_waiting and i.confirmation == catalog_card.PENDING_NOTICE),
             follow_state=i.follow_state,
             confirmation=i.confirmation,
             pending_since=i.pending_since,
