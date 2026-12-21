@@ -65,16 +65,12 @@ from server.knowledge.api.models_catalog import (
     CatalogItem,
     ClocksView,
     ClockView,
-    DataSetView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
-    ModeView,
     PendingItem,
     ProbeView,
     PushedSet,
-    RungView,
     SourceCardSummary,
-    WordView,
 )
 from server.knowledge.app import (
     catalog_admin,
@@ -83,7 +79,7 @@ from server.knowledge.app import (
     catalog_probe,
     catalog_sets,
     catalog_stats,
-    conformance,
+    contract_view,
     mirrors,
     sync_health,
 )
@@ -106,7 +102,6 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
-from server.knowledge.domain.source_contract import DataSet, Terms
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -133,7 +128,8 @@ CATALOG_ENTRIES_MAX = 5_000  # not a setting: the entries one page carries
 # page may have read; an older cursor is refused, so no chain serves old counts for long.
 CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
-DOCUMENTS_SET = "documents"  # a document source's one data set
+# The parts the contract view fills.
+_CONTRACT_PARTS: tuple[CatalogField, ...] = ("mode", "capabilities", "data_sets", "contract")
 REPOSITORY_KIND = "repository"  # a repository document set's kind
 # The input fields a refusal of a budget too small offers to narrow the answer by.
 NARROW = ("sources", "kinds", "fields", "include_items")
@@ -413,51 +409,6 @@ async def _mirrored(
         degradations.partial("knowledge", "mirror_unread")
     unread = plan.failed or plan.unread
     return _Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
-
-
-def _rung(rung: modes.Rung) -> RungView:
-    return RungView(name=rung.name, days=rung.days, ttl_s=rung.ttl_s)
-
-
-def _mode(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, admin: bool
-) -> tuple[modes.Mode, dict[str, WordView]]:
-    """The source's mode over the words it is proven to keep (`conformance`): a native
-    kind's by its release, a worker source's by the qualification report its sync state
-    holds. The terms are its kind's ceiling; no admin choice. Only an admin reads why a
-    word is unproven."""
-    caps = conformance.capabilities_for(src, detail, admin=admin)
-    declared = frozenset(word for word, state in caps.words.items() if state.declared)
-    spec = kinds.spec(src.kind)
-    found = modes.mode(
-        caps,
-        DataSet(DOCUMENTS_SET, declared),
-        spec.ceiling if spec is not None else Terms("allowed"),
-        None,
-        team_namespace=src.credential_mode != "connected"
-        and not sharing.is_personal(src.namespace),
-        permissioned=src.access != NAMESPACE_ACCESS,
-    )
-    words: dict[str, WordView] = {
-        word: WordView(
-            declared=state.declared,
-            proven=state.proven,
-            proven_at=state.proven_at,
-            reason=state.reason,
-        )
-        for word, state in caps.words.items()
-    }
-    return found, words
-
-
-def _mode_view(found: modes.Mode) -> ModeView:
-    return ModeView(
-        computed=_rung(found.computed),
-        capability_ceiling=_rung(found.capability_ceiling),
-        terms_ceiling=_rung(found.terms_ceiling),
-        admin_choice=_rung(found.admin_choice) if found.admin_choice else None,
-        missing=list(found.missing),
-    )
 
 
 def _clock(clock: modes.Clock) -> ClockView:
@@ -776,18 +727,24 @@ def _card(
         pending_notice=sorted(rows.pending, key=_pending_order),
         tags_pending=summary.tags_pending,
     )
-    if want.has("mode") or want.has("capabilities") or want.has("data_sets"):
-        found, words = _mode(src, detail or {}, admin=seen.admin)
-        shown_mode = _mode_view(found)
+    if any(want.has(part) for part in _CONTRACT_PARTS):
+        # The same view list and inspect answer, the admin's choice included.
+        contract = contract_view.view(src, detail or {}, summary.stored_contract, admin=seen.admin)
         if want.has("mode"):
-            card.mode = shown_mode
+            # The first data set's: a document source declares one.
+            card.mode = contract.data_sets[0].mode
+            computed = card.mode.computed
             card.quality_tier = modes.quality_tier(
-                found.computed, mirrored=mirrored, fetchable=True
+                modes.Rung(computed.name, days=computed.days, ttl_s=computed.ttl_s),
+                mirrored=mirrored,
+                fetchable=True,
             )
         if want.has("capabilities"):
-            card.capabilities = words
+            card.capabilities = contract.words
         if want.has("data_sets"):
-            card.data_sets = [DataSetView(name=DOCUMENTS_SET, mode=shown_mode)]
+            card.data_sets = contract.data_sets
+        if want.has("contract"):
+            card.contract = contract
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
     if want.has("lifecycle"):

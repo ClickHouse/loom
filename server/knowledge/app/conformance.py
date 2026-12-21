@@ -7,6 +7,11 @@ A report proves words only for the spec digest it judged, and only from the live
 no report, an unreadable one, one for another digest and an offline one prove nothing.
 A native kind's words are proven by the release (`native_proof`). The report's reasons
 are shown to the namespace's admins alone.
+
+A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
+terms, credential mode), stored for the assigned digest beside the report. A contract of
+another digest, or none, declares one data set and no bound tighter than the
+deployment's; it proves nothing either way, since only the report proves words.
 """
 
 from __future__ import annotations
@@ -16,22 +21,32 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+import pydantic
+
+from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerQualification,
     KnowledgeSourceWorkerWordResult,
 )
+from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
+from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
     PARTIAL_WORDS,
     WORDS,
     Capabilities,
+    Contract,
+    DataSet,
+    LagBounds,
     QualificationReport,
+    Terms,
     Word,
     WordState,
     capabilities_from,
     parse_report,
+    tighter_bounds,
 )
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
@@ -39,7 +54,12 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # The word of a claim answer's `server_features` that says the server stores the report a
 # turn's last commit carries.
 CONTRACT_V2: Final = "contract_v2"
+# The word that says the server stores the contract a done commit declares.
+CONTRACT_DECLARED: Final = "contract_declared"
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
+# {digest, contract}: the contract the last done commit declared, and the digest it was
+# stored for.
+CONTRACT_KEY: Final = "declared_contract"
 # {digest, at, timed_out}: the last report a turn sent, and with `timed_out` how many of
 # the digest's stored reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
@@ -240,3 +260,84 @@ def capabilities_for(
             if report.stage != "live" and digest and report.spec_digest == digest:
                 caps = _pending(caps, claimed)
     return caps if admin else _shown(caps)
+
+
+def report_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> QualificationReport | None:
+    """The stored report of the spec the source runs; None for none, an unreadable one and
+    another digest's."""
+    report = parse_report(detail.get(REPORT_KEY))
+    digest = spec_digest(src)
+    return report if report is not None and digest and report.spec_digest == digest else None
+
+
+def contract_recorded(
+    detail: dict[str, Any], contract: DeclaredContract | None, *, profile_digest: str, done: bool
+) -> dict[str, Any]:
+    """The sync detail with the contract a commit declared stored for the assigned digest.
+    Only a done commit stores it: a None contract, or a commit that is not done, leaves
+    the detail as it is."""
+    if contract is None or not done:
+        return detail
+    stored = {"digest": profile_digest, "contract": contract.model_dump(mode="json")}
+    return {**detail, CONTRACT_KEY: stored}
+
+
+def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | None:
+    """The stored contract declared for `digest`; None for none, another digest's and one
+    this build cannot read."""
+    stored = detail.get(CONTRACT_KEY)
+    if not digest or not isinstance(stored, Mapping) or stored.get("digest") != digest:
+        return None
+    try:
+        return DeclaredContract.model_validate(stored.get("contract"))
+    except pydantic.ValidationError:
+        return None
+
+
+def contract_for(src: KnowledgeSource, detail: Mapping[str, Any], *, bounds: LagBounds) -> Contract:
+    """The source's contract, over `bounds`, the deployment's lag bounds for it. A native
+    kind's holds one data set with the words its release declares and its kind's terms; a
+    worker source's, the contract stored for its assigned digest, each declared bound
+    only tightening `bounds` and a data set declaring no word claiming every word the
+    report claims; any other worker source's, one data set, `bounds` and terms that allow
+    copies. The words are proven only by `capabilities_for`, which fails closed."""
+    caps = capabilities_for(src, detail, admin=True)
+    claimed = frozenset(word for word, state in caps.words.items() if state.declared)
+    if not is_worker_source(src):
+        spec = kinds.spec(src.kind)
+        return Contract(
+            version=2,
+            engine="native",
+            data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
+            capabilities=caps,
+            lag_bounds=bounds,
+            terms=spec.ceiling if spec is not None else Terms("allowed"),
+            credential_mode="connected" if src.credential_mode == "connected" else "service",
+            rate_budget=None,
+        )
+    declared = declared_of(detail, caps.spec_digest)
+    if declared is None:
+        return Contract(
+            version=2,
+            engine="worker",
+            data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
+            capabilities=caps,
+            lag_bounds=bounds,
+            terms=Terms("allowed"),
+            credential_mode="service",
+            rate_budget=None,
+        )
+    data_sets = tuple(
+        DataSet(d.name, frozenset(w for w in WORDS if w in d.words) if d.words else claimed)
+        for d in declared.data_sets
+    )
+    return Contract(
+        version=2,
+        engine="worker",
+        data_sets=data_sets or (DataSet(DEFAULT_DATA_SET, claimed),),
+        capabilities=caps,
+        lag_bounds=tighter_bounds(bounds, declared.lag_bounds.sent()),
+        terms=declared.terms.terms() if declared.terms is not None else Terms("allowed"),
+        credential_mode=declared.credential_mode,
+        rate_budget=None,
+    )

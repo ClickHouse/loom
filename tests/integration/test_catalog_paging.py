@@ -31,7 +31,7 @@ OP = "knowledge.catalog"
 SOURCES, DESCRIBED, ITEMS, PUSHED = 16, 100, 2100, 20
 CHATS = SOURCES - 2  # beside the follow-mode source and the mirrored one
 FOLLOWED = 500  # the channels the follow-mode source reads, its own channel the first
-BUDGET = 6000
+BUDGET = 8000
 # The budget of a chain that checks what its pages read, not how they are cut: fewer
 # pages, each still far short of the whole answer.
 WIDE = 24_000

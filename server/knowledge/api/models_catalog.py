@@ -40,6 +40,7 @@ from server.knowledge.domain.catalog_card import (
     hidden_char,
 )
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
+from server.knowledge.domain.contract_choice import UNREAD, CardContract
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
 from server.operations.arguments import PerItemInput
@@ -144,6 +145,16 @@ class SourceCardSummary(BaseModel):
     examples: list[CardExample] = Field(default_factory=list)
     # The source's archive; null when no archive date is set.
     lifecycle: CardLifecycle | None = None
+    _contract: CardContract = PrivateAttr(default=UNREAD)
+
+    @property
+    def stored_contract(self) -> CardContract:
+        """The contract columns the card's row holds, which the contract view reads;
+        unread, every data set at `none`, until `keep_contract` sets them. Never served."""
+        return self._contract
+
+    def keep_contract(self, contract: CardContract) -> None:
+        self._contract = contract
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -309,10 +320,60 @@ class ClocksView(BaseModel):
 
 
 class DataSetView(BaseModel):
-    # The data set: `documents` for a document source.
+    # The data set: `documents` for a source whose spec declares none.
     name: str
     # Its mode.
     mode: ModeView
+
+
+class LagBoundsView(BaseModel):
+    # Seconds each clock may lag before its state changes: the tighter of the spec's (or
+    # the deployment's) bound and a namespace admin's, the deletion bound cut to
+    # `knowledge_source_deletion_lag_max_seconds`.
+    content_s: int
+    permissions_s: int
+    discoverability_s: int
+    deletion_s: int
+
+
+class TermsView(BaseModel):
+    # What the upstream's terms let Loom keep, the stricter of the spec's and a namespace
+    # admin's: allowed, bounded (copies kept bounded_days) or forbidden.
+    storage: str
+    # bounded only: the days a copy is kept; null otherwise.
+    bounded_days: int | None = None
+    # Why, as the spec or the admin wrote it.
+    note: Annotated[str, CONTENT] = ""
+
+
+class QualificationView(BaseModel):
+    # The stored report's stage: offline or live; only a live report proves a word.
+    stage: str
+    # The upstream API version the report ran against; '' when unknown.
+    api_version: str = ""
+    # When the report ran.
+    ran_at: datetime
+
+
+class ContractView(BaseModel):
+    # The contract's format.
+    version: Literal[2] = 2
+    # native (Loom's own reader) or worker (an MCP source worker's).
+    engine: str
+    # The digest of the spec the worker source is assigned; '' for a native kind.
+    spec_digest: str = ""
+    # Each capability word's state, as the card's `capabilities`.
+    words: dict[str, WordView] = Field(default_factory=dict)
+    lag_bounds: LagBoundsView
+    terms: TermsView
+    # service, connected, obo or none.
+    credential_mode: str
+    # Each data set and its mode: the rung it is read at, its ceilings and the rung a
+    # namespace admin chose.
+    data_sets: list[DataSetView] = Field(default_factory=list)
+    # The stored qualification report of the assigned spec, to a namespace admin; null for
+    # anyone else, a native kind, and before a report is stored.
+    qualification: QualificationView | None = None
 
 
 class CatalogItem(BaseModel):
@@ -470,6 +531,9 @@ class CatalogCard(BaseModel):
     clocks: ClocksView | None = None
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
+    # The source's contract, as knowledge.source.list and .inspect answer it; null when
+    # `fields` leaves it out.
+    contract: ContractView | None = None
     # The items the caller may see, described ones first; [] when `include_items` is
     # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
     # channels a description names and leaves the others out; its `summary` line counts

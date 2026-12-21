@@ -119,6 +119,8 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    contract_admin,
+    contract_view,
     copy_bounds,
     copy_freshness,
     document_rules,
@@ -1221,6 +1223,13 @@ async def handle_knowledge_source_list(
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
+    contracts = contract_view.views(
+        found,
+        {name: _state_detail(state) for name, state in states.items()},
+        cards,
+        admin=bool(found) and await viewer.admin(found[0]),
+        op="knowledge.source.list",
+    )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     for s in found:
         owned, details = await _source_access(s, caller)
@@ -1267,6 +1276,7 @@ async def handle_knowledge_source_list(
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.get(s.name),
+                contract=contracts.get(s.name),
                 **_participants(detail),
                 **slack,
             )
@@ -1478,6 +1488,13 @@ async def handle_knowledge_source_inspect(
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
+        contracts = contract_view.views(
+            [src],
+            {src.name: detail},
+            cards,
+            admin=await viewer.admin(src),
+            op="knowledge.source.inspect",
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=domain.wire_kind(src),
@@ -1510,6 +1527,7 @@ async def handle_knowledge_source_inspect(
                 KnowledgeSourceExclusion(**e._asdict()) for e in _shown_exclusions(src, excluded)
             ],
             card=cards.get(src.name),
+            contract=contracts.get(src.name),
             **_participants(detail),
             **slack,
         )
@@ -4148,7 +4166,7 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
         sent["archived_on"] = str(card["archived_on"])  # '' clears it
     if "preferred_sources" in card:
         sent["preferred_sources"] = list(card["preferred_sources"])
-    return sent
+    return sent | contract_admin.audited(card)
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
