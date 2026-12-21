@@ -1309,6 +1309,7 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
     class Repo:
         def __init__(self) -> None:
             self.inserted: list[tuple[str, dict]] = []
+            self.recorded: dict[str, str] = {}
 
         async def live_symbols_for_path(self, org, ns, p, tier):
             return [{**symbol(tier), "path": p}]
@@ -1327,6 +1328,9 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
 
         async def scip_rowed_paths(self, org, ns, paths):
             return set(paths)
+
+        async def set_states(self, org, ns, rows):
+            self.recorded |= rows  # the deletion's record
 
     repo = Repo()
     delta = sd.ScipDelta(delta_version=3, commit="c" * 40, files=[], deleted_files=[path])

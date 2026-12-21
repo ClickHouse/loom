@@ -4642,15 +4642,17 @@ async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("document", ["empty", "held"])
 async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, document: str
 ) -> None:
     """`web/extra.ts` holds only a call at `base`, `a` adds an exported function to it and
     `b` restores the bytes of `base`. The batch of `b`, built from `a`, applies first: its
-    document of the file holds no symbol or edge, and the file holds no compiler row, so
-    the build is kept as `b`'s, as a deletion with no rows to retire is. The late batch of
-    `a` then leaves the file, with no rows, marked stale at `a`: written, its function
-    would read as the newest build's."""
+    document of the file holds no symbol or edge, or only an edge held on the kind of a
+    target the store does not hold, which the apply drops, and the file holds no compiler
+    row, so the build is kept as `b`'s, as a deletion with no rows to retire is. The late
+    batch of `a` then leaves the file, with no rows, marked stale at `a`: written, its
+    function would read as the newest build's."""
     extra = "web/extra.ts"
     root = tmp_path / "mirror"
     call, added = "console.log(1)\n", "console.log(1)\nexport function transient() {}\n"
@@ -4666,7 +4668,9 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["base"], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
-    empty = ScipDelta(commit=c["b"], base=c["a"], files=[ScipFile(path=extra)])
+    held = [ScipEdge(from_qualified_name="extra", to_qualified_name="unseen", line=1)]
+    built = ScipFile(path=extra, held_edges=held if document == "held" else [])
+    empty = ScipDelta(commit=c["b"], base=c["a"], files=[built])
     await _stage_and_apply(repo, org, ns, monkeypatch, empty, 120)
     assert await repo.get_state(org, ns, f"scip_dropped:typescript:{extra}") == c["b"]
     taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "transient")])
@@ -4674,6 +4678,50 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
     assert await _names(repo, org, ns, extra) == set()
     assert extra in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
     assert await repo.scip_stale_paths(org, ns, [extra]) == {extra}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_whose_last_row_a_later_build_moved_away(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`web/old.ts` defines `moved` at `base`, `a` replaces it with `transient` and `b`
+    leaves the file with no declaration and defines `moved` in `web/new.ts`. The batch of
+    `b`, built from `a`, applies first: the file held a row, and its last row moved to
+    another file, which a merge of the table can leave as the key's only row. The build
+    is kept as `b`'s all the same, and the late batch of `a`, after the merge, leaves the
+    file, with no rows, marked stale at `a`: written, `transient` would read as the newest
+    build's."""
+    old, new = "web/old.ts", "web/new.ts"
+    root = tmp_path / "mirror"
+    moved = "export function moved() {}\n"
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "f()\n", old: moved}),
+            ("a", {old: "export function transient() {}\n"}),
+            ("b", {old: "// moved out\n", new: moved}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-moved-out"), "code-ts-moved-out"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, old, new]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(
+        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(old, "moved")]
+    )
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    built = ScipDelta(
+        commit=c["b"], base=c["a"], files=[ScipFile(path=old), _symbol_file(new, "moved")]
+    )
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
+    ch_client.command("OPTIMIZE TABLE loom.code_symbols FINAL")
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(old, "transient")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
+    assert await _names(repo, org, ns, old) == set()
+    assert await _names(repo, org, ns, new) == {"moved"}
+    assert old in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
 
 
 @pytest.mark.asyncio

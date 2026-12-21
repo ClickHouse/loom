@@ -2986,8 +2986,9 @@ unbuilt window that changes the file's bytes or reaches it replaces such a mark 
 at its batch's commit. It replaces a `revision:` mark too, which a move ends once the
 file's row holds the bytes of the mark's commit, whatever the window: with the mark it
 gives the file where the row holds them already, else with one at its batch's commit. Each delta
-records each file it deletes, or compiles to a document with no symbol or edge, that
-holds no compiler row (`scip_dropped:<tier>:<path>` in
+records each file it deletes, or compiles to a document with no symbol or edge once its
+edges held on a target's kind are settled, whether the file held compiler rows or not, as
+a file's last row can move to another file (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its
 commit, as one a later build wrote. A

@@ -309,7 +309,13 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
                 {
                     "delta_version": 1,
                     "commit": head,
-                    "files": [{"path": "web/a.ts", "symbols": [], "edges": []}],
+                    "files": [
+                        {
+                            "path": "web/a.ts",
+                            "symbols": [{"qualified_name": "a", "line_start": 1, "line_end": 2}],
+                            "edges": [],
+                        }
+                    ],
                     "skipped_files": ["web/bad.ts"],
                 }
             )
@@ -331,8 +337,10 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
         res = await w.run_pass()
     assert res.deltas_applied == 1 and not res.errors, res.errors
     assert applied == [("web/a.ts", False), ("web/gone.ts", True)]
+    # the retirement is recorded as the build's too
+    dropped = {"scip_dropped:typescript:web/gone.ts": "b" * 40}
     repo.set_states.assert_awaited_once_with(
-        "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40}
+        "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40, **dropped}
     )
     repo.set_state.assert_any_await(
         "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
@@ -468,7 +476,12 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
                 {
                     "delta_version": 2,
                     "commit": head,
-                    "files": [{"path": "packages/app/src/a.ts", "symbols": [], "edges": []}],
+                    "files": [
+                        {
+                            "path": "packages/app/src/a.ts",
+                            "symbols": [{"qualified_name": "a", "line_start": 1, "line_end": 2}],
+                        }
+                    ],
                     "skipped_files": ["packages/lib/src/b.ts"],
                     "features": ["full"],
                 }
@@ -496,9 +509,11 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     assert res.deltas_applied == 1 and not res.errors, res.errors
     # the dropped member's rows are retired; the failed member's file is skipped, not gone
     assert applied == [("packages/app/src/a.ts", False), ("packages/dropped/src/d.ts", True)]
-    repo.set_states.assert_awaited_once_with(
-        "org", "code-ts", {"scip_stale:typescript:packages/lib/src/b.ts": "b" * 40}
-    )
+    marks = {
+        "scip_stale:typescript:packages/lib/src/b.ts": "b" * 40,
+        "scip_dropped:typescript:packages/dropped/src/d.ts": "b" * 40,  # the build's record
+    }
+    repo.set_states.assert_awaited_once_with("org", "code-ts", marks)
     repo.set_state.assert_any_await(
         "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
     )

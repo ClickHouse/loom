@@ -182,13 +182,13 @@ async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rowed", [False, True], ids=["no-rows", "rows"])
-async def test_an_empty_document_is_recorded_only_where_its_file_holds_no_rows(
+async def test_an_empty_document_is_recorded_whether_its_file_holds_rows_or_not(
     monkeypatch: pytest.MonkeyPatch, rowed: bool
 ) -> None:
-    """A document with no symbol or edge writes no row. Where its file holds no compiler
-    row, the build records it as it does a deletion with no rows (`scip_dropped:`), so a
-    late batch of an older commit leaves the file; where the file holds rows, the apply
-    retires them, which is the build's record, and writes no such row."""
+    """A document with no symbol or edge writes no row, and the build records it as it does
+    a deletion (`scip_dropped:`), so a late batch of an older commit leaves the file.
+    Where the file holds rows the apply retires them too, but a retirement is no record
+    where the file's last row moved to another file: a merge can leave that row alone."""
     applied = AsyncMock()
     monkeypatch.setattr(scip_delta, "_apply_files", applied)
     repo = AsyncMock()
@@ -197,11 +197,8 @@ async def test_an_empty_document_is_recorded_only_where_its_file_holds_no_rows(
     delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
     assert [f.path for f in applied.await_args.args[4]] == ["src/a.cpp"]
-    if rowed:
-        repo.set_states.assert_not_awaited()
-    else:
-        dropped = {"scip_dropped:clang:src/a.cpp": "c" * 40}
-        repo.set_states.assert_awaited_once_with("o", "n", dropped)
+    dropped = {"scip_dropped:clang:src/a.cpp": "c" * 40}
+    repo.set_states.assert_awaited_once_with("o", "n", dropped)
 
 
 class _State:

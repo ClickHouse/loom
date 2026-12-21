@@ -99,6 +99,9 @@ class _RoundRepo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = value
 
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.state.update(rows)  # the deletion's record
+
     async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths)  # every path holds rows: each deletion reaches the apply
 
@@ -146,6 +149,9 @@ class _PerFileRepo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
+    async def set_states(self, *a: Any, **k: Any) -> None:
+        return None
+
     async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths)  # every path holds rows: each deletion reaches the apply
 
@@ -190,8 +196,13 @@ def test_each_write_phase_runs_inside_the_callers_lease_hook() -> None:
         if not inside[0]:
             outside.append(key)
 
+    async def set_states(org: str, ns: str, rows: dict[str, str]) -> None:
+        if not inside[0]:
+            outside.extend(rows)
+
     repo.insert_rows = insert_rows  # type: ignore[method-assign]
     repo.set_state = set_state  # type: ignore[method-assign]
+    repo.set_states = set_states  # type: ignore[method-assign]
 
     @contextlib.asynccontextmanager
     async def leased() -> AsyncIterator[None]:

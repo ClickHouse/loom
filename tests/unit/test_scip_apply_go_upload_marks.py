@@ -315,12 +315,14 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
 ) -> None:
     """`b`'s batch holds `b/y.go`, deletes `b/gone.go` and skipped `b/bad.go`'s document;
     `a/new.go` has no compiler rows, `web/app.ts` is another tier's, and `a/x.go` is the
-    one file left to mark, before the watermark moves."""
+    one file left to mark, before the watermark moves. The deletion is recorded as the
+    build's, its rows retired or not."""
     delta = _module_b(deleted_files=["b/gone.go"], skipped_files=["b/bad.go"])
     repo = _Uploads([delta], rows={"a/x.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"})
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes == [
-        ("marks", {"scip_stale:go:b/bad.go": C}),  # the apply's own mark
+        # the apply's own mark, and its record of the deletion
+        ("marks", {"scip_stale:go:b/bad.go": C, "scip_dropped:go:b/gone.go": C}),
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("scip_commit_go", C),
     ]
@@ -1149,7 +1151,7 @@ async def test_the_next_batch_of_a_pass_ends_the_mark_the_one_before_wrote(
     """An upload's module batches apply in one pass: `a`'s marks `b/y.go`, and `b`'s
     apply right after it reads that mark to end it. `b`'s mark read sees the watermark
     `a`'s batch wrote, or it would mark `a/x.go`, which `a`'s batch applied."""
-    module_a = ScipDelta(commit=C, files=[ScipFile(path="a/x.go")])
+    module_a = ScipDelta(commit=C, files=[ScipFile(path="a/x.go", symbols=[_SYM])])
     repo = _Uploads(
         [module_a, _module_b()], rows={"a/x.go", "b/y.go"}, written=["a/x.go", "b/y.go"]
     )
@@ -1447,8 +1449,8 @@ async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_befo
     written before, is not marked. A file whose mark the first batch ended, its rows
     unchanged, is marked first. Recorded applied, it gives the key up. When the marks do
     not land it stays pending, and the key names the first batch still."""
-    older = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts")])
-    later = ScipDelta(commit=C, files=[ScipFile(path="other.ts")])
+    older = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts", symbols=[_SYM])])
+    later = ScipDelta(commit=C, files=[ScipFile(path="other.ts", symbols=[_SYM])])
     rows = {"a.ts", "near.ts", "old.ts", "other.ts"}
     repo = _Uploads([older, later], "typescript", rows=rows, written=[])
     repo.refusals = [FenceUnavailableError("still settling", kind="busy")] * 2
@@ -1486,8 +1488,8 @@ async def test_a_batch_ahead_of_the_one_the_key_names_marks_its_rows_and_both_ap
     `b0` completes the poll puts it first. It marks the files `b1` wrote stale, names
     itself and moves; `b1` then applies again, its delta ends the mark of the file it
     lists, and it moves: neither waits for the other's parts to expire."""
-    ahead = ScipDelta(commit=C, files=[ScipFile(path="b.ts")])
-    named = ScipDelta(commit=C, files=[ScipFile(path="c.ts")])
+    ahead = ScipDelta(commit=C, files=[ScipFile(path="b.ts", symbols=[_SYM])])
+    named = ScipDelta(commit=C, files=[ScipFile(path="c.ts", symbols=[_SYM])])
     repo = _Uploads([ahead, named], "typescript", rows={"b.ts", "c.ts"}, written=[])
     parts = repo.payloads.pop("b0")  # its last part has not arrived
     repo.refusals = [FenceUnavailableError("still settling", kind="busy")]
@@ -1514,8 +1516,8 @@ async def test_a_batch_that_names_itself_again_after_a_later_one_dates_its_rows_
     its move again. Once its parts expired the next upload marks the files with rows
     written since `b1` was uploaded, which the key holds beside its ID, so `a.ts` stays
     stale though its rows precede the key's latest version."""
-    ahead = ScipDelta(commit=C, files=[ScipFile(path="b.ts")])
-    late = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts")])
+    ahead = ScipDelta(commit=C, files=[ScipFile(path="b.ts", symbols=[_SYM])])
+    late = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts", symbols=[_SYM])])
     repo = _Uploads([ahead, late], "typescript", rows={"a.ts", "b.ts"}, written=[])
     repo.uploaded = {"b1": datetime(2001, 9, 9, 1, 46, 40)}  # 10**18 ns, before its key
     parts = repo.payloads.pop("b0")  # its last part has not arrived
@@ -1530,7 +1532,9 @@ async def test_a_batch_that_names_itself_again_after_a_later_one_dates_its_rows_
     assert repo.applying == {"scip_commit_ts_applying": "b1"}
     assert repo.named_at["scip_commit_ts_applying"] - first > 60 * 10**9  # past the margin
     assert repo.marks == {"scip_stale:typescript:a.ts": ""}  # its own apply ended it
-    repo.payloads = {"b2": ScipDelta(commit=C, files=[ScipFile(path="b.ts")]).model_dump_json()}
+    repo.payloads = {
+        "b2": ScipDelta(commit=C, files=[ScipFile(path="b.ts", symbols=[_SYM])]).model_dump_json()
+    }
     repo.commits["b2"] = C
     assert (await _run(monkeypatch, repo)).batches_applied == 1
     assert repo.marks["scip_stale:typescript:a.ts"] == OLDER
@@ -1545,7 +1549,7 @@ async def test_an_applied_batch_whose_record_expired_leaves_no_later_build_a_mar
     whose move is owed. Neither marks the file it wrote, and the claim keeps the
     watermark."""
     repo = _Uploads(
-        [ScipDelta(commit=C, files=[ScipFile(path="a.ts")])],
+        [ScipDelta(commit=C, files=[ScipFile(path="a.ts", symbols=[_SYM])])],
         "typescript",
         rows={"a.ts"},
         written=[],
