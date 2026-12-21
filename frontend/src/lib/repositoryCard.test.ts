@@ -472,8 +472,15 @@ describe("inheritanceLine", () => {
   });
 
   it("names why a branch keeps its own readers", () => {
-    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field" })).toBe(
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field", inherits_trunk_access: false })).toBe(
       "Keeps its own readers: set not to take them",
+    );
+    // No value set: the rule gave a restricted operator entry false.
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field", inherits_trunk_access: null })).toBe(
+      "Keeps its own readers: restricted, and not set to take them",
+    );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "several_trunks" })).toBe(
+      "Keeps its own readers: more than one entry could be the repository's trunk",
     );
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "join_policy" })).toBe(
       "Keeps its own readers: stricter join rule",

@@ -65,10 +65,16 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
 async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
     """How `code.repos` states the branch's inheritance: its stored or configured value,
     whether it takes its trunk's readers (`inherits`), or will once every live process
-    runs migration 324 (`from_upgrade`), or keeps its own (`off`, with the reason); all
+    runs migration 324 (`from_upgrade`), or keeps its own (`off`, with the reason, which
+    is `several_trunks` where more than one entry could be its repository's trunk); all
     empty for a trunk and for an entry whose repository has none."""
-    cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
-    if cfg is None or trunk is None:
+    index = repos.entry_index()
+    cfg, trunk = index.entries.get((org, namespace), (None, None))
+    if cfg is None:
+        return BranchInheritance()
+    if trunk is None:
+        if (org, namespace) in index.contested:
+            return BranchInheritance(cfg.inherits_trunk_access, "off", "several_trunks")
         return BranchInheritance()
     try:
         await namespace_classification.restricted_set(org)

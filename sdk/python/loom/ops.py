@@ -13160,7 +13160,9 @@ class CodeRepoSummary(TypedDict, total=False):
     inherits_trunk_access: NotRequired[Optional[bool]]
     inheritance: NotRequired[Literal["", "inherits", "from_upgrade", "off"]]
     inheritance_blocked_by: NotRequired[
-        Literal["", "field", "undecided", "classification", "join_policy", "unknown"]
+        Literal[
+            "", "field", "undecided", "classification", "join_policy", "unknown", "several_trunks"
+        ]
     ]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]

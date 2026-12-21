@@ -89,10 +89,11 @@ export interface CodeRepoSummary {
    *  a trunk the caller maintains, and absent from a server without them. */
   pr_decisions?: CodeRepoPrDecisions | null;
   /** Whether this branch takes its trunk's readers: its stored or configured value, null on a
-   *  trunk and on a branch not decided yet. `inheritance` says whether it does (`inherits`),
-   *  will once every live process runs migration 324 (`from_upgrade`) or keeps its own readers
-   *  (`off`, why in `inheritance_blocked_by`); "" on a trunk and on a row the caller may not
-   *  read. All three are absent from a server without branch inheritance. */
+   *  trunk, on a branch not decided yet and on an operator entry that sets none. `inheritance`
+   *  says whether it does (`inherits`), will once every live process runs migration 324
+   *  (`from_upgrade`) or keeps its own readers (`off`, why in `inheritance_blocked_by`); "" on a
+   *  trunk and on a row the caller may not read. All three are absent from a server without
+   *  branch inheritance. */
   inherits_trunk_access?: boolean | null;
   inheritance?: BranchInheritance;
   inheritance_blocked_by?: InheritanceBlockedBy;
@@ -102,7 +103,14 @@ export interface CodeRepoSummary {
 export type BranchInheritance = "" | "inherits" | "from_upgrade" | "off";
 
 /** Why a branch keeps its own readers. */
-export type InheritanceBlockedBy = "" | "field" | "undecided" | "classification" | "join_policy" | "unknown";
+export type InheritanceBlockedBy =
+  | ""
+  | "field"
+  | "undecided"
+  | "classification"
+  | "join_policy"
+  | "unknown"
+  | "several_trunks";
 
 /** Each PR decision switch's effect sentence, worded by the server for the repository's forge;
  *  `read_back` is absent from a server without the read-back switch. */

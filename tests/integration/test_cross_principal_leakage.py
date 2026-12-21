@@ -16620,8 +16620,10 @@ def test_inherited_branch(control_plane_url: str, mint_test_token: Any) -> None:
     readers: a principal with rights on the first branch alone probes the second and the
     trunk, and a principal of another org probes the trunk and both branches. Each refusal
     reads as one for a namespace the org does not hold, and no refusal of a branch names
-    the trunk. The control: the trunk's reader reads the added branch, where the server
-    lists it as taking the trunk's readers (every live process runs the migration)."""
+    the trunk. It skips where a live process runs a build without branch inheritance; the
+    probes run once the server lists the added branch as taking the trunk's readers, and
+    the control is that the trunk's reader then reads it."""
+    from server.auth import machines
     from server.code.app.index import repo_registry
     from server.code.domain import inheritance
     from server.core.ch import get_client
@@ -16708,6 +16710,29 @@ def test_inherited_branch(control_plane_url: str, mint_test_token: Any) -> None:
     reader = person("reader@example.com", [trunk])
     if probe(reader, trunk).status_code == 412:
         pytest.skip("code plane disabled on this server (LOOM_CODE_INTEL_ENABLED=false)")
+
+    def inheritance_of_added() -> str:
+        listed = _post(
+            control_plane_url, reader, "code.repos", {"org": org, "namespace": trunk, "repo": name}
+        )
+        assert listed.status_code == 200, listed.text[:300]
+        rows = listed.json()["repos"]
+        return next((str(r.get("inheritance")) for r in rows if r["namespace"] == added), "")
+
+    async def fleet_applies() -> bool:
+        return await machines.fleet_at(get_client(), inheritance.INHERITANCE_MIGRATION)
+
+    if not _in_process.run(fleet_applies):
+        pytest.skip("a live process of this deployment runs a build without branch inheritance")
+    # The probes below mean something only once the server applies inheritance to the
+    # added branch: before, every refusal would hold whether or not the trunk check leaks.
+    refresh = float(os.environ.get("LOOM_CODE_REPOS_REFRESH_SECONDS", "30"))
+    wait_until(
+        lambda: inheritance_of_added() == "inherits",
+        max_wait=max(1.0, refresh) * 2 + 5.0,
+        interval=1.0,
+        description=f"{added} listed as taking its trunk's readers",
+    )
     missing = f"code-nope-{tag}"
     other_org = person("mallory@example.com", [trunk, old, added], of=f"{org}-other")
     for who, token, probed in (
@@ -16731,12 +16756,4 @@ def test_inherited_branch(control_plane_url: str, mint_test_token: Any) -> None:
             if namespace != trunk:
                 assert trunk not in r.text, (who, namespace, r.text[:300])
 
-    listed = _post(
-        control_plane_url, reader, "code.repos", {"org": org, "namespace": trunk, "repo": name}
-    )
-    assert listed.status_code == 200, listed.text[:300]
-    states = {row["namespace"]: row.get("inheritance") for row in listed.json()["repos"]}
-    if states.get(added) != "inherits":
-        print(f"note: the server lists {added} as {states.get(added)!r}: the control is skipped")
-        return
     assert probe(reader, added).status_code == 200

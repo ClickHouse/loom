@@ -134,6 +134,21 @@ async def test_code_repos_states_each_branchs_inheritance(
     assert await state(ORG, DEV) == BranchInheritance(True, "off", "unknown")
 
 
+async def test_a_repository_with_several_trunks_lists_its_branches_as_keeping_their_own(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two operator entries could be the trunk, so none is: no branch takes either's
+    readers, and `code.repos` says why."""
+    world.entries.append(
+        repo_config(org=ORG, namespace="code-api-master", repo="acme/api", git_branch="master")
+    )
+    monkeypatch.setattr(repos, "_index", None)
+    state = identity_directory.branch_inheritance
+    assert await state(ORG, DEV) == BranchInheritance(True, "off", "several_trunks")
+    assert await state(ORG, TRUNK) == BranchInheritance()
+    assert await IdentityDirectory().trunk_of(ORG, DEV) == ""
+
+
 class _Gate:
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable
@@ -160,15 +175,6 @@ async def test_each_readable_trunk_is_followed_by_the_branches_the_gate_admits(
     assert out == [TRUNK, DEV, "team"]
 
 
-async def test_no_directory_lists_no_branch(monkeypatch: pytest.MonkeyPatch) -> None:
-    def unwired() -> Any:
-        raise ClassificationUnavailable("no namespace directory is wired into this process")
-
-    monkeypatch.setattr(context, "directory", unwired)
-    out = await context._with_branches(None, ORG, [TRUNK], _Gate({TRUNK, DEV}))  # type: ignore[arg-type]
-    assert out == [TRUNK]
-
-
 def test_each_arm_of_the_heads_snapshot_read_has_a_partial_index() -> None:
     """Fails when the head's snapshot read names an arm no partial index of
     `loom.namespaces` holds: Postgres then reads every namespace row of the org through the
@@ -185,4 +191,4 @@ def test_each_arm_of_the_heads_snapshot_read_has_a_partial_index() -> None:
         f"ON loom.namespaces (org)\nWHERE {restricted};"
         in (root / "095_namespaces.sql").read_text()
     )
-    assert nc._RESTRICTED_OR_CLOSED == f"org = $1 AND ({restricted} OR {code.predicate})"
+    assert nc._SNAPSHOT_ROWS == f"org = $1 AND ({restricted} OR {code.predicate})"

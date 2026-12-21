@@ -952,12 +952,15 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 ### Branches take their trunk's readers
 
-A branch is read by whoever reads its repository's trunk: the entry on `master` or
-`main`, or an operator entry with `"trunk": true`. A grant on the trunk, a token claim
-that names it, a join, an org-readable entry and a delegated read within its ceiling all
-read the branch too, with no grant on the branch. This holds only while the branch is
-classified as its trunk is, its join rule is no stricter than the trunk's, and its
-`inherits_trunk_access` is true. Writes and admin ops on a branch keep their own grants.
+A branch is read by whoever reads its repository's trunk: an operator entry with
+`"trunk": true`, else the entry on `master` or `main`, where an operator's entry wins over
+one added from the page. A repository with more than one such entry has no trunk, and
+`code.repos` lists its branches with `inheritance_blocked_by: several_trunks`. A grant on
+the trunk, a token claim that names it, a join, an org-readable entry and a delegated read
+within its ceiling all read the branch too, with no grant on the branch. This holds only
+while the branch is classified as its trunk is, its join rule is no stricter than the
+trunk's, and its `inherits_trunk_access` is true. Writes and admin ops on a branch keep
+their own grants, and so does a member's team row there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
   keep the new branch's readers its own from creation.

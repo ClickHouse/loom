@@ -517,11 +517,14 @@ async def check_authorized(
     grants: GrantMap | None = None,
     allow_repository_read: bool = True,
     member_write: bool = False,
+    allow_trunk_read: bool = True,
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is a repository member's own write
     (`member_writes.CODE_MEMBER_WRITE_OPS`); it changes only a refusal's text, which can
-    then name the join or grant that admits it, never what is admitted."""
+    then name the join or grant that admits it, never what is admitted.
+    `allow_trunk_read=False` decides on the namespace itself, never on the trunk whose
+    readers read a branch (`_check_caller`): a check that a write rests on."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -537,6 +540,7 @@ async def check_authorized(
         grants=grants,
         allow_repository_read=allow_repository_read,
         member_write=member_write,
+        allow_trunk_read=allow_trunk_read,
     )
     note_admitted(auth, org, namespace, required_role)
 
@@ -574,19 +578,23 @@ async def _check_caller(
     required_role: Role,
     org: str | None = None,
     namespace: str | None = None,
+    *,
+    allow_trunk_read: bool = True,
     **kw: Any,
 ) -> None:
     """`_check_branch_claims`, and where it refuses a read of a repository branch that
     takes its trunk's readers (`directory().trunk_of`), the same check on the trunk: who
     reads the trunk, by a grant, a claim, a join or an org-readable entry, reads the
-    branch. A write, an admin op and a collection are never decided on a trunk. A refusal
-    on the trunk raises the branch's own, so its words never name the trunk; a trunk that
-    cannot be told refuses as the branch did, marked unverified."""
+    branch. A write, an admin op, a collection and a check with `allow_trunk_read` off (a
+    read a write rests on) are never decided on a trunk. A refusal on the trunk raises the
+    branch's own, so its words never name the trunk; a trunk that cannot be told refuses
+    as the branch did, marked unverified."""
     try:
         await _check_branch_claims(auth, required_role, org, namespace, **kw)
     except PermissionError as refused:
         if (
-            auth is None
+            not allow_trunk_read
+            or auth is None
             or org is None
             or namespace is None
             or required_role > Role.VIEWER

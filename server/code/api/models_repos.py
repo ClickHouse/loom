@@ -260,12 +260,14 @@ class CodeRepoSummary(ProjectedRow):
     # `inheritance_blocked_by` gives; '' on a trunk, on a branch of a repository with no
     # trunk entry, and on a row the caller may not read.
     inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
-    # Why a branch with `inheritance` `off` keeps its own readers: `field` (set not to),
+    # Why a branch with `inheritance` `off` keeps its own readers: `field` (its value is
+    # false: set so, or, for a restricted operator entry that sets none, the rule's),
     # `undecided` (decided at the next registry refresh), `classification` (classified
     # otherwise than its trunk), `join_policy` (a stricter join rule than its trunk's),
-    # `unknown` (a classification or join rule could not be read).
+    # `unknown` (a classification or join rule could not be read), `several_trunks` (more
+    # than one entry could be the repository's trunk, so it has none).
     inheritance_blocked_by: Literal[
-        "", "field", "undecided", "classification", "join_policy", "unknown"
+        "", "field", "undecided", "classification", "join_policy", "unknown", "several_trunks"
     ] = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.

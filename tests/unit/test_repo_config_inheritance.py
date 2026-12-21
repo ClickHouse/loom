@@ -4,7 +4,6 @@ the index that gives each entry its repository's trunk."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from typing import Any
 
@@ -130,6 +129,7 @@ def test_an_access_rows_decided_value_wins_over_the_entrys_own(
 
 def _serve(monkeypatch: pytest.MonkeyPatch, entries: list[repos.RepoConfig]) -> None:
     monkeypatch.setattr(repos, "config_entries", lambda: list(entries))
+    monkeypatch.setattr(repos, "_index", None)
 
 
 def test_the_index_gives_each_branch_its_repositorys_trunk(
@@ -151,17 +151,101 @@ def test_the_index_gives_each_branch_its_repositorys_trunk(
     assert index.branches == {(ORG, "code-api"): (added,)}
 
 
-def test_the_index_is_built_again_only_when_the_entries_change(
+def _operator(namespace: str, branch: str, **kw: Any) -> repos.RepoConfig:
+    return repo_config(org=ORG, namespace=namespace, repo="acme/api", git_branch=branch, **kw)
+
+
+def _page(namespace: str, branch: str) -> repos.RepoConfig:
+    return reg.row_to_config(_row(namespace=namespace, git_branch=branch))
+
+
+def test_a_trunk_added_from_the_page_never_displaces_the_operators(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    trunk = repo_config(org=ORG, namespace="code-api", repo="acme/api", git_branch="main")
-    branch = repo_config(org=ORG, namespace="code-api-dev", repo="acme/api", git_branch="dev")
-    _serve(monkeypatch, [trunk, branch])
-    first = repos.entry_index()
-    # Equal entries in a new list, as each call of config_entries() returns.
-    assert repos.entry_index() is first
-    decided = dataclasses.replace(branch, inherits_trunk_access=True)
-    _serve(monkeypatch, [trunk, decided])
-    second = repos.entry_index()
-    assert second is not first
-    assert second.entries[(ORG, "code-api-dev")] == (decided, trunk)
+    """Any writer may add a repository's `main` from the page. The trunk is the entry the
+    operator marked, else the operator's own `master` or `main`, never the first by name,
+    so the added entry neither takes the branches' readers nor becomes theirs."""
+    marked = _operator("code-r-develop", "develop", trunk=True)
+    release = _page("code-r-release-1", "release-1")
+    added = _page("code-r", "main")
+    _serve(monkeypatch, [marked, release, added])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-r-release-1")] == (release, marked)
+    assert index.entries[(ORG, "code-r")] == (added, None)
+    assert index.branches == {(ORG, "code-r-develop"): (release,)}
+    assert index.contested == frozenset()
+
+    master = _operator("code-z", "master")
+    _serve(monkeypatch, [master, release, added])
+    assert repos.entry_index().entries[(ORG, "code-r-release-1")] == (release, master)
+
+    # The operator's repository names no trunk: an added `main` does not name one either.
+    develop = _operator("code-r-develop", "develop")
+    _serve(monkeypatch, [develop, release, added])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-r-release-1")] == (release, None)
+    assert index.branches == {} and index.contested == frozenset()
+
+
+def test_a_repository_added_from_the_page_takes_its_trunk_from_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trunk, release = _page("code-r", "main"), _page("code-r-release-1", "release-1")
+    _serve(monkeypatch, [trunk, release])
+    assert repos.entry_index().entries[(ORG, "code-r-release-1")] == (release, trunk)
+
+
+@pytest.mark.parametrize(
+    "candidates",
+    [
+        [_page("code-r", "main"), _page("code-r-master", "master")],
+        [_operator("code-r", "main"), _operator("code-r-master", "master")],
+        [_operator("code-r-a", "a", trunk=True), _operator("code-r-b", "b", trunk=True)],
+    ],
+    ids=["page", "operator", "marked"],
+)
+def test_a_repository_with_several_candidate_trunks_has_none(
+    monkeypatch: pytest.MonkeyPatch, candidates: list[repos.RepoConfig]
+) -> None:
+    """Its branches keep their own readers, and `code.repos` says why."""
+    release = _page("code-r-release-1", "release-1")
+    _serve(monkeypatch, [*candidates, release])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-r-release-1")] == (release, None)
+    assert index.branches == {}
+    assert index.contested == {(ORG, "code-r-release-1")}
+
+
+def test_the_index_is_built_once_per_registry_snapshot_and_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lookup reads no configuration and stats no clone directory: the entries are
+    derived again only when a registry read replaced the snapshot or the operator's
+    configuration changed."""
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    derived: list[int] = []
+    config_entries = repos.config_entries
+
+    def counted() -> list[repos.RepoConfig]:
+        derived.append(1)
+        return config_entries()
+
+    monkeypatch.setattr(repos, "config_entries", counted)
+    reg.reset_for_tests()
+    try:
+        repos.set_registry_repos([reg.row_to_config(_row())], frozenset())
+        first = repos.entry_index()
+        (trunk,) = [c for c in repos.configured_repos() if c.namespace == "code-api"]
+        assert first.entries[(ORG, "code-api-dev")][1] == trunk
+        assert repos.entry_index() is first and len(derived) == 1
+        decided = reg.row_to_config(_row(inherits_trunk_access=inheritance.YES))
+        repos.set_registry_repos([decided], frozenset())
+        second = repos.entry_index()
+        assert second is not first and second.entries[(ORG, "code-api-dev")][0] == decided
+        assert repos.entry_index() is second and len(derived) == 2
+        monkeypatch.setattr(settings, "code_git_branch", "develop")
+        third = repos.entry_index()
+        assert third is not second and third.entries[(ORG, "code-api-dev")][1] is None
+        assert len(derived) == 3
+    finally:
+        reg.reset_for_tests()

@@ -165,7 +165,7 @@ class RepoConfig:
     # registry row's decided value, or the operator entry's key; None for an undecided row,
     # or an entry that sets no key.
     inherits_trunk_access: bool | None = None
-    # The operator marked the entry its repository's trunk (`trunk_entry`).
+    # The operator marked the entry its repository's trunk (`trunk_entry`, `entry_index`).
     trunk: bool = False
 
     @property
@@ -421,10 +421,12 @@ _skipped_logged: set[str] = set()
 
 
 def reset_for_tests() -> None:
-    """No registry read yet, an empty snapshot, and each skipped entry logged again."""
-    global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
+    """No registry read yet, an empty snapshot, no entry index, and each skipped entry
+    logged again."""
+    global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded, _index
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
     _registry_loaded = False
+    _index = None
     _skipped_logged.clear()
 
 
@@ -516,34 +518,44 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
 @dataclass(frozen=True)
 class EntryIndex:
     """`config_entries()` by (org, namespace), each with its repository's trunk (None for
-    a trunk, and for an entry whose repository has none), and each trunk's other entries:
-    a lookup finds an entry's trunk or a trunk's branches with no walk over the entries.
+    an entry `is_trunk` names, and for one whose repository has no trunk), and each trunk's
+    other entries: a lookup finds an entry's trunk or a trunk's branches with no walk over
+    the entries.
     One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
     a branch added from the page beside an operator's entry has a mirror of its own, and a
     fork is another repository."""
 
     entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
+    # The branches of a repository with several candidate trunks (`_repository_trunk`),
+    # which has none.
+    contested: frozenset[tuple[str, str]] = frozenset()
 
 
-# The last index built, with the entries it was built from.
-_index: tuple[tuple[RepoConfig, ...], EntryIndex] | None = None
+# The last index built, with what it was built from (`entry_index`).
+_index: tuple[tuple[Any, ...], EntryIndex] | None = None
 
 
 def entry_index() -> EntryIndex:
     """The `EntryIndex` of `config_entries()`, with the same limits. It is built again
-    only when the entries differ from those the last one was built from: a registry read
-    that changed them, or a configuration that did. Each call still derives the entries,
-    as `config_entries()` does (outside a `derived_once` block, a parse of the
-    configuration and a `stat` of every clone directory), and compares them with the
-    held ones; a caller that asks about several namespaces reads the index once."""
+    only when what the entries derive from changes: the registry snapshot, which a read
+    replaces and never changes, or the operator's configuration, compared by its JSON and
+    its scalar entry with no parse and no I/O. A lookup is then that comparison and a
+    dictionary read. The check that skips an entry whose clone another entry holds stats
+    the clone directories (`_clone_taken`): a directory made since is seen at the next
+    build."""
     global _index
-    entries = tuple(config_entries())
+    operator = (settings.code_repos_json, _scalar_repo(settings))
+    registry = _registry_snapshot()
     held = _index
-    if held is not None and held[0] == entries:
+    if (
+        held is not None
+        and held[0][0] == operator
+        and all(a is b for a, b in zip(held[0][1], registry, strict=True))
+    ):
         return held[1]
-    index = _indexed(entries)
-    _index = (entries, index)
+    index = _indexed(config_entries())
+    _index = ((operator, registry), index)
     return index
 
 
@@ -555,14 +567,35 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
         repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
+    contested: set[tuple[str, str]] = set()
     for members in repositories.values():
-        trunk = _first_trunk(members)
+        trunk, several = _repository_trunk(members)
         for c in members:
             of = None if trunk is None or is_trunk(c) else trunk
             pairs.setdefault((c.org, c.namespace), (c, of))
             if of is not None:
                 branches.setdefault((of.org, of.namespace), []).append(c)
-    return EntryIndex(pairs, {key: tuple(found) for key, found in branches.items()})
+            elif several and not is_trunk(c):
+                contested.add((c.org, c.namespace))
+    return EntryIndex(
+        pairs, {key: tuple(found) for key, found in branches.items()}, frozenset(contested)
+    )
+
+
+def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
+    """The trunk of one repository's entries, chosen by who configured it and never by
+    name order: the entry the operator marked `trunk`; else, of the operator's entries
+    when the repository has any and else of the registry's, the one on `master` or
+    `main`. A registry row, which a writer may add, so never displaces an operator's
+    trunk. With several candidates the repository has no trunk, and the second value is
+    True: its branches keep their own readers until one is left."""
+    candidates = [c for c in members if c.trunk]
+    if not candidates:
+        operator = [c for c in members if c.source == "config"]
+        candidates = [c for c in operator or members if c.git_branch in TRUNK_BRANCHES]
+    if len(candidates) == 1:
+        return candidates[0], False
+    return None, len(candidates) > 1
 
 
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
@@ -706,16 +739,22 @@ def _configured_entries() -> list[RepoConfig]:
     held = _block()
     if held is None:
         return _with_registry(_operator_entries())
-    registry = (
+    registry = _registry_snapshot()
+    kept = held.configured
+    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
+        kept = held.configured = (registry, _with_registry(_operator_entries()))
+    return list(kept[1])
+
+
+def _registry_snapshot() -> tuple[Any, ...]:
+    """What the registry's side of the configured entries is read from, item by item the
+    same objects until a registry read replaces one (`set_registry_repos`)."""
+    return (
         settings.code_self_service_enabled,
         _registry_loaded,
         _registry_repos,
         _page_namespaces,
     )
-    kept = held.configured
-    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
-        kept = held.configured = (registry, _with_registry(_operator_entries()))
-    return list(kept[1])
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:

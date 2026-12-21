@@ -4,16 +4,17 @@ A registry row written before the branch inheritance column existed, or by a bui
 does not know it, reads undecided: no until this step gives it the value of
 `inheritance.decided_value`, no on a restricted repository or under a stricter join rule,
 else yes. It runs between the refresher's registry reads, never before the process
-serves, and one replica decides at a time (a cluster lease). Each decision copies the row
-whole under the account claim every whole-row writer holds, so a maintainer's value set
-meanwhile is never overwritten, and is journalled (`CodeRepo.decide_inheritance`).
-docs/architecture/branch-inheritance.md.
+serves, and one replica decides at a time (a cluster lease), at most `_PER_PASS` branches
+a pass. Each decision copies the row whole under the account claim every whole-row writer
+holds, so a maintainer's value set meanwhile is never overwritten, decides on the branch's
+rows as read under that claim, and is journalled (`CodeRepo.decide_inheritance`) as
+`ACTOR`. docs/architecture/branch-inheritance.md.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Final
 
 from server.auth.directory import ClassificationUnavailable
 from server.auth.grant_claims import account_change
@@ -26,11 +27,20 @@ from server.core.ch import sequential_reads
 from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.identity.app import namespace_classification as nc
+from server.identity.app.registration import namespace_row
+from server.identity.domain.join_policy import CODE_KIND, effective_join_policy
+from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 
 log = logging.getLogger(__name__)
 
 LEASE = "code_inheritance_decide"
+# The writer the journal records and the audit events of a decision name.
+ACTOR: Final = "process:code_inheritance"
+# not a setting: the decisions one pass writes before the refresher's other steps run; the
+# rest wait for the next pass, one registry read later. A branch left for a later pass
+# (another writer's claim, a failure) takes none of them, so it never holds the rest back.
+_PER_PASS: Final = 32
 
 
 async def _pending() -> list[tuple[RepoConfig, RepoConfig]]:
@@ -56,38 +66,45 @@ async def _pending() -> list[tuple[RepoConfig, RepoConfig]]:
 
 
 async def run(ch: Any | None = None) -> int:
-    """Decide every undecided registry branch; how many were decided. Never raises."""
+    """Decide undecided registry branches, up to `_PER_PASS` of them; how many were
+    decided. Never raises."""
     decided = 0
-    try:
-        pending = await _pending()
-        if not pending:
+    with pipeline_actor(ACTOR):
+        try:
+            pending = await _pending()
+            if not pending:
+                return 0
+            async with leases.cluster_lease(LEASE, ttl_s=120, wait_s=0):
+                store = CodeRepo(ch)
+                for i, (cfg, trunk) in enumerate(pending):
+                    if decided == _PER_PASS:
+                        log.info(
+                            "branch inheritance: %d branches left for the next pass",
+                            len(pending) - i,
+                        )
+                        break
+                    try:
+                        decided += await _decide(store, cfg, trunk, ch)
+                    except Exception as e:  # noqa: BLE001 — one branch's failure leaves the rest to decide
+                        log.warning(
+                            "branch inheritance: %s/%s left undecided: %s",
+                            log_value(cfg.org),
+                            log_value(cfg.namespace),
+                            type(e).__name__,
+                        )
+        except leases.LeaseBusy:
             return 0
-        async with leases.cluster_lease(LEASE, ttl_s=120, wait_s=0):
-            store = CodeRepo(ch)
-            for cfg, trunk in pending:
-                try:
-                    decided += await _decide(store, cfg, trunk)
-                except Exception as e:  # noqa: BLE001 — one branch's failure leaves the rest to decide
-                    log.warning(
-                        "branch inheritance: %s/%s left undecided: %s",
-                        log_value(cfg.org),
-                        log_value(cfg.namespace),
-                        type(e).__name__,
-                    )
-    except leases.LeaseBusy:
-        return 0
-    except Exception as e:  # noqa: BLE001 — the refresher's other steps must still run
-        log.warning("branch inheritance: deciding failed: %s", type(e).__name__)
+        except Exception as e:  # noqa: BLE001 — the refresher's other steps must still run
+            log.warning("branch inheritance: deciding failed: %s", type(e).__name__)
     if decided:
         log.info("branch inheritance: decided %d branches", decided)
     return decided
 
 
-async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig) -> int:
+async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any | None) -> int:
     """1 once `cfg`'s row is decided, 0 when it is left for a later pass: another writer
-    holds its account claim, or the row was decided or removed meanwhile."""
-    decided = inheritance.decided_value(nc.branch_access(cfg), nc.branch_access(trunk))
-    value = inheritance.YES if decided else inheritance.NO
+    holds its account claim, the row was decided or removed meanwhile, or a directory row
+    is no code namespace's now."""
     try:
         # A writer that holds the claim is not waited for: the next pass decides the row.
         async with account_change(cfg.org, cfg.namespace, wait_s=0):
@@ -98,6 +115,14 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig) -> int:
                 held = (row or {}).get("inherits_trunk_access", inheritance.UNDECIDED)
                 if not (row and row.get("active")) or int(held) != inheritance.UNDECIDED:
                     return 0
+                # Decided on the rows as they read now, not on the snapshot: a branch
+                # restricted, or given a stricter join rule, since it was read gets no.
+                branch = await _access(cfg, str(row.get("classification") or ""), ch)
+                trunk_access = await _access(trunk, trunk.classification, ch)
+                if branch is None or trunk_access is None:
+                    return 0
+                decided = inheritance.decided_value(branch, trunk_access)
+                value = inheritance.YES if decided else inheritance.NO
                 if not await store.decide_inheritance(row, value):
                     return 0
     except GrantBusyError:
@@ -106,7 +131,24 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig) -> int:
         "code.repo.inheritance_decided",
         org=cfg.org,
         namespace=cfg.namespace,
-        actor="loom",
+        actor=ACTOR,
         subject={"inherits_trunk_access": decided},
     )
     return 1
+
+
+async def _access(
+    cfg: RepoConfig, classification: str, ch: Any | None
+) -> inheritance.BranchAccess | None:
+    """`cfg`'s classification and join rule as its directory row reads now, restricted
+    where `classification` or the row is; None while that row is no code namespace's."""
+    row = await namespace_row(cfg.org, cfg.namespace, ch=ch)
+    if not row or row.get("kind") != CODE_KIND:
+        return None
+    restricted = nc.RESTRICTED in (classification, row.get("classification"))
+    return inheritance.BranchAccess(
+        field=None,
+        classification=nc.RESTRICTED if restricted else nc.STANDARD,
+        join_policy=effective_join_policy(row),
+        configured=False,
+    )

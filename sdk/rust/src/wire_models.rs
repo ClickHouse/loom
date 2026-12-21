@@ -27522,6 +27522,8 @@ pub enum CodeRepoSummaryInheritanceBlockedBy {
     JoinPolicy,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(rename = "several_trunks")]
+    SeveralTrunks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

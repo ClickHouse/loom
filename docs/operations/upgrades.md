@@ -598,7 +598,8 @@ must keep its own readers:
   memories, and `code.repo.add_branch` needs a platform admin;
 - configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
   entry before the upgrade. An entry on a branch other than `master` or `main` that is its
-  repository's trunk takes `"trunk": true`.
+  repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
+  `master` and `main` when it has both: with two candidates it has no trunk.
 
 A value other than true or false for either key skips the entry, logged and counted in
 `loom.code.repos_config_errors`. A rollback to a build without migration 324 stops

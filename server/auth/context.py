@@ -293,10 +293,7 @@ async def _with_branches(
 ) -> list[str]:
     """`readable`, each followed by the branches that take its readers and are not in it
     already, where the gate lets `auth` read them."""
-    try:
-        branches = directory().inheriting_branches(org, readable)
-    except ClassificationUnavailable:  # no directory: no branch is known to take any
-        return readable
+    branches = directory().inheriting_branches(org, readable)
     if not branches:
         return readable
     out: list[str] = []

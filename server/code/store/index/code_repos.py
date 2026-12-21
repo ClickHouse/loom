@@ -17,7 +17,7 @@ from server.code.domain.inheritance import UNDECIDED
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, own_write_reads
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -144,10 +144,11 @@ class CodeReposMixin(CodeRepoBase):
 
     async def decide_inheritance(self, row: Mapping[str, Any], value: int) -> bool:
         """`row`, a namespace's registry row read undecided, written again with
-        `inherits_trunk_access` set to `value`, every other column kept; False when the
-        namespace holds no undecided row, which writes nothing. The caller holds the
-        account claim every writer of the whole row holds (`account_change`) and read
-        `row` under it with sequential reads, so the journal compares that row."""
+        `inherits_trunk_access` set to `value`, every other column as stored; False when
+        the namespace holds no undecided row by then, which writes nothing and records no
+        widening. The caller holds the account claim every writer of the whole row holds
+        (`account_change`) and read `row` under it with sequential reads, so the journal
+        compares that row."""
         org, ns = str(row["org"]), str(row["namespace"])
         return await governance_journal.governed_write(
             "loom.code_repos",
@@ -155,22 +156,13 @@ class CodeReposMixin(CodeRepoBase):
             lambda: self._decide_inheritance(org, ns, value),
             stored=[row],
             sets={"inherits_trunk_access": value},
+            wrote=bool,
         )
 
     async def _decide_inheritance(self, org: str, ns: str, value: int) -> bool:
         if pg.enabled():
             return await pg_code_repos.decide_inheritance(org, ns, value)
-        params = {"org": org, "ns": ns, "undecided": UNDECIDED}
-        held = await self._ch.query_one(
-            """
-            SELECT count() AS n FROM loom.code_repos FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND inherits_trunk_access = {undecided:UInt8}
-            """,
-            params,
-        )
-        if not held or not int(held.get("n") or 0):
-            return False
+        params = {"org": org, "ns": ns, "undecided": UNDECIDED, "value": value, "v": time.time_ns()}
         # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
         # SELECT, which would then test the new value.
         await self._ch.execute(
@@ -184,9 +176,19 @@ class CodeReposMixin(CodeRepoBase):
                   AND inherits_trunk_access = {undecided:UInt8}
             )
             """,
-            {**params, "value": value, "v": time.time_ns()},
+            params,
         )
-        return True
+        # The insert answers no row count, and a retry of it lands once: it wrote when its
+        # version is there.
+        with own_write_reads():
+            landed = await self._ch.query_one(
+                """
+                SELECT count() AS n FROM loom.code_repos
+                WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64}
+                """,
+                params,
+            )
+        return bool(landed and int(landed.get("n") or 0))
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the

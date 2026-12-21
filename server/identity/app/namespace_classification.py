@@ -90,18 +90,18 @@ _HEADS_AT_ONCE = 8
 # 144_namespaces_code.sql), so the read is a scan of those indexes, not of the org's rows.
 _Rule = tuple[bool, bool, str | None]
 _RULES = ("namespace", "classification", "join_policy", "kind", "visibility", "requires_approval")
-_RESTRICTED_OR_CLOSED = (
+_SNAPSHOT_ROWS = (
     "org = $1 AND (classification = 'restricted' OR join_policy = 'closed' OR kind = 'code')"
 )
 
 
 async def _head_rules(org: str) -> dict[str, _Rule]:
-    rows = await pg_registry.select(_RULES, _RESTRICTED_OR_CLOSED, org)
+    rows = await pg_registry.select(_RULES, _SNAPSHOT_ROWS, org)
     return {str(r["namespace"]): _rule(r) for r in rows}
 
 
 async def _head_rules_of(org: str, names: list[str]) -> dict[str, _Rule]:
-    where = f"{_RESTRICTED_OR_CLOSED} AND namespace = ANY($2::text[])"
+    where = f"{_SNAPSHOT_ROWS} AND namespace = ANY($2::text[])"
     rows = await pg_registry.select(_RULES, where, org, names)
     return {str(r["namespace"]): _rule(r) for r in rows}
 

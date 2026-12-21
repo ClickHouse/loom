@@ -352,20 +352,32 @@ const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
   classification: "classified differently",
   join_policy: "stricter join rule",
   unknown: "could not be read; reload",
+  several_trunks: "more than one entry could be the repository's trunk",
 };
+
+/** `field` with no value set: a restricted operator entry the rule gives false. */
+const RESTRICTED_BY_RULE = "restricted, and not set to take them";
 
 /**
  * The line a branch row shows about its trunk's readers, or null on a trunk and on a row
  * the server sent no inheritance for.
  */
-export function inheritanceLine(b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by">): string | null {
+export function inheritanceLine(
+  b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by" | "inherits_trunk_access">,
+): string | null {
   switch (b.inheritance) {
     case "inherits":
       return "Takes the trunk's readers";
     case "from_upgrade":
       return "Will take the trunk's readers once the upgrade completes";
     case "off": {
-      const why = b.inheritance_blocked_by ? KEEPS_OWN_BECAUSE[b.inheritance_blocked_by] : "";
+      const blocked = b.inheritance_blocked_by;
+      const why =
+        blocked === "field" && b.inherits_trunk_access == null
+          ? RESTRICTED_BY_RULE
+          : blocked
+            ? KEEPS_OWN_BECAUSE[blocked]
+            : "";
       return why ? `Keeps its own readers: ${why}` : "Keeps its own readers";
     }
     default:
