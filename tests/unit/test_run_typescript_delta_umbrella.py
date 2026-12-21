@@ -407,9 +407,9 @@ def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_
 
 
 @pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
-@pytest.mark.parametrize("dot", [".", "/"], ids=["dotted", "directory"])
+@pytest.mark.parametrize("joint", [".", "/"], ids=["dotted", "directory"])
 def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
-    tmp_path: Path, rewrite: str, dot: str
+    tmp_path: Path, rewrite: str, joint: str
 ) -> None:
     """`app` sets `moduleSuffixes: [".native", ""]`, which its `base` config gives it, so
     the compiler tries `src/index.native.ts` before `src/index.ts` for the export
@@ -422,7 +422,7 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
     (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.js"))
     node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
-    suffixes = {"compilerOptions": {"moduleSuffixes": [f"{dot}native", ""]}}
+    suffixes = {"compilerOptions": {"moduleSuffixes": [f"{joint}native", ""]}}
     (repo / "packages/app/base.json").write_text(json.dumps(suffixes))
     app = {"extends": "./base.json", "compilerOptions": node, "include": ["src"]}
     (repo / "packages/app/tsconfig.json").write_text(json.dumps(app))
@@ -430,14 +430,14 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     (repo / "node_modules/@x").mkdir(parents=True)
     (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
     base = _commit(repo, "resolve through the workspace link")
-    native = repo / f"packages/lib/src/index{dot}native.ts"
+    native = repo / f"packages/lib/src/index{joint}native.ts"
     native.parent.mkdir(exist_ok=True)
     native.write_text("export const b = 2;\n")
     head = _commit(repo, "a suffixed source")
     env = {"SCIP_TS_PATHS": rewrite}
     members = ["packages/app", "packages/lib"]
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
-    (repo / f"packages/lib/src/index{dot}web.ts").write_text("export const b = 3;\n")
+    (repo / f"packages/lib/src/index{joint}web.ts").write_text("export const b = 3;\n")
     web = _commit(repo, "a suffix app does not set")
     assert _targets(_runs(_run(tmp_path, repo, head, web, env))) == ["packages/lib"]
 
@@ -551,6 +551,14 @@ _RESOLUTIONS: dict[
         {"src/deep/nested.ts": "export const n = 1;\n"},
         ("test/feature.test.ts",),
     ),
+    # with no `src/` either, it takes the entries below the package's top, as `_source_for`
+    # reads `./dist/feature.js` as `feature.ts` there: every module of the package is one
+    "top-pattern": (
+        {"exports": {"./*": "./dist/*.js"}},
+        {"feature.ts": "export const b = 2;\n"},
+        {"deep/nested.ts": "export const n = 1;\n"},
+        (),
+    ),
 }
 
 
@@ -565,7 +573,7 @@ def test_a_window_that_moves_another_resolution_rebuilds_every_member_without_th
     deletes a file one of them takes moves `app`'s import, though the export the rewrite
     reads stays as it was: the window rebuilds every member. Added files no resolution
     reaches, a file below a pattern's root that is no module among them, rebuild `lib`
-    alone."""
+    alone, where the package has a module no resolution reaches."""
     manifest, sources, change, unreached = _RESOLUTIONS[case]
     repo = _lib_workspace(tmp_path, {})
     lib = repo / "packages/lib"
@@ -591,6 +599,8 @@ def test_a_window_that_moves_another_resolution_rebuilds_every_member_without_th
     env = {"SCIP_TS_PATHS": "0"}
     members = ["packages/app", "packages/lib"]
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
+    if not unreached:
+        return
     for rel in unreached:
         (lib / rel).parent.mkdir(parents=True, exist_ok=True)
         (lib / rel).write_text("export const h = 1;\n")

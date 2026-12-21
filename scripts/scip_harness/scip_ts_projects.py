@@ -2287,7 +2287,7 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     for path in paths:
         ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
         stem = path.name[: len(path.name) - len(ext)]
-        out += [path.parent / f"{stem}{suffix}{ext}" for suffix in sorted(suffixes)]
+        out += [Path(f"{path.parent}/{stem}{suffix}{ext}") for suffix in sorted(suffixes)]
     return out
 
 

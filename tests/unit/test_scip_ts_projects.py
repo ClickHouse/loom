@@ -3885,11 +3885,10 @@ def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_read
     """The compiler puts a module suffix before the extension it reads off a name
     (`tryGetExtensionFromPath`): a declaration's whole `.d.ts`, `.json`, and none for a
     name with no extension it knows. It joins the suffix to the name as it is, so a
-    suffix `/native` names a file in a directory of that name."""
-    got = _MOD._suffixed(
-        [Path("src/index.d.ts"), Path("data.json"), Path("lib/index.mjs"), Path("src/a.b")],
-        {".native", "/native"},
-    )
+    suffix `/native` names a file in a directory of that name, and a name that is all
+    extension, `pkg/.ts`, takes it in its own directory."""
+    names = [Path("src/index.d.ts"), Path("data.json"), Path("lib/index.mjs"), Path("src/a.b")]
+    got = _MOD._suffixed([*names, Path("pkg/.ts")], {".native", "/native"})
     assert got == [
         Path("src/index.native.d.ts"),
         Path("src/index/native.d.ts"),
@@ -3899,6 +3898,8 @@ def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_read
         Path("lib/index/native.mjs"),
         Path("src/a.b.native"),
         Path("src/a.b/native"),
+        Path("pkg/.native.ts"),
+        Path("pkg/native.ts"),
     ]
 
 
