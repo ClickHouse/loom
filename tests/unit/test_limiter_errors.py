@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -20,28 +19,21 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
 from tests.unit.bot_auth_shapes import ORG, auth_shapes, person
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 10_000.0
-
-    def __call__(self) -> float:
-        return self.now
+from tests.unit.clock_fake import ManualClock
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """A fresh record of limiter errors on a clock the test moves."""
-    c = _Clock()
+    c = ManualClock(t=10_000.0)
     monkeypatch.setattr(limiter_errors, "_gates", {})
     monkeypatch.setattr(limiter_errors, "_totals", {})
-    monkeypatch.setattr(limiter_errors.time, "monotonic", c)
-    yield c
+    monkeypatch.setattr(limiter_errors.time, "monotonic", c.monotonic)
+    return c
 
 
 @pytest.fixture
-def limiter_raising(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> Limiter:
+def limiter_raising(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> Limiter:
     """The process limiter, whose early charge and namespace tier both raise."""
 
     def _boom(*_a: Any, **_k: Any) -> Any:
@@ -139,19 +131,19 @@ def test_a_changed_setting_applies_to_the_next_error(
 
 
 def test_a_gate_logs_one_line_a_window_with_the_kind_never_the_text(
-    limiter_raising: Limiter, clock: _Clock, caplog: pytest.LogCaptureFixture
+    limiter_raising: Limiter, clock: ManualClock, caplog: pytest.LogCaptureFixture
 ) -> None:
     bot = auth_shapes("b1")["own"]
     with caplog.at_level(logging.WARNING, logger="server.core.limiter_errors"):
         for _ in range(4):
             with pytest.raises(BackendUnavailableError):
                 _early("memory.get", bot)
-            clock.now += 60.0
+            clock.advance(60.0)
         lines = [r.getMessage() for r in caplog.records]
         assert len(lines) == 1
         assert "early gate (ratelimit_on_error=refuse)" in lines[0] and "OSError" in lines[0]
         assert "bucket table unreadable" not in lines[0]
-        clock.now += limiter_errors.WINDOW_S
+        clock.advance(limiter_errors.WINDOW_S)
         with pytest.raises(BackendUnavailableError):
             _early("memory.get", bot)
         # The next line counts the calls since the last one.
@@ -162,8 +154,21 @@ def test_a_gate_logs_one_line_a_window_with_the_kind_never_the_text(
     assert entry.last_kind == "OSError"
 
 
+def test_a_route_counts_under_its_op_and_is_logged_under_its_label(
+    limiter_raising: Limiter, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="server.core.limiter_errors"):
+        with pytest.raises(BackendUnavailableError):
+            ratelimit.admit_route(
+                "knowledge.add", "team", org=ORG, actor=None, label="knowledge.upload"
+            )
+    assert limiter_errors.totals() == {("knowledge.add", "refused"): 1}
+    [line] = [r.getMessage() for r in caplog.records]
+    assert "route gate" in line and "latest knowledge.upload, OSError" in line
+
+
 def test_whether_a_call_is_a_persons_read_is_asked_under_admit_interactive_alone(
-    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[str] = []
 
@@ -182,12 +187,12 @@ def test_whether_a_call_is_a_persons_read_is_asked_under_admit_interactive_alone
     assert limiter_errors.totals() == {("memory.get", "refused"): 1, ("memory.get", "admitted"): 2}
 
 
-def test_status_counts_the_window_and_drops_a_gate_with_no_error_in_it(clock: _Clock) -> None:
+def test_status_counts_the_window_and_drops_a_gate_with_no_error_in_it(clock: ManualClock) -> None:
     err = RuntimeError("x")
     for _ in range(3):
         with pytest.raises(BackendUnavailableError):
             limiter_errors.on_limiter_error("namespace", "memory.get", err)
-    clock.now += 600.0
+    clock.advance(600.0)
     with pytest.raises(BackendUnavailableError):
         limiter_errors.on_limiter_error("namespace", "memory.get", err)
     limiter_errors.note("hint", "code.repos", err)
@@ -196,12 +201,12 @@ def test_status_counts_the_window_and_drops_a_gate_with_no_error_in_it(clock: _C
     assert by_gate["namespace"].age_s == 0.0
     assert limiter_errors.totals() == {("memory.get", "refused"): 4}
     assert {g.gate: g.refused for g in limiter_errors.status(900.0)} == {"namespace": 4, "hint": 0}
-    clock.now += 900.0
+    clock.advance(900.0)
     assert limiter_errors.status(300.0) == []
 
 
 def test_an_admission_incident_names_the_gate_and_counts_and_no_tenant(
-    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     err = OSError("acme/team bucket")
     monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
@@ -219,7 +224,7 @@ def test_an_admission_incident_names_the_gate_and_counts_and_no_tenant(
     assert all("acme" not in i.detail and "team" not in i.detail for i in found.values())
 
 
-def test_the_counters_observe_each_op_by_outcome(clock: _Clock) -> None:
+def test_the_counters_observe_each_op_by_outcome(clock: ManualClock) -> None:
     from server.observability import metrics_gauges
 
     registered: dict[str, Any] = {}

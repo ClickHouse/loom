@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from server.core.errors import RateLimitedError
 
@@ -49,8 +49,9 @@ class BotQuota:
 
     @property
     def capacity(self) -> float:
-        """The rate bucket's size: the burst, which a rate always has."""
-        return self.burst if self.burst is not None else 1.0
+        """The rate bucket's size: the burst, which `__post_init__` sets whenever a rate is.
+        Read only where a rate is set."""
+        return cast(float, self.burst)
 
     def stored(self) -> dict[str, Any]:
         """The override row's value: the fields that bound something, the burst as the rate

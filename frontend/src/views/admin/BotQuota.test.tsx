@@ -155,7 +155,7 @@ function Probe({ org, enabled }: { org: string; enabled: boolean }) {
   const { quotas } = useBotQuotas(org, enabled);
   if (quotas === null) return <p>unread</p>;
   if (quotas === "hidden") return <p>hidden</p>;
-  return <p>{[...quotas.keys()].join(",") || "none"}</p>;
+  return <p>{[...quotas.keys()].join(",")}</p>;
 }
 
 describe("useBotQuotas", () => {
@@ -172,6 +172,17 @@ describe("useBotQuotas", () => {
     expect(api.listBots).not.toHaveBeenCalled();
     rerender(<Probe org="acme" enabled />);
     expect(await screen.findByText("b1")).toBeInTheDocument();
+  });
+
+  it("hides the quotas of an answer that carries none, or names no bot of the org", async () => {
+    api.listBots.mockResolvedValue({ bots: [{ name: "b1", org: "acme" }] });
+    const { unmount } = render(<Probe org="acme" enabled />);
+    expect(await screen.findByText("hidden")).toBeInTheDocument();
+    unmount();
+    api.listBots.mockResolvedValue({ bots: [{ name: "b2", org: "beta", quota: SET }] });
+    render(<Probe org="acme" enabled />);
+    expect(await screen.findByText("hidden")).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("hides the quotas the server withholds, without a toast", async () => {

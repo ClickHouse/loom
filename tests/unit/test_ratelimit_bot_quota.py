@@ -18,21 +18,14 @@ from server.core.errors import RateLimitedError
 from server.core.ratelimit import CallerCharge, CheckResult, Limit, Limiter
 from server.transport import gates
 from tests.unit.bot_auth_shapes import ORG, auth_shapes, person
+from tests.unit.clock_fake import ManualClock
 
 OP = "memory.get"  # class memory.read: org and subject buckets far above these quotas
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 @pytest.fixture
-def clock() -> _Clock:
-    return _Clock()
+def clock() -> ManualClock:
+    return ManualClock(t=1_000.0)
 
 
 @pytest.fixture(params=["per-process", "shared"])
@@ -40,7 +33,7 @@ def limiter(
     request: pytest.FixtureRequest,
     settings_override: Any,
     tmp_path: Path,
-    clock: _Clock,
+    clock: ManualClock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Limiter:
     shared = request.param == "shared"
@@ -97,7 +90,7 @@ def test_a_bot_over_its_rate_is_refused_naming_the_bot_and_its_bound(limiter: Li
 
 
 def test_the_daily_requests_bound_refills_over_the_rolling_day(
-    limiter: Limiter, clock: _Clock
+    limiter: Limiter, clock: ManualClock
 ) -> None:
     _adopt(limiter, {(ORG, "b1"): {"daily_requests": 3}})
     own = auth_shapes("b1")["own"]
@@ -109,7 +102,7 @@ def test_the_daily_requests_bound_refills_over_the_rolling_day(
     assert err.to_detail()["limit"] == {"daily_requests": 3}
     assert "'b1'" in err.message and "3 requests" in err.message
     if not limiter.shared_active:  # the shared table keeps its own clock
-        clock.now += DAY_S / 3 + 1
+        clock.advance(DAY_S / 3 + 1)
         assert not _charge(own).refused
         assert _charge(own).refused
 

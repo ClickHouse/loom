@@ -1531,11 +1531,11 @@ def test_an_upload_the_limiter_cannot_meter_is_refused_unless_an_operator_opts_i
     assert limiter_errors.totals() == {("knowledge.add", "refused"): 1}
     monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
     assert _post(client, SQL).status_code == 201
-    # The early charge and the namespace tier each meet the error and are each counted.
+    # The early charge and the namespace tier each meet the error and are each counted,
+    # under the op whose buckets the route draws.
     assert limiter_errors.totals() == {
         ("knowledge.add", "refused"): 1,
-        ("knowledge.add", "admitted"): 1,
-        ("knowledge.upload", "admitted"): 1,
+        ("knowledge.add", "admitted"): 2,
     }
 
 

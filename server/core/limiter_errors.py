@@ -5,7 +5,8 @@ refuses every other call, and `admit` admits every call.
 
 Each error is counted per (op, outcome) since the process started, once at each gate that
 meets it, so a call admitted at one gate and met again at the next counts at both
-(`loom.ratelimit.admitted_on_error`, `loom.ratelimit.refused_on_error`). It is kept by
+(`loom.ratelimit.admitted_on_error`, `loom.ratelimit.refused_on_error`); a route served outside
+the op dispatcher counts under the op whose buckets it draws. It is kept by
 minute for `ops.incidents` (an `admission` entry per gate), and logged at WARNING once per
 gate per WINDOW_S with the counts since its last line and the error's kind, never its text. An
 error that admits nothing (a lost refund, an unread hint) is logged and listed the same way
@@ -84,19 +85,21 @@ def on_limiter_error(
     exc: BaseException,
     *,
     person_read: PersonRead = None,
+    label: str = "",
 ) -> None:
     """Admit or refuse a call whose limiter raised: `admit` admits; `admit_interactive`
     admits only a call `person_read` says is a person's own interactive read; `refuse`
-    admits none. A refused call raises
+    admits none. The error counts under `op_name`, and the log line names `label` (a route
+    served outside the op dispatcher) or the op. A refused call raises
     BackendUnavailableError(REFUSED, reason='rate_limiter_unavailable', retry_after_s=5),
-    which no caller catches, so the refusal reaches the transport."""
+    which the gates let reach the transport."""
     mode = settings.ratelimit_on_error
     admitted = mode == "admit" or (
         mode == "admit_interactive" and person_read is not None and person_read()
     )
     outcome: _Outcome = "admitted" if admitted else "refused"
     _totals[(op_name, outcome)] = _totals.get((op_name, outcome), 0) + 1
-    _record(gate, op_name, exc, mode, outcome)
+    _record(gate, label or op_name, exc, mode, outcome)
     if not admitted:
         raise BackendUnavailableError(
             REFUSED, reason="rate_limiter_unavailable", retry_after_s=REFUSED_RETRY_S
@@ -113,9 +116,9 @@ def _bump(counts: _Counts, outcome: _Outcome) -> None:
     setattr(counts, outcome, getattr(counts, outcome) + 1)
 
 
-def _record(gate: Gate, op_name: str, exc: BaseException, mode: str, outcome: _Outcome) -> None:
-    """Count one error of the gate, and log the gate's counts since its last line once
-    WINDOW_S has passed since that line."""
+def _record(gate: Gate, name: str, exc: BaseException, mode: str, outcome: _Outcome) -> None:
+    """Count one error of the gate, and log the gate's counts since its last line, naming
+    `name` as the latest call, once WINDOW_S has passed since that line."""
     now = time.monotonic()
     g = _gates.setdefault(gate, _Gate())
     g.last_at, g.last_kind = now, type(exc).__name__
@@ -137,7 +140,7 @@ def _record(gate: Gate, op_name: str, exc: BaseException, mode: str, outcome: _O
         counts.admitted,
         counts.refused,
         counts.noted,
-        op_name,
+        name,
         g.last_kind,
     )
 

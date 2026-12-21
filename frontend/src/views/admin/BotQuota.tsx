@@ -25,8 +25,9 @@ const MAX_BURST = 100_000;
 const MAX_DAILY_REQUESTS = 1_000_000_000;
 const MAX_DAILY_COST = 1_000_000;
 
-/** Each registered bot's quota by name, in the org read; "hidden" when the server withholds
- *  the bots (403, or 404 from an older build); null until the first answer. */
+/** Each registered bot's quota by name, in the org read; "hidden" when there is none to show:
+ *  the server withholds the bots (403, or 404 from an older build), its answer carries no
+ *  quota (an older build's), or the org has no registered bot; null until the first answer. */
 export type BotQuotas = Map<string, BotQuota> | "hidden" | null;
 
 /** The bot a Users row is, for a bot's own subject `sa:<name>`; null for any other row (a
@@ -48,7 +49,7 @@ export function useBotQuotas(org: string | undefined, enabled: boolean): { quota
         .then((answer) => {
           if (!live()) return;
           const own = answer.bots.filter((b) => b.org === org && b.quota !== undefined);
-          setQuotas(new Map(own.map((b) => [b.name, b.quota as BotQuota])));
+          setQuotas(own.length ? new Map(own.map((b) => [b.name, b.quota as BotQuota])) : "hidden");
         })
         .catch((e) => {
           if (!live()) return;

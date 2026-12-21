@@ -169,9 +169,10 @@ async def test_a_failed_limiter_judges_a_download_by_the_identity_it_runs_as(
     assert r.status_code == 503, r.text
     assert r.json()["detail"]["reason"] == "rate_limiter_unavailable"
     assert world["seen"]["audit"] == ["knowledge.download"]
+    # Counted under the op whose buckets the route draws.
     assert limiter_errors.totals() == {
-        ("knowledge.download", "admitted"): 1,
-        ("knowledge.download", "refused"): 1,
+        ("knowledge.get", "admitted"): 1,
+        ("knowledge.get", "refused"): 1,
     }
 
 

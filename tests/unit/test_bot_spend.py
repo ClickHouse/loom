@@ -19,6 +19,7 @@ from server.core.ratelimit import Limiter
 from server.observability import budget
 from server.settings import settings
 from tests.unit.bot_auth_shapes import ORG, auth_shapes, person
+from tests.unit.clock_fake import ManualClock
 
 
 class _CH:
@@ -121,19 +122,23 @@ def test_forgetting_an_org_drops_its_bots_entries(ch: _CH) -> None:
 
 
 def test_a_failed_read_backs_off_and_is_logged_once_a_minute(
-    ch: _CH, caplog: pytest.LogCaptureFixture
+    ch: _CH, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(budget.time, "monotonic", clock.monotonic)
     ch.down = True
     with caplog.at_level(logging.WARNING, logger="server.observability.budget"):
         for _ in range(3):
             with pytest.raises(BackendUnavailableError) as caught:
                 asyncio.run(budget.admit_bot(ORG, "b1"))
             assert caught.value.to_detail()["reason"] == "bot_spend_unread"
+            clock.advance(0.3)
         # Within a second of the failure, a check refuses without a read.
         assert len(ch.reads) == 1
-        budget._bot_failed_at.clear()
+        clock.advance(budget._INLINE_RETRY_S)
         with pytest.raises(BackendUnavailableError):
             asyncio.run(budget.admit_bot(ORG, "b1"))
+    # Past it, the next check reads again.
     assert len(ch.reads) == 2
     lines = [r.getMessage() for r in caplog.records]
     assert lines == ["budget: 1 bot spend read(s) failed since the last line; latest RuntimeError"]

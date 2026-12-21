@@ -1112,9 +1112,9 @@ class Limiter:
         op_class = op_class_for(op_name)
         cls = bucket_class(traffic_class)
         share_of = org if group and op_class in GROUP_CLASSES else None
-        bot_tiers: tuple[BotTier, ...] = (
-            BOT_TIERS if org and bot and (org, bot) in self._bot_quotas else ()
-        )
+        # The org whose quota of `bot` the call draws: '' when no bot with a quota is behind it.
+        bot_org = org if org and bot and (org, bot) in self._bot_quotas else ""
+        bot_tiers: tuple[BotTier, ...] = BOT_TIERS if bot_org else ()
         store = self._store()
         if store is not None:
             entries: list[tuple[str, Limit]] = []
@@ -1130,9 +1130,9 @@ class Limiter:
             if share_of:
                 entries.append(self._group_entry(share_of, group, op_class, cls))
             for tier in bot_tiers:
-                limit = self._bot_limit(org or "", bot, tier)
+                limit = self._bot_limit(bot_org, bot, tier)
                 if limit is not None:
-                    entries.append((_shared_key(tier, org or "", bot, cls=""), limit))
+                    entries.append((_shared_key(tier, bot_org, bot, cls=""), limit))
             return self._acquire_shared(store, entries) if entries else None
         self._follow_divisor()
         self._follow_subject_fraction()
@@ -1144,7 +1144,7 @@ class Limiter:
         if share_of:
             buckets.append(("trust_domain", self._group_bucket(share_of, group, op_class, cls)))
         for tier in bot_tiers:
-            own = self._bot_bucket(org or "", bot, tier)
+            own = self._bot_bucket(bot_org, bot, tier)
             if own is not None:
                 buckets.append((tier, own))
         return self._acquire(buckets) if buckets else None
@@ -1419,12 +1419,12 @@ def admit_route(
     """The rate-limit buckets of `op_name`, drawn for a route that serves it outside
     the op dispatcher, as the transports draw them for the op in `traffic_class` (''
     for a route that does not classify its calls): RATE_LIMITED when one is empty. A
-    limiter that fails meets `ratelimit_on_error` under `label` (the route) or the op,
-    `person_read` telling whether the call is a person's own interactive read
-    (`server.auth.agents.person_read`). `org_tier=False` when the request's early charge
-    drew the org bucket. `group` is the trust domain of a calling agent, whose share is
-    drawn with the org tier (`Limiter.check`). A route that names no namespace passes its
-    `Slot`."""
+    limiter that fails meets `ratelimit_on_error`, counted under the op and logged under
+    `label` (the route) or the op, `person_read` telling whether the call is a person's own
+    interactive read (`server.auth.agents.person_read`). `org_tier=False` when the
+    request's early charge drew the org bucket. `group` is the trust domain of a calling
+    agent, whose share is drawn with the org tier (`Limiter.check`). A route that names no
+    namespace passes its `Slot`."""
     try:
         rl = get_limiter().check(
             namespace,
@@ -1436,7 +1436,7 @@ def admit_route(
             group=group,
         )
     except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
-        limiter_errors.on_limiter_error("route", label or op_name, e, person_read=person_read)
+        limiter_errors.on_limiter_error("route", op_name, e, person_read=person_read, label=label)
         return
     if not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
@@ -1455,14 +1455,16 @@ def admit_route_org(
     """The org bucket of `op_name` for a route call that names no namespace, when the
     request's early charge did not draw it (a wildcard-org token, or an early charge
     whose limiter failed and that `ratelimit_on_error` admitted): RATE_LIMITED when it is
-    empty. Nothing with auth off; a limiter that fails meets `ratelimit_on_error` under
-    `label` (the route) or the op, as `admit_route`'s does."""
+    empty. Nothing with auth off; a limiter that fails meets `ratelimit_on_error` as
+    `admit_route`'s does."""
     if auth is None or not org or org_charged():
         return
     try:
         rl = get_limiter().check_caller(org, None, op_name, traffic_class=traffic_class)
     except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
-        limiter_errors.on_limiter_error("route_org", label or op_name, e, person_read=person_read)
+        limiter_errors.on_limiter_error(
+            "route_org", op_name, e, person_read=person_read, label=label
+        )
         return
     if rl is not None and not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
