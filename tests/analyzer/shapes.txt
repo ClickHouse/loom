@@ -1368,6 +1368,7 @@
 4a029db1db39	SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory WHERE ? AND org = {slice_org:String} AND (namespace > {slice_after_0:String} OR (namespace = {slice_after_0:String} AND (agent
 4a06b449a810	DELETE FROM loom.decision_sources WHERE org = {org:String} AND (namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri) IN {keys:Array(Tuple(String, String, String, String, Strin
 4a08f879ccf7	SELECT count() AS n FROM loom.code_search_memo WHERE org = {org:String} AND namespace = {ns:String}
+4a1648af06da	SELECT count() AS n FROM loom.documents WHERE org = {org:String} AND ((has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(published_by, ?, ?))) AND ingested_at < {cut:DateTime64(?)}) OR (has({s
 4a1ddffa16c1	SELECT count() AS n FROM loom.document_marks WHERE org = {org:String} AND lowerUTF8(user_id) IN {uids:Array(String)} AND version < toUnixTimestamp64Nano({cut:DateTime64(?)}) AND NOT ((namespace, sourc
 4a23ccf8aab6	ALTER TABLE loom.oauth_signin_state DELETE WHERE claim_key IN {keys:Array(String)}
 4a24fb780914	SELECT DISTINCT namespace FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND credential_mode = ? AND source_kind = {kind:String} AND NOT (source_kind = ? OR ki
@@ -2303,6 +2304,7 @@
 7ca425af7836	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND agent != {id:String}) GROUP BY
 7cab925e4ca3	SELECT DISTINCT org, namespace, schema_name, memory_key FROM loom.memory_records WHERE updated_at >= {after:DateTime} AND memory_key <> ?
 7cb115afec15	SELECT count() AS n FROM loom.datasets WHERE org = {org:String} AND user_id = {uid:String}
+7cb492de6409	SELECT count() AS n FROM loom.documents WHERE org = {org:String} AND ((has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(published_by, ?, ?))) AND ingested_at < {cut:DateTime64(?)}) OR (has({s
 7cd33526cc9c	ALTER TABLE loom.memory_records DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 7cd659b0bcf1	DELETE FROM loom.read_receipts_private WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_s
 7ce74001d489	SELECT count() AS n FROM loom.entity_edge_rows WHERE org = {org:String} AND namespace = {ns:String}

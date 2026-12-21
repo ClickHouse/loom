@@ -441,6 +441,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         before=datetime(2026, 1, 1),
         ch=c,  # type: ignore[arg-type]
     ),
+    # What a re-verify's count of the versions naming a user takes off: those at the
+    # addresses its name rewrite keeps.
+    "named versions at kept addresses": lambda c: steps_living_documents.count_document_people_at(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        held={},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),

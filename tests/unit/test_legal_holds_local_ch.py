@@ -536,8 +536,10 @@ def test_the_held_documents_that_still_name_a_user_are_the_versions_the_count_le
     the bound, and no other: not one named since, and no address outside the ones it is
     given. A document whose name is rewritten holds no row of the user, and one no hold
     covers or of a namespace with no hold is no held document of the scope. The count of
-    the versions naming the user before the bound reads every other such version, so the
-    two share no document."""
+    the versions naming the user before the bound leaves out the documents ClickHouse
+    lists as held and those at the addresses it is given: here ClickHouse lists every
+    held document, so the count reads the same versions with the read's answer and
+    without it, and shares no document with it."""
     from datetime import datetime
 
     from server.erasure.store import steps_held
@@ -561,8 +563,11 @@ def test_the_held_documents_that_still_name_a_user_are_the_versions_the_count_le
         living.held_documents_naming_before(ORG, ["ana"], addresses, before=cut, ch=ch)  # type: ignore[arg-type]
     )
     assert named == {("team", "docs://held")}
-    counted = asyncio.run(living.count_document_people_before(ORG, ["ana"], verified_at=cut, ch=ch))  # type: ignore[arg-type]
-    assert counted == 2  # team's docs://free and open's docs://held
+    for kept in ((), named):
+        counted = asyncio.run(
+            living.count_document_people_before(ORG, ["ana"], verified_at=cut, kept=kept, ch=ch)  # type: ignore[arg-type]
+        )
+        assert counted == 2  # team's docs://free and open's docs://held
 
 
 # bo's documents in team that name ana as their protector since before the cut. H-1 holds
@@ -598,13 +603,16 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
     row, is in the filter by address of the re-verify and of the replay after a Postgres
     restore, beside the held document ClickHouse lists: the Postgres rewrite leaves out
     both, as ClickHouse's side of the rewrite does. A document no hold covers is in
-    neither filter. The holds, the held scope, the wait rows and the named versions are
-    read from ClickHouse; the heads and upload records Postgres holds are stand-ins."""
+    neither filter. The re-verify's count of ClickHouse's versions leaves out both held
+    documents and reads the one no hold covers, and its run with `resume` rewrites that
+    one and counts nothing left. The holds, the held scope, the wait rows and the named
+    versions are read from ClickHouse; the heads and upload records Postgres holds are
+    stand-ins."""
     from datetime import datetime
 
     from server.cli import hygiene
     from server.core import pg
-    from server.erasure.app import replay
+    from server.erasure.app import replay, saga_steps
     from server.erasure.domain.held_scope import DocFilter
     from server.erasure.store import hold_waits, steps_held, steps_pg
     from server.erasure.store import mutations as erasure_mutations
@@ -655,14 +663,45 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
         monkeypatch.setattr(module, "_default_client", lambda: ch)
 
     row = {"org": ORG, "id": ERASURE}
-    asyncio.run(
+    left = asyncio.run(
         hygiene._document_people_left(ch, row, "user_id", "ana", ["ana"], cut, resume=False)
     )
+    assert left == 1  # docs://free alone: the count leaves out what the rewrite keeps
     asyncio.run(replay._scrub_restored_names(ORG, "ana", erasure_id=ERASURE, before=cut))
     assert len(filters) == 2
     for f in filters:
         assert f is not None and f.by_address and f.namespaces == ("team",)
         assert sorted(f.docs) == [("team", "docs://listed"), ("team", "docs://owed")]
+
+    def counted_versions(kept: Any) -> int:
+        return asyncio.run(
+            living.count_document_people_before(ORG, ["ana"], verified_at=cut, kept=kept, ch=ch)  # type: ignore[arg-type]
+        )
+
+    # The hold condition leaves out docs://listed alone; the filter's addresses take off
+    # docs://owed, and an address the count did not read takes off nothing.
+    assert counted_versions(()) == 2
+    assert counted_versions([("team", "docs://listed")]) == 2
+    assert filters[0] is not None and counted_versions(filters[0].docs) == 1
+
+    async def no_copy(_org: str, _user: str) -> int:
+        return 0
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_user", no_copy)
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
+    left = asyncio.run(
+        hygiene._document_people_left(ch, row, "user_id", "ana", ["ana"], cut, resume=True)
+    )
+    assert left == 0  # the rewrite reached docs://free, and the count reads nothing else
+    names = asyncio.run(
+        ch.query_all("SELECT source_uri, protected_by FROM loom.documents ORDER BY source_uri")
+    )
+    assert {r["source_uri"]: r["protected_by"] for r in names} == {
+        "docs://free": "<erased>",
+        "docs://listed": "human:ana",
+        "docs://owed": "human:ana",
+    }
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins

@@ -1030,7 +1030,7 @@ def _no_living_documents(monkeypatch) -> None:
     async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
         return 0
 
-    async def none_naming(org, spellings, *, verified_at, ch=None):
+    async def none_naming(org, spellings, *, verified_at, kept=(), ch=None):
         return 0
 
     async def no_residue(org, namespaces, *, ch=None):
@@ -1526,8 +1526,8 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
     counts = iter([2, 1])
     steps: list[Any] = []
 
-    async def counted(org, folded, *, verified_at, ch=None):
-        assert (org, list(folded), verified_at) == ("o", spellings, since)
+    async def counted(org, folded, *, verified_at, kept=(), ch=None):
+        assert (org, list(folded), verified_at, kept) == ("o", spellings, since, ())
         return next(counts)
 
     async def scrubbed(org, folded, *, before=None, ch=None):
@@ -1589,7 +1589,7 @@ async def test_a_repair_run_again_after_its_copy_step_failed_reaches_the_copy(
     since = datetime(2026, 10, 17, 8, 0)
     steps: list[Any] = []
 
-    async def none_left(org, folded, *, verified_at, ch=None):
+    async def none_left(org, folded, *, verified_at, kept=(), ch=None):
         return 0
 
     async def no_scrub(*a, **k):
@@ -1623,7 +1623,7 @@ async def test_a_repair_whose_copy_step_fails_fails(monkeypatch) -> None:
 
     from server.cli import hygiene
 
-    async def none_left(org, folded, *, verified_at, ch=None):
+    async def none_left(org, folded, *, verified_at, kept=(), ch=None):
         return 0
 
     async def copy_unreachable(org, user_id):
@@ -1675,7 +1675,8 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         where = (erasure_mutations.current_saga(), erasure_mutations.current_doc_filter())
         steps.append((store, org, list(folded), before, *where))
 
-    async def no_versions(org, folded, *, verified_at, ch=None):
+    async def no_versions(org, folded, *, verified_at, kept=(), ch=None):
+        hold_reads.append(("count", list(kept)))
         return 0
 
     async def pg_counted(org, folded, *, before):
@@ -1740,9 +1741,11 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         ("waits", "o", "c1", [("legal", "doc://held")], client),
         ("named", "o", spellings, [("legal", "doc://held")], since, client),
     ]
+    # ClickHouse's count takes off the versions at the addresses the filter keeps.
+    counted_at = ("count", [("legal", "doc://held")])
     if not resume:
         assert (left, steps) == (2, [counted])
-        assert hold_reads == for_postgres
+        assert hold_reads == [*for_postgres, counted_at]
         assert "documents naming the user before the census: 2" in out
         return
     assert left == 1
@@ -1757,14 +1760,12 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
     ]
     # `beside_holds` reads the holds once more, for ClickHouse's rewrite.
     for_clickhouse = [("holders", client), ("scope", ["from the directory"], client)]
-    assert hold_reads == for_postgres + for_clickhouse
+    assert hold_reads == [*for_postgres, counted_at, *for_clickhouse, counted_at]
     # The two values rewritten in Postgres, and none of ClickHouse's versions.
     assert "documents naming the user before the census: rewrote 2; left 1" in out
     assert erasure_mutations.current_saga() == ("", "")
 
 
-# Two held addresses of the user's scope: ClickHouse lists the first as held, and the
-# second is held only through a head a delivery still owes.
 _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
 
 
@@ -1775,7 +1776,6 @@ _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
         (_HELD_PAIR, (), _HELD_PAIR),
         (_HELD_PAIR[1:], _HELD_PAIR[:1], _HELD_PAIR),
         ((), _HELD_PAIR[:1], _HELD_PAIR[:1]),
-        ((), _HELD_PAIR[1:], _HELD_PAIR[1:]),
         (_HELD_PAIR[1:], (), _HELD_PAIR[1:]),
         ((), (), ()),
     ],
@@ -1783,7 +1783,6 @@ _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
         "both waited on",
         "one waited on, one still named",
         "the first still named",
-        "the second still named",
         "the second waited on",
         "neither",
     ],
@@ -1795,10 +1794,10 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
     owed rows that name the user under the filter by address of that saga: a held
     address is left out where a `waiting` row of the saga names it, or where a version
     ClickHouse stores there still names the user with a name set before the census, and
-    counted where neither holds, whichever store lists the held document there. The wait
-    rows are read once, under the saga's id, for every held address of the user, and the
-    named versions once, under the command's spellings and the census time, at the same
-    addresses, both through the command's client."""
+    counted where neither holds. The wait rows are read once, under the saga's id, for
+    every held address of the user, and the named versions once, under the command's
+    spellings and the census time, at the same addresses, both through the command's
+    client. ClickHouse's count is handed the addresses the filter keeps."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1814,10 +1813,12 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
     )
     wait_reads: list[Any] = []
     name_reads: list[Any] = []
+    count_reads: list[Any] = []
     counted_under: list[Any] = []
     client = object()
 
-    async def no_versions(org, folded, *, verified_at, ch=None):
+    async def no_versions(org, folded, *, verified_at, kept=(), ch=None):
+        count_reads.append(tuple(kept))
         return 0
 
     async def pg_counted(org, folded, *, before):
@@ -1855,6 +1856,7 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
     ]
     assert wait_reads == [("o", "c1", list(_HELD_PAIR), client)]
     assert name_reads == [("o", ["alice"], list(_HELD_PAIR), since, client)]
+    assert count_reads == [kept]
 
 
 @pytest.mark.legal_holds

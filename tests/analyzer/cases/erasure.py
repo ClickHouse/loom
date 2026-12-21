@@ -597,6 +597,13 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await living.held_documents_naming_before(
             ORG, spellings, [("n", "doc://b")], before=cut, ch=ch
         )
+        # What the count takes off, with the hold condition and with no held namespace.
+        bound: dict[str, Any] = {}
+        await steps_held.bind_held(bound, ORG, "user_id", "", ch=ch)
+        for held_params in (bound, {}):
+            await living.count_document_people_at(
+                ORG, spellings, [("n", "doc://b")], before=cut, held=held_params, ch=ch
+            )
     await erasure_census.document_residue(ORG, kind, scope, keys, spellings=spellings, ch=ch)
 
 

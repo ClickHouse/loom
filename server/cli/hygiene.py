@@ -958,16 +958,18 @@ async def _document_people_left(
     under the saga's `document_people.scrub`, the heads and owed rows first, as the step
     does: a head still naming the user would carry the name into the next version
     written from it. Then, on every `resume`, the saga's copy step takes the user's
-    namespaces out of a `loom authority migrate` pre-copy. ClickHouse's count leaves
-    out every document a hold covers, and its rewrite runs through `beside_holds`. The
-    Postgres count and rewrite leave out, by address, the held documents this saga waits
-    on and those a version ClickHouse stores still names the user on with a name set
-    before the census (`held_by_address`, read once for the count, the rewrite and the
-    recount), so a held document both stores name the user on keeps the name in both,
-    and a run after its hold is released counts and rewrites it. The line's
-    `rewrote` adds ClickHouse's versions and the values rewritten in Postgres, one per
-    person column of a head or owed row, so it can be larger than the count. How many are
-    left; 0 for a namespace, whose documents are erased whole."""
+    namespaces out of a `loom authority migrate` pre-copy. ClickHouse's rewrite runs
+    through `beside_holds`, and its count leaves out the held documents that rewrite
+    keeps: those ClickHouse lists as held, and those at the addresses of
+    `held_by_address`, a document held only through a head committed in Postgres and not
+    yet published among them. The Postgres count and rewrite leave out, by address, the
+    held documents this saga waits on and those a version ClickHouse stores still names
+    the user on with a name set before the census (`held_by_address`, read once for the
+    count, the rewrite and the recount), so a held document both stores name the user on
+    keeps the name in both, and a run after its hold is released counts and rewrites it.
+    The line's `rewrote` adds ClickHouse's versions and the values rewritten in
+    Postgres, one per person column of a head or owed row, so it can be larger than the
+    count. How many are left; 0 for a namespace, whose documents are erased whole."""
     from server.erasure.app.saga_steps import (
         DOCUMENT_PEOPLE_STEP,
         beside_holds,
@@ -992,9 +994,11 @@ async def _document_people_left(
         ch=ch,
     )
 
+    kept = () if held is None else held.docs
+
     async def count() -> int:
         versions = await steps_living_documents.count_document_people_before(
-            org, spellings, verified_at=cut, ch=ch
+            org, spellings, verified_at=cut, kept=kept, ch=ch
         )
         return versions + await count_pg_document_people_beside_holds(
             org, spellings, held, before=cut

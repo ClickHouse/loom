@@ -234,28 +234,28 @@ through its `shared_versions.delete` step, each bounded to that time; no other s
 runs again, so data written after the erasure stays, even once `memory.delete` has
 tombstoned it. For a user saga it also counts the documents of other writers that name
 the user as their publisher, protector or hidden-passage reviewer with a name set before
-the census: ClickHouse's versions, but those of every document under legal hold, and,
-under the Postgres authority, the heads and owed rows, but those of a held document the
-erasure waits on or that ClickHouse still names the user on. A held document both
-stores name the user on keeps the name in both while its hold is in force; where the
-erasure holds no `waiting` row for it, the same command run with `--resume` after the
-hold is released counts the document in both stores and rewrites it. With `--resume` it
-rewrites them to `<erased>` under the saga's `document_people.scrub`, the heads and owed
-rows first, when either store counts one. The line's `rewrote` adds ClickHouse's versions
-and the values rewritten in Postgres, one per person column of a head or owed row, so it
-can be larger than the count. A user saga's receipt count reads every receipt of
-the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
-`--resume`, when it finds rows, the step's delete and a recount read them again:
-`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
-and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
-deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
-(`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
-oldest request first, and those after it are not checked. Run the command again: it
-finds a receipt delete that is still running and waits for it. When a user saga's
-receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `--org`
-and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
-cannot be recovered, issue the same `erasure.request` again; the operation is
-idempotent.
+the census: ClickHouse's versions, but those of the held documents its rewrite with
+`--resume` leaves out, and, under the Postgres authority, the heads and owed rows, but
+those of a held document the erasure waits on or that ClickHouse still names the user
+on. A held document both stores name the user on keeps the name in both while its hold
+is in force; where the erasure holds no `waiting` row for it, the same command run with
+`--resume` after the hold is released counts the document in both stores and rewrites
+it. With `--resume` it rewrites them to `<erased>` under the saga's
+`document_people.scrub`, the heads and owed rows first, when either store counts one.
+The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
+one per person column of a head or owed row, so it can be larger than the count. A user
+saga's receipt count reads every receipt of the org under the DDL deadline
+(`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
+step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
+saga whose directory cannot be read is reported and skipped, and the run exits 1. With
+`--completed-since`, a count that exceeds its deadline, or a delete still running after
+`LOOM_ERASURE_MUTATION_WAIT_S` (`MutationStillRunning`), ends the run with that error at
+that saga: sagas are taken oldest request first, and those after it are not checked. Run
+the command again: it finds a receipt delete that is still running and waits for it.
+When a user saga's receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the
+command. `--org` and `--id`, with ids read from `loom.erasure_requests`, reach the other
+sagas. If a saga cannot be recovered, issue the same `erasure.request` again; the
+operation is idempotent.
 
 While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
 `--completed-since` with `--resume` also takes each completed user saga's namespaces out of
