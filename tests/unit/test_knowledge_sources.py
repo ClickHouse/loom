@@ -199,7 +199,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(app, "_queue_removal", _no_entry)
 
     async def _probe(
-        kind: str, config: dict[str, Any], credential: str, *, items: Any = None
+        kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_: Any
     ) -> source_probes.Probe:
         fake.probes.append((kind, config, credential))
         fake.probed_items.append(items)

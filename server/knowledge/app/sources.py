@@ -1223,6 +1223,8 @@ async def handle_knowledge_source_list(
             if details
             else {}
         )
+        # A slack source answers the items its viewer is shown.
+        items = slack.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -1233,7 +1235,7 @@ async def handle_knowledge_source_list(
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned or registration.owned,
                 paused=registration.paused or bool(assignment and assignment.paused),
-                **(assigned or {"items": s.items if details else []}),
+                **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
@@ -1459,6 +1461,8 @@ async def handle_knowledge_source_inspect(
             if details
             else {}
         )
+        # A slack source answers the items its viewer is shown.
+        items = slack.pop("items", src.items) if details else []
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
@@ -1471,7 +1475,7 @@ async def handle_knowledge_source_inspect(
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned or registration.owned,
             paused=registration.paused or bool(assignment and assignment.paused),
-            **(assigned or {"items": src.items if details else []}),
+            **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},
             created_by=src.created_by if details else "",
@@ -2308,7 +2312,11 @@ async def _check(
     checked = source_probes.sample(src.items, src.kind)
     try:
         found = await source_probes.probe(
-            src.kind, await _probe_config(src), credential, items=checked
+            src.kind,
+            await _probe_config(src),
+            credential,
+            items=checked,
+            private=domain.private_slack(src),
         )
     except source_probes.CredentialRefused as e:
         return KnowledgeSourceCheckOutput(
@@ -2355,14 +2363,12 @@ def _probed_of(src: KnowledgeSource) -> int:
 async def _probe_config(src: KnowledgeSource) -> dict[str, Any]:
     """The config a probe of a stored source checks against: a slack source's from its
     row or its sync state's copy (`slack_sources.config_of`), so a token of another
-    workspace is refused even after an older build rewrote the row, and one of private
-    channels marked so its token and channels are checked as private ones."""
+    workspace is refused even after an older build rewrote the row."""
     if src.kind != "slack":
         return src.config
     from server.knowledge.app.slack_sources import config_of
 
-    config = config_of(src, domain.json_object((await _read_state(src)).get("detail", "")))
-    return {**config, source_probes.PRIVATE_KEY: True} if domain.private_slack(src) else config
+    return config_of(src, domain.json_object((await _read_state(src)).get("detail", "")))
 
 
 async def handle_knowledge_source_rotate(
@@ -2392,7 +2398,9 @@ async def _rotate(
     checked = source_probes.sample(src.items, src.kind)
     config = await _probe_config(src)
     with _store_refusals():
-        found = await source_probes.probe(src.kind, config, input.credential, items=checked)
+        found = await source_probes.probe(
+            src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
+        )
     probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed

@@ -1304,7 +1304,9 @@ class KnowledgeSourceEntry(BaseModel):
     # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
-    # databases, projects); [] for a recording source.
+    # databases, projects); [] for a recording source. A slack source of private channels
+    # shows them in full to a platform admin, each channel by its id to a namespace admin,
+    # and none to anyone else.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
@@ -2182,7 +2184,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # to an administrator of the namespace; '' to anyone else, with sign-in off, and
     # for every other source.
     owner_subject: str = ""
-    # The things the source reads; [] for a recording source.
+    # The things the source reads; [] for a recording source. A slack source of private
+    # channels shows them as `KnowledgeSourceEntry.items` does.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)

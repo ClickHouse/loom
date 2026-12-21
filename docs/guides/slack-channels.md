@@ -8,17 +8,16 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 
 ## What is read
 
-| Read                                                                                                     | Never read                                                                              |
-| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Public channels of your workspace that you name and invite the app to                                    | Private channels, direct messages and group messages                                    |
-| Public channels the app is in whose names a follow item matches, each once its notice is confirmed       | A channel you did not name, even when the app is in it, unless a follow item matches it |
-| Threads started in each channel from the time you add it, and those started up to `backfill_days` before | File contents                                                                           |
-| Names and email addresses of members, when the app has `users:read` and `users:read.email`               | A channel shared with another organisation                                              |
+| Read                                                                                                                                            | Never read                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Public channels of your workspace that you name and invite the app to                                                                           | Direct messages and group messages                                                      |
+| Private channels the app is in, when the operator allows it and the source is on a restricted namespace ([private channels](#private-channels)) | Private channels, for any other source                                                  |
+| Public channels the app is in whose names a follow item matches, each once its notice is confirmed                                              | A channel you did not name, even when the app is in it, unless a follow item matches it |
+| Threads started in each channel from the time you add it, and those started up to `backfill_days` before                                        | File contents                                                                           |
+| Names and email addresses of members, when the app has `users:read` and `users:read.email`                                                      | A channel shared with another organisation                                              |
 
-A source on a restricted namespace can read private channels in place of public ones,
-when the operator allows it ([private channels](#private-channels)). A thread started
-before a channel's window is never read, even when people reply to it later. The window
-can be widened or narrowed later
+A thread started before a channel's window is never read, even when people reply to it
+later. The window can be widened or narrowed later
 ([change how far back a source reads](#change-how-far-back-a-source-reads)).
 
 ## 1. Create an internal app
@@ -525,20 +524,26 @@ confirmed, as for a public channel.
   admit nobody, and the source's other channels stay readable. The copies of a channel
   the source does not read, stopped, past the follow limit or failed in a pass's
   members read, admit nobody; a channel whose check Slack failed in a pass keeps its
-  copies' lists until a pass checks it again. The source's listing is recorded once
-  every channel's members were read and every copy's list written, with none of its
-  writes still waiting to be published. Once the source's last listing is older than
-  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its copies admit nobody. Mining is off for
-  these copies.
+  copies' lists until a pass checks it again. A channel whose check or members read
+  fails in more than two passes in a row no longer holds the source's listing back: its
+  copies admit nobody until a pass reads its members, and the other channels stay
+  readable. The source's listing is recorded once every channel's members were read and
+  every copy's list written, with none of its writes still waiting to be published. Once
+  the source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
+  copies admit nobody. Mining is off for these copies.
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
 - A channel that turns public, is shared with another organisation or is a group message
   is stopped and its copies are removed.
-- A platform admin sees each channel of a private source in full on `knowledge.source.list`
-  and `inspect`. A namespace admin sees each channel's id, name, status, follow state and
-  waiting and confirmation times, without a document count, so they can confirm a waiting
-  channel. Anyone else sees the source without its channels, and its follow item's counts
-  without the names of the channels past the follow limit or read by an older source.
+- A platform admin sees each channel and item of a private source in full on
+  `knowledge.source.list` and `inspect`. A namespace admin sees each channel's id, name,
+  status, follow state and waiting and confirmation times, without a document count, so
+  they can confirm a waiting channel, and the items with each channel's id alone. Anyone
+  else sees the source without its channels or items, and its follow item's counts
+  without its patterns or the names of the channels past the follow limit or read by an
+  older source.
+- The work list names a private source's waiting channels to the namespace's admins, as
+  for a public source.
 - The incident for a private channel waiting for its notice names the source and how long
   it has waited, never the channel. A confirmation clears it at the next sync pass, so the
   incident can outlast a confirmation by one pass.

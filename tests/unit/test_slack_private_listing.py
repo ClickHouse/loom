@@ -1,7 +1,7 @@
-"""What list and inspect show of a `slack` source of private channels: its channels in
-full to a platform admin, cut to what confirming a waiting channel needs for a namespace
-admin, and none to anyone else, whose follow block names no channel either; a public
-source's channels as before."""
+"""What list and inspect show of a `slack` source of private channels: its channels and
+items in full to a platform admin, cut to what confirming a waiting channel needs for a
+namespace admin, and none to anyone else, whose follow block names no channel and no
+pattern either; a public source's channels as before."""
 
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ def _viewer(monkeypatch: pytest.MonkeyPatch, *, platform: bool, admin: bool) -> 
     monkeypatch.setattr(source_controls, "is_admin", _admin)
 
 
-def _channels(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
+def _answers(name: str = "eng-slack") -> tuple[Any, Any]:
+    """`name`'s entry as knowledge.source.list answers it, and its inspect answer."""
     listed = asyncio.run(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
@@ -44,8 +45,17 @@ def _channels(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
             KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
         )
     )
-    entry = next(s for s in listed.sources if s.name == name)
+    return next(s for s in listed.sources if s.name == name), inspected
+
+
+def _channels(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
+    entry, inspected = _answers(name)
     return entry.channels, inspected.channels
+
+
+def _items(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
+    entry, inspected = _answers(name)
+    return entry.items, inspected.items
 
 
 @pytest.mark.parametrize("options", [MEMBERS, NAMESPACE])
@@ -58,6 +68,9 @@ def test_a_platform_admin_sees_every_private_channel_in_full(
         [channel] = channels
         assert (channel.id, channel.name) == (SECRET, "secret-project")
         assert channel.read_from and channel.read_floor
+    for items in _items():
+        [item] = items
+        assert (item["id"], bool(item["read_from"])) == (SECRET, True)
 
 
 def test_a_namespace_admin_sees_each_private_channel_by_name_and_state_alone(
@@ -70,6 +83,8 @@ def test_a_namespace_admin_sees_each_private_channel_by_name_and_state_alone(
         assert (channel.id, channel.name, channel.status) == (SECRET, "secret-project", "ok")
         shown = {k for k, v in channel.model_dump().items() if v not in ("", 0)}
         assert shown <= NAME_ONLY
+    # The items name each channel alone, with no reading position.
+    assert _items() == ([{"type": "channel", "id": SECRET}], [{"type": "channel", "id": SECRET}])
 
 
 def test_anyone_else_sees_no_private_channel(
@@ -78,6 +93,7 @@ def test_anyone_else_sees_no_private_channel(
     _added(world, NAMESPACE)
     _viewer(monkeypatch, platform=False, admin=False)
     assert _channels() == ([], [])
+    assert _items() == ([], [])
 
 
 def _follows(name: str = "eng-slack") -> tuple[Any, Any]:
@@ -97,8 +113,9 @@ def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_
     world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a viewer who is not an admin is told the names of a private source's
-    channels past the follow limit, or of those an older source reads, in its follow
-    block: they are private channels' names, as its channel entries are."""
+    channels past the follow limit, or of those an older source reads, or its follow
+    patterns, in its follow block or its items: they name private channels, as its
+    channel entries do."""
     follow = {"type": "follow", "include": ["secret-*"]}
     _added(world, MEMBERS, items=[{"type": "channel", "id": SECRET}, follow])
     src = _stored(world)
@@ -111,10 +128,15 @@ def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_
     _viewer(monkeypatch, platform=False, admin=False)
     for shown in _follows():
         assert (shown.skipped, shown.overlap, shown.skipped_count) == ([], [], 1)
+        assert shown.include == []
+    assert _items() == ([], [])
     _viewer(monkeypatch, platform=False, admin=True)
     listed, inspected = _follows()
     assert (listed.skipped, listed.overlap) == ([], ["secret-three"])
     assert (inspected.skipped, inspected.overlap) == (["secret-two"], ["secret-three"])
+    assert listed.include == inspected.include == ["secret-*"]
+    for items in _items():
+        assert items == [{"type": "channel", "id": SECRET}, {**follow, "exclude": []}]
 
 
 def test_the_list_says_whether_private_channels_may_be_added(

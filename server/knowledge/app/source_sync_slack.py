@@ -65,7 +65,9 @@ the process holds, read one by one or from the workspace's directory (`_identiti
 copy of a channel the source does not read admits nobody. A members read that fails, or
 a channel past `knowledge_source_acl_max_entries` members, leaves its copies' lists
 unread and reads none of its history. The listing row that vouches for every list
-carries the start of the cycle, and is written only once every list of it is.
+carries the start of the cycle, and is written only once every list of it is; a channel
+whose check or members read keeps failing stops holding it back after a few turns, its
+copies admitting nobody.
 """
 
 from __future__ import annotations
@@ -139,13 +141,19 @@ HISTORY_PAGES_PER_CHANNEL = 20  # not a setting: one listing of one channel (≈
 SLACK_TURN_SHARE = 0.25  # not a setting: share of the pass's start window a turn's calls use
 RECENT_SHARE_LEFT = 0.5  # not a setting: channel check and leg 1 stop with half the share left
 MEMBERS_SHARE_LEFT = 0.75  # not a setting: member reads stop with three quarters of the share left
+# not a setting: turns in a row a reading channel whose check or members read failed holds
+# the listing back, which at the default sync interval keeps the listing within
+# knowledge_source_acl_stale_seconds; past them its copies admit nobody and the listing
+# passes it, so one channel that keeps failing leaves the others readable
+MEMBERS_FAILURES_HELD = 2
 # not a setting: identities due a read that are read one by one (users.info), about what
 # the member reads' share holds; more are read from the workspace's directory when cheaper
 IDENTITY_LOOKUPS = 15
 # not a setting: directory members read in the time of one users.info (users.list hands out
 # 1000 a page at a fifth of users.info's tier)
 DIRECTORY_COST = 200
-# not a setting: member identities one process keeps; a directory read keeps every member
+# not a setting: member identities one process keeps; a workspace's directory is read only
+# while it fits, since reading on would evict the identities the read just kept
 IDENTITY_CACHE_MAX = 50_000
 WALK_SHARE_LEFT = 0.25  # not a setting: the rotation stops with a quarter left for the walks
 RECHECK_PER_TURN = 60  # not a setting: thread re-reads a turn (72 s paced)
@@ -220,7 +228,8 @@ _IDENTITIES: TtlCache[tuple[str, str], tuple[slack_domain.MemberIdentity, float]
 class _Directory:
     """Where this process's read of one workspace's member directory stands: the cursor
     its next page starts from ('' at the start), the members read since the start, and
-    how many the last read that reached the end held (0 before one)."""
+    how many the last read that reached the end held, or that stopped past
+    IDENTITY_CACHE_MAX (0 before one)."""
 
     cursor: str = ""
     read: int = 0
@@ -984,23 +993,44 @@ async def _member_lists(t: _Turn) -> None:
     its copies' lists unread and none of its history read. A list leaves out a member
     whose identity is not read yet (`_identities`). The turn vouches for the start
     `ListsCycle.advance` answers once every changed list is written, and for nothing
-    after a failed members read."""
+    after a failed members read. A channel whose check or members read failed in more
+    than MEMBERS_FAILURES_HELD turns in a row holds neither back: its copies admit
+    nobody until a turn reads its members."""
     unchecked = set(t.unreadable)  # the check failed: whether they changed is not known
     reading = sorted(cid for cid in t.items if t.entries[cid]["status"] not in slack_domain.STOPPED)
     phase = t.budget.phase(MEMBERS_SHARE_LEFT)
     stopped_at: str | None = None
-    failed = False
+    held = False
     for cid in t.cycle.rotated(reading, str):
-        if cid in unchecked or phase.exhausted():
+        if cid in unchecked:
+            if _failed_again(t, cid):
+                stopped_at = stopped_at or cid
+            else:
+                t.acls[cid] = access_list.UNREAD
+        elif phase.exhausted():
             stopped_at = stopped_at or cid
-            continue
-        failed = await _member_list(t, cid, phase) == "unread" or failed
+        elif await _member_list(t, cid, phase) == "unread":
+            held = _failed_again(t, cid) or held
     unreached = set(reading) - t.acls.keys()
     written = await _rewrite_lists(t, kept=unreached)
     t.unreadable |= unreached
     if written:
         vouched = t.cycle.advance(t.now, stopped_at, t.result)
-        t.vouched = None if failed else vouched
+        t.vouched = None if held else vouched
+
+
+def _failed_again(t: _Turn, cid: str) -> bool:
+    """Count one more turn in a row whose check or members read of `cid` failed; whether
+    the channel still holds the listing back (MEMBERS_FAILURES_HELD). Past that its list
+    is unread, so the listing vouches for its copies admitting nobody."""
+    entry = t.entries[cid]
+    raw = entry["members_failures"]
+    failures = (int(raw) if raw.isdecimal() else 0) + 1
+    entry["members_failures"] = str(failures)
+    if failures <= MEMBERS_FAILURES_HELD:
+        return True
+    entry["acl_state"] = "unread"
+    return False
 
 
 async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
@@ -1021,6 +1051,8 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     entry["members_read_at"] = slack_domain.iso_second(t.now)
     entry["members_count"] = str(len(members)) if members is not None else ""
     entry["acl_state"] = state
+    if members is not None:
+        entry["members_failures"] = "0"
     log.info(
         "knowledge_source_sync: %s channel %s members=%d acl=%s",
         t.src.source_id,
@@ -1094,14 +1126,13 @@ async def _identities(
     """The identity of each member that the process keeps or reads before `phase` ends
     (`_IDENTITIES`). Those due a read are read one `users.info` each. With more than
     IDENTITY_LOOKUPS due, the workspace's directory is read first (`_read_directory`)
-    while a read of it is under way, or when its last complete read found it cheaper
-    than they are one by one (DIRECTORY_COST). A member whose identity is not read in
+    when that is cheaper (`_directory_first`). A member whose identity is not read in
     time, or whose read failed, is left out, which narrows the list; a later turn reads
     it."""
     team = t.auth.team_id
     found, due = _kept_identities(team, members)
     at = _DIRECTORIES.get(team) or _Directory()
-    if len(due) > IDENTITY_LOOKUPS and (at.cursor or len(due) > at.size // DIRECTORY_COST):
+    if len(due) > IDENTITY_LOOKUPS and _directory_first(at, len(due)):
         await _read_directory(t, phase)
         found, due = _kept_identities(team, members)
     for member in due:
@@ -1115,6 +1146,17 @@ async def _identities(
             continue
         found[member] = _keep_identity(team, user, time.monotonic())
     return found
+
+
+def _directory_first(at: _Directory, due: int) -> bool:
+    """Whether `due` identities are read from the workspace's directory before one by
+    one: while a read of it is under way, or when reading it whole costs less than they
+    do (DIRECTORY_COST), by its size at its last read, a size not known yet counted as
+    IDENTITY_CACHE_MAX; never a directory past that."""
+    if at.cursor:
+        return True
+    size = at.size or IDENTITY_CACHE_MAX
+    return size <= IDENTITY_CACHE_MAX and due > size // DIRECTORY_COST
 
 
 def _kept_identities(
@@ -1151,7 +1193,8 @@ async def _read_directory(t: _Turn, phase: PassBudget) -> None:
     """Read the workspace's member directory (`users.list`) on from where this process
     stopped, a page at a time while `phase` lasts, keeping each member's identity. The
     read stops at the directory's end, and the next one starts over, as it does after a
-    page Slack failed."""
+    page Slack failed; it also stops once past IDENTITY_CACHE_MAX members, a size that
+    keeps the directory from being read again (`_directory_first`)."""
     team = t.auth.team_id
     at = _DIRECTORIES.get(team) or _Directory()
     while not phase.exhausted():
@@ -1171,9 +1214,10 @@ async def _read_directory(t: _Turn, phase: PassBudget) -> None:
         for user in users:
             _keep_identity(team, user, read_at)
         read = at.read + len(users)
-        at = _Directory(cursor, read, at.size) if cursor else _Directory(size=read)
+        more = bool(cursor) and read <= IDENTITY_CACHE_MAX
+        at = _Directory(cursor, read, at.size) if more else _Directory(size=read)
         _DIRECTORIES.put(team, at)
-        if not cursor:
+        if not more:
             return
 
 

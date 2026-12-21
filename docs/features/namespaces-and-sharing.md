@@ -1731,13 +1731,15 @@ dismisses it. The admin's next read no longer lists it.
 
 #### Channels waiting for their notice in the worklist
 
-The `channel_pending_notice` kind lists the public Slack channels that a Slack source of
-the namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and
-that wait for their notice: the source's app is in the channel and its follow item
-matches the channel's name, and nothing of the channel is read until an admin posts the
-source's notice in it and confirms that. The kind is listed to an admin of the namespace
-(`listing_role: admin`), the role that confirms a notice. A writer or a viewer gets the
-kind in `not_listed` with `cause: role`, and learns neither a channel's name nor a count.
+The `channel_pending_notice` kind lists the Slack channels that a Slack source of the
+namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and that
+wait for their notice, public ones and those of a
+[private-channel source](../guides/slack-channels.md#private-channels): the source's app
+is in the channel and its follow item matches the channel's name, and nothing of the
+channel is read until an admin posts the source's notice in it and confirms that. The
+kind is listed to an admin of the namespace (`listing_role: admin`), the role that
+confirms a notice. A writer or a viewer gets the kind in `not_listed` with
+`cause: role`, and learns neither a channel's name nor a count.
 
 Each channel is one entry: `target_kind` is `channel`, `target_key` the Slack source's
 name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_notice`.

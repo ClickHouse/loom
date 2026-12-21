@@ -316,6 +316,23 @@ async def state_of(src: KnowledgeSource) -> dict[str, str]:
         return await sync.mirror_state(src, mirror)
 
 
+async def follow_states(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource]
+) -> dict[str, dict[str, Any]]:
+    """{source id: the follow members of its sync state (`store.read_follow_states`)} of
+    the namespace's slack `sources`, each read where `state_of` reads it, without the maps
+    by document: a mirrored source's under the namespace's mirror, none while there is
+    none; any other's namespace row. A source with no state is left out."""
+    shared = {s.name: s.source_id for s in sources if not domain.slack_mirrored(s)}
+    mirrored = {s.source_id: s.source_id for s in sources if domain.slack_mirrored(s)}
+    rows = await store.read_follow_states(org, namespace, shared)
+    states = {shared[name]: members for name, members in rows.items()}
+    if mirrored and (mirror := await mirrors.live_mirror(org, namespace)):
+        # A mirrored source's own row is keyed by its id (`sync.mirror_state`).
+        states |= await store.read_follow_states(org, mirror, mirrored)
+    return states
+
+
 async def write_own(
     src: KnowledgeSource,
     state: dict[str, str],
@@ -551,9 +568,8 @@ async def probe_for_add(
     private channels (`private`) checks its token's private scopes and refuses a channel
     that is not private."""
     channels = channel_items(items)
-    probed = {source_probes.PRIVATE_KEY: True} if private else {}
     with source_ops._store_refusals():
-        found = await source_probes.probe("slack", probed, credential, items=channels)
+        found = await source_probes.probe("slack", {}, credential, items=channels, private=private)
     require_channels_readable(found, [i["id"] for i in channels])
     config = {"backfill_days": backfill_days, "team_id": found.found_config["team_id"]}
     return source_ops._probe_answer(found, len(channels), len(channels)), config, found
@@ -804,8 +820,9 @@ async def listed(
     *,
     whole: bool = False,
 ) -> dict[str, Any]:
-    """`channels`, `backfill_days`, `read_floor_days`, `notice` and `follow` of a slack
-    source as list and inspect answer them to a caller shown its items; {} for another
+    """`items`, `channels`, `backfill_days`, `read_floor_days`, `notice` and `follow` of a
+    slack source as list and inspect answer them to a caller shown its details, its items
+    and channels as far as its viewer is shown them (`_channel_view`); {} for another
     kind. `titles` keeps the namespace titles one answer read, so a page reads each once;
     `view` is the source's governance as the answer read it (its retention and
     reaction): the notice is '' without it or when its controls did not decode, and the
@@ -851,6 +868,7 @@ async def listed(
     )
     seen = await _channel_view(src)
     return {
+        "items": _shown_items(src.items, seen),
         "channels": _shown(channels, seen),
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
@@ -884,6 +902,17 @@ def _shown(
     ]
 
 
+def _shown_items(items: list[dict[str, Any]], view: _ChannelView) -> list[dict[str, Any]]:
+    """A slack source's items as a caller with `view` (`_channel_view`) is shown them:
+    every one in full; each channel item by its id alone, with no reading position, and
+    the follow item, whose patterns the follow block shows an admin; or none."""
+    if view == "full":
+        return items
+    if view == "none":
+        return []
+    return [{"type": "channel", "id": i["id"]} if i.get("type") == "channel" else i for i in items]
+
+
 async def shown_channels(
     src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
 ) -> list[KnowledgeSourceChannel]:
@@ -904,8 +933,8 @@ def follow_answer(
     (`slack_follow.waits`): one a confirmation of the current `notice` ('' when it was not
     built) started is read, and one the patterns no longer match waits for nothing. A
     caller not shown the channels' names (`names`, a private source's viewer who is not
-    an admin) gets the counts alone, with no skipped or overlapping channel named. None
-    without a follow item."""
+    an admin) gets the counts alone, with no pattern and no skipped or overlapping
+    channel named. None without a follow item."""
     item = follow_item(src.items)
     if item is None:
         return None
@@ -921,8 +950,8 @@ def follow_answer(
         str(e.get("name") or cid) for cid, e in entries.items() if e.get("follow") == "overlap"
     )
     return KnowledgeSourceFollow(
-        include=item.get("include") or [],
-        exclude=item.get("exclude") or [],
+        include=(item.get("include") or []) if names else [],
+        exclude=(item.get("exclude") or []) if names else [],
         resolved_at=str(detail.get("follow_resolved_at") or ""),
         read=str(detail.get("follow_read") or ""),
         pending=waiting,
@@ -1078,9 +1107,10 @@ async def _change(
         return change
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
-    private = {source_probes.PRIVATE_KEY: True} if domain.private_slack(src) else {}
     with source_ops._store_refusals():
-        found = await source_probes.probe("slack", config | private, credential, items=probed)
+        found = await source_probes.probe(
+            "slack", config, credential, items=probed, private=domain.private_slack(src)
+        )
     require_channels_readable(found, [i["id"] for i in probed])
     probe = source_ops._probe_answer(found, len(probed), len(probed))
     return change._replace(adds=True, found=found, probe=probe)
@@ -1556,6 +1586,7 @@ __all__ = [
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",
+    "follow_states",
     "initial_state",
     "listed",
     "notice_for",

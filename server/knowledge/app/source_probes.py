@@ -35,9 +35,6 @@ SAMPLE_TITLES = 5
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
-# The probe config key of a slack source that reads private channels; no stored config
-# holds it.
-PRIVATE_KEY = "private_channels"
 
 
 @dataclass(frozen=True)
@@ -386,16 +383,19 @@ async def _slack_status(token: str, channel: str, *, private: bool) -> tuple[str
 
 
 async def _probe_slack(
-    items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
+    items: list[dict[str, Any]],
+    config: dict[str, Any],
+    credential: Credential,
+    *,
+    private: bool = False,
 ) -> Probe:
+    """A slack source's probe; `private`: a source of private channels, whose token's
+    private scopes are checked, and its channels as private ones."""
     from server.clients import slack
 
     if not isinstance(credential, str):
         raise CredentialRefused("a slack source takes its shared credential")
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
-    # A source of private channels checks its token's private scopes, and its channels as
-    # private ones.
-    private = config.get(PRIVATE_KEY) is True
 
     async def status_of(channel: str) -> tuple[str, str]:
         async with gate:
@@ -452,14 +452,18 @@ async def probe(
     credential: Credential,
     *,
     items: list[dict[str, Any]],
+    private: bool = False,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole, its waits for the upstream budget included."""
+    whole, its waits for the upstream budget included. `private`: a slack source of
+    private channels (`_probe_slack`)."""
     limit = float(settings.knowledge_source_probe_timeout_s)
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
+                if private:
+                    return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
         raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
@@ -496,7 +500,6 @@ async def resolve(
 
 
 __all__ = [
-    "PRIVATE_KEY",
     "PROBES",
     "CredentialRefused",
     "Probe",

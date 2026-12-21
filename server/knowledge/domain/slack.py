@@ -94,8 +94,9 @@ TITLE_SEPARATOR = " · "
 # notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
 # notice's `notice_sha256`), and how many complete resolutions in a row missed it
 # (`absent_resolutions`, decimal). A private source's channel also holds when its members
-# were last read (`members_read_at`) and how many (`members_count`, decimal), and its member
-# list state (`acl_state`, one of ACL_STATES).
+# were last read (`members_read_at`) and how many (`members_count`, decimal), its member
+# list state (`acl_state`, one of ACL_STATES), and how many turns in a row its check or
+# its members read failed (`members_failures`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -119,6 +120,7 @@ ENTRY_DEFAULTS = {
     "members_read_at": "",
     "members_count": "",
     "acl_state": "",
+    "members_failures": "0",
 }
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
@@ -140,7 +142,7 @@ _FOLLOW_KEYS = frozenset(
 _WALKLESS_KEYS = frozenset(
     {"name", "status", "removal", "follow", "followed_since", "pending_since", "absent_resolutions"}
 )
-_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
+_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state", "members_failures"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
