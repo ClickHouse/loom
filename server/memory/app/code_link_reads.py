@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_follow import unparsed_cursor
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
@@ -133,7 +133,7 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
     """(repo tag, trunk namespace) of the org's repositories, in the order
     `namespace_for_tags` tries them."""
     return [
-        (repo_tag(cfg.git_remote or cfg.repo), code.trunk_namespace(org, cfg.namespace))
+        (entry_tag(cfg.git_remote, cfg.repo), code.trunk_namespace(org, cfg.namespace))
         for cfg in configured_repos()
         if cfg.org == org
     ]

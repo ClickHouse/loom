@@ -51,7 +51,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, pg_documents
+from server.knowledge.store import blobs, chunks, documents, held_items, pg_documents
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +153,7 @@ PURGED_TABLES: Final = (
     "loom.chunk_vectors",
     "loom.document_parses",
     "loom.discussion_turns",
+    "loom.knowledge_held_items",
     "loom.document_anchors",
     "loom.dataset_rows",
     "loom.datasets",
@@ -236,6 +237,7 @@ _FLOORED: Final = (
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
+    ("loom.knowledge_held_items", "revs", REV),
     ("loom.document_anchors", "pvers", PVER),
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
@@ -247,6 +249,7 @@ _MUTATED: Final = (
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
+    "knowledge_held_items",
     "document_anchors",
     "datasets",
     "dataset_rows",
@@ -481,11 +484,14 @@ async def purge_documents(
     `removed_at`, when it removed them (naive UTC, as a ClickHouse time reads): an ingestion
     or a draft written since stays. `vectors`: `window` joins the namespace's purge window,
     closed no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
-    names literal keys or a floor read before the first, so a repeat is a no-op. An
-    exception propagates; the deletes sent before it stand. Under the ClickHouse authority,
-    every call that named an address, a retry and one that then raised too, takes the
-    namespace out of a `loom authority migrate` pre-copy after its deletes; a stopped pass
-    leaves that to its next walk, which purges the batch again."""
+    names literal keys or a floor read before the first, so a repeat is a no-op. Below a
+    floor that keeps the document, a held value's released or purged row is stored again
+    at the floor first, without the purged revisions' text: the decision outlives the
+    versions it was made on (`held_items.carry_decisions`). An exception propagates; the
+    deletes sent before it stand. Under the ClickHouse authority, every call that named an
+    address, a retry and one that then raised too, takes the namespace out of a `loom
+    authority migrate` pre-copy after its deletes; a stopped pass leaves that to its next
+    walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -605,10 +611,18 @@ async def _purge_slice(
     else:
         await index_state.request_purge(DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, ch=ch)
     sent += 1
-    # 5: section paths hold transcript words; 5b: speakers and participants; 6: anchors
+    # 5c first: a released or purged value's row is stored again at its address's floor
+    # without its text, so the delete below keeps the person's decision
+    whole = set(plan.whole)
+    if floors := {u: f for u, f in zip(plan.uris, plan.revs, strict=True) if u not in whole and f}:
+        await held_items.carry_decisions(org, namespace, floors, ch=ch)
+        sent += 1
+    # 5: section paths hold transcript words; 5b: speakers and participants; 5c: held
+    # values, sealed, and their previews; 6: anchors
     for table, floor, below in (
         ("loom.document_parses", "revs", REV),
         ("loom.discussion_turns", "revs", REV),
+        ("loom.knowledge_held_items", "revs", REV),
         ("loom.document_anchors", "pvers", PVER),
     ):
         await ch.execute(

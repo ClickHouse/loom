@@ -1,6 +1,7 @@
 """The process cache: an entry lives its TTL, a put may name a shorter one, the least
 recently used entry goes past the bound, `evicted` counts only the live entries the
-bound drops, and `clear_all` empties every cache."""
+bound drops, a drop voids the put of a read begun before it, and `clear_all` empties every
+cache."""
 
 from __future__ import annotations
 
@@ -127,6 +128,26 @@ def test_pop_where_drops_by_key_or_by_value(clock: list[float]) -> None:
     c.pop_where(lambda key, _: key[0] == "o2")
     c.pop_where(lambda _, value: value == 2)
     assert ("o1", "a") in c and ("o1", "b") not in c and ("o2", "a") not in c
+
+
+def test_a_drop_voids_a_put_from_a_read_begun_before_it(clock: list[float]) -> None:
+    c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=1)
+    for drop in (lambda: c.pop("a"), lambda: c.pop_where(lambda *_: False), c.clear):
+        generation = c.generation
+        drop()  # nothing held: the read that missed "a" is still under way
+        c.put("a", 1, generation=generation)
+        assert "a" not in c
+    # An expiry, a replacing put and the bound's drop invalidate nothing.
+    generation = c.generation
+    c.put("b", 1, ttl_s=1.0)
+    clock[0] += 2
+    assert c.get("b") is None
+    c.put("b", 2)
+    c.put("b", 3)
+    c.put("c", 4)
+    c.evict("c")
+    c.put("a", 1, generation=generation)
+    assert c.get("a") == 1 and c.generation == generation
 
 
 def test_keys_where_lists_live_keys_least_recently_used_first(clock: list[float]) -> None:

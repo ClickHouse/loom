@@ -583,7 +583,7 @@ async def release(deliveries: Sequence[Delivery]) -> None:
 async def owed_originals(org: str, namespace: str) -> set[str]:
     """The originals and extraction artifacts the live documents of the namespace's
     unpublished commits name (owed or parked deliveries; a tombstone or an erased
-    original needs none), and the originals its open ingestion jobs read: their
+    original needs none), and the originals and transcripts its open ingestion jobs read: their
     ClickHouse rows may not have landed, so the originals sweep, which reads ClickHouse,
     may not see them named."""
     if pg.unstorable([org, namespace]):
@@ -592,7 +592,10 @@ async def owed_originals(org: str, namespace: str) -> set[str]:
         f"SELECT sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         f"WHERE org = $1 AND namespace = $2 AND {NEEDS_ORIGINAL} "
         "UNION SELECT row->>'sha256' FROM loom.knowledge_jobs "
-        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB}",
+        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
+        "UNION SELECT row->>'transcript_sha256' FROM loom.knowledge_jobs "
+        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
+        "AND coalesce(row->>'transcript_sha256', '') <> ''",
         org,
         namespace,
     )

@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.clients import _retry
+from server.core.diagnostics import public_log
 from server.core.errors import RetryBudgetExhaustedError, error_class
 from server.llm import openai as oa
 from server.llm import traits
@@ -22,6 +23,7 @@ from server.observability import metrics
 from server.settings import Settings, settings
 from server.settings._live import coerce
 from tests.unit.clock_fake import ManualClock
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 URL = "https://models.example/v1/chat"
 _OK = {
@@ -241,6 +243,29 @@ def test_a_refusal_warns_once_a_minute(
         assert _takes("acme", 1) == [True]  # the window slid past the first three
     warned = [r.getMessage() for r in caplog.records]
     assert warned == [
+        "provider retries: acme past its retry share (3 retries, 0 first attempts in 60 s)"
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refusal_where_diagnostics_are_not_public_takes_no_minute(
+    clock: ManualClock,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: NotPublic,
+) -> None:
+    """A retry past the share under private work, or later in a marked request, writes no
+    line and takes no minute of the warning: the next refusal of an ordinary request
+    warns."""
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, _retry.log)  # what caplog's filter would hide
+    assert _takes("acme", 3) == [True] * 3
+    with caplog.at_level(logging.WARNING, logger="server.clients._retry"):
+        with not_public(kind):
+            assert _takes("acme", 1) == [False]
+        assert lines == []
+        assert _takes("acme", 1) == [False]
+    assert [r.getMessage() for r in caplog.records] == [
         "provider retries: acme past its retry share (3 retries, 0 first attempts in 60 s)"
     ]
 

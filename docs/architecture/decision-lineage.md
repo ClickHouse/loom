@@ -264,6 +264,30 @@ A decision whose own edge is `kept` reads as standing while its source is gone:
 The extractor leaves a row's own kept edge, and the backfill skips a row that has one;
 the cascade turns it back to `live` once a document it cites is live again.
 
+## A quote on a search hit
+
+`search.query`'s memory section serves a mined decision's hit with `quote`: where its outcome quote was said
+([unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks)). The search's guidance step reads
+it with the decisions' trust fields, in the same round: the edges of the page's extractor rows, and the facts of the
+documents their citations name (`discussion_reads.item_facts`: the title, the links, the recording file count) in each
+namespace the caller may read as a viewer. A namespace of a decision the search served counts as read; a grant that
+cannot be read counts as none and names `identity: decision_source_unverified` in `degraded`.
+
+The block is built from the row's own edge: its first quote, the speaker, time, offset and link `quote_out` serves,
+and the quoted document's title and address. It is served only when that document's facts were read and the caller
+reads its namespace, so a hit never names a document its caller cannot read, and a copy the namespace's reads
+withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check flag on a later
+recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as `memory.get` does,
+and only the file number to a reader of the decision alone.
+
+The reads run under the guidance step's bound. Past it, the hit is served without `quote` and `degraded` names
+`decision_trust: item_facts_unread`. A later page serves its hits from the parked list, which holds no trust fields,
+and runs no quote read; an answer for another time runs no guidance step and serves none. `memory.search` asks for no
+quote and reads no cited document.
+
+Nothing is stored: a person erasure that rewrites a quote, or a purge that removes its document, changes what the
+next search serves. An older build answers without `quote`.
+
 ## The cascade
 
 A mined decision answers for its document: once the document leaves every read, the
@@ -591,8 +615,11 @@ that fits one form field:
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
-5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
-   and datasets.
+5. Parses (section paths hold transcript words), discussion turns, held values, anchors,
+   dataset rows and datasets. Below a floor that keeps the document, a held value's row
+   that a person released or purged is first stored again at the floor, without its sealed
+   value, preview or placeholder positions: the decision outlives the versions it was made
+   on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
    drafts and the decision proposals that quote the document, whichever namespace holds
    their decision. None of an address written since the read: one the Postgres transaction

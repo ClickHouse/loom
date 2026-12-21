@@ -19,6 +19,7 @@ from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -375,7 +376,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(BaseModel):
+class ConversationGetInput(ReplyChars):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -497,7 +498,7 @@ class ConversationGetOutput(BaseModel):
     deletable: bool = False
 
 
-class ConversationListInput(BaseModel):
+class ConversationListInput(ReplyChars):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -521,7 +522,7 @@ class ConversationListOutput(BaseModel):
     next_cursor: str | None = None
 
 
-class ConversationSearchInput(BaseModel):
+class ConversationSearchInput(ReplyChars):
     """Find past-session user and assistant turns by words, phrase or meaning.
 
     Turns come from the recorded conversations and from the turns kept for memory
@@ -660,7 +661,7 @@ class ConversationSearchOutput(BaseModel):
     empty_note: str = ""
 
 
-class ConversationSearchSavedMessagesInput(BaseModel):
+class ConversationSearchSavedMessagesInput(ReplyChars):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -698,7 +699,7 @@ class ConversationSearchSavedMessagesOutput(BaseModel):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(BaseModel):
+class ConversationListSavedMessagesInput(ReplyChars):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -718,7 +719,7 @@ class ConversationListSavedMessagesInput(BaseModel):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class ConversationSavedStatusInput(BaseModel):
+class ConversationSavedStatusInput(ReplyChars):
     """Which of a conversation's messages a user has saved, in one call: a chat
     client draws every message's saved state when it opens the conversation."""
 
@@ -746,7 +747,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(BaseModel):
+class ConversationThreadsInput(ReplyChars):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads

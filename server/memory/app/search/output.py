@@ -7,10 +7,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -89,6 +88,27 @@ def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> boo
     return bool(exclude) or match == "exact_all"
 
 
+def _embedder_name() -> str:
+    try:
+        return str(getattr(get_embedder(), "model_name", "") or "")
+    except Exception:  # noqa: BLE001 — only the model label goes blank
+        return ""
+
+
+def page_expired_output() -> MemorySearchOutput:
+    """The answer to a `page` that is unknown, not yet flushed or expired: empty,
+    abstaining with `page_expired`, so the caller runs the search again."""
+    from server.memory.app.search_pages import PAGE_EXPIRED_REASON
+
+    return MemorySearchOutput(
+        results=[],
+        embedding_model=_embedder_name(),
+        abstain=True,
+        abstain_code="page_expired",
+        abstain_reason=PAGE_EXPIRED_REASON,
+    )
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -98,39 +118,12 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     "page_expired"` — the caller re-runs the search, it does not retry."""
     from server.memory.app import search_pages as _pages
 
-    parsed = _pages.parse_handle(input.page)
-    embedder_name = ""
-    try:
-        embedder_name = str(getattr(get_embedder(), "model_name", "") or "")
-    except Exception:  # noqa: BLE001 — only the model label goes blank
-        pass
-    empty = MemorySearchOutput(
-        results=[],
-        embedding_model=embedder_name,
-        abstain=True,
-        abstain_code="page_expired",
-        abstain_reason=(
-            "page handle is unknown, not yet flushed, or has expired; run the search again"
-        ),
+    found = input._parked or await _pages.read_parked(
+        get_client(), input.org, input.namespace, input.page
     )
-    if parsed is None:
-        return empty
-    blob_key, offset = parsed
-    # The handle was minted milliseconds ago by an insert that may not have reached this
-    # replica yet: read it with sequential consistency, as the evidence readers do, or page
-    # three of a quick walk can read "expired".
-    from server.memory.store import read_your_writes_enabled
-
-    _scope = sequential_reads() if read_your_writes_enabled() else nullcontext()
-    with _scope:
-        payload = await _pages.load_page(
-            get_client(), org=input.org, namespace=input.namespace, blob_key=blob_key
-        )
-    # A cursor parked before the first page's scope was kept cannot prove its writer scope
-    # or its first-page rows: it expires rather than count rows the caller may not read.
-    # A page marked `replay` holds today's rows filtered by a date, which no search serves.
-    if payload is None or "first_page_scope" not in payload or payload.get("replay"):
-        return empty
+    if found is None:
+        return page_expired_output()
+    blob_key, offset, payload = found
     if input.reviewed_only and not payload.get("reviewed_only"):
         # The parked tail was ranked from unreviewed rows too: it cannot be filtered now.
         raise ValidationError(
@@ -179,7 +172,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
         results=hits,
-        embedding_model=embedder_name,
+        embedding_model=_embedder_name(),
         candidates_total=total,
         stale_dropped=stale_dropped,
         degraded=_degradations.current(),

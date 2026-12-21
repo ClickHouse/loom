@@ -360,7 +360,13 @@ async def check(
     started = datetime.now(UTC)
     try:
         async with asyncio.timeout(seconds):
-            with ch.own_write_reads(), ch.query_tag("cli.cell.scim_precondition"):
+            # The census decides whether the cell may require provisioning: every
+            # ClickHouse statement in it is a decision statement.
+            with (
+                ch.own_write_reads(),
+                ch.decision_reads(),
+                ch.query_tag("cli.cell.scim_precondition"),
+            ):
                 binding = await _identity(conn, row, own)
                 floor = revocation.past_every_token_before(
                     max(as_aware_utc(binding["since"]), as_aware_utc(binding["updated_at"]))

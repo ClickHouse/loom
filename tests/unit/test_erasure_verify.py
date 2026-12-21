@@ -268,7 +268,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.decision_reviews" in out and "loom.decision_proposals" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    assert len(out) == 97
+    assert len(out) == 98
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

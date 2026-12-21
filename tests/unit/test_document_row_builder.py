@@ -225,8 +225,8 @@ def test_a_metadata_edit_awaiting_publication_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None, review_route=""):
-        assert review_route == "internal:reindex"
+    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+        assert review_route == "internal:reindex" and rewrite  # screened as stored text
         reindexed.append((inp.title, read_version))
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 
@@ -263,7 +263,7 @@ def test_a_reindex_refused_after_the_edit_says_the_metadata_was_committed(
     async def _pending(row, **kw):
         raise PublicationPending()
 
-    async def _moved(inp, *, read_version=None, review_route=""):
+    async def _moved(inp, *, read_version=None, review_route="", rewrite=False):
         raise HeadMoved(inp.source_uri)
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
@@ -296,8 +296,8 @@ def test_a_metadata_edit_with_nothing_changed_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None, review_route=""):
-        assert review_route == "internal:reindex"
+    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+        assert review_route == "internal:reindex" and rewrite  # screened as stored text
         reindexed.append(read_version)
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 

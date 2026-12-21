@@ -288,10 +288,10 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
     port = server.sockets[0].getsockname()[1]
     real_vet, real_open = egress.vet_host, asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **kw: bool) -> tuple[str, str]:
         if host == "public.example":
             return "", "127.0.0.1"  # stands in for a public address
-        return await real_vet(host)
+        return await real_vet(host, **kw)
 
     async def open_connection(host: str, p: int, **kw):
         return await real_open(host, port if host == "127.0.0.1" else p, **kw)
@@ -346,7 +346,7 @@ async def test_a_burst_of_connections_leaves_the_relay_running(monkeypatch) -> N
     port = server.sockets[0].getsockname()[1]
     real_open = asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **_: bool) -> tuple[str, str]:
         return "", "127.0.0.1"  # stands in for a public address
 
     async def open_connection(host: str, _port: int, **kw):

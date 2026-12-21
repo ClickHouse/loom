@@ -16,12 +16,15 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.citations import compared_text
+
+if TYPE_CHECKING:
+    from server.knowledge.domain.media import TranscribedBy
 
 Kind = Literal["meeting", "chat"]
 TimePrecision = Literal["turn", "marker", "section"]
@@ -431,6 +434,9 @@ class CitedSpan:
     # recording link; None for any other document (an upload's link is served as stored).
     # No default: a span built without it would serve a link its switch turned off.
     link_source: tuple[str, str] | None
+    # The transcriber of a machine transcript (`media.transcribed_by_of`); None for any
+    # other document, or before its metadata is read.
+    transcribed_by: TranscribedBy | None = None
 
 
 # A word of a text: what the compared form keeps between two of its spaces.

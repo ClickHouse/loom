@@ -21,7 +21,7 @@ from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
 def _client(handler: Any) -> okf._Client:
-    c = okf._Client("http://loom", "tok")
+    c = okf._Client(argparse.Namespace(server_url="http://loom"), "tok")
     c._c = httpx.AsyncClient(base_url="http://loom", transport=httpx.MockTransport(handler))
     return c
 
@@ -157,7 +157,8 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
 
     def _planned(memory_key: str, path: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=path, type="note", title=path, description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": []}
 
     args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
@@ -207,7 +208,8 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
 
     def _planned(memory_key: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=f"ops/{memory_key}", type="note", title="", description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": [], "value": "SECRET"}
 
     async def _imported(*keys: str) -> Any:
@@ -249,7 +251,7 @@ def _signed_in_client(
             return httpx.Response(200, json={"status": "ok"})
         return httpx.Response(401, json={"detail": {"code": "AUTH_INVALID", "message": "expired"}})
 
-    c = okf._Client(args.server_url, token)
+    c = okf._Client(args, token)
     c._c = httpx.AsyncClient(
         base_url=args.server_url,
         transport=httpx.MockTransport(handler),
@@ -306,13 +308,30 @@ async def test_a_refreshed_token_a_header_cannot_carry_is_not_sent(
     assert no_part(out.err + str(ei.value))
 
 
-def test_no_token_says_to_sign_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+async def test_without_a_token_calls_go_unsigned_and_a_401_says_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a run with no token stops before its first call (a server without
+    sign-in, such as Loom Lite, answers it), sends an Authorization header, or ends a
+    401 without the `loom login` that signs in."""
     empty_home(monkeypatch, tmp_path)
-    with pytest.raises(SystemExit) as refused:
-        okf._resolve_token(argparse.Namespace())
-    assert refused.value.code == 2
-    assert capsys.readouterr().err == (
-        "not signed in; run `loom login`, or pass --token or set LOOM_API_KEY\n"
+    args = argparse.Namespace(org=None)
+    token = okf._resolve_token(args)
+    assert (token, okf._resolve_org(args, token)) == ("", "")
+    seen: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers.get("Authorization"))
+        return httpx.Response(401, json={"detail": {"code": "AUTH_REQUIRED", "message": "no"}})
+
+    c = okf._Client(args, token)
+    c._c = httpx.AsyncClient(
+        base_url=args.server_url, transport=httpx.MockTransport(handler), headers=c._c.headers
     )
+    try:
+        with pytest.raises(okf._OpRefused) as ei:
+            await c.post("memory.list", {})
+    finally:
+        await c.close()
+    assert seen == [None]
+    assert str(ei.value).endswith("; not signed in; run `loom login`")

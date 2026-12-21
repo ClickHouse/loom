@@ -8,6 +8,24 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `knowledge.access.explain`
+
+Say why a person can or cannot read one item of the namespace, as reason codes.
+
+`POST /v1/knowledge.access.explain` · MCP `loom_knowledge_access_explain` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace whose source holds the item. |
+| `item` | `str` | required | The item's address as its source names it. |
+| `principal` | `str` | required | The person: an email or a sign-in subject. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `reads` | `bool` | Whether the person can read the item now. |
+| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'copy_withheld', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed', 'not_discoverable']]` | Why, each code once, in the order the reference lists them. |
+
 ## `knowledge.add`
 
 WHAT: Ingest a document into the knowledge base for later retrieval via loom_search.
@@ -115,6 +133,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to read. |
 | `namespaces` | `list[str]` | *(computed)* | More namespaces to read, at most 20; one you cannot read is left out. |
@@ -143,6 +162,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
 | `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
@@ -302,6 +322,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The session namespace; the transport checks it as a read. |
 | `path` | `str` | `''` | The file's path from the repository root, as the code index names it. |
@@ -347,6 +368,7 @@ The typed datasets an ingested file's tables became: their schemas, what needs a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The ingested source whose datasets are read. |
@@ -457,6 +479,7 @@ The document formats this deployment reads, as `knowledge.ingest` sends them to 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -510,6 +533,7 @@ Fetch a single document by source_uri.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to fetch. |
@@ -571,6 +595,7 @@ Fetch a single document by source_uri.
 | `hidden_omitted` | `int` | Hidden text Hidden passages left out of `content` (or of `passages`); a whole-text write built on this read drops them. |
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
+| `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
@@ -583,6 +608,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `pattern` | `str` | required | The text to find in a line: a literal string, or an RE2 regular expression with `mode: "regex"`; a line never holds its line break. |
@@ -623,6 +649,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `expected_revision` | `int \| None` | `None` | Publish only if the source's live revision is this one (0: no live document); unset publishes over whatever is live. |
 | `allow_partial` | `bool` | `False` | Publish an extraction that lost part of the source (coverage incomplete), marked `partial`; off fails it instead. |
 | `options` | `KnowledgeIngestOptions` | *(computed)* | Overrides for what the file cannot say about itself. |
+| `transcription` | `KnowledgeIngestTranscription \| None` | `None` | Speech-to-text options for an audio or video upload. |
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
@@ -631,9 +658,10 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `ingestion_id` | `str` | The job's id; `knowledge.ingest_status` and `knowledge.ingest_cancel` take it. |
-| `state` | `str` | `pending` until a worker takes it. |
+| `state` | `str` | `pending` until a worker takes it; `failed` for an audio or video upload this deployment does not transcribe: no transcriber takes it, or it is past the byte bound (`knowledge.ingest_status` says why). |
 | `source_uri` | `str` |  |
 | `namespace` | `str` | The namespace the op reads or writes. |
+| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video). |
 
 ## `knowledge.ingest_cancel`
 
@@ -661,6 +689,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `ingestion_id` | `str` | required | The `ingestion_id` knowledge.ingest returned. |
@@ -671,9 +700,9 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `ingestion_id` | `str` | The job asked about. |
 | `source_uri` | `str` |  |
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
-| `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
+| `stage` | `str` | Where a processing job is, or where it last ran: transcribe (audio and video), parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or `turn_map_retrying` while a published transcript waits to write its turns; empty otherwise. |
+| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, `no_extractor`, `too_long`, ...), `retrying` while it waits for its next attempt, why an audio or video job waits (`over_quota`, `over_budget`, `extractor_busy`, ...), or… |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -686,6 +715,8 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `cancel_requested` | `bool` | Whether knowledge.ingest_cancel was called for the job. |
 | `created_at` | `datetime \| None` |  |
 | `updated_at` | `datetime \| None` |  |
+| `media` | `KnowledgeIngestMediaStatus \| None` | An audio or video job's media: its length and transcriber, once transcribed. |
+| `next_attempt_at` | `datetime \| None` | A pending job's next try, while it waits or after a transient failure. |
 
 ## `knowledge.inspect`
 
@@ -695,6 +726,7 @@ Report a namespace's documents, read-only.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
@@ -848,6 +880,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
@@ -913,6 +946,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to outline. |
@@ -947,6 +981,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `datasets` | `list[QueryDataset]` | required | The datasets the plan reads, each under its alias. |
@@ -1044,6 +1079,7 @@ How often agents opened each document over the last `days` (`knowledge.get` ledg
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `days` | `int` | `7` | Look-back window in days (1-30). |
@@ -1081,6 +1117,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `report_id` | `str` | required |  |
@@ -1098,6 +1135,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
@@ -1231,6 +1269,7 @@ The schema check attached to a shared memory or a document, with its state.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
@@ -1254,6 +1293,7 @@ Every schema check attached in the namespace, ordered by target, each with its s
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `state` | `list[Literal['missing', 'out_of_date', 'never_run', 'passed', 'drift', 'unable']]` | *(computed)* | Only checks in one of these states; empty lists every state. |
@@ -1312,6 +1352,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
@@ -1327,6 +1368,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
+| `page` | `str` | `''` | The handle a cut reply's continuation names for the rest of its hits. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
@@ -1367,6 +1409,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 | `applied` | `list[Applied]` | Each request option served otherwise than sent, such as the factor a `lifecycle: down_rank` used; absent when there is none. |
+| `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown or expired, with no hits; absent otherwise. |
 
 ## `knowledge.source.add`
 
@@ -1403,6 +1446,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only: the source's declared upstream rate; refused for a crawl source. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; default false. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1476,6 +1520,31 @@ Keep documents of one source out of it, or let them back in.
 | `excluded` | `int` | How many documents the list holds now; 0 for a mirrored source, whose list is withheld as knowledge.source.list and inspect withhold it. |
 | `retired` | `list[str]` | The addresses of the copies this call retired. |
 
+## `knowledge.source.held`
+
+List the values a source's documents hold aside (`hold` secret policy), or release or purge one.
+
+`POST /v1/knowledge.source.held` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source is registered in. |
+| `name` | `str` | required | The source name. |
+| `action` | `Literal['list', 'release', 'purge']` | `'list'` | `list` the held items, or `release` or `purge` the one `item_id` names. |
+| `item_id` | `str` | `''` | The held item to release or purge, from a list answer. |
+| `confirm` | `str` | `''` | The item id again, to confirm a release or a purge; without it the answer describes the item and changes nothing. |
+| `cursor` | `str` | `''` | `next_cursor` of the previous list answer. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[HeldItemOut]` | A list's held items of the documents' live revisions, at most 200. |
+| `next_cursor` | `str` | Send as `cursor` for the next page; '' on the last. |
+| `item_id` | `str` | The item a release or a purge acted on. |
+| `state` | `Literal['', 'released', 'purged']` | The item's state after a release or a purge; '' for a list. |
+| `rewritten` | `bool` | True when the document was rewritten now; false: its next write applies the decision. |
+| `revision` | `int` | The document revision the decision stands in: the rewrite's, or for a purge the revision below which every version was deleted; 0 when none was. |
+
 ## `knowledge.source.import_archive`
 
 Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`.
@@ -1508,6 +1577,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
@@ -1538,6 +1608,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
+| `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
@@ -1565,6 +1636,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `store_check` | `StoreCheck \| None` | Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `optout_reaction` | `str` | slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's controls cannot be read. |
+| `secret_policy` | `str` | What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). |
+| `secret_allow_pattern_count` | `int` | How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
@@ -1577,6 +1650,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
+| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
+| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
+| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. |
 
 ## `knowledge.source.list`
 
@@ -1586,6 +1662,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 
@@ -1605,6 +1682,7 @@ Read one selected resource through the caller's current worker connection.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection that owns the source. |
 | `name` | `str` | required | Name of the registered source in the collection. |
@@ -1623,6 +1701,7 @@ Read pasted links as a source's items, with no request to any store and nothing 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source would live in. |
 | `links` | `list[str]` | required | 1-300 links. |
@@ -1886,6 +1965,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
+| `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
+| `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1958,6 +2040,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
+| `qualification` | `KnowledgeSourceWorkerQualification \| None` | `None` | With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's digest. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -1968,6 +2051,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
 | `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `qualification` | `Literal['', 'stored', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `other_digest` when the report judged another spec than the assigned one, which is not stored; `not_last_commit` for a commit without `done`. '' for a commit without one. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
 ## `knowledge.source.worker.put`
@@ -1989,6 +2073,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
 | `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
 | `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. |
+| `created_at` | `str` | `''` | When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. |
+| `source_author` | `str` | `''` | Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. |
 | `tags` | `list[str]` | *(computed)* | The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. |
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
@@ -2054,6 +2140,7 @@ List the worker profiles the collection approves, with the caller's own account.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection whose approved profiles are read. |
 | `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
@@ -2109,6 +2196,8 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2116,6 +2205,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
+| `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 
 ## `knowledge.source.worker_assign_preview`
 
@@ -2140,6 +2230,8 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2154,6 +2246,11 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `permission_lag_bound_min_s` | `int` | For a mirrored assignment, the deployment's limits of `permission_lag_bound_s` in seconds: its least (twice the sync interval), its most and the bound a copy's list gets when none is sent; 0 each for a namespace assignment. |
 | `permission_lag_bound_max_s` | `int` |  |
 | `permission_lag_bound_default_s` | `int` |  |
+| `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
+| `copies` | `int` | With a switch: the source's live copies now, where they live now. |
+| `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
+| `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
+| `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 
 ## `knowledge.source.worker_capabilities`
 
@@ -2163,6 +2260,7 @@ Read what the server behind the caller's own worker account supports; nothing is
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection the account is linked in. |
 | `worker_id` | `UUID` | required | Worker of the approved profile. |
@@ -2719,6 +2817,7 @@ Read a namespace's document vector search method and the status of its index.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 

@@ -10,16 +10,22 @@ The copies will live in the namespace itself, read by every reader of it, or wit
 `access: mirrored` in the namespace's mirror, each read by the readers its upload's
 access list admits, so the audience is fixed where the source is assigned, never by the
 worker subject itself. A mirrored assignment is written only once every live process
-stores access lists, and a source keeps the access it was assigned with: a call that
-leaves `access` out keeps it and its `permission_lag_bound_s` (`_kept`). The subject's
-kind decides the place (`_require_place`). An agent's subject syncs only the agent's own
+stores access lists. A call that leaves `access` out keeps the held source's access and
+its `permission_lag_bound_s` (`_kept`), and one that leaves `discover_org_wide` out keeps
+`discover_org_wide`. A call that sends another access switches the source (`_Plan.switch`): its
+copies at the previous home are retired, and its next turn, a full one once they are
+gone, sends every document to the new home. A switch to `mirrored` narrows who reads the
+copies and applies at once; one to `namespace` widens it, so the call confirms it with
+the `preview_sha256` its preview answered (`_hash_of`). The subject's kind decides the
+place (`_require_place`). An agent's subject syncs only the agent's own
 namespace, and not while the agent has lent it to another agent (`grants.share_agent`
 refuses the other way round). Any other subject, a service account that runs a worker
 for a team, syncs only a namespace no workload trust made for an agent and that takes a
 shared source: its readers are the audience, as for a source added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
 that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
-assignment through `set_paused`, under the rule a re-sent assignment has.
+assignment through `set_paused`, and sets its `discover_org_wide` through
+`set_discovery`, under the rule a re-sent assignment has.
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
@@ -28,49 +34,62 @@ assignment would do and who would read the copies. It takes no lease and writes 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import hmac
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
-from server.core import ch
+from server.core import ch, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
     OverloadedError,
+    PreconditionFailedError,
     SourceReplacedError,
+    SourceRetiringError,
     SourceWorkerNamespaceSharedError,
     ValidationError,
 )
+from server.identity.app import direct_roles
+from server.identity.domain import widening
 from server.knowledge.api.models_sources import (
+    AccessSwitch,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
-from server.knowledge.app import mirrors
+from server.knowledge.app import copy_freshness, mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_DOCUMENTS,
     MAX_ITEM_ID_BYTES,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_bound_s,
     bound_floor_s,
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
+    with_discovery,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
-from server.settings import settings
+from server.knowledge.store.source_retirements import ACCESS_CHANGED
+from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
@@ -124,7 +143,7 @@ def _registration(
 def _check_bound(bound: int, *, access: str | None) -> None:
     """Refuse a sent `permission_lag_bound_s` that is not a mirrored assignment's or lies
     outside the deployment's limits. A bound a held source keeps is not checked again:
-    the reader clamps it (`lag_bound_s`)."""
+    the reader clamps it (`assigned_bound_s`)."""
     if access != MIRRORED_ACCESS:
         raise BadConfigError(
             "permission_lag_bound_s: only a mirrored source has one; send it with "
@@ -135,10 +154,14 @@ def _check_bound(bound: int, *, access: str | None) -> None:
             f"permission_lag_bound_s is at least {floor} s on this deployment: each list "
             "must be read again before it expires"
         )
-    if bound > (ceiling := int(settings.knowledge_source_permission_lag_max_seconds)):
+    if bound > (cap := int(settings.knowledge_source_permission_lag_max_seconds)):
         raise BadConfigError(
-            f"permission_lag_bound_s is at most {ceiling} s on this deployment "
-            "(LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS)"
+            f"permission_lag_bound_s is at most {cap} s on this deployment, the cap "
+            f"{PERMISSION_LAG_CAP_SETTING} sets: send a bound within it, or have a platform "
+            "admin raise the cap",
+            reason="bound_above_cap",
+            setting=PERMISSION_LAG_CAP_SETTING,
+            limit=cap,
         )
 
 
@@ -230,13 +253,15 @@ def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
             update={"permission_lag_bound_s": was.permission_lag_bound_s}
         ),
         items=request.items,
+        discover_org_wide=sent.discover_org_wide,
     )
 
 
 def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> KnowledgeSource | None:
     """The version row that turns the assignment `held` into `row`, or None when they
     say the same. Refused for anyone but the subject that assigned it, and when the
-    worker subject, reader or connection differs."""
+    worker subject, reader or connection differs. Another access is a change: the
+    switch `_planned` names."""
     if held.registrant_subject != registrant:
         raise AuthInsufficientError(
             f"source {held.name!r} is managed by {held.registrant_subject}; only that "
@@ -252,17 +277,13 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     except AssignedSourceRefused:
         # A stored assignment this build does not read is never changed in place.
         raise replaced from None
-    if held.access != row.access:
-        raise BadConfigError(
-            f"access: this source is {held.access}; send access={held.access}, or leave "
-            "access out, to keep it"
-        )
     now, now_items = decode_assigned_source(row)
     if held.worker_subject != row.worker_subject or any(
         getattr(was, field) != getattr(now, field) for field in _FIXED
     ):
         raise replaced
-    if (was, was_items) == (now, now_items):
+    same = (was, was_items, held.discover_org_wide) == (now, now_items, row.discover_org_wide)
+    if held.access == row.access and same:
         return None
     # The same registration: its id and creation carry on, so its copies stay its own.
     return dataclasses.replace(
@@ -274,8 +295,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
 class _Request:
     """An assignment as sent, checked before any read: the worker subject's trust, the
     source's name, the configuration, its items and the row it encodes to, and whether
-    the call sent `access` (a row of a call that did not reads `namespace` until
-    `_planned` reads the held source)."""
+    the call sent `access` and `discover_org_wide` (a row of a call that did not reads
+    `namespace` and off until `_planned` reads the held source)."""
 
     trust: str
     name: str
@@ -283,6 +304,15 @@ class _Request:
     items: tuple[AssignedItem, ...]
     row: KnowledgeSource
     access_sent: bool
+    discovery_sent: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class _Switch:
+    """A switch of a held source's access: the source as held, and which way."""
+
+    held: KnowledgeSource
+    way: AccessSwitch
 
 
 @dataclasses.dataclass(frozen=True)
@@ -296,6 +326,8 @@ class _Plan:
     # Whether the assignment makes the source, and whether it writes `row`.
     created: bool
     changed: bool
+    # The switch of the held source's access the assignment makes; None for none.
+    switch: _Switch | None = None
 
 
 def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
@@ -328,6 +360,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
             access=input.access or NAMESPACE_ACCESS,
             config=config,
             items=items,
+            discover_org_wide=bool(input.discover_org_wide),
         )
     except AssignedSourceRefused:
         raise BadConfigError(
@@ -340,6 +373,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
         items=items,
         row=row,
         access_sent=input.access is not None,
+        discovery_sent=input.discover_org_wide is not None,
     )
 
 
@@ -354,8 +388,10 @@ async def _planned(request: _Request) -> _Plan:
     assigned = held if held is not None and domain.is_assigned(held) else None
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
-    # Before the fleet gate: a change the held source refuses, another access included, is
-    # refused for good, never answered with a retry once the rollout is done.
+    if assigned is not None and not request.discovery_sent:
+        row = with_discovery(row, assigned.discover_org_wide)
+    # Before the fleet gate: a change the held source refuses is refused for good, never
+    # answered with a retry once the rollout is done.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:
@@ -364,13 +400,72 @@ async def _planned(request: _Request) -> _Plan:
                 "read each access list again"
             )
         await machines.require_fleet(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
-    if assigned is not None:
-        return _Plan(request.name, changed or assigned, created=False, changed=changed is not None)
-    with sequential_reads():
-        await source_ops._require_no_erasure(row.org, row.namespace)
-    # A native or sealed source of the name refuses here, as for an add.
-    await source_ops._require_free(row.org, row.namespace, request.name)
-    return _Plan(request.name, row, created=True, changed=True)
+    if row.discover_org_wide and not (assigned is not None and assigned.discover_org_wide):
+        await machines.require_fleet(ch.get_client(), DISCOVERABILITY_MIGRATION)
+    if assigned is None:
+        with sequential_reads():
+            await source_ops._require_no_erasure(row.org, row.namespace)
+        # A native or sealed source of the name refuses here, as for an add.
+        await source_ops._require_free(row.org, row.namespace, request.name)
+        return _Plan(request.name, row, created=True, changed=True)
+    switch: _Switch | None = None
+    if assigned.access != row.access:
+        await machines.require_fleet(ch.get_client(), domain.ACCESS_SWITCH_MIGRATION)
+        with sequential_reads():
+            if await source_ops._retirement_pending(assigned):
+                raise SourceRetiringError(
+                    "copies of this source are still being retired; switch it once the "
+                    "retirement finishes"
+                )
+        switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
+    return _Plan(
+        request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
+    )
+
+
+def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
+    """The `preview_sha256` of the switch of `held` to `row`'s access: the source, the
+    version it switches from, the access it takes and `grants`, the live grants made on
+    the namespace itself (`direct_roles.namespace_grants`), whose holders then read its
+    copies. Who reads by another path is not in it: a group's members, a grant on a
+    collection the namespace sits under, a service account that inherits its creator's
+    grants, a token's own claims. No count either: ingestion moves the counts between the
+    preview and the confirm."""
+    return widening.decision_hash(
+        {
+            "op": "knowledge.source.worker_assign",
+            "org": held.org,
+            "namespace": held.namespace,
+            "name": held.name,
+            "source_id": held.source_id,
+            "version": held.version,
+            "access": row.access,
+        },
+        grants=grants,
+    )
+
+
+async def _require_confirmed(plan: _Plan, sent: str) -> None:
+    """Refuse a widening sent without the `preview_sha256` of its preview, or with one
+    that no longer matches what the switch does now."""
+    switch = plan.switch
+    if switch is None or switch.way != "widen":
+        return
+    if not sent:
+        raise PreconditionFailedError(
+            "widening a source to every reader of the namespace needs the preview_sha256 "
+            "of knowledge.source.worker_assign_preview for the switch",
+            reason="preview_required",
+        )
+    held = switch.held
+    grants = await direct_roles.namespace_grants(held.org, held.namespace)
+    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
+    if not hmac.compare_digest(sent, _hash_of(held, plan.row, grants)):
+        raise PreconditionFailedError(
+            "what the change does has changed since its preview; preview it again and "
+            "confirm the new preview_sha256",
+            reason="preview_changed",
+        )
 
 
 async def handle_knowledge_source_worker_assign(
@@ -381,6 +476,7 @@ async def handle_knowledge_source_worker_assign(
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
         plan = await _planned(request)
+        await _require_confirmed(plan, input.preview_sha256)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -392,11 +488,32 @@ async def handle_knowledge_source_worker_assign(
                 state_value="",
                 detail={},
             )
+        if plan.switch is not None:
+            await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
+        if plan.switch is not None:
+            # This replica withholds the copies a narrowing left at once; every other
+            # within `copy_freshness.STAMP_CACHE_SECONDS`.
+            copy_freshness.forget(plan.row.org, plan.row.namespace)
     return KnowledgeSourceWorkerAssignOutput(
-        name=plan.name, source_id=plan.row.source_id, created=plan.created, changed=plan.changed
+        name=plan.name,
+        source_id=plan.row.source_id,
+        created=plan.created,
+        changed=plan.changed,
+        switch=plan.switch.way if plan.switch is not None else "",
     )
+
+
+async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
+    """Before the row that switches `held` to `row`'s access is written, under the sources
+    lease: queue the retirement of the copies at the previous home, filed with the held
+    row so it names that home, and ask for a full turn, which starts once the entry is
+    cleared and sends every document to the new home. Written first, so a row write
+    that fails leaves copies retired and sent again to the home they had, never copies a
+    narrowing left in the namespace with no entry that withholds them."""
+    await source_ops._queue_retirement(held, reason=ACCESS_CHANGED)
+    await source_ops.request_full_turn(row)
 
 
 async def handle_knowledge_source_worker_assign_preview(
@@ -408,8 +525,9 @@ async def handle_knowledge_source_worker_assign_preview(
     request = _request(input)
     plan = await _planned(request)
     # The rule list and inspect answer for the stored row, so the source then shows it.
-    rule = source_ops._access_rule(plan.row, items_shown=True, selection=request.config.selection)
-    limits = (
+    config, _items = decode_assigned_source(plan.row)
+    rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
+    limits: dict[str, Any] = (
         {
             "permission_lag_bound_min_s": bound_floor_s(),
             "permission_lag_bound_max_s": int(settings.knowledge_source_permission_lag_max_seconds),
@@ -429,7 +547,50 @@ async def handle_knowledge_source_worker_assign_preview(
         includes_later_matches=request.config.selection == "listed",
         item_count=len(input.items),
         **limits,
+        **(await _switch_preview(plan)),
     )
+
+
+async def _switch_preview(plan: _Plan) -> dict[str, Any]:
+    """What a preview answers of the switch `plan` makes, as of this read: which way, the
+    copies the source holds where they live now and, of a mirrored source's, those whose
+    list is past its bound; for a widening the live grants of the namespace and the
+    `preview_sha256` that confirms it. {} for no switch. The counts are not in the hash."""
+    switch = plan.switch
+    if switch is None:
+        return {}
+    held = switch.held
+    mirrored = held.access == MIRRORED_ACCESS
+    # A mirror's copies are counted only on a request that is marked as reading one.
+    if mirrored and not request_work.mark_mirrored():
+        return {"switch": switch.way, **(await _widening(switch, plan.row))}
+    with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
+        home = await mirrors.assigned_home(held)
+        copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
+        stale = 0
+        if home and mirrored:
+            cutoff = utc_now() - timedelta(
+                seconds=assigned_bound_s(decode_assigned_source(held)[0])
+            )
+            stale = (await store.count_stale_lists(held.org, home, {held.source_id: cutoff})).get(
+                held.source_id, 0
+            )
+    return {
+        "switch": switch.way,
+        "copies": copies,
+        "access_stale": stale,
+        **(await _widening(switch, plan.row)),
+    }
+
+
+async def _widening(switch: _Switch, row: KnowledgeSource) -> dict[str, Any]:
+    """What a preview of a widening to `row` adds: the live grants on the namespace, read
+    once, and the hash over them that confirms it; {} for a narrowing."""
+    if switch.way != "widen":
+        return {}
+    held = switch.held
+    grants = await direct_roles.namespace_grants(held.org, held.namespace)
+    return {"readers": len(grants), "preview_sha256": _hash_of(held, row, grants)}
 
 
 async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdateOutput:
@@ -469,6 +630,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             access=held.access,
             config=config.model_copy(update={"paused": paused}),
             items=items,
+            discover_org_wide=held.discover_org_wide,
         )
         changed = _change(held, row, registrant)
         if not paused:
@@ -497,6 +659,27 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     )
 
 
+async def set_discovery(src: KnowledgeSource, on: bool) -> None:
+    """Set the assigned source `src`'s `discover_org_wide`, for `knowledge.source.update`:
+    the stored assignment with the switch changed, under the rule a re-sent assignment
+    has (`_change`), so only the subject that assigned it changes it and a value it
+    already holds writes nothing. The caller checks the role and, to turn it on, the
+    fleet."""
+    registrant, _org = current_caller()
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            await _require_fleet()
+        held = await source_ops._fresh_under_lease(src, "knowledge.source.update")
+        try:
+            decode_assigned_source(held)
+        except AssignedSourceRefused:
+            # A worker row this build does not read as an assignment is not changed.
+            source_ops._require_native(held)
+            raise
+        if (changed := _change(held, with_discovery(held, on), registrant)) is not None:
+            await store.insert_assigned_source(changed)
+
+
 async def holds_assigned_source(org: str, namespace: str) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject, read
     so that one written on another replica is found."""
@@ -508,14 +691,16 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry. `access` and `permission_lag_bound_s` are named
-    only when the call sent them: a call that leaves `access` out keeps the held source's
-    access and bound, which the registry holds."""
+    the connection stay in the registry. `access`, `permission_lag_bound_s` and
+    `discover_org_wide` are named only when the call sent them: a call that leaves one out
+    keeps the held source's value, which the registry holds. A switch of the source's
+    access is named, and whether a `preview_sha256` was sent, never its value."""
     sent = {
         field: value
-        for field in ("access", "permission_lag_bound_s")
+        for field in ("access", "permission_lag_bound_s", "discover_org_wide")
         if (value := getattr(input, field)) is not None
     }
+    switch = response.get("switch") or ""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -523,6 +708,8 @@ def worker_assign_audit_subject(
         "source_id": response["source_id"],
         "worker_subject": input.worker_subject,
         **sent,
+        **({"switch": switch} if switch else {}),
+        "preview_sha256_sent": bool(input.preview_sha256),
         "created": response["created"],
         "changed": response["changed"],
     }
@@ -533,6 +720,7 @@ __all__ = [
     "handle_knowledge_source_worker_assign",
     "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",
+    "set_discovery",
     "set_paused",
     "worker_assign_audit_subject",
 ]

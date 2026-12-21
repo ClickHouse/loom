@@ -14,6 +14,7 @@ from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
+from server.operations.reply_shape import ReplyChars
 
 # How a document names the person, strongest first (`speaker_match.STRONG_BASES`, then a
 # name alone).
@@ -87,7 +88,7 @@ class SpeakerIdentifiersInput(ClosedModel):
         return self
 
 
-class ErasureSpeakerPreviewInput(BaseModel):
+class ErasureSpeakerPreviewInput(ReplyChars):
     """Preview one person's words in the meetings and chats of one or more namespaces:
     the documents and turns that match, what could not be checked, names the person may
     appear under, titles that name them, documents on legal hold, and the decisions that

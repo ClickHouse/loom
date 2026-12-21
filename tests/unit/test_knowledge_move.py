@@ -830,6 +830,9 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     async def models(*args: Any) -> list[str]:
         return ["m"]
 
+    async def no_rows(*args: Any) -> list[Any]:
+        return []
+
     async def stamps(keys: set[tuple[str, str]], *, ch: Any = None) -> dict[Any, Any]:
         return {key: retention_stamp.Stamp(0, 0, 0, time.monotonic()) for key in keys}
 
@@ -838,6 +841,7 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     monkeypatch.setattr(move, "_remove_copy", take_back)
     monkeypatch.setattr(move.chunks_repo, "copy_revision", copy_revision)
     monkeypatch.setattr(move.chunks_repo, "embedding_models", models)
+    monkeypatch.setattr(move.held_items, "rows_of", no_rows)
     for repo, names in (
         (move.chunks_repo, ("retire_versions", "delete_versions")),
         (move.documents_repo, ("insert_one", "drop_committed")),
@@ -1464,6 +1468,48 @@ async def test_a_copy_taken_back_after_it_landed_is_removed_whole(
         "forget",
         "forget table",
     ]
+
+
+@pytest.mark.parametrize("head_moved", [False, True])
+async def test_a_copy_carries_the_held_values_and_its_take_back_removes_them(
+    taken_back: dict[str, Any], monkeypatch: pytest.MonkeyPatch, head_moved: bool
+) -> None:
+    """The copy's held rows are the source's at the copy's namespace and revision, put in
+    before its row; a copy taken back takes them back with it."""
+    value = {"org": "acme", "namespace": "src", "source_uri": URI, "match_hmac": "h", "revision": 3}
+    inserted: list[dict[str, Any]] = []
+    restored: list[tuple[list[Any], list[Any]]] = []
+
+    async def rows_of(org: str, ns: str, uri: str) -> list[dict[str, Any]]:
+        return [value] if (ns, uri) == ("src", URI) else []
+
+    async def stored_rows(*args: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def insert_held(rows: list[dict[str, Any]]) -> None:
+        inserted.extend(rows)
+        taken_back["calls"].append("held")
+
+    async def restore(rows: list[Any], replaced: list[Any]) -> None:
+        restored.append((list(rows), list(replaced)))
+
+    for name, fake in (
+        ("rows_of", rows_of),
+        ("stored_rows", stored_rows),
+        ("insert_held", insert_held),
+        ("restore", restore),
+    ):
+        monkeypatch.setattr(move.held_items, name, fake)
+    taken_back["head_moved"] = head_moved
+    out = _answers(await _run())
+    assert inserted == [{**value, "namespace": "dst", "revision": 1}]
+    assert taken_back["calls"][0] == "held"
+    if head_moved:
+        assert out == [(URI, False, "busy")]
+        assert restored == [(inserted, [])]
+    else:
+        assert out == [(URI, True, "")]
+        assert restored == []
 
 
 async def test_a_copy_erased_meanwhile_is_taken_back_whole(

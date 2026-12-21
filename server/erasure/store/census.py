@@ -927,6 +927,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The datasets typed from an ingested file's tables: their catalog (sheet and
     # column names) and their rows (the cell values) go with the documents.
     Substrate("loom.datasets", UID, "documents.tombstone", "documents.tombstone"),
+    # The credential-shaped values the screen held out of a document: each sealed, with a
+    # masked preview of the text around it. They go with the documents.
+    Substrate("loom.knowledge_held_items", UID, "documents.tombstone", "documents.tombstone"),
     Substrate("loom.dataset_rows", UID, "documents.tombstone", "documents.tombstone"),
     # The index table for document vectors: a copy of each indexed chunk's vector under
     # the chunk's identity. Its step drops whole partitions, so every row of a namespace
@@ -1029,6 +1032,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, no memory content; rewritten, not counted.
     "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
+    # A person's extra email addresses, with their state and who entered them: identifiers,
+    # no memory content. The user's rows are deleted, and the user's name comes off the rows
+    # they entered for others; not counted.
+    "person_aliases.delete": ("loom.person_aliases",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
@@ -1134,6 +1141,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.analysis_secrets": (
         "One row: insights.query's sealed scope key and analyst password; no org, "
+        "namespace or content."
+    ),
+    "loom.knowledge_hold_key": (
+        "One row: the deployment's sealed key that held values are keyed under; no org, "
         "namespace or content."
     ),
     "loom.sql_access": (

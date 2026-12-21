@@ -67,6 +67,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
     GovernanceOutboxUnavailable,
     GrantBusyError,
     LegalHoldError,
@@ -223,6 +224,7 @@ async def _register(
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
+    from server.code.app.index import erasing
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import ensure_registered, sync_maintainers
     from server.code.store.index import CodeRepo
@@ -236,6 +238,7 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
+        await erasing.refuse_erased(org, namespace, "the add")
         from server.identity.app.registration import namespace_row, put_back
         from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
@@ -492,7 +495,7 @@ async def _add_extra_branches(
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
             continue
-        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable: nothing of it stored
+        except (GrantBusyError, NotClaimed, ErasureRunningError) as e:  # nothing stored
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim
@@ -643,10 +646,11 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     first, to be erased with the namespace (`_take_back_card`)."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
-    from server.code.app.index import retire
+    from server.code.app.index import erasing, retire
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
     from server.erasure.app.namespace_purge import erase_namespaces_detached
+    from server.erasure.domain.scopes import names_namespace
 
     _require_same_org(input.org)
     if input.confirm.strip() != input.namespace:
@@ -657,6 +661,26 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     await reg.refresh_db_repos(force=True)
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
+        # Retired, its erasure not finished: repeating the removal names that erasure.
+        rows = await erasing.reaching(input.org, input.namespace)
+        if row := next(
+            (
+                r
+                for r in rows
+                if names_namespace(str(r["scope_type"]), str(r["scope_value"]), input.namespace)
+            ),
+            None,
+        ):
+            return CodeRepoRemoveOutput(
+                org=input.org,
+                namespace=input.namespace,
+                repo="",
+                branch="",
+                registry_deactivated=False,
+                directory_deactivated=False,
+                purged_tables=0,
+                erasure_id=str(row["erasure_id"]),
+            )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
     await _take_back_card(cfg)
@@ -1533,8 +1557,8 @@ async def handle_code_repo_set_documents(
     repo_id = docs.repo_id(cfg.git_remote, cfg.repo)
     if not repo_id:
         raise ValidationError(
-            f"{cfg.repo} has no remote that names a host, an owner and a name, so its "
-            "files have no document address"
+            "the entry names no host, owner and name, by its remote or, over a path on the "
+            "machine, by its name, so its files have no document address"
         )
     paths = [p.strip() for p in input.paths] or list(docs.DEFAULT_PATHS)
     if problem := docs.glob_problem(paths):

@@ -33,7 +33,6 @@ from server.knowledge.domain.session_refs import (
 )
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app.loom_search.sections import SearchPlan
-from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import search_answer
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.test_session_search import World, _stats, world  # noqa: F401 — fixture reuse
@@ -217,9 +216,7 @@ def _answer(conversations: ConversationSearchOutput, arguments: dict[str, Any]) 
         "profile": {"results": []},
         "conversations": fanout._conversations_section(conversations),
     }
-    out = search_answer(
-        payload, {"query": "deploy failure", **arguments}, HOME, caller_session(None, "")
-    )
+    out = search_answer(payload, {"query": "deploy failure", **arguments}, HOME)
     return out["content"][0]["text"].splitlines()
 
 

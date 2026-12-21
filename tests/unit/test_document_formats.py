@@ -81,20 +81,24 @@ MEDIA_TYPES = {
 
 @pytest.mark.parametrize(("ext", "fmt"), MEDIA_NAMES.items())
 def test_a_media_extension_names_audio_or_video(ext: str, fmt: str) -> None:
-    assert df.media_format_of(f"talk.{ext}") == fmt
-    assert df.media_format_of(f"Talk.{ext.upper()}", "text/plain") == fmt
+    assert df.format_of(f"talk.{ext}") == fmt
+    assert df.format_of(f"Talk.{ext.upper()}", "text/plain") == fmt, "the extension first"
 
 
 @pytest.mark.parametrize(("media_type", "fmt"), MEDIA_TYPES.items())
 def test_a_media_type_names_audio_or_video(media_type: str, fmt: str) -> None:
-    assert df.media_format_of("talk", media_type) == fmt
-    assert df.media_format_of("talk", f"{media_type.upper()}; codecs=x") == fmt
+    assert df.format_of("talk", media_type) == fmt
+    assert df.format_of("talk", f"{media_type.upper()}; codecs=x") == fmt
 
 
-def test_a_name_and_media_type_that_name_no_media_name_none() -> None:
-    assert df.media_format_of("notes.md", "text/markdown") == ""
-    assert df.media_format_of("talk") == ""
-    assert df.media_format_of("talk.mp3", "text/plain") == "audio", "the extension first"
+def test_a_documents_name_comes_before_a_media_type_and_a_declared_format_before_both() -> None:
+    assert df.format_of("notes.md", "audio/mpeg") == "markdown"
+    assert df.format_of("talk") == df.DEFAULT_FORMAT
+    assert df.format_of("talk.mp3", declared="audio") == "audio"
+    assert df.format_of("notes.md", declared="video") == "video"
+    assert df.format_of("talk.mp3", declared="text") == "text"
+    with pytest.raises(ValueError, match="unknown format"):
+        df.format_of("talk.mp3", declared="speech")
 
 
 def test_a_routed_media_type_serves_a_documents_format_or_audio_or_video() -> None:
@@ -117,14 +121,9 @@ def test_only_a_documents_route_serves_documents() -> None:
     assert not any(map(df.serves_documents, ["audio", "video", "audio/mpeg", "video/mp4"]))
 
 
-def test_an_upload_of_audio_or_video_keeps_the_format_it_was_read_as() -> None:
-    """The format an upload is read as is unchanged: audio and video are named apart."""
-    assert df.format_of("talk.mp3") == "text"
-    assert df.format_of("x", "audio/mpeg") == "text"
-    assert df.format_of("clip.mp4") == "text"
+def test_audio_and_video_are_no_extractors_formats() -> None:
+    """An extractor's formats stay the documents': a transcriber is routed apart."""
     assert not set(df.MEDIA_FORMATS) & set(df.KNOWN_FORMATS)
-    with pytest.raises(ValueError, match="unknown format"):
-        df.format_of("talk.mp3", declared="audio")
 
 
 def test_the_names_of_audio_and_video() -> None:
@@ -135,3 +134,10 @@ def test_the_names_of_audio_and_video() -> None:
         ["m4v", "mov", "mp4", "webm"],
         ["video/mp4", "video/quicktime", "video/webm"],
     )
+
+
+def test_read_format_is_format_of_or_nothing_for_a_refused_name() -> None:
+    assert df.read_format("call.m4a", "", "") == "audio"
+    assert df.read_format("notes", "text/markdown", "") == "markdown"
+    assert df.read_format("report.doc") == ""  # a legacy Office name
+    assert df.read_format("notes.md", "", "spreadsheet") == ""  # an unknown declared format

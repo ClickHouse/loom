@@ -268,8 +268,12 @@ on the plain hit lines of a later page the text is on one line, cut at 200 chara
 session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
 has none. The structured result keeps the object on the hit.
 
-The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
-that sends no session id).
+The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
+sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
+memory hit carries no reader block or instructions on any transport, so it holds no excerpt of a hit it left out; over
+MCP its text prints no rule or pointer, and the session is still due the rule. The text of a cut reply says so: each
+section's count names the hits the cut left out of it, and one line gives the hits left out and clipped, then the call
+that reads the rest or the fields that narrow the call.
 
 - `memory.candidates_total` counts the matches, decisions merged in included. Decisions do not count against `top_k`
   (at most `top_k` of them join), so no home row is pushed out. When `memory.next_page` is set and the answer needs
@@ -376,6 +380,19 @@ A knowledge hit of a meeting or chat carries `discussion`: who said the passage 
 cited turn, up to 20, instead of the first and last; the MCP tool's schema does not name it, and its text prints the
 same `date=`, `speaker=`, `at=`, `offset=` and `link=` labels in each hit's bracket, with one legend under the hits
 header.
+
+A memory hit of a decision mined from a meeting, a chat or another document carries `quote`: where its outcome quote
+was said, without the quoted words. It holds the quoted document's `source_title` (cut at 200 characters), `speaker`,
+`said_at`, `offset_start_ms`, `recording_file`, `offset_text`, `link` and `link_kind`, as the decision's own reads
+serve them ([a decision's origin](./tasks-and-decisions.md#where-a-decision-came-from)), and `next`, the
+`knowledge.get` that reads the quoted document whole. A hit has no `quote` key when the caller cannot read the quoted
+document, for a decision recorded through `decision.record`, when the document's details were not read within the
+search's guidance bound, on a later page, and in an answer for another time (`known_as_of`, `as_of`). Its absence
+counts nothing, and `memory.get` of the hit reads the decision with its quote on any page. Over MCP the block leaves
+out its default values and the `offset_start_ms` its `offset_text` says, and its `next` names the connection's tool
+for `knowledge.get` or `loom_op`. The hit leaves out its `source_resource_id` when that citation names the document
+the quote's `next` reads and its section heading is empty or the quote has an `offset_text`; a document's heading, or
+the time window of a meeting quote with no turn, stays. `memory.search` serves no `quote`.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -633,6 +650,10 @@ working memory, profile, pins or a guide change.
 - The `memories` section opens with one line, with no citation, for each name of the query that a person marked not an
   entity: `('<name>' is marked not an entity in this namespace)`
   ([a name's cluster](./entity-graph.md#a-names-cluster)). When the search prints no hit, those lines are the section.
+- `section_meta.memories` and `section_meta.decisions` carry the verdict of the memory search behind both sections,
+  `abstain`, `retrieval_confidence` and `retrieval_risk`. When every hit is a decision, the `decisions` entry is the only
+  one that has it, also beside a `memories` section of only the not-an-entity lines. The MCP answer leaves `section_meta`
+  out and carries `abstain: true` when the search abstained, and its `retrieval_risk`.
 - A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
   carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
   a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no

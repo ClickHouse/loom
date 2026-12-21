@@ -25,7 +25,9 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     LegCoverage,
+    coverage_add_leg,
     fanout_leg,
+    finish_coverage,
     present_coverage,
 )
 from server.core.vectors.private_first import search_private_first
@@ -505,10 +507,25 @@ class SearchRequest:
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
+    if input.page.strip():
+        return _page_expired(input)
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):
         return await _knowledge_search(input)
+
+
+def _page_expired(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    """The answer to a `page`: no knowledge search parks one, so every handle is unknown
+    and answers no hits with `page_expired`, before any read."""
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="knowledge", state="searched", hits=0))
+    return KnowledgeSearchOutput(
+        results=[],
+        embedding_model=get_embedder().model_name,
+        coverage=finish_coverage(cov, empty=True, view=input.coverage),
+        abstain_code="page_expired",
+    )
 
 
 async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -1410,6 +1427,7 @@ def _as_search_hits(
                 keys_matched=list(h.keys_matched),
                 noise=h.noise,
                 hidden=h.hidden,
+                hidden_spans=h.hidden_spans,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
@@ -1465,7 +1483,12 @@ async def _narrow_spans(
                 await proofs.check()
             return vectors
 
-        with traced("embed.compute.spans", n=len(top)):
+        # The windows are the hits' text: the call is judged by the namespace storing each
+        # hit, a mirror's included, as the rerank is.
+        with (
+            traced("embed.compute.spans", n=len(top)),
+            endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in top),
+        ):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)
         for hit, sp in zip(top, spans, strict=False):
             if sp is not None:

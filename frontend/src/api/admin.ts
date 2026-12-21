@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import type { PersonAlias } from "./aliases";
 import type { DocumentReview, DocumentRulesOut } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
@@ -666,6 +667,9 @@ export interface AdminUserRow {
   /** True for a service account's subject (`sa:…`), false with evidence of a person, null
    *  without evidence either way; absent from a server a release behind. */
   is_service_account?: boolean | null;
+  /** The person's email aliases, pending and verified; absent from a server a release
+   *  behind. */
+  aliases?: PersonAlias[];
 }
 
 export interface AdminUsersResult {

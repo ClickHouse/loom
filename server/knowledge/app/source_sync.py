@@ -161,6 +161,8 @@ from server.knowledge.app import (
     legal_holds,
     mirrors,
     private_sync,
+    screening,
+    source_controls,
     source_draw,
     source_gate,
     suite_checks,
@@ -402,6 +404,11 @@ class TurnResult:
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
+    # What the secret screen did over the turn's writes: values masked and held, and
+    # documents the source's refuse policy kept out (`screening.sync_turn`).
+    secrets_masked: int = 0
+    secrets_held: int = 0
+    documents_refused: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
     # each once; they lead the error text.
@@ -1159,9 +1166,16 @@ async def _kind_turn(
             await ensure_current(src)
         if governed(src):  # retention, holds and rules read first: unread, nothing is listed
             gate = await _opened_gate(src, state)
-        with source_gate.bound(gate), discussion_writes.turn_reads():
+        policy = await _screen_policy(src, gate)
+        with (
+            source_gate.bound(gate),
+            discussion_writes.turn_reads(),
+            screening.sync_turn(policy) as screened,
+        ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
+        turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
+        turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
             await ensure_current(src)
     except upstream_budget.Unavailable:
@@ -1178,6 +1192,17 @@ async def _kind_turn(
         turn = TurnResult()
         turn.fail("failed", type(e).__name__)
     return turn, gate
+
+
+async def _screen_policy(
+    src: KnowledgeSource, gate: source_gate.Gate | None
+) -> screening.ScreenPolicy:
+    """The secret policy the turn's writes screen under: the source's controls, read with
+    its gate, else read now, for a source of any kind (a connected or a worker source has
+    no gate). Controls that cannot be read fail the turn: nothing is screened under a
+    policy other than the source's."""
+    controls = gate.controls if gate is not None else await source_controls.controls_of(src)
+    return screening.policy_for(controls, source_name=src.name)
 
 
 async def _opened_gate(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate | None:
@@ -2732,6 +2757,9 @@ async def write_document(
         blob_content_type=str(f.get("mimeType") or "") if original else "",
         source_class="imported",
     )
+    # A refusal of the source's secret policy (SecretRefusedError, a ValidationError) is
+    # counted by the turn's screen and given up on its revision by the caller, as any
+    # write the store refuses: it is tried again when the item changes.
     with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
         await writes.handle_knowledge_upsert(
             request,
@@ -2746,6 +2774,7 @@ async def write_document(
             hidden=hidden,
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
+            screen_policy=screening.turn_policy(),
         )
     if (gate := source_gate.current()) is not None:
         gate.wrote(uri)
@@ -2961,6 +2990,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         skipped=turn.skipped,
         comments_cut=turn.comments_cut,
         comments_unread=turn.comments_unread,
+        secrets_masked=turn.secrets_masked,
+        secrets_held=turn.secrets_held,
+        documents_refused=turn.documents_refused,
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )

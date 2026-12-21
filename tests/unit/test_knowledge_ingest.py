@@ -2977,7 +2977,7 @@ def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(
 
     monkeypatch.setattr(pg_jobs, "due", held)
     monkeypatch.setattr(ingestions, "due", projected)
-    monkeypatch.setattr(ingest_jobs, "_last_org", "")
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
     for _ in range(3):
         asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
     # An org with nothing to offer leaves the cursor where it was.

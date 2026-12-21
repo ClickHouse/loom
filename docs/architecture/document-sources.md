@@ -415,7 +415,11 @@ the sealed registration's `worker_registration`
   (`auth_off`) on a deployment without sign-in, where no reader can be told apart.
 
 A call that leaves `access` out assigns a new source as `namespace`, and keeps a held
-source's access and bound, so a pause or an item change never switches either. Because
+source's access and bound, so a pause or an item change never switches either. One that
+sends the other access switches the held source: its copies at the previous home are
+retired and its next full turn sends every document to the new one, and a switch to
+`namespace` needs the `preview_sha256` of its preview
+([switching who reads a source](access-lists.md#switching-who-reads-a-source)). Because
 the audience is fixed where the source is assigned, the assignment checks it there:
 
 | Case                                                                           | Answer                                                                         |
@@ -430,8 +434,12 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
 | `access: mirrored` while a live process does not store access lists            | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
-| `permission_lag_bound_s` without `access: mirrored`, or outside its limits     | 422 `BAD_CONFIG` naming the field and the limit                                |
-| An `access` other than the held source's                                       | 422 `BAD_CONFIG` naming `access`                                               |
+| `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |
+| `permission_lag_bound_s` above the deployment's cap                            | 422 `BAD_CONFIG`, `reason: bound_above_cap`, with `setting` and `limit`        |
+| An `access` other than the held source's, while a live process cannot switch   | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
+| An `access` other than the held source's, while its last switch is retiring    | 409 `SOURCE_RETIRING`                                                          |
+| `access: namespace` on a mirrored source without its preview's hash            | 409 `PRECONDITION_FAILED`, `reason: preview_required`                          |
+| `access: namespace` on a mirrored source with a hash that no longer matches    | 409 `PRECONDITION_FAILED`, `reason: preview_changed`                           |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
 | A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                            |
 | A removed worker source of that name that was not an assignment                | 422 `SOURCE_WORKER_OWNED`: that removed source keeps its name                  |
@@ -595,26 +603,32 @@ error code.
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
 `text/markdown`), an optional `modified_at` (when the host last changed the document,
-ISO 8601 with an offset), optional `tags` (at most 32, each 1 to 64 characters), the
-text as `payload` and the text's `text_sha256`. A payload
-is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
-most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
-at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
-text over it. A stream that is cut short or followed by more data, a text that is not
-UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, a link
-that is not an `https` address, and a tag that starts with `source:`, `source-id:` or
+ISO 8601 with an offset), an optional `created_at` (when the host created it, in the
+same form) and `source_author` (who created it, a display name of at most 512
+characters), optional `tags` (at most 32, each 1 to 64 characters), the text as
+`payload` and the text's `text_sha256`. A payload is the text itself or, with
+`payload_encoding: gzip`, the base64 of one gzip stream, at most 8,000,000 characters;
+a longer payload is refused as invalid input. Loom inflates at most one byte past the
+4,000,000 byte bound and answers `status: too_large` for a text over it. A stream that
+is cut short or followed by more data, a text that is not UTF-8, a hash that is not
+the text's, a `modified_at` or `created_at` that is not such a time, a link that is not
+an `https` address, and a tag that starts with `source:`, `source-id:` or
 `source-kind:` in any case are refused with 422, and no refusal repeats the payload or
 a tag. The title loses its control characters and is cut at 512 characters. A
-`modified_at` before 1970 or from 2100 on is not stored, and the document is.
+`modified_at` before 1970 or from 2100 on is not stored, and the document is; neither is
+a `created_at` out of that range or at the epoch instant, which an upstream sends for an
+unknown time, nor a `source_author` that holds an email address. A worker sends the two
+only to a server that lists `put_dates` in `server_features`.
 
 The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
 upsert on the knowledge write path, as `source_class` `imported`, with the tags
 `source-kind:design_doc`, `source:<name>` and `source-id:<source id>` and after them
-the upload's `tags`, and with the host's id, revision and link in its metadata, and
-`modified_at` in UTC as `source_modified_at`. The upload's tags are plain document
-tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A copy
-keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
-none. The answer's `status` says what happened:
+the upload's `tags`, and with the host's id, revision and link in its metadata,
+`modified_at` in UTC as `source_modified_at`, `created_at` in UTC as `source_created_at`
+and the author, on one line and cut at 256 characters, as `source_author`. The upload's
+tags are plain document tags: `knowledge.list` and `knowledge.search` filter by them as
+by any tag. A copy keeps the tags of the upload that wrote it, so an upload answered
+`unchanged` changes none. The answer's `status` says what happened:
 
 | `status`         | Meaning                                                                                                                                                                                                                                          |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -941,7 +955,10 @@ ops are drawn by the transport, as for any op that names a namespace.
 assigned it and from a token that wields `platform_admin`
 ([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
-copies always go: restorably, or for good with `delete_documents`.
+copies always go: restorably, or for good with `delete_documents`, which reaches its key
+range in the namespace and in the namespace's mirror whatever its access, so the copies a
+switch left at the previous home go too
+([removal and retirement](access-lists.md#removal-and-retirement)).
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -1126,7 +1143,8 @@ longer holds
 ([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)),
 and neither lists nor counts its stale sections or the agents' drafts of it; the weekly
 reminder and `namespace.list_mine`'s review counts leave those drafts out too.
-The rows are not changed,
+`knowledge.access.explain` answers `copy_withheld` for the copy and counts it for no reader
+([explaining access](access-lists.md#explaining-access)). The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
 30 s on every other.
@@ -1153,11 +1171,15 @@ A withheld copy is still seen by the readers that do not serve it, each for one 
 tables as applying the bound or as one of these. A statement an analyst runs against the
 tables is not covered: the bound is applied by the served operations, not by the tables.
 
-A process reads a namespace's assigned sources and their `verified_at` at most once in
-30 s and compares them with the bound on every request, so a changed bound applies to the
-next request. A request that cannot read them, or whose namespaces not yet kept hold more
-than 10,000 assigned sources, leaves out every address under `source-doc:` in the
-namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
+A process reads a namespace's assigned sources and their `verified_at`, with the
+switches to `mirrored` whose namespace copies still wait for their retirement, at most
+once in 30 s, and compares them with the bound on every request, so a changed bound
+applies to the next request. The process that took a turn's last commit or a switch reads
+them next with sequential consistency. A request that cannot read them, or whose
+namespaces not yet kept hold more than 10,000 assigned sources or switches, leaves out
+every address under `source-doc:` in the namespaces it reads, and its `degraded` notes
+say `knowledge: copy_stamps_unread`; `knowledge.access.explain` refuses 503 instead, since
+an unread stamp is no evidence that a source went unverified.
 
 The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
 counts the sources whose copies are withheld and gives the earliest time a deletion is
@@ -1346,6 +1368,12 @@ them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
 ran. The pass also writes them to one log line when any is above zero.
+
+The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
+access list is past the source's bound (one read of the namespace's mirror and one count,
+per namespace with such a source), and once the pass leaves its private scope it adds
+them to the counter `loom.knowledge.access.stale_sources`, which the
+`LoomAccessListStale` alert reads ([access lists](access-lists.md)).
 
 They are read from the stored rows, so every replica answers the same and a restart
 loses nothing:
@@ -2743,6 +2771,15 @@ A reader sees a mirrored document when all of these hold:
    document's owning source read within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` (by
    its `source-id` tag), or that email's domain is in its `domains`, or its `anyone` is
    set.
+
+Search and listing ask one thing more of a copy the list admits only through `domains`
+or `anyone`, an org-wide or link-shared one: unless the source sets `discover_org_wide`,
+they show it only to a reader the list names by owner, email or group, and a read by
+address serves it to every reader the list admits
+([who discovers a copy](access-lists.md#who-discovers-a-copy)). A Drive source keeps a
+domain or `anyone` share only when Drive lets people find the file
+(`allowFileDiscovery`), so its `anyone` copies are public and shown, and its domain copies
+are org-wide and hidden until an administrator sets the switch.
 
 The reader's verified emails are its subject's directory emails that
 `VERIFIED_EMAIL_SQL` admits (an SSO account's or a linked one's,

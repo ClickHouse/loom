@@ -96,8 +96,9 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
     ctx.actual_work["llm_iterative_judge_calls"] = 1
     ctx.search_budget.note_llm_call(1)
     shown = final_hits[:6]
-    # Judged by every namespace the excerpts come from, not the request's alone.
-    with endpoint_posture.carrying(h.namespace for h in shown):
+    # Judged by every namespace the excerpts come from, in the searched org, not the
+    # request's alone: a hit names its namespace only on a search across namespaces.
+    with endpoint_posture.carrying((input.org, h.namespace or input.namespace) for h in shown):
         answered, suggested = await judge_results_iteratively(
             input.query,
             [h.content_excerpt for h in shown],

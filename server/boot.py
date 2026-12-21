@@ -563,6 +563,12 @@ def _knowledge_reports(ch: Any, unfinished: Unfinished) -> Step:
     return reports_boot.mode_step(ch, unfinished)
 
 
+def _corrections(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import corrections_boot
+
+    return corrections_boot.mode_step(ch, unfinished)
+
+
 def _copy_vector_state(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import vector_state_boot
 
@@ -663,6 +669,13 @@ def _copy_sso_links(ch: Any, unfinished: Unfinished) -> Step:
     from server.auth import sso_links
 
     return sso_links.copy_step(ch)
+
+
+def _copy_person_aliases(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its alias step on the head."""
+    from server.auth import alias_rows
+
+    return alias_rows.copy_step(ch)
 
 
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
@@ -963,6 +976,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
     # The knowledge reports' heads, whose ClickHouse rows stay.
     "heads_copied:knowledge_reports": _knowledge_reports,
+    # The corrections' heads, whose ClickHouse rows stay.
+    "heads_copied:corrections": _corrections,
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,
@@ -993,6 +1008,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:scim_users": _copy_scim_users,
     # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
     "table_copied:sso_links": _copy_sso_links,
+    # Every person's email alias, removed ones too; an open erasure deletes its person's
+    # from the head when it resumes (pg_person_aliases.delete). The ClickHouse rows stay.
+    "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for

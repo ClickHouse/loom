@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 280 tables + 8 views + 26 materialized views.
+-- Counts: 283 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (280)
+-- Tables (283)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3393,6 +3393,50 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id, group)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_held_items
+CREATE TABLE IF NOT EXISTS loom.knowledge_held_items
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `match_hmac` String,
+    `item_id` String,
+    `placeholder_ref` String,
+    `kind` LowCardinality(String),
+    `source_name` String DEFAULT '',
+    `revision` UInt64 DEFAULT 0,
+    `chunk_idx` UInt32 DEFAULT 0,
+    `char_starts` Array(UInt32) DEFAULT [],
+    `preview` String DEFAULT '',
+    `sealed_span` String DEFAULT '',
+    `state` LowCardinality(String) DEFAULT 'held',
+    `held_at` DateTime64(3) DEFAULT now64(3),
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `removed` UInt8 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, match_hmac)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_hold_key
+CREATE TABLE IF NOT EXISTS loom.knowledge_hold_key
+(
+    `id` UInt8 DEFAULT 0,
+    `sealed` String,
+    `version` UInt64,
+    `created_at` DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY id
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_ingest_cancels
 CREATE TABLE IF NOT EXISTS loom.knowledge_ingest_cancels
 (
@@ -3438,6 +3482,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_ingestions
     `coverage` String DEFAULT '',
     `warnings` Array(String) DEFAULT [],
     `artifact_sha256` String DEFAULT '',
+    `transcript_sha256` String DEFAULT '',
+    `media` String DEFAULT '',
     `chunks` UInt32 DEFAULT 0,
     `revision` UInt64 DEFAULT 0,
     `doc_version` UInt64 DEFAULT 0,
@@ -3666,7 +3712,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `optout_reaction` String DEFAULT '',
     `updated_by` String DEFAULT '',
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `secret_policy` LowCardinality(String) DEFAULT '',
+    `secret_allow_patterns` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -5793,6 +5841,22 @@ CREATE TABLE IF NOT EXISTS loom.org_retention
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.person_aliases
+CREATE TABLE IF NOT EXISTS loom.person_aliases
+(
+    `org` LowCardinality(String),
+    `person` String,
+    `address` String,
+    `origin` LowCardinality(String),
+    `state` LowCardinality(String),
+    `entered_by` String,
+    `proved_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, person, address)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.policy_decisions

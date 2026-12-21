@@ -119,7 +119,8 @@ def test_a_worker_that_sends_no_budget_field_holds_nothing(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-unpaced"
     )
     turn = _claimed(control_plane_url, worker, org)
-    assert "budget" not in turn and turn["server_features"] == ["budget_reservations"]
+    assert "budget" not in turn
+    assert {"budget_reservations", "contract_v2"} <= set(turn["server_features"])
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
     for op, body in (
         ("knowledge.source.worker.put", {**mine, **_upload("page-1", "The first page.")}),

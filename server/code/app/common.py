@@ -19,6 +19,7 @@ from server.code.app.spans import (
     set_code_span_attributes,
 )
 from server.core.background import create_deferred_task
+from server.core.diagnostics import public_diagnostics
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
 from server.core.relative_paths import without_dot_slashes
@@ -354,7 +355,8 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         # The note names only a non-Loom error's type; this line keeps its ClickHouse code
         # or SQLSTATE.
-        if (org, ns) not in _AS_OF_UNREAD_LOGGED:
+        # Where diagnostics are not public the line is dropped: it keeps no key.
+        if public_diagnostics() and (org, ns) not in _AS_OF_UNREAD_LOGGED:
             _AS_OF_UNREAD_LOGGED.put((org, ns), True)
             logger.warning("code index freshness of %s/%s unread: %s", org, ns, error_summary(err))
         degradations.partial("code_index", "as_of_unread", err)

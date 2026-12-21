@@ -275,6 +275,8 @@ export const PAGE_OP_MIN_ROLE = {
   // and save it. The server also refuses the caller's own subject as the worker subject.
   "knowledge.source.worker_assign": "admin",
   "knowledge.source.worker_assign_preview": "admin",
+  // A source's Explain access, in its details' Access section: namespace admins.
+  "knowledge.access.explain": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

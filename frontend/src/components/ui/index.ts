@@ -17,7 +17,7 @@ export { Unavailable } from "./Unavailable";
 export { TabTrigger } from "./TabTrigger";
 export { TipTarget } from "./TipTarget";
 export { PageHeader, type PageHeaderProps } from "./PageHeader";
-export { fieldError } from "./fieldError";
+export { described, fieldError } from "./fieldError";
 export { Alert, type AlertProps } from "./Alert";
 export { Summary } from "./Summary";
 export { PathSteps } from "./PathSteps";

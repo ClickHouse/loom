@@ -12,7 +12,6 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
-from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.sources import json_object
 
 
@@ -36,12 +35,11 @@ async def head_states(org: str, namespace: str, keys: Iterable[str]) -> dict[str
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    served = sorted(set(keys))
-    if any(is_copy_address(key) for key in served):
-        held = await copy_freshness.withheld(org, [namespace])
-        if namespace in held.unread:
-            raise copy_freshness.StampsUnread("the namespace's copy stamps were not read")
-        served = [key for key in served if not held.hides(namespace, key)]
+    asked = sorted(set(keys))
+    held = await copy_freshness.withheld_at(
+        org, [(namespace, key) for key in asked], refuse_unread=True
+    )
+    served = [key for key in asked if not held.hides(namespace, key)]
     states: dict[str, HeadState] = {}
     with own_write_reads():
         for part in ch_params.chunks(served):

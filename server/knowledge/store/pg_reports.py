@@ -5,22 +5,15 @@ it (`server/knowledge/app/reports_boot.py`). Each read of
 `server/knowledge/store/reports.py` answers from here under the Postgres authority, with
 the same arguments and the same rows.
 
-A report's first version is an insert that a filing of the same report, whose id is a
-hash of the filing, meets as a primary-key conflict (`insert_new`); every later version
-replaces the head under the version it was read at, so a writer that read an older head
-changes nothing (`update_at_version`). Each write runs in a transaction that holds the
-org's report lock shared (`pg.REPORTS_LOCK_KEY`, `record_writes.committed`); each
-transaction of the erasure step `pg_reports.delete` holds it alone.
-
-The row codec keeps what ClickHouse answers: a read returns the ClickHouse columns
-(`COLUMNS`), times naive UTC and arrays as lists. The people's words (`WORDS`) are stored as
-json.dumps of their text, so a NUL in them round-trips. That text is UTF-8, ASCII-escaped
-only when the words hold a lone surrogate, which UTF-8 cannot encode. `search` and
-`resolution_action` are stored as the ASCII JSON text the writer gives. Every other text a
-write binds is checked first: text Postgres cannot store is refused with 422 naming its
-column (`refuse_unstorable`), and a read that binds such text answers as for no row, since
-no row holds it. `person_keys` is computed from the columns a user erasure reads on every
-write (`reports.row_person_keys`).
+The writes and the row codec are those of every head table (`pg_heads.HeadTable`): a
+report's first version is an insert that a filing of the same report, whose id is a hash of
+the filing, meets as a primary-key conflict, and every later version replaces the head under
+the version it was read at. Each write runs in a transaction that holds the org's report
+lock shared (`pg.REPORTS_LOCK_KEY`, `record_writes.committed`); each transaction of the
+erasure step `pg_reports.delete` holds it alone. The reporter's and the maintainers' words
+(`WORDS`) are stored as json.dumps of their text; `search` and `resolution_action` are
+stored as the ASCII JSON text the writer gives. `person_keys` is computed from the columns a
+user erasure reads (`reports.row_person_keys`).
 
 A namespace's reports grow without a cap, so a read that serves a page or a fold walks one
 index in that index's order, under its own predicate, at most `knowledge_reports_scan_cap`
@@ -33,14 +26,12 @@ apply over the walk as parameters.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date
 from typing import Any, NamedTuple, get_args
 
 from server.core import pg
-from server.core.datetimes import as_aware_utc, to_naive_utc
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError
 from server.knowledge.domain.reports import (
     COLUMNS,
     OPEN_STATES,
@@ -50,60 +41,36 @@ from server.knowledge.domain.reports import (
     parse_resolution_action,
     row_person_keys,
 )
+from server.knowledge.store.pg_heads import BIGINT_MAX, HeadTable
 from server.settings import settings
 
 TABLE = "loom.knowledge_reports"
 KEY = ("org", "namespace", "report_id")
 # The reporter's and the maintainers' words, stored as json.dumps of their text.
 WORDS = frozenset({"problem", "suggested_correction", "reason", "resolution_revision"})
-_TIMES = ("created_at", "updated_at")
-_ARRAYS = ("evidence", "related")
-_COUNTS = ("version", "target_version")  # UInt64 in ClickHouse, bigint here
-_BIGINT_MAX = 2**63 - 1  # not a setting: the bigint columns bound it
-# What a write stores: the columns, then the keys computed from them.
-_STORED = (*COLUMNS, "person_keys")
+# The columns that are not text. The counts are UInt64 in ClickHouse.
+_TYPES = {
+    "version": "bigint",
+    "target_version": "bigint",
+    "evidence": "text[]",
+    "related": "text[]",
+    "created_at": "timestamptz",
+    "updated_at": "timestamptz",
+}
+HEADS = HeadTable(TABLE, KEY, COLUMNS, words=WORDS, types=_TYPES, person_keys=row_person_keys)
+refuse_unstorable = HEADS.refuse_unstorable
+copyable = HEADS.copyable
+insert_new = HEADS.insert_new
+update_at_version = HEADS.update_at_version
+latest = HEADS.latest
+copied = HEADS.copied
+copy_columns = HEADS.copy_columns
+copy = HEADS.copy
 
 _SELECT = ", ".join(COLUMNS)
-_LATEST = f"SELECT {_SELECT} FROM {TABLE} WHERE org = $1 AND namespace = $2 AND report_id = $3"
 _LATEST_MANY = (
     f"SELECT {_SELECT} FROM {TABLE} WHERE org = $1 AND namespace = $2 "
     "AND report_id = ANY($3::text[])"
-)
-_INSERT_NEW = (
-    f"INSERT INTO {TABLE} ({', '.join(_STORED)}) "
-    f"VALUES ({', '.join(f'${i}' for i in range(1, len(_STORED) + 1))}) "
-    f"ON CONFLICT ({', '.join(KEY)}) DO NOTHING RETURNING version"
-)
-_UPDATE_AT_VERSION = (
-    f"UPDATE {TABLE} SET "
-    + ", ".join(f"{c} = ${i + 1}" for i, c in enumerate(_STORED) if c not in KEY)
-    + " WHERE "
-    + " AND ".join(f"{c} = ${_STORED.index(c) + 1}" for c in KEY)
-    + f" AND version = ${len(_STORED) + 1} RETURNING 1"
-)
-# The boot's copy of a page: one array a column, a text[] column's as one JSON array text a
-# row, since unnest cannot take a ragged two-dimensional array.
-_COPY_TYPES = {
-    **dict.fromkeys(_STORED, "text"),
-    **dict.fromkeys(_COUNTS, "bigint"),
-    **dict.fromkeys(_TIMES, "timestamptz"),
-}
-_JSON_ARRAYS = (*_ARRAYS, "person_keys")
-_COPY = (
-    f"INSERT INTO {TABLE} ({', '.join(_STORED)}, copied_at) SELECT "
-    + ", ".join(
-        f"ARRAY(SELECT jsonb_array_elements_text(r.{c}::jsonb))::text[]"
-        if c in _JSON_ARRAYS
-        else f"r.{c}"
-        for c in _STORED
-    )
-    + ", now() FROM unnest("
-    + ", ".join(f"${i + 1}::{_COPY_TYPES[c]}[]" for i, c in enumerate(_STORED))
-    + f") AS r({', '.join(_STORED)}) ON CONFLICT ({', '.join(KEY)}) DO NOTHING"
-)
-_COPIED = (
-    f"SELECT copied_at IS NOT NULL FROM {TABLE} "
-    "WHERE org = $1 AND namespace = $2 AND report_id = $3"
 )
 
 
@@ -112,99 +79,12 @@ class ReportsBusy(OverloadedError):
     which a page of an erasure holds, or for the report's row, which another write holds."""
 
 
-def _too_large(row: Mapping[str, Any]) -> str | None:
-    """The first count of `row` past what bigint holds, or None."""
-    return next((c for c in _COUNTS if int(row[c]) > _BIGINT_MAX), None)
-
-
-def refuse_unstorable(row: Mapping[str, Any]) -> None:
-    """ValidationError (422), before any statement, naming the first column of `row` that
-    holds text Postgres cannot store or a count past bigint. The words are stored as JSON,
-    which holds any text."""
-    pg.refuse_unstorable({c: row[c] for c in COLUMNS if c not in WORDS})
-    if (column := _too_large(row)) is not None:
-        raise ValidationError(
-            f"{column} is larger than Postgres stores ({_BIGINT_MAX})", field=column
-        )
-
-
-def copyable(row: Mapping[str, Any]) -> bool:
-    """Whether the boot can copy `row`, a ClickHouse version: no text Postgres cannot
-    store outside the words, and no count past bigint."""
-    return not any(pg.unstorable(row[c]) for c in COLUMNS if c not in WORDS) and (
-        _too_large(row) is None
-    )
-
-
-def _millisecond(value: datetime) -> datetime:
-    """`value` aware UTC, cut to the millisecond as ClickHouse's DateTime64(3) cuts it;
-    timestamptz(3) would round it."""
-    return as_aware_utc(value.replace(microsecond=value.microsecond // 1000 * 1000))
-
-
-def _values(row: Mapping[str, Any]) -> list[Any]:
-    """What a write binds for `row`, in `_STORED`'s order."""
-    out: list[Any] = []
-    for c in COLUMNS:
-        val = row[c]
-        if c in WORDS:
-            text = str(val)
-            # json.dumps escapes a NUL; only a lone surrogate needs the ASCII form.
-            val = json.dumps(text, ensure_ascii=False)
-            if pg.unstorable(val):
-                val = json.dumps(text)
-        elif c in _TIMES:
-            val = _millisecond(val)
-        elif c in _ARRAYS:
-            val = [str(v) for v in val]
-        elif c in _COUNTS:
-            val = int(val)
-        out.append(val)
-    out.append(row_person_keys(row))
-    return out
-
-
-def _out(record: Any) -> dict[str, Any]:
-    """A row read back as the ClickHouse read answers it: the words decoded, times naive
-    UTC, arrays as lists."""
-    row = dict(record)
-    for c, val in row.items():
-        if c in WORDS:
-            row[c] = json.loads(val)
-        elif isinstance(val, datetime):
-            row[c] = to_naive_utc(val)
-        elif c in _ARRAYS:
-            row[c] = list(val)
-    return row
-
-
-async def insert_new(conn: Any, row: Mapping[str, Any]) -> int | None:
-    """`row` as its report's first head; None, writing nothing, when the report has one."""
-    version = await conn.fetchval(_INSERT_NEW, *_values(row))
-    return None if version is None else int(version)
-
-
-async def update_at_version(conn: Any, row: Mapping[str, Any], read_version: int) -> bool:
-    """`row` over its report's head while the head is still at `read_version`; False,
-    writing nothing, once another write changed it or the report is gone."""
-    return await conn.fetchval(_UPDATE_AT_VERSION, *_values(row), int(read_version)) is not None
-
-
-async def latest(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
-    """The report's head, or None when it does not exist."""
-    key = (org, namespace, report_id)
-    if pg.unstorable(key):
-        return None
-    row = await pg.fetchrow(_LATEST, *key)
-    return None if row is None else _out(row)
-
-
 async def latest_many(org: str, namespace: str, report_ids: Sequence[str]) -> list[dict[str, Any]]:
     """The heads of the given reports that exist."""
     ids = [i for i in report_ids if not pg.unstorable(i)]
     if pg.unstorable((org, namespace)) or not ids:
         return []
-    return [_out(r) for r in await pg.fetch(_LATEST_MANY, org, namespace, ids)]
+    return [HEADS.out(r) for r in await pg.fetch(_LATEST_MANY, org, namespace, ids)]
 
 
 async def latest_in(org: str, namespaces: Sequence[str], report_id: str) -> dict[str, Any] | None:
@@ -220,7 +100,7 @@ async def latest_in(org: str, namespaces: Sequence[str], report_id: str) -> dict
         names,
         report_id,
     )
-    return None if row is None else _out(row)
+    return None if row is None else HEADS.out(row)
 
 
 async def reporters(org: str, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
@@ -258,17 +138,6 @@ _OLDEST_FILED = "created_at, report_id"
 _TAKEN_BATCH = 500  # not a setting: a bound on one statement
 
 
-class _Args:
-    """A statement's parameters, numbered as they are bound."""
-
-    def __init__(self, *first: Any) -> None:
-        self.values: list[Any] = list(first)
-
-    def __call__(self, value: Any) -> str:
-        self.values.append(value)
-        return f"${len(self.values)}"
-
-
 class _Walk(NamedTuple):
     """The index a page or a fold reads, in that index's order: its predicate past org
     and namespace with `{}` for each parameter, and the caller's filters the predicate
@@ -281,7 +150,7 @@ class _Walk(NamedTuple):
     holds: frozenset[str] = frozenset()
     kinds: tuple[str, ...] = ()
 
-    def reads(self, args: _Args, columns: str, limit: int) -> list[str]:
+    def reads(self, args: pg.Args, columns: str, limit: int) -> list[str]:
         """The walk's statements, each its index's first `limit` rows in its order."""
         where = self.where.format(*(args(v) for v in self.params))
         wheres = [f"target_kind = '{k}' AND {where}" for k in self.kinds] or [where]
@@ -310,7 +179,7 @@ def _filters(
     parameter, those of the ClickHouse list (`reports._filters`) one for one. None when
     one binds a value no row holds: text Postgres cannot store, or a version past bigint."""
     named = (org, namespace, states, kinds, target_kind, target_key, assignee, reporter)
-    if pg.unstorable(named) or (target_version is not None and target_version > _BIGINT_MAX):
+    if pg.unstorable(named) or (target_version is not None and target_version > BIGINT_MAX):
         return None
     out: dict[str, tuple[str, Any]] = {}
     if states:
@@ -405,7 +274,7 @@ def _fold_walk(f: Mapping[str, tuple[str, Any]], states: Sequence[str]) -> _Walk
     return _Walk(_TARGETED, (), _NEWEST_FILED)
 
 
-def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
+def _walked(walk: _Walk, args: pg.Args, columns: str, cap: int) -> str:
     """The walk as a subquery: its index's first `cap` rows in its order. A subquery with
     a LIMIT is not flattened, so the caller's filters apply over these rows alone."""
     reads = walk.reads(args, columns, cap)
@@ -416,7 +285,7 @@ def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
     return f"{union} ORDER BY {walk.order} LIMIT {args(cap)}"
 
 
-def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: _Args) -> list[str]:
+def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: pg.Args) -> list[str]:
     """The caller's filters the walk's predicate does not hold, bound in `args`."""
     return [sql.format(args(v)) for name, (sql, v) in f.items() if name not in walk.holds]
 
@@ -424,7 +293,7 @@ def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: _Args) -> list[st
 async def _capped(org: str, namespace: str, walk: _Walk, cap: int) -> bool:
     """Whether the walk's range holds more rows than `cap`: index-only reads of at most
     `cap` + 1 rows each."""
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     union = " UNION ALL ".join(f"({r})" for r in walk.reads(args, "1", cap + 1))
     sql = f"SELECT 1 FROM ({union}) w OFFSET {args(cap)} LIMIT 1"
     return await pg.fetchval(sql, *args.values) is not None
@@ -467,12 +336,12 @@ async def list_reports(
     order = _OLDEST_FILED if oldest_first else _NEWEST_CHANGE
     walk = _list_walk(f, states, order)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _LIST_COLUMNS, cap)
     rest = _rest(f, walk, args)
     where = f" WHERE {' AND '.join(rest)}" if rest else ""
     sql = f"SELECT {_LIST_COLUMNS} FROM ({inner}) w{where} ORDER BY {order} LIMIT {args(limit)}"
-    rows = [_out(r) for r in await pg.fetch(sql, *args.values)]
+    rows = [HEADS.out(r) for r in await pg.fetch(sql, *args.values)]
     # A full page says more match by itself; a short one walked to its range's end unless a
     # filter dropped walked rows or the walk read the cap.
     short = len(rows) < limit
@@ -514,7 +383,7 @@ async def fold_by_target(
         return ReportPage([])
     walk = _fold_walk(f, states)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _FOLD_COLUMNS, cap)
     where = " AND ".join([_TARGETED, *_rest(f, walk, args)])
     # `walked` counts the walk's rows before the filters drop any.
@@ -533,7 +402,7 @@ async def fold_by_target(
         " ORDER BY last_reported_at DESC, 1, 2, 3, 4, 5, 6, 7"
         f" LIMIT {args(limit)}"
     )
-    rows = [_out(r) for r in await pg.fetch(sql, *args.values)]
+    rows = [HEADS.out(r) for r in await pg.fetch(sql, *args.values)]
     walked = int(rows[0]["walked"]) if rows else None
     for row in rows:
         del row["walked"]
@@ -560,7 +429,7 @@ async def item_report_refs(
         target_key,
         int(limit),
     )
-    return [_out(r) for r in rows]
+    return [HEADS.out(r) for r in rows]
 
 
 async def copies_at(org: str, namespace: str, target_key: str) -> list[str]:
@@ -593,7 +462,7 @@ async def open_counts(org: str, namespace: str) -> dict[str, Any]:
     from the open index alone."""
     if pg.unstorable((org, namespace)):
         return {"missing": 0, "incorrect": 0, "outdated": 0, "remove": 0, "oldest_at": None}
-    return _out(await pg.fetchrow(_OPEN_COUNTS, org, namespace))
+    return HEADS.out(await pg.fetchrow(_OPEN_COUNTS, org, namespace))
 
 
 # Main's `sipHash64(report_id, day)` order: any order stable for a day serves it. The ids
@@ -614,7 +483,7 @@ async def open_missing(org: str, namespace: str, day: date, limit: int) -> list[
     if pg.unstorable((org, namespace)):
         return []
     rows = await pg.fetch(_OPEN_MISSING, org, namespace, day.isoformat(), int(limit))
-    return [_out(r) for r in rows]
+    return [HEADS.out(r) for r in rows]
 
 
 # The reports a count of the reported targets reads, newest filed first
@@ -653,7 +522,7 @@ async def open_on_targets(org: str, namespace: str, limit: int) -> ReportPage:
     if pg.unstorable((org, namespace)):
         return ReportPage([])
     cap = settings.knowledge_reports_scan_cap
-    rows = [_out(r) for r in await pg.fetch(_OPEN_ON_TARGETS, org, namespace, int(limit), cap)]
+    rows = [HEADS.out(r) for r in await pg.fetch(_OPEN_ON_TARGETS, org, namespace, int(limit), cap)]
     walked = int(rows[0]["walked"]) if rows else 0
     for row in rows:
         del row["walked"]
@@ -675,7 +544,7 @@ async def open_on_memory_claims(
     kept = [c for c in claims if not pg.unstorable(c)]
     if pg.unstorable((org, namespace, reporter)) or not kept:
         return []
-    args = _Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
+    args = pg.Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
     mine = "" if reporter is None else f" AND reporter = {args(reporter)}"
     each, total = args(int(per_claim)), args(int(per_claim) * len(kept))
     rows = await pg.fetch(
@@ -690,7 +559,7 @@ async def open_on_memory_claims(
         f") r WHERE n <= {each} ORDER BY target_key, updated_at DESC, report_id LIMIT {total}",
         *args.values,
     )
-    return [_out(r) for r in rows]
+    return [HEADS.out(r) for r in rows]
 
 
 _TAKEN_IN_ORG = (
@@ -801,30 +670,3 @@ async def taken_by_document(
         if len(batch) < _TAKEN_BATCH:
             return out
         cursor = ("", batch[-1].report_id)
-
-
-async def copied(org: str, namespace: str, report_id: str) -> bool:
-    """Whether the report's head is one the boot copied from ClickHouse, whose versions
-    are still there."""
-    key = (org, namespace, report_id)
-    return not pg.unstorable(key) and bool(await pg.fetchval(_COPIED, *key))
-
-
-def copy_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
-    """What the boot's copy binds for a page of ClickHouse heads, each `copyable`: one
-    array a stored column. Built with the page's read, so it runs while the page before
-    commits."""
-    columns: list[list[Any]] = [[] for _ in _STORED]
-    for row in rows:
-        for i, (c, val) in enumerate(zip(_STORED, _values(row), strict=True)):
-            columns[i].append(json.dumps(val) if c in _JSON_ARRAYS else val)
-    return columns
-
-
-async def copy(conn: Any, columns: list[list[Any]]) -> int:
-    """The boot's copy of a page (`copy_columns`) in one statement; a report that already
-    has a head keeps it. The rows inserted."""
-    if not columns[0]:
-        return 0
-    status = await conn.execute(_COPY, *columns)
-    return int(status.split()[-1])

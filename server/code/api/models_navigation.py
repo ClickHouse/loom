@@ -15,6 +15,7 @@ from server.code.api.models_common import (
     _ResultLessons,
 )
 from server.code.domain.units import CodeUnit
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.outline (one file's declarations with line spans)
@@ -45,7 +46,7 @@ OUTLINE_DEFAULT_KINDS: tuple[str, ...] = (
 )
 
 
-class CodeOutlineInput(_CodeIdentity, _ResultLessons):
+class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyChars):
     """ "What is in this file?" — the question a whole-file read answers at
     the price of the whole file. The outline answers it from the symbol
     table: every declaration in source order with its line span, so the
@@ -115,7 +116,7 @@ class CodeOutlineOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeEnclosingInput(_CodeIdentity, _ResultLessons):
+class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyChars):
     """Batched `path:line` -> enclosing function. Built for the grep shim:
     real grep stays exact, then ONE round-trip names the function every hit
     sits in — the "which function is this line in?" question that otherwise
@@ -210,7 +211,7 @@ class CodeEnclosingOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeTraceInput(_CodeIdentity):
+class CodeTraceInput(_CodeIdentity, ReplyChars):
     """Paste a stack trace / backtrace; get each frame resolved to its
     definition in one call — the incident-workflow entry point. Frames the
     index can't resolve are returned unresolved, never dropped: the frame
@@ -245,7 +246,7 @@ class CodeTraceOutput(BaseModel):
 # ============================================================
 
 
-class CodeExamplesInput(_CodeIdentity):
+class CodeExamplesInput(_CodeIdentity, ReplyChars):
     # The symbol: a qualified name or a `path:line` inside it; ignored when `symbol_id` is set.
     name: str = ""
     # The symbol's id from an earlier code.* answer; wins over `name`.

@@ -14,7 +14,6 @@ import pytest
 
 from server.core.ch import get_client
 from server.memory.store import entity_identity as identity
-from server.transport.mcp_runs import caller_session
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -296,7 +295,7 @@ async def test_a_hidden_name_the_query_names_is_one_line_of_each_text_surface(
     found = await agent.call("search.query", query=query, namespace_scope="this")
     [entry] = found["memory"]["identity"]
     assert entry["asked"] == "todo" and entry["hidden"] is True
-    answer = search_answer(found, {"query": query}, ns, caller_session(None, ""))
+    answer = search_answer(found, {"query": query}, ns)
     text = answer["content"][0]["text"]
     assert line in text.splitlines()
     assert text.count("marked not an entity") == 1

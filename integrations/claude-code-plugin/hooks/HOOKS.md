@@ -1420,9 +1420,10 @@ in.
   and a rename plan runs as sent.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as
-  additionalContext. The server limits hints to one per call and each code
-  to once per session; the hook repeats that limit (six per session) and
-  makes no request of its own.
+  additionalContext. The server sends at most one hint per call and, in each
+  namespace the session calls and for each user it names there, at most six
+  by default, each code once. The hook hands on each code once a session and
+  six lines at most, whatever the namespace, and makes no request of its own.
 - **loom-blast-radius.** After Edit/Write/MultiEdit in a loom-indexed repo,
   diffs the file against HEAD, sends its paths, hunk ranges and function names
   only (`diffHeaders`) and asks code.impact (depth 1) what the touched symbols
@@ -1549,10 +1550,13 @@ in.
   `ignored_args`.
   Injects only unseen records, the home namespace's only when memory is not
   abstaining and retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
-  memory, which holds the line for each name of the prompt a person marked
-  not an entity, gates no plane; its lines open the records, in the room
-  they leave. The text is one header line,
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). When every row the search printed
+  is a decision, `section_meta.decisions` carries the verdict (an older
+  server's carries none, and the decisions are taken). A memories section
+  that cites no memory, which holds the line for each name of the prompt a
+  person marked not an entity, gates no plane; its lines open the records,
+  in the room they leave, and are dropped with them when the decisions'
+  verdict drops them. The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
   tags, one line of note, and the records, each plane's under its tag;
   memories that answer alone are under none, and memories that show the

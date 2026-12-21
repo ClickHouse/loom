@@ -1300,6 +1300,11 @@
           "type": "number",
           "description": "Seconds a repository job's egress tunnel may move no byte before it is closed."
         },
+        "code_egress_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel may reach on a loopback or private address, such as a self-hosted git server or package registry (never a link-local or instance-metadata address); \"\" = none. The tunnel's ports still apply."
+        },
         "code_egress_slot_wait_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
@@ -3979,6 +3984,12 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
+        "knowledge_corrections_scan_cap": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole."
+        },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
           "minimum": 1,
@@ -4093,6 +4104,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all."
+        },
+        "knowledge_identity_alias_max_per_person": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused."
         },
         "knowledge_ingest_enabled": {
           "default": true,
@@ -4304,7 +4322,7 @@
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all."
+          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). A list or fold at an address named without its kind reads up to this many of each kind, then keeps this many. ClickHouse-only reads all."
         },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,
@@ -4368,6 +4386,16 @@
           "minimum": 2,
           "type": "integer",
           "description": "How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order."
+        },
+        "knowledge_secret_policy_default": {
+          "default": "redact",
+          "enum": [
+            "redact",
+            "hold",
+            "refuse"
+          ],
+          "type": "string",
+          "description": "What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document."
         },
         "knowledge_source_absent_share_max": {
           "default": 0.1,
@@ -4447,11 +4475,11 @@
           "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
         },
         "knowledge_source_permission_lag_max_seconds": {
-          "default": 604800,
+          "default": 21600,
           "maximum": 604800,
           "minimum": 60,
           "type": "integer",
-          "description": "Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored before this was lowered is read as this value."
+          "description": "Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens."
         },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,
@@ -4641,10 +4669,82 @@
           "type": "integer",
           "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
         },
+        "knowledge_stt_cap_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of a namespace's daily spend cap transcription may use; past it jobs wait over_budget."
+        },
+        "knowledge_stt_daily_audio_seconds": {
+          "default": 86400,
+          "maximum": 8640000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait over_quota, and 0 transcribes nothing."
+        },
+        "knowledge_stt_jobs_in_flight": {
+          "default": 2,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Transcription calls running at once across the deployment; more jobs wait their turn."
+        },
+        "knowledge_stt_max_media_bytes": {
+          "default": 2147483648,
+          "maximum": 17179869184,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Largest audio or video a job transcribes, in bytes; larger fails too_large before the call. An upload is bound first by knowledge_upload_max_bytes."
+        },
+        "knowledge_stt_max_media_seconds": {
+          "default": 14400,
+          "maximum": 43200,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound that holds is the lower of this and the transcriber's max_media_seconds."
+        },
+        "knowledge_stt_price_per_minute_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "USD per audio minute of a remote transcription route; unset, a remote route is not called and its jobs fail stt_unpriced."
+        },
+        "knowledge_stt_timeout_factor": {
+          "default": 1.0,
+          "maximum": 4.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "A call's deadline: the longest media transcribed times this, plus 300 s; a call past it is cut and retried."
+        },
         "knowledge_text_index_merges": {
           "default": false,
           "type": "boolean",
           "description": "Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process."
+        },
+        "knowledge_transcribe_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "The worker that transcribes audio and video jobs, beside the ingest worker."
+        },
+        "knowledge_transcribe_idle_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start."
+        },
+        "knowledge_transcribe_interval_seconds": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between transcribe passes, and between the fills of a running pass."
         },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
@@ -4657,7 +4757,7 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored."
+          "description": "Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once."
         },
         "knowledge_upload_ttl_seconds": {
           "default": 86400,
@@ -5061,6 +5161,13 @@
           "default": 2.0,
           "type": "number",
           "description": "A rate-limited tool call waits out its Retry-After once and re-checks before returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After, seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses every limited call at once."
+        },
+        "mcp_reply_max_chars": {
+          "default": 48000,
+          "maximum": 1000000,
+          "minimum": 8000,
+          "type": "integer",
+          "description": "Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only lowers it. Common MCP clients move a text over 50,000 characters to a file, and the Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts a reply past about 100,000 characters."
         },
         "mcp_schema_profile": {
           "default": "standard",

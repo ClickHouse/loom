@@ -142,6 +142,12 @@ from server.transport.mcp_tools import (
     plugin_listing,
     tools_follow_loading_header,
 )
+from server.transport.reply_budget import (
+    CONNECTION_REFUSAL,
+    InvalidConnectionParam,
+    bind_connection,
+    connection_reply_chars,
+)
 
 log = logging.getLogger(__name__)
 
@@ -599,7 +605,10 @@ def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
-    return _busy_answer(req, RateLimitedError("initialize rate limit exceeded", retry_after_s=wait))
+    refused = RateLimitedError(
+        "initialize rate limit exceeded", retry_after_s=wait, tier=limited.tier
+    )
+    return _busy_answer(req, refused)
 
 
 def _opened_session(req: dict[str, Any], auth: Any, session_id: str | None) -> str:
@@ -669,7 +678,9 @@ async def _charged_call(
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
+        error = RateLimitedError(
+            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
+        )
         return _early_refused(req, op, auth, error)
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
@@ -800,6 +811,20 @@ async def _with_startup_recall(
     return answer
 
 
+def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dict[str, Any] | None:
+    """Bind the connection's `?reply_chars=` for the request. A malformed value refuses a
+    tool call, whose reply it would bound, as invalid params; any other method runs with no
+    connection value."""
+    try:
+        chars = connection_reply_chars(request.query_params)
+    except InvalidConnectionParam:
+        if method == "tools/call":
+            return _err(req.get("id"), INVALID_PARAMS, CONNECTION_REFUSAL)
+        chars = None
+    bind_connection(chars)
+    return None
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -887,6 +912,8 @@ def attach(app: FastAPI) -> None:
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
+            if (refused := _bound_connection(request, req, method)) is not None:
+                return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
             set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":
@@ -978,7 +1005,8 @@ def attach(app: FastAPI) -> None:
             response.status_code = 429
             response.headers["Retry-After"] = str(wait)
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
-            return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
+            refused = {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait, "tier": rl.tier}
+            return classified(refused, 429)
         session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(
             session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)

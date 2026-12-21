@@ -54,6 +54,15 @@ class ValidationError(LoomError):
     code = "VALIDATION_FAILED"
 
 
+class SecretRefused(ValidationError):
+    """422 SECRET_REFUSED — a document write's text holds a credential-shaped value and
+    the secret policy that applies to it is `refuse`; nothing was stored. `detail.kinds`
+    names the detector kinds, never the values, and `detail.entry` the refused entry of a
+    bulk write. A ValidationError, so a caller that catches that one still does."""
+
+    code = "SECRET_REFUSED"
+
+
 class AuthInvalid(LoomError):
     code = "AUTH_INVALID"
 
@@ -335,6 +344,7 @@ class WrongCell(PreconditionFailed):
 
 ERROR_CODES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
+    "SECRET_REFUSED": SecretRefused,
     "AUTH_INVALID": AuthInvalid,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "RESOURCE_NOT_FOUND": NotFound,

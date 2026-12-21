@@ -77,11 +77,16 @@ def plan_visible(
 ) -> VisibleEdit:
     """The edit `asked` makes of `head`, whose served chunks, read with their text, are
     `chunks`: each entry a detected passage `head` holds now (422 `hidden_passage_unknown`
-    naming the first that is not), `all_current` every one. Spans that do not verify hold
-    no passage. A chunk is served only once every passage it may hold is shown
-    (`hidden_text.reflagged`). Pure."""
+    naming the first that is not), `all_current` every one; a held secret's placeholder
+    is no such passage: it holds no text of the value, which is sealed apart. Spans that
+    do not verify hold no passage. A chunk is served only once every passage it may hold
+    is shown (`hidden_text.reflagged`). Pure."""
     spans = hidden_text.row_spans(head)
-    detected = {s.passage_sha256 for s in spans if s.reason in hidden_text.DETECTED}
+    detected = {
+        s.passage_sha256
+        for s in spans
+        if s.reason in hidden_text.DETECTED and s.reason != hidden_text.HELD
+    }
     chosen = detected if asked == "all_current" else _chosen(asked, detected)
     visible = tuple(sorted(chosen))
     reviewed = sorted(detected)

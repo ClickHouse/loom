@@ -9,9 +9,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.read_envelope import Coverage
+from server.operations.reply_shape import ReplyChars
 
 
-class NamespaceGuideGetInput(BaseModel):
+class NamespaceGuideGetInput(ReplyChars):
     org: str
     namespace: str
     # A past revision to read; 0 (the default) reads the current guide.
@@ -78,7 +79,7 @@ class NamespaceGuideSetOutput(BaseModel):
     current: NamespaceGuideGetOutput | None = None
 
 
-class NamespaceGuideHistoryInput(BaseModel):
+class NamespaceGuideHistoryInput(ReplyChars):
     org: str
     namespace: str
     # Newest revisions to list, at most 200.

@@ -548,6 +548,14 @@ describe("syncCounts", () => {
     expect(syncCounts(sync(turn))).toBe(plain);
   });
 
+  it("the counts name the secrets a turn masked or held and the documents it refused", () => {
+    const turn = { status: "ok", documents_seen: 4, changed: 3 };
+    expect(syncCounts(sync({ ...turn, secrets_masked: 2, secrets_held: 1, documents_refused: 1 }))).toBe(
+      "4 documents listed · 3 written · 2 secrets masked · 1 secret held · 1 refused for a secret",
+    );
+    expect(syncCounts(sync({ ...turn, secrets_masked: 0 }))).toBe("4 documents listed · 3 written");
+  });
+
   it("a suite's refusal has words in the not-converted detail", () => {
     expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
       "held by a required suite: 2; write_refused:LOCKED: 1",
@@ -990,6 +998,7 @@ describe("accessRuleWords", () => {
         policy: "This server does not say who can read the copies.",
         limits: [],
         token: "",
+        bound: "",
         copy: "",
         later: "",
       });
@@ -1001,6 +1010,19 @@ describe("accessRuleWords", () => {
         token: "",
       });
     }
+  });
+
+  it("words a mirrored source's bound, and the cap that cuts a longer one", () => {
+    const words = (permission_lag_bound_s?: number | null, capped?: boolean) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", permission_lag_bound_s, capped }, "namespace")
+        .bound;
+    expect(words(7200)).toBe("Each copy's access list is trusted for 2 hours after the worker read it.");
+    expect(words(21_600, true)).toBe(
+      "Each copy's access list is trusted for 6 hours after the worker read it: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.",
+    );
+    // No bound: a source that is not a mirrored assignment, or a server that does not say.
+    expect(words(null)).toBe("");
+    expect(words(undefined, true)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1032,6 +1054,7 @@ describe("accessRuleWords", () => {
         limits: [],
         // A worker source has no permission listing for a token to read through.
         token: "",
+        bound: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });

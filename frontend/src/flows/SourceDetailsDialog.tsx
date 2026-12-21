@@ -331,7 +331,9 @@ export function SourceDetailsDialog({
               {section === "contract" && <Contract />}
               {section === "access" && (
                 <Access
+                  org={org}
                   namespace={namespace}
+                  caller={caller}
                   detail={detail}
                   exclusions={exclusions}
                   rule={view.rule}
