@@ -603,6 +603,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_edge_memories",
             "loom.entity_triple_rows",
             "loom.entity_triple_memories",
+            "loom.entity_edges",
+            "loom.entity_triples",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",

@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from server.auth import bot_flags
+from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -213,8 +215,11 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     """Insert or raise a grant; lower one only on `replace=true`. Admin-issued grants are
     always active (the admin is the approver),
     so no approval step. A pending elevation the new role does not satisfy
-    is carried forward; one it satisfies is answered by the grant."""
-    return await create_grant(input)
+    is carried forward; one it satisfies is answered by the grant. A grants-only bot
+    grants a person at most its maximum role, and never writes over a wider grant
+    (`bot_flags.check_grant_change`)."""
+    check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
+    return await create_grant(input, check)
 
 
 async def create_grant(
@@ -299,7 +304,8 @@ async def _write_or_lower(
 ) -> datetime:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
-    `_taking_admin`."""
+    `_taking_admin`, once `may_replace` passed the admin's row: before the admin is
+    taken off the repository's other branches, and again as the write reads it."""
 
     async def _write(_row: GrantState | None) -> datetime:
         return await _write_grant(input, subject, may_replace, issuer)
@@ -310,6 +316,8 @@ async def _write_or_lower(
             row = await grants_repo.find_any_grant(input.org, input.namespace, subject)
         if row is None or not _active_admin(row):
             return await _write_grant(input, subject, may_replace, issuer)
+        if may_replace is not None:
+            may_replace(row)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -333,8 +341,6 @@ async def _write_grant(
     # (`issuer`), else the authenticated caller, as grants.approve records the
     # approver. The body's value is honoured only with auth off, where there is no
     # caller to stamp.
-    from server.auth.context import current_auth
-
     auth = current_auth()
     granted_by = issuer or (
         auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
@@ -538,9 +544,11 @@ async def handle_grants_revoke(input: GrantsRevokeInput) -> GrantsRevokeOutput:
     """Mark a grant revoked (revoking a pending request = reject). Idempotent.
 
     Refuses to revoke a namespace's last active admin — that would leave it
-    ownerless; promote a replacement first.
+    ownerless; promote a replacement first. A grants-only bot revokes a person's grant
+    at most its maximum role (`bot_flags.check_grant_change`).
     """
-    return await revoke_grant(input)
+    check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=None)
+    return await revoke_grant(input, check)
 
 
 async def revoke_grant(
@@ -667,6 +675,10 @@ async def _revoke_row(
             latest = await grants_repo.find_any_grant(input.org, input.namespace, subject)
             if latest is None or not _active_admin(latest):
                 done = await _write(latest)
+            elif may_take is not None:
+                # Made admin since the first read: checked before `_taking_admin` takes
+                # the admin off the repository's other branches.
+                may_take(latest)
     if done is None and latest is not None and _active_admin(latest):
         done = await _taking_admin(input, subject, _write)
     if done is None:

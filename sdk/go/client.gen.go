@@ -1259,6 +1259,9 @@ type ConversationUpdateInput = wire.ConversationUpdateInput
 // ConversationUpdateOutput is the response from conversation.update.
 type ConversationUpdateOutput = wire.ConversationUpdateOutput
 
+// CopyReachedOut is a model used by Loom operations.
+type CopyReachedOut = wire.CopyReachedOut
+
 // CopyRule is a model used by Loom operations.
 type CopyRule = wire.CopyRule
 
@@ -15048,6 +15051,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
+	"memory.export_evidence":                 {{"own", "own"}},
 	"memory.for_file":                        {{"include_documents", ""}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}},

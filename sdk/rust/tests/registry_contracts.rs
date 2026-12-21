@@ -3104,6 +3104,11 @@ fn memory_export_evidence() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.export_evidence:held_high"
     );
+    assert_eq!(
+        encoded["own"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.export_evidence:own"
+    );
 }
 #[test]
 fn memory_import_evidence() {
@@ -9322,6 +9327,11 @@ fn erasure_request() {
         "erasure.request:census"
     );
     assert_eq!(
+        encoded["copies_reached"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:copies_reached"
+    );
+    assert_eq!(
         encoded["held_skipped"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.request:held_skipped"
@@ -9441,6 +9451,11 @@ fn erasure_status() {
         encoded["census"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:census"
+    );
+    assert_eq!(
+        encoded["copies_reached"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:copies_reached"
     );
     assert_eq!(
         encoded["storage_clear_at"],

@@ -8,6 +8,7 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import time
 from types import SimpleNamespace
@@ -194,6 +195,30 @@ async def test_a_child_of_a_flagged_bots_token_narrows_as_the_bot_does(world) ->
         )
         assert verify_token(token).bot_flags == flags
         assert d.as_auth("sa:triage-child").bot_flags == flags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [True, False])
+async def test_a_child_of_a_ceiling_bound_call_stays_ceiling_bound(world, bound: bool) -> None:
+    """Fails when a token minted under a strict bot's call for a person reads code past the
+    bot's roles, or when any other token's child is narrowed to its claim's code reads."""
+    world["grants"][(ORG, "a", "alice")] = Role.WRITER
+    parent = _scoped()
+    if bound:  # as `gateway.effective_auth` makes it for a strict bot acting for alice
+        parent = dataclasses.replace(parent, subject="alice", creator="alice", ceiling_bound=True)
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=3600,
+        is_service_account=True,
+    )
+    token = d.mint("sa:child-1")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims.get("ceiling_bound") is (True if bound else None)
+    assert verify_token(token).ceiling_bound is bound
+    assert d.as_auth("sa:child-1").ceiling_bound is bound
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:

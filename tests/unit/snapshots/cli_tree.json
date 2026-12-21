@@ -315,7 +315,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |\ngit-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |\ngit-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom sources catalog` prints each source's catalogue card in a namespace, and with\n`--lint` the findings on its texts (`loom sources --help`).\n\n`loom live source add` connects a live source, reading its credential from a file,\nstandard input or an environment variable, never an argument; `set-spec` and `approve`\nstore and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and\nchange it, and `loom live query` runs one of its named operations (`loom live --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -18666,7 +18666,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, its held values listed, released or purged, a Zoom source's recording links\nturned on or off, and a Slack source's opt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources held --namespace eng --name wiki\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, its held values listed, released or purged, a Zoom source's recording links\nturned on or off, a Slack source's opt-out reaction set or cleared, and the catalogue's\ncards printed with their lint findings.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources held --namespace eng --name wiki\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n  loom sources catalog --namespace eng --lint\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source, and `catalog` the cards of the sources the caller reads;\nevery other command needs a namespace admin. A change that deletes stored documents is\npreviewed first and confirmed with the source's name and the preview's hash; turning\nrecording links on and setting an opt-out reaction are confirmed with the source's name.\nAdding a source, its items or channels, and letting an excluded document back in are the\nserver CLI's `loom knowledge source` (in the server package and image; it reaches a remote\nserver with --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -20844,6 +20844,179 @@
            "metavar": "ID"
           }
          ]
+        },
+        "catalog": {
+         "prog": "loom sources catalog",
+         "usage": null,
+         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, then the repository document sets and each namespace's\nlargest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:\n`refuse` keeps a text from being saved or served, `advise` does not. --source and --kind\nkeep the sources named. --json prints the operation's answers as one JSON array, one\nanswer per page read, each card with only the parts this command prints and no items, or\na refusal's code and detail.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "command": "loom sources catalog"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "sources",
+            "kinds",
+            "lint",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace to read (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "sources",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "keep this source; repeat for more",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kinds",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "keep the sources of this kind, such as slack; repeat for more",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--lint"
+           ],
+           "dest": "lint",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "add the findings on each card's texts",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answers",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -20852,7 +21025,8 @@
         "links": "loom sources links",
         "optout-reaction": "loom sources optout-reaction",
         "rules": "loom sources rules",
-        "held": "loom sources held"
+        "held": "loom sources held",
+        "catalog": "loom sources catalog"
        },
        "choices_help": [
         {
@@ -20884,6 +21058,1560 @@
          "dest": "held",
          "help": "list a source's held values; release or purge one",
          "metavar": "held"
+        },
+        {
+         "dest": "catalog",
+         "help": "print the catalogue's cards and, with --lint, their findings",
+         "metavar": "catalog"
+        }
+       ]
+      }
+     ]
+    },
+    "live": {
+     "prog": "loom live",
+     "usage": null,
+     "description": "`loom live`: connect a live source and run one of its named operations.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-env LIVE_PASSWORD\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n  loom live source approve --namespace analytics --name events --digest <digest>\n  loom live source list --namespace analytics\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `loom live source`\nregisters, checks, rotates and removes a live source and stores and approves its spec, as\na namespace admin; its `list` and `loom live query` need a reader of the namespace. A\ncredential is read from a file, standard input or an environment variable, never from an\nargument. Each command prints the server's own words for a refusal and the fix it names.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "live_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "live_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "source": {
+         "prog": "loom live source",
+         "usage": null,
+         "description": "A live source is a database Loom reads at query time through the operations of its\napproved spec. Each subcommand calls one operation, named in its help. Fields that have no\nflag are field tokens, typed by the operation: `name=text`, `name:=json`.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "source_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "source_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "add": {
+             "prog": "loom live source add",
+             "usage": null,
+             "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nNeeds a namespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": false,
+             "allow_abbrev": false,
+             "defaults": {
+              "command": "loom live source add",
+              "tokens_op": "live.source.add",
+              "secret_fields": [
+               "credential"
+              ],
+              "stdin_options": [
+               "credential_file"
+              ]
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "engine",
+                "credential_file",
+                "credential_env",
+                "credential"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "credential_file",
+                "credential_env"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--engine"
+               ],
+               "dest": "engine",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the database engine (default: the server's)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--credential-file"
+               ],
+               "dest": "credential_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "read the credential from this file, or from standard input with -",
+               "metavar": "PATH"
+              },
+              {
+               "option_strings": [
+                "--credential-env"
+               ],
+               "dest": "credential_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "read the credential from this environment variable",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--credential"
+               ],
+               "dest": "credential",
+               "action": "_RefuseInline",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "refused: a credential is read from --credential-file or --credential-env only",
+               "metavar": "REFUSED"
+              }
+             ]
+            },
+            "set-spec": {
+             "prog": "loom live source set-spec",
+             "usage": null,
+             "description": "Store a live source's spec, its named operations, for approval\n(live.source.set_spec). It prints the spec's digest, what approving it adds, changes and\nremoves, the hosts approving it lets the live broker reach, and the command that approves\nit. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.\n\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A --spec-file that is not a JSON object also exits 2.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live source set-spec",
+              "tokens_op": "live.source.set_spec",
+              "stdin_options": [
+               "spec_file"
+              ]
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "spec_file"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--spec-file"
+               ],
+               "dest": "spec_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the spec as JSON; - reads standard input",
+               "metavar": "PATH"
+              }
+             ]
+            },
+            "approve": {
+             "prog": "loom live source approve",
+             "usage": null,
+             "description": "Approve a live source's pending spec by the digest set-spec printed\n(live.source.approve). Loom runs each operation with its golden parameters first; the\nspec serves once they pass. Needs a namespace admin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live source approve"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "digest"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--digest"
+               ],
+               "dest": "digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the digest set-spec printed",
+               "metavar": null
+              }
+             ]
+            },
+            "check": {
+             "prog": "loom live source check",
+             "usage": null,
+             "description": "Run a live source's checklist again (live.source.check) and print its state and each\nfailed check with the statement that fixes it. Needs a namespace admin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A check that failed also exits 1.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live source check"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              }
+             ]
+            },
+            "list": {
+             "prog": "loom live source list",
+             "usage": null,
+             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when it was last checked, its host and login to a namespace admin, and each\noperation you may call with its probe state.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live source list",
+              "tokens_op": "live.source.list"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              }
+             ]
+            },
+            "rotate": {
+             "prog": "loom live source rotate",
+             "usage": null,
+             "description": "Replace a live source's credential (live.source.rotate). Loom runs the checklist with the\nnew credential before it stores it; a failing check keeps the old one. The credential is\nread from --credential-file PATH (- reads standard input) or --credential-env NAME, never\nfrom an argument: an argument that is no option of this command and no field of the op, a\nmisspelt one included, exits 2 unshown, since it may be the credential. Needs a namespace\nadmin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, an argument that is\nno option and no field, or no credential, also exits 2.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": false,
+             "allow_abbrev": false,
+             "defaults": {
+              "command": "loom live source rotate",
+              "tokens_op": "live.source.rotate",
+              "secret_fields": [
+               "credential"
+              ],
+              "stdin_options": [
+               "credential_file"
+              ]
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "credential_file",
+                "credential_env",
+                "credential"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "credential_file",
+                "credential_env"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--credential-file"
+               ],
+               "dest": "credential_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "read the credential from this file, or from standard input with -",
+               "metavar": "PATH"
+              },
+              {
+               "option_strings": [
+                "--credential-env"
+               ],
+               "dest": "credential_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "read the credential from this environment variable",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--credential"
+               ],
+               "dest": "credential",
+               "action": "_RefuseInline",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "refused: a credential is read from --credential-file or --credential-env only",
+               "metavar": "REFUSED"
+              }
+             ]
+            },
+            "remove": {
+             "prog": "loom live source remove",
+             "usage": null,
+             "description": "Remove a live source and its stored credential (live.source.remove). Without --confirm it\nprints what would be removed and the command that removes it, and changes nothing; with\n--confirm and the source's name again it removes it. Needs a namespace admin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A source that is not there also exits 1, and a --confirm that is not the name\nexits 2.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live source remove"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "confirm"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--confirm"
+               ],
+               "dest": "confirm",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the source's name again, to remove it",
+               "metavar": "NAME"
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "add": "loom live source add",
+            "set-spec": "loom live source set-spec",
+            "approve": "loom live source approve",
+            "check": "loom live source check",
+            "list": "loom live source list",
+            "rotate": "loom live source rotate",
+            "remove": "loom live source remove"
+           },
+           "choices_help": [
+            {
+             "dest": "add",
+             "help": "register or change a live source",
+             "metavar": "add"
+            },
+            {
+             "dest": "set-spec",
+             "help": "store a spec for approval",
+             "metavar": "set-spec"
+            },
+            {
+             "dest": "approve",
+             "help": "approve the pending spec by its digest",
+             "metavar": "approve"
+            },
+            {
+             "dest": "check",
+             "help": "run the checklist again",
+             "metavar": "check"
+            },
+            {
+             "dest": "list",
+             "help": "list the namespace's live sources",
+             "metavar": "list"
+            },
+            {
+             "dest": "rotate",
+             "help": "replace the credential",
+             "metavar": "rotate"
+            },
+            {
+             "dest": "remove",
+             "help": "remove a live source",
+             "metavar": "remove"
+            }
+           ]
+          }
+         ]
+        },
+        "query": {
+         "prog": "loom live query",
+         "usage": null,
+         "description": "Run one named operation of a live source (live.query) and print its estimate and rows.\nName it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source\nlist` shows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names. --estimate-only asks for the estimate\nalone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH\n(- reads standard input) sends a JSON array of calls as written, each with its `op` and\n`params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "command": "loom live query",
+          "namespace": null
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "address",
+            "params"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "calls_json",
+            "estimate_only",
+            "max_rows",
+            "max_age_s",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "address",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "?",
+           "type": null,
+           "required": false,
+           "help": "<namespace>/<live source>/<operation>, as a catalogue hit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "params",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "*",
+           "type": null,
+           "required": null,
+           "help": "name=text, or name:=json for a typed value",
+           "metavar": "PARAM"
+          },
+          {
+           "option_strings": [
+            "--calls-json"
+           ],
+           "dest": "calls_json",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a JSON array of calls, sent as written, in place of the address; - reads standard input",
+           "metavar": "PATH"
+          },
+          {
+           "option_strings": [
+            "--estimate-only"
+           ],
+           "dest": "estimate_only",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "answer the estimate alone; read no rows",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--max-rows"
+           ],
+           "dest": "max_rows",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_docs:positive",
+           "required": false,
+           "help": "return at most N rows",
+           "metavar": "N"
+          },
+          {
+           "option_strings": [
+            "--max-age-s"
+           ],
+           "dest": "max_age_s",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_live:_seconds",
+           "required": false,
+           "help": "the oldest cached answer to take, in seconds; 0 reads the source",
+           "metavar": "S"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "source": "loom live source",
+        "query": "loom live query"
+       },
+       "choices_help": [
+        {
+         "dest": "source",
+         "help": "register, approve, check, list, rotate and remove a live source",
+         "metavar": "source"
+        },
+        {
+         "dest": "query",
+         "help": "run one named operation of a live source",
+         "metavar": "query"
         }
        ]
       }
@@ -56400,7 +58128,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Skip the namespace's typed edges (operator_edges → relates_to); shared-entity links are still written.",
+       "help": "Skip the namespace's typed edges (operator_edges → relates_to); shared-entity links are still written. An import of such a bundle with --prune retracts no link.",
        "metavar": null
       },
       {
@@ -56657,7 +58385,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune; write nothing",
+       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune and the links it would retract; write nothing",
        "metavar": null
       },
       {
@@ -56717,7 +58445,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Do not re-create the bundle's relates_to edges with memory.link.",
+       "help": "Do not re-create the bundle's relates_to edges with memory.link, and retract none with --prune.",
        "metavar": null
       },
       {
@@ -56732,7 +58460,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
+       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. Also retracts this caller's own row of each link an earlier import wrote that is no longer in the bundle, when both its keys are in the bundle or pruned by this run and the export marked its typed links complete. With --dry-run, lists the rows it would delete and the links it would retract.",
        "metavar": null
       }
      ]
@@ -64298,7 +66026,11 @@
             "max_agents",
             "agent_claim",
             "platform_admin",
-            "replace"
+            "read_only",
+            "grants_only",
+            "acting_for",
+            "replace",
+            "clear_flags"
            ]
           }
          ],
@@ -64540,6 +66272,57 @@
           },
           {
            "option_strings": [
+            "--read-only"
+           ],
+           "dest": "read_only",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Every role capped at viewer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--grants-only"
+           ],
+           "dest": "grants_only",
+           "action": "_StoreAction",
+           "default": null,
+           "const": "viewer",
+           "choices": [
+            "viewer",
+            "writer"
+           ],
+           "nargs": "?",
+           "type": null,
+           "required": false,
+           "help": "Manages grants for persons up to MAX_ROLE (default viewer) and reads nothing",
+           "metavar": "MAX_ROLE"
+          },
+          {
+           "option_strings": [
+            "--acting-for"
+           ],
+           "dest": "acting_for",
+           "action": "_StoreAction",
+           "default": "attribution",
+           "const": null,
+           "choices": [
+            "attribution",
+            "strict"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "strict: acting for a person reads only what that person may read, within the bot's roles",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--replace"
            ],
            "dest": "replace",
@@ -64550,7 +66333,22 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Replace a bot of the same name",
+           "help": "Replace a bot of the same name; its earlier tokens end",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--clear-flags"
+           ],
+           "dest": "clear_flags",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Over a saved bot (--replace, or a disabled one of the name): drop the flags and attributes it carries that this command leaves out",
            "metavar": null
           }
          ]
@@ -72436,6 +74234,7 @@
     "audit": "loom audit",
     "erasure": "loom erasure",
     "sources": "loom sources",
+    "live": "loom live",
     "memory": "loom memory",
     "namespace": "loom namespace",
     "instructions": "loom instructions",
@@ -72632,8 +74431,13 @@
     },
     {
      "dest": "sources",
-     "help": "Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
+     "help": "Read and change one source's retention and exclusion rules, previewed and confirmed, turn a Zoom source's recording links on or off, and print the catalogue's cards with their lint findings (`loom sources --help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
      "metavar": "sources"
+    },
+    {
+     "dest": "live",
+     "help": "Connect a live source, approve its spec by digest, check, rotate and remove it, and run one of its named operations (`loom live --help`).",
+     "metavar": "live"
     },
     {
      "dest": "memory",
