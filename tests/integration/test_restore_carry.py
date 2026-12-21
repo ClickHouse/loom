@@ -1103,6 +1103,108 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     assert statuses == ([skipped] * 3 if again else expected)
 
 
+@pytest.mark.parametrize("op", ["memory.delete", "memory.delete_version"])
+@pytest.mark.parametrize("order", ["derived tables first", "memory tables first"])
+async def test_a_delete_a_split_backup_copied_across_leaves_none_of_the_value_live(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    op: str,
+) -> None:
+    """After the point the store wrote a long value of a key and deleted it, by a
+    memory.delete or a memory.delete_version of that value. The backup copied the search
+    rows and chunks of the value and then, after the delete, the memory tables, which
+    hold its tombstone; or it copied the memory tables while a short value written before
+    the point was the head, and then the search rows and chunks of the long one. Either
+    way the copy serves the long value's text without its head, and the apply retires
+    it, as the delete did: under the store's tombstone the rows derived from the key,
+    over the short head its tombstone and the chunks of the value it lacks. The dry run
+    counts them and leaves them, and a second apply finds none left."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"across-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    derived = ("memory_embeddings", "memory_chunks")
+    memory_first = order == "memory tables first"
+    if memory_first:
+        await o.call("memory.set", {**k, "value": "a short head"})
+        await asyncio.sleep(1.1)  # its second is before the point's
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES} if memory_first else {}
+    # Longer than a search row's excerpt: it is chunked too.
+    value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
+    written = await o.call("memory.set", {**k, "value": value})
+    backup |= {t: _rows(ch_client, o.org, t) for t in derived}
+    held_to = {"version": written["version"]} if op == "memory.delete_version" else {}
+    assert (await o.call(op, {**k, **held_to}))["tombstoned"]
+    if not memory_first:
+        backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in derived}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    live = {
+        "search": "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND position(content_excerpt, {s:String}) > 0",
+        "chunks": "SELECT count() FROM loom.memory_chunks FINAL WHERE org = {o:String} "
+        "AND parent_memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND position(content, {s:String}) > 0",
+    }
+
+    def held() -> dict[str, int]:
+        return {t: _count(ch_client, sql, o.org, k=key, s=_HEAD_SECRET) for t, sql in live.items()}
+
+    async def traced() -> list[str]:
+        body = {**k, "query": _HEAD_SECRET, "top_k": 20}
+        hits = (await o.call("memory.search_trace", body))["results"]
+        return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
+
+    copied = held()
+    assert all(copied.values()), copied
+    assert await traced()
+    assert await o.served("u", key) is memory_first  # the short head
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        statuses.append(line.split(": ", 1)[1])
+        assert held() == ({"search": 0, "chunks": 0} if apply else copied), out
+        assert bool(await traced()) is not apply, out
+    assert not await o.served("u", key)
+    retired = "only the rows derived from the key: the copy holds it deleted"
+    issued = ["would issue", "issued"]
+    if not memory_first:
+        issued = [f"{status}, {retired}" for status in issued]
+    assert statuses == [*issued, "skipped: deleted in the copy"]
+
+
 @pytest.mark.parametrize(
     "shape", ["hashed", "placeholder hash", "a copy at the head", "redacted after the apply"]
 )

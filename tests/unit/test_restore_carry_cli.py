@@ -987,22 +987,24 @@ def test_a_carried_delete_tombstones_only_an_older_live_head(
 
 _RETIRED = "issued, " + restore_carry._DERIVED_ROWS
 _NO_KEY = "skipped: the copy does not hold the key"
+_DELETED = "skipped: deleted in the copy"
 
 
+@pytest.mark.parametrize("tombstoned", [False, True])
 @pytest.mark.parametrize(
-    ("vectors", "chunks", "memory_type", "held", "status"),
+    ("vectors", "chunks", "memory_type", "held", "retired"),
     [
-        ([], [], "semantic", None, _NO_KEY),
-        ([{"lowest": 12}], [], "semantic", None, _NO_KEY),  # a later write's
-        ([], [{"user_id": "u2"}], "semantic", None, _NO_KEY),  # another user's
-        ([{"lowest": 3}], [], "semantic", False, _NO_KEY),
-        ([{"lowest": 3}], [], "semantic", True, _RETIRED),
-        ([], [{"user_id": "-"}], "semantic", True, _RETIRED),
-        ([], [], "decision", True, _RETIRED),
-        ([], [], "procedural", True, _RETIRED),
+        ([], [], "semantic", None, False),
+        ([{"lowest": 12}], [], "semantic", None, False),  # a later write's
+        ([], [{"user_id": "u2"}], "semantic", None, False),  # another user's
+        ([{"lowest": 3}], [], "semantic", False, False),
+        ([{"lowest": 3}], [], "semantic", True, True),
+        ([], [{"user_id": "-"}], "semantic", True, True),
+        ([], [], "decision", True, True),
+        ([], [], "procedural", True, True),
     ],
 )
-def test_a_delete_of_a_key_the_copy_holds_no_row_of_retires_what_was_derived_from_it(
+def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derived_from_it(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1010,14 +1012,17 @@ def test_a_delete_of_a_key_the_copy_holds_no_row_of_retires_what_was_derived_fro
     chunks: list[dict[str, Any]],
     memory_type: str,
     held: bool | None,
-    status: str,
+    retired: bool,
+    tombstoned: bool,
 ) -> None:
-    """The copy holds no row of k1, which the store deleted at version 10. When the batch's
-    read finds a live search row of the key below that tombstone, a live memory.set chunk
-    of its user or of none, or the key is a kind's or a procedure's, whose records or runs
-    `retire_headless` reads itself, the apply retires them below the tombstone (`held`
-    None: it is not asked), and says so when it held any; the key's older delete finds that
-    done, in the dry run as in the apply."""
+    """The copy holds no row of k1, which the store deleted at version 10, or only the
+    store's tombstone of it, which a backup that copied the derived tables before the
+    delete and loom.memory after holds. When the batch's read finds a live search row of
+    the key below that tombstone, a live memory.set chunk of its user or of none, or the
+    key is a kind's or a procedure's, whose records or runs `retire_headless` reads
+    itself, the apply retires them below the tombstone (`held` None: it is not asked), and
+    says so when it held any; the key's older delete finds that done, in the dry run as in
+    the apply."""
     from server.memory.app import handlers
 
     asked: list[tuple[Any, ...]] = []
@@ -1037,15 +1042,18 @@ def test_a_delete_of_a_key_the_copy_holds_no_row_of_retires_what_was_derived_fro
         .on("FROM loom.procedure_runs", [first_run])
     )
     copy = _Copy(monkeypatch, ch)
+    copy.heads = {"k1": _head(10, tombstoned=True) if tombstoned else None}
     monkeypatch.setattr(handlers, "retire_headless", retire)
     newest = _delete(AFTER, "k1", version=10) | {"memory_type": memory_type}
     path = _record(tmp_path, newest | {"version": 8}, newest)
+    rows = restore_carry._DELETED_ROWS if tombstoned else restore_carry._DERIVED_ROWS
+    left = _DELETED if tombstoned else _NO_KEY
     for apply in (False, True):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
-        shown = status.replace("issued", "would issue", 1) if not apply else status
-        assert f"v8 at {_iso(AFTER)}: {shown}\n" in out, out
-        assert f"v10 at {_iso(AFTER)}: {_NO_KEY}\n" in out, out
+        status = f"{'issued' if apply else 'would issue'}, {rows}" if retired else left
+        assert f"v8 at {_iso(AFTER)}: {status}\n" in out, out
+        assert f"v10 at {_iso(AFTER)}: {left}\n" in out, out
     identity = ("o", "n", "a", "u1", "-", "k1")
     calls = [(identity, frozenset({memory_type}), 10, apply) for apply in (False, True)]
     assert asked == ([] if held is None else calls)
@@ -1647,9 +1655,9 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     swept = [_delete(AFTER, k) | {"swept": "blacklist.sweep:p-1"} for k in ("k1", "k2")]
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
-    # strictly).
+    # strictly, by the sweep's time).
     marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}@10/1"}
-    assert calls == [marked] * 2
+    assert calls == [marked | {"before": AFTER.replace(tzinfo=None)}] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -1746,7 +1754,7 @@ def test_a_tombstone_an_earlier_apply_stopped_after_is_finished_and_then_trusted
     copy = _Copy(monkeypatch, _carry_log(carried))
     retired: list[Any] = []
 
-    async def retire_tombstoned(tombstone: Any) -> None:
+    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
         retired.append(tombstone)
 
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
@@ -1864,6 +1872,8 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     traces: list[str] = []
 
     async def carry_tombstone(head: Any, **kwargs: Any) -> int:
+        # Bounded by the delete's time: a copy's head older than v20 lacks its chunks.
+        assert kwargs["before"] == AFTER.replace(tzinfo=None)
         traces.append(kwargs["trace"])
         return 41
 
@@ -1913,7 +1923,7 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
     # Its finish is the entry of its kind's: either delete of the key reads it as its own.
     copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
-    monkeypatch.setattr(handlers, "retire_tombstoned", lambda head: asyncio.sleep(0))
+    monkeypatch.setattr(handlers, "retire_tombstoned", lambda head, before: asyncio.sleep(0))
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert "issued: finished an earlier apply's tombstone" in capsys.readouterr().out
 
@@ -1937,7 +1947,7 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
 
     retired: list[str] = []
 
-    async def retire_tombstoned(tombstone: Any) -> None:
+    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
         retired.append(tombstone.key)
 
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
@@ -1976,7 +1986,7 @@ def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_e
     copy = _Copy(monkeypatch, _carry_log(carried))
     retired: list[Any] = []
 
-    async def retire_tombstoned(tombstone: Any) -> None:
+    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
         retired.append(tombstone)
 
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)

@@ -1123,22 +1123,27 @@ async def handle_memory_delete(
     )
 
 
-async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> None:
+async def carry_tombstone(
+    existing: Any, *, expire_reason: str, trace: str, before: datetime
+) -> None:
     """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
     delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, what was derived from it retired strictly, as the delete retired it
-    (`_carried_retire`), and no announcement: receivers heard of the delete when it was
-    made. The refusal is the apply's to write."""
+    by `before` (`_carried_retire`), and no announcement: receivers heard of the delete
+    when it was made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
-    await _carried_retire(existing, version=version, trace=trace)
+    await _carried_retire(existing, version=version, trace=trace, before=before)
 
 
-async def retire_tombstoned(tombstone: Any) -> None:
+async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
     """Retire what was derived from the row `tombstone` removed, the tombstone holding its
-    columns, strictly and as its trace's delete retired it (`_carried_retire`): `loom
-    restore-carry` finishes a tombstone an earlier apply wrote and stopped after."""
-    await _carried_retire(tombstone, version=tombstone.version, trace=tombstone.source_trace)
+    columns, strictly and as its trace's delete retired it by `before`
+    (`_carried_retire`): `loom restore-carry` finishes a tombstone an earlier apply wrote
+    and stopped after."""
+    await _carried_retire(
+        tombstone, version=tombstone.version, trace=tombstone.source_trace, before=before
+    )
 
 
 async def retire_headless(
@@ -1150,19 +1155,19 @@ async def retire_headless(
     apply: bool,
 ) -> bool:
     """What the deletes of `key` retired, the last of them tombstoning it at `version` and
-    `before` (naive UTC, to the second), when a restored copy holds no row of the key: a
-    backup that copied loom.memory before the key was written and the derived tables after
-    holds rows of a value the copy lacks, which search serves without a head. As
-    `_retire_derived` retires them, strictly, and none a later write made but in the last
-    delete's own second, which its time names no closer: the key's search rows below
-    `version`; its user's memory.set chunks created by `before` that no live head of the
-    copy writes (`copy_heads_chunks`: no row of the key is left to tell its own by); and, by
+    `before` (naive UTC, to the second), when a restored copy holds no live row of the key:
+    a backup that copied loom.memory before the key was written and the derived tables
+    after, or the derived tables before a delete and loom.memory after it, holds rows of a
+    value the copy lacks, which search serves without a head. As `_retire_derived` retires
+    them, strictly, and none a later write made but in the last delete's own second, which
+    its time names no closer: the key's search rows below `version`; its user's memory.set
+    chunks created by `before` that no live head of the copy writes
+    (`retire_unheaded_chunks`: no live row of the key is left to tell its own by); and, by
     the deleted rows' `memory_types`, a kind's active records its writer wrote below
     `version` and a procedure's runs recorded by `before`. Without `apply`, counted and
     left. Returns whether the copy held any. `loom restore-carry` runs it on the ClickHouse
     authority only."""
     import server.memory.store as memory_repo
-    from server.memory.app import set_chunks as _set_chunks
 
     org, namespace, agent, user_id, session_id, memory_key = key
     ch = get_client()
@@ -1171,17 +1176,7 @@ async def retire_headless(
     if vectors and apply:
         ts = datetime.now(UTC).replace(tzinfo=None)
         await memory_repo.tombstone_embeddings_for_key(*key, ts=ts, version=version, ch=ch)
-    chunks = await _set_chunks.tombstone_set_chunks(
-        org=org,
-        namespace=namespace,
-        memory_key=memory_key,
-        user_id=str(user_id or "-"),
-        keep=await _set_chunks.copy_heads_chunks(key, None),
-        ch=ch,
-        strong=True,
-        apply=apply,
-        before=before,
-    )
+    chunks = await retire_unheaded_chunks(key, before=before, apply=apply)
     held = 0
     for schema in sorted({KINDS[t].schema for t in memory_types if t in KIND_TYPES}):
         held += await memory_repo.close_writer_records(
@@ -1201,16 +1196,52 @@ async def retire_headless(
     return vectors or chunks > 0 or held > 0
 
 
-async def _carried_retire(row: Any, *, version: int, trace: str | None) -> None:
+async def retire_unheaded_chunks(
+    key: tuple[str, str, str, str, str, str], *, before: datetime, apply: bool
+) -> int:
+    """The memory.set chunks of `key`'s user, and those of none, created by `before`
+    (naive UTC, to the second) that no live head of a restored copy writes
+    (`copy_heads_chunks`), retired strictly: those of a value of the key the copy lacks,
+    which a backup that copied loom.memory before the value was written and the chunk
+    table after holds, and a delete of the key by `before` retired. Without `apply`,
+    counted and left. Returns how many."""
+    from server.memory.app import set_chunks as _set_chunks
+
+    org, namespace, _agent, user_id, _session_id, memory_key = key
+    return await _set_chunks.tombstone_set_chunks(
+        org=org,
+        namespace=namespace,
+        memory_key=memory_key,
+        user_id=str(user_id or "-"),
+        keep=await _set_chunks.copy_heads_chunks(key, None),
+        ch=get_client(),
+        strong=True,
+        apply=apply,
+        before=before,
+    )
+
+
+async def _carried_retire(row: Any, *, version: int, trace: str | None, before: datetime) -> None:
     """`_retire_derived` of a delete `loom restore-carry` carries, strict: one whose trace
     names the version a memory.delete_version checked retires only the chunks of the
-    removed value, as that op does, so another row's value of the key keeps its own."""
-    from server.memory.domain.delete_marks import restore_carry_delete
+    removed value, as that op does, so another row's value of the key keeps its own. A
+    copy's head older than the checked version is not that value: a backup that copied
+    loom.memory before the version was written and the chunk table after holds its
+    chunks, which the head's passages do not name, so those of the key no live head of the
+    copy writes, created by `before`, the time of the delete, go too
+    (`retire_unheaded_chunks`)."""
+    from server.memory.domain.delete_marks import restore_carry_copied, restore_carry_delete
+    from server.memory.store.rows import identity_key
 
     carried = restore_carry_delete(trace)
-    checked = carried is not None and carried[1] is not None
-    op = "memory.delete_version" if checked else "memory.delete"
-    await _retire_derived(row, version=version, op=op, only_its_chunks=checked, strict=True)
+    checked = None if carried is None else carried[1]
+    op = "memory.delete_version" if checked is not None else "memory.delete"
+    await _retire_derived(
+        row, version=version, op=op, only_its_chunks=checked is not None, strict=True
+    )
+    copied = restore_carry_copied(trace)
+    if checked is not None and copied is not None and copied < checked:
+        await retire_unheaded_chunks(identity_key(row), before=before, apply=True)
 
 
 async def handle_memory_delete_version(

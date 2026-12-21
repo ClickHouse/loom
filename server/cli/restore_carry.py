@@ -67,8 +67,9 @@ _VALUE_KEPT = "its value kept, which the store's head still serves"
 _NOT_HELD = "skipped: the copy does not hold the version"
 # A redaction of a version the copy does not hold (`_absent_version`).
 _KEY_ROWS = "only the rows its key and text select: the copy does not hold the version"
-# A delete of a key the copy holds no row of (`_headless`).
+# A delete of a key the copy holds no row of, or only the store's tombstone of (`_headless`).
 _DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
+_DELETED_ROWS = "only the rows derived from the key: the copy holds it deleted"
 # The apply's exit code when nothing failed and it names an erasure it does not carry or a
 # key it leaves that the record does not prove a delete of, or the point is older than the
 # session erasures the record holds.
@@ -2633,8 +2634,8 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's head of each entry's key, tombstoned ones included, and whether an apply
     of the record finished the entry's carry since the head's tombstone
     (`_CARRIED_BY_APPLY`), read for each entry whose head is an earlier apply's tombstone
-    of it (`_own_tombstone`); or none, and whether the copy may hold rows derived from the
-    key (`_derived_held`)."""
+    of it (`_own_tombstone`); and, for a key the copy holds no live row of (`_unheaded`),
+    whether it may hold rows derived from the key (`_derived_held`)."""
     import server.memory.store as memory_repo
     from server.core.repo_base import query_all_sliced
 
@@ -2650,20 +2651,30 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
         params = {"org": org, "exported": to_naive_utc(run.exported), "keys": asked}
         for r in await query_all_sliced(run.ch, _CARRIED_BY_APPLY, params, "keys"):
             carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
-    headless = [e for e, h in zip(entries, heads, strict=True) if h is None]
-    derived = await _derived_held(run, headless)
+    unheaded = [e for e, h in zip(entries, heads, strict=True) if _unheaded(run, e, h)]
+    derived = await _derived_held(run, unheaded)
     return [
-        _KeyHead(h, _row_since_tombstone(carried.get(_carry_key(e)), h))
-        if h is not None
-        else _KeyHead(None, derived=memory_repo.identity_key(e) in derived)
+        _KeyHead(
+            h,
+            h is not None and _row_since_tombstone(carried.get(_carry_key(e)), h),
+            derived=memory_repo.identity_key(e) in derived,
+        )
         for e, h in zip(entries, heads, strict=True)
     ]
 
 
+def _unheaded(run: _Apply, e: dict[str, Any], head: Any) -> bool:
+    """Whether the copy holds no live row of the entry's key: no row, or a tombstone an
+    apply of the record did not write (`_own_tombstone`), which a backup that copied the
+    derived tables before the delete and loom.memory after holds beside the deleted
+    value's rows."""
+    return head is None or (head.tombstoned_at is not None and not _own_tombstone(run, e, head))
+
+
 class _KeyHead(NamedTuple):
     """The copy's head of a delete entry's key (`_heads`): whether an apply finished the
-    entry's carry since the head's tombstone, or, with no head, whether the copy may hold
-    rows derived from the key."""
+    entry's carry since the head's tombstone, and, with no live head (`_unheaded`), whether
+    the copy may hold rows derived from the key."""
 
     head: Any
     carried: bool = False
@@ -2671,7 +2682,7 @@ class _KeyHead(NamedTuple):
 
 
 async def _derived_held(run: _Apply, entries: list[dict[str, Any]]) -> set[tuple[str, ...]]:
-    """Of the keys of `entries`, which the copy holds no row of, those it may hold rows
+    """Of the keys of `entries`, which the copy holds no live row of, those it may hold rows
     derived from (`_headless`): a live search row below the tombstone that bounds the
     entry's retirement, a live memory.set chunk of its user or of none, an active typed
     record of its writer below that tombstone, or a procedure's run by the key's last
@@ -2854,7 +2865,9 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if identity_key(e) in run.tombstoned:
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
-        if carried or not _own_tombstone(run, e, head):
+        if not _own_tombstone(run, e, head):
+            return await _headless(run, e, derived=derived, deleted=True)
+        if carried:
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
     if int(head.version) > _removed(e):
@@ -2877,22 +2890,25 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     return await _carried(run, e, head, finish=False) + over
 
 
-async def _headless(run: _Apply, e: dict[str, Any], *, derived: bool) -> str:
-    """A delete of a key the copy holds no row of: what a backup that copied loom.memory
-    before the key was written holds derived from it, retired as the record's deletes of
-    the key retired it (`retire_headless`): below the tombstone of the one that removed
-    the newest version, by the time of the last and the types of the rows they removed
-    (`_deletes_of_keys`), when the batch's read found any may be held (`derived`). Once a
-    key: a later entry of it finds that done, in the dry run as in the apply. An entry the
-    record does not prove leaves them, as it leaves a head."""
+async def _headless(run: _Apply, e: dict[str, Any], *, derived: bool, deleted: bool = False) -> str:
+    """A delete of a key the copy holds no live row of (`_unheaded`): what a backup that
+    copied loom.memory before the key was written holds derived from it, or, under a
+    tombstone the store wrote (`deleted`), one that copied the derived tables before the
+    delete and loom.memory after, retired as the record's deletes of the key retired it
+    (`retire_headless`): below the tombstone of the one that removed the newest version,
+    by the time of the last and the types of the rows they removed (`_deletes_of_keys`),
+    when the batch's read found any may be held (`derived`). Once a key: a later entry of
+    it finds that done, in the dry run as in the apply. An entry the record does not prove
+    leaves them, as it leaves a head."""
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
+    left = "skipped: deleted in the copy" if deleted else "skipped: the copy does not hold the key"
     if key in run.failed_keys:
         return "failed: an earlier entry of the key failed; run again"
     if e.get("unproven") or not derived or key in run.tombstoned:
-        return "skipped: the copy does not hold the key"
+        return left
     version, _ = run.newest[key]
     before, kinds = run.deleted[key]
     found = await handlers.retire_headless(
@@ -2900,8 +2916,8 @@ async def _headless(run: _Apply, e: dict[str, Any], *, derived: bool) -> str:
     )
     run.tombstoned.add(key)
     if not found:
-        return "skipped: the copy does not hold the key"
-    return f"{ISSUED if run.apply else WOULD}, {_DERIVED_ROWS}"
+        return left
+    return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
 
 
 async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
@@ -2917,8 +2933,9 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if not run.apply:
         run.tombstoned.add(identity_key(e))  # for a later delete of the key
         return f"{WOULD}: finish an earlier apply's tombstone" if finish else WOULD
+    before, _ = run.deleted[identity_key(e)]  # what the deletes retired is bounded by it
     if finish:
-        await handlers.retire_tombstoned(head)
+        await handlers.retire_tombstoned(head, before=before)
     else:
         # The head's history row first, which a backup may lack (`keep_history_row`): a
         # redaction of its version the record carries reaches it there, and the tombstone,
@@ -2926,7 +2943,8 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
         key, at = identity_key(e), (str(head.memory_id), int(head.version))
         await memory_repo.keep_history_row(key, *at, ch=run.ch)
         trace = _trace(run, e, int(head.version))
-        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=trace)
+        swept = str(e["swept"])
+        await handlers.carry_tombstone(head, expire_reason=swept, trace=trace, before=before)
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)
