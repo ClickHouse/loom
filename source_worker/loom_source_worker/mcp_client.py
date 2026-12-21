@@ -39,6 +39,7 @@ from ._syntax import (
     MAX_METADATA_BYTES,
     MAX_TOKEN_CHARS,
     has_cc_control,
+    nonfinite,
     visible_ascii,
 )
 from .field_profile import FieldCounts, FieldsSpec, TooLarge, Unappliable, render
@@ -645,10 +646,6 @@ def _json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _nonfinite(value: str) -> None:
-    raise MCPSourceError("schema")
-
-
 def _bounded_members(value: Any, maximum: int, policy: MCPDataPolicy) -> None:
     """Bound each member of a reply object on its own, so a member's depth and node
     count are measured from the member, as an operator's schema is at startup."""
@@ -664,7 +661,7 @@ def _bounded_members(value: Any, maximum: int, policy: MCPDataPolicy) -> None:
 def _text_json(text: str, maximum: int, policy: MCPDataPolicy) -> Any:
     _bounded_data(text, maximum, policy)
     try:
-        return json.loads(text, object_pairs_hook=_json_pairs, parse_constant=_nonfinite)
+        return json.loads(text, object_pairs_hook=_json_pairs, parse_constant=nonfinite)
     except RecursionError:
         raise MCPSourceError("limit") from None  # nesting deeper than the interpreter reads
     except (ValueError, TypeError):

@@ -826,6 +826,28 @@ async def test_a_kept_body_is_the_text_and_a_row_the_profile_refuses_is_not_sent
     assert "Pat@" not in json.dumps(put)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [None, {"keep": ["item_id", "body"]}, {"keep": ["item_id", "notes"]}],
+    ids=["body", "kept-body", "rendered"],
+)
+async def test_a_row_whose_text_is_not_utf8_fails_alone(
+    password: Path, fields: dict[str, Any] | None
+) -> None:
+    """Fails when half of a surrogate pair in a row's text, which ClickHouse's answer
+    carries as the bytes the table holds, ends the turn instead of failing that one row:
+    in the body, in a kept body column, or in a kept column the text is rendered from."""
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].body = "half \ud800 of a pair"
+    rows[0].extra = {"notes": "half \ud800 of a pair"}
+    table, loom = Table(rows), _Held()
+    held = profile(password) if fields is None else profile(password, fields=fields)
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
 @pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])
 def test_a_row_profile_keeps_columns_by_their_names(password: Path, keep: list[str]) -> None:
     held = profile(password, fields={"keep": keep})

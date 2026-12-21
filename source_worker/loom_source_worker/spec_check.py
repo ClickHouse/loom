@@ -94,10 +94,13 @@ _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
 _MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
 # The top-level key of a field profile, in a mapping and in a table profile, which the
-# credential rules do not read. Its paths are the upstream record's and no request
-# carries them, so a field named like a credential, which a redaction is for, is no
-# credential, and the profile's own check refuses any other value, naming an entry by
-# its position and never its text.
+# credential rules do not read. Its paths are the upstream record's: no request of a
+# mapping carries one, and a table profile writes each kept top-level name into its
+# fetch statement as a column, whose name is a plain identifier (`readers.table._NAME`)
+# with no space or dash, so it can neither hold a scheme and its token nor start a PEM
+# block. A field named like a credential, which a redaction is for, is no credential,
+# and the profile's own check refuses any other value, naming an entry by its position
+# and never its text.
 _FIELDS: Final = "fields"
 
 

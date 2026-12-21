@@ -146,7 +146,10 @@ _DROPPED: Final = _Dropped()
 class FieldsSpec(BaseModel):
     """The `fields` of a mapping, a live read profile or a table profile."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+    # A key beside `keep` and `redact` is refused by `_coherent`, naming `fields`: the
+    # error of `extra="forbid"` would name the key, which may be a record's path pasted
+    # with a token in it.
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True, hide_input_in_errors=True)
 
     keep: Annotated[tuple[_PathText, ...], Field(min_length=1, max_length=MAX_ENTRIES)]
     # Each path's form, as written. `compile` checks both and names a failing entry by
@@ -162,6 +165,8 @@ class FieldsSpec(BaseModel):
 
     @model_validator(mode="after")
     def _coherent(self) -> FieldsSpec:
+        if self.model_extra:
+            raise ValueError("fields: a field profile holds only keep and redact")
         self.profile  # noqa: B018 — compiling refuses what does not hold together
         return self
 
@@ -372,7 +377,8 @@ def _items(value: dict[str, Any] | list[Any], *, joined: bool) -> Iterator[tuple
 
 
 def _bytes(text: str) -> int:
-    # A lone surrogate is counted, not refused here: the caller's size check refuses it.
+    # A lone surrogate counts the three bytes it is written in, not refused here: every
+    # caller refuses text that is not UTF-8.
     return len(text.encode("utf-8", "surrogatepass"))
 
 

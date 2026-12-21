@@ -635,8 +635,13 @@ class TableReader:
             # the one document, and the rows listed after it are still read. A NULL
             # title, link, date or revision reads as none.
             raise ReaderError("protocol")
-        if len(body.encode()) > MAX_TEXT_BYTES:
-            raise ReaderError("too_large")
+        # The statement cut the body to MAX_TEXT_BYTES and `render` bounds a rendering,
+        # each by the bytes the table holds. Half of a surrogate pair, which an answer
+        # carries as those bytes, is no text: this row's defect, as a NULL body is.
+        try:
+            body.encode()
+        except UnicodeEncodeError:
+            raise ReaderError("protocol") from None
         tags, left_out = kept_tags(content.get("tags"))
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)

@@ -275,6 +275,21 @@ def test_a_profiled_mapping_shows_its_first_record_as_it_leaves_the_worker(
     ]
 
 
+def test_a_recorded_record_with_a_non_finite_number_is_shown_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when NaN in a JSON text result, which JSON does not hold, fails the offline
+    report when the record is rendered, instead of showing it refused `protocol`."""
+    record = {"id": "doc-0001", "title": float("nan"), "contact": {"email": "x"}}
+    path = _mapping_file(tmp_path, _profiled(tmp_path, record))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[-2:] == [
+        "Leaving the worker (fixture record 1):",
+        "  nothing: protocol",
+    ]
+
+
 def test_a_live_report_shows_no_record_leaving_the_worker(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

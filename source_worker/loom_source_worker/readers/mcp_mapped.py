@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
-from .._syntax import MAX_METADATA_BYTES, canonical, link_origin
+from .._syntax import MAX_METADATA_BYTES, canonical, link_origin, nonfinite
 from ..conformance.fake_upstream import Recorded
 from ..field_profile import FieldCounts, TooLarge, Unappliable, render
 from ..mapping import (
@@ -155,7 +155,8 @@ def _refuse_error(denied: Matcher | None, result: ToolResult) -> None:
 
 def _value(result: ToolResult, mode: str) -> Any:
     """The value a result holds, read as `mode` says: its structured content, its one
-    text block, or that block parsed as JSON."""
+    text block, or that block parsed as JSON, refused `protocol` with NaN or an infinity
+    in it as a structured one is (`_sized`)."""
     if mode == "structured":
         if result.structured is None:
             raise ReaderError("protocol")
@@ -165,7 +166,7 @@ def _value(result: ToolResult, mode: str) -> Any:
     if mode == "text":
         return result.texts[0]
     try:
-        return json.loads(result.texts[0])
+        return json.loads(result.texts[0], parse_constant=nonfinite)
     except (ValueError, RecursionError):
         raise ReaderError("protocol") from None
 

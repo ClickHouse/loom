@@ -251,6 +251,41 @@ async def test_a_record_nested_past_the_render_bound_is_not_put_and_the_turn_goe
     assert report.counts["too_large"] == 1 and report.counts["uploaded"] == 1
 
 
+class _Texts(_Upstream):
+    """An upstream whose fetch answers its record as one JSON text block."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        if name == "get":
+            return ToolResult(None, [json.dumps(self.pages[arguments["id"]])], False)
+        return await super().call_tool(name, arguments, deadline=deadline)
+
+
+@pytest.mark.parametrize("constant", [float("nan"), float("inf"), float("-inf")])
+async def test_a_json_text_record_with_a_non_finite_number_is_not_put_and_the_turn_goes_on(
+    constant: float,
+) -> None:
+    """Fails when NaN or an infinity in a JSON text result, which JSON does not hold and
+    a structured result is refused for, ends the turn when the record is rendered, so
+    every turn would stop at the same record, instead of failing that one document
+    `protocol`."""
+    upstream = _Texts()
+    upstream.pages = {key: _record(key) for key in ("d1", "d2")}
+    upstream.pages["d1"]["status"] = constant
+    raw = _profiled()
+    raw["fetch"]["result"] = "json_text"
+    reader = _reader(upstream, raw)
+    with pytest.raises(ReaderError) as refused:
+        await reader.fetch("d1", deadline=_deadline())
+    assert refused.value.code == "protocol"
+    server = _Server()
+    report = await _turn(server, _Backend(reader))
+    assert [put["document_id"] for put in server.sent("put")] == ["d2"]
+    assert report.outcome == "done"
+    assert report.counts["failed"] == 1 and report.counts["uploaded"] == 1
+
+
 async def test_a_changed_profile_sends_every_document_again() -> None:
     server = _Server()
     _, reader = _engine()

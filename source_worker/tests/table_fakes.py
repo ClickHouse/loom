@@ -185,7 +185,10 @@ class Table(httpx.AsyncBaseTransport):
         if instead is not None:
             return instead
         rows = getattr(self, "_" + kind)(statement, values)
-        return httpx.Response(200, json={"meta": [], "data": rows, "rows": len(rows)})
+        # Escaped as ASCII: half of a surrogate pair in a row reads back as ClickHouse's
+        # answer of its bytes does (`json.loads` with `surrogatepass`).
+        answer = json.dumps({"meta": [], "data": rows, "rows": len(rows)})
+        return httpx.Response(200, content=answer.encode())
 
     def _readonly(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         return [{"readonly": self.readonly}]
@@ -227,7 +230,9 @@ class Table(httpx.AsyncBaseTransport):
         row = self._one(values)
         if row is None:
             return []
-        too_large = row.body is not None and len(row.body.encode()) > int(values["text_bytes"])
+        # `length` counts the bytes the table holds, half of a surrogate pair's three too.
+        held = None if row.body is None else row.body.encode("utf-8", "surrogatepass")
+        too_large = held is not None and len(held) > int(values["text_bytes"])
         too_large = too_large and "0 AS too_large" not in statement
         date = row.date if ".`updated_at`" in statement else row.at
         body = "" if too_large else row.body

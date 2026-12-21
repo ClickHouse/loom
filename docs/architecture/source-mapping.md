@@ -169,7 +169,9 @@ upstream or from the registration.
 
 **A result may be plain text.** `result` is `structured` (the result's structured
 content), `json_text` (exactly one text block that parses as JSON) or `text` (exactly
-one text block, which is the document). A listing is never `text`.
+one text block, which is the document). A listing is never `text`. A JSON result that
+holds `NaN`, `Infinity` or `-Infinity`, which JSON has no number for, refuses with
+`protocol`.
 
 ## Version 2
 
@@ -230,8 +232,11 @@ only its id, revision and modified time, since a listed title, link, author or c
 time did not pass the profile. A mapping without `fields` keeps its digest.
 `loom-source-sync spec-check` and `qualify` check the profile as `load` does, and a
 refused entry is named `keep[<n>]` or `redact[<n>]`, never by its path. The credential
-rules do not read `fields`: its paths are the upstream record's and no request carries
-them, so a field named like a credential, which a redaction is for, is no credential.
+rules do not read `fields`, in a mapping or a table profile: no request of a mapping
+carries its paths, and a table profile's statement carries a kept name only as a column
+name, a plain identifier with no space or dash, which can neither hold a scheme and its
+token nor start a PEM block. A field named like a credential, which a redaction is for,
+is no credential.
 
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
@@ -286,7 +291,8 @@ A version 1 file is held only to `size`, `version` and unique keys, and the rule
 as `a key written twice at <key path>`, such as `a key written twice at fetch.arguments.q`.
 Under `fields` the key path stops at the object that holds the key, `fields.keep`,
 `fields.redact` or `fields`, since a key there is a path of the upstream record; a table
-profile's `fields` is named the same way.
+profile's `fields` is named the same way, and so is a key beside `keep` and `redact`,
+refused at `fields` as `a field profile holds only keep and redact`.
 The GraphQL rule reads the keyword of each operation the document defines at its top
 level, after it drops strings, block strings and comments, a comment ending at a line
 feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This
@@ -672,8 +678,9 @@ sorts before the cursor, as a time column finer than a millisecond causes, raise
 full page that does not move the cursor raises `protocol` too.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
-reads the deleted and private marks again: no row, a row that is marked, and a row
-whose body is `NULL` refuse with `protocol`, which costs the one document. A title,
+reads the deleted and private marks again: no row, a row that is marked, a row whose
+body is `NULL`, and one whose text holds half of a surrogate pair, which is no UTF-8,
+refuse with `protocol`, which costs the one document. A title,
 link, date or revision that is `NULL`, and a date before 1970, read as none. The
 statement answers an empty body for a row over 4,000,000 bytes,
 and `fetch` raises `too_large`. The document's date is the `date` column, and the
@@ -683,8 +690,8 @@ put sets itself, and any tag after the 32nd.
 
 **Field profile.** A profile with `fields` reads a row as the record of the columns its
 keep paths name, each a plain column name: the fetch statement selects those columns
-and no other content column, and reads the row's time, date, revision and marks as
-before. The record goes through the
+and no other content column, and reads the row's time, date, revision and marks as a
+profile without `fields` does. The record goes through the
 [field profile](mcp-source-worker.md#field-profiles), and the copy's title, link, tags
 and text are its columns of the names the profile maps, after the redactions. The text
 is the record's rendering when the body column is not kept as text. A row the profile

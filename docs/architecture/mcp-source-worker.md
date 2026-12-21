@@ -325,7 +325,8 @@ element of the array it holds. A path holds at most 8 keys, each 1 to 128 charac
 with no space, dot or bracket. `keep` holds 1 to 500 paths and `redact` at most 500,
 each inside `keep` and none inside another redaction's path, so the order they are
 written in changes nothing. A refusal names a path by its entry, `keep[<n>]` or
-`redact[<n>]` counted from 0 in the order written, never by its text. `drop` deletes the
+`redact[<n>]` counted from 0 in the order written, never by its text, and a key beside
+`keep` and `redact` by `fields`, the object that holds it. `drop` deletes the
 value, `mask` replaces it with `"masked"`, and `domain` replaces an email address of at
 most 254 characters with its lower-cased domain and any other value with `"masked"`.
 Over the record above,
