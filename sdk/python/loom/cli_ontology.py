@@ -39,7 +39,9 @@ without --apply `{"register_ontology": <the body --apply sends>}`, with `preview
 `new` for `set`.
 
 Exit 0 when the command did what it printed, a run without --apply included; 1 when the
-server refused or did not apply the call, or no term has the name; 2 for a usage error.
+server refused or did not apply the call, no term has the name, or the listing could not
+read every code ref a code ref change sends back, a run without --apply included; 2 for a
+usage error.
 """
 
 from __future__ import annotations
@@ -70,8 +72,8 @@ _WIRE_STATUS = {"accepted": "accepted", "pending": "pending", "retired": "tombst
 _DESCRIPTION_SHOWN = 160
 _HEADER = ("KIND", "NAME", "STATUS", "REFS")
 _REFS_UNREAD = (
-    "the server could not read every code ref the term stores; --add-code-ref and "
-    "--remove-code-ref send the stored ones back, so try again when it can"
+    "the server could not read every code ref the term stores, so a code ref change "
+    "could drop the ones it hid; try again when it can"
 )
 _OLDER_SERVER_ALIASES = (
     "this server cannot store an entity type's aliases yet; try again after the upgrade"
@@ -271,15 +273,6 @@ def _words(name: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", name.lower()))
 
 
-async def _listing(agent: Any, name: str, kind: str | None) -> dict[str, Any]:
-    """The listing of every term, of any status, that `name` names, of `kind` when given."""
-    body: dict[str, Any] = {"names": [name], "status": None}
-    if kind:
-        body["kind"] = kind
-    answer: dict[str, Any] = await agent.call(LIST_OP, body)
-    return answer
-
-
 def _kind_of(name: str, given: str | None, terms: Sequence[Mapping[str, Any]]) -> str | None:
     """The kind the command acts on: the one given, else the one kind the terms have;
     None when they have none. Several kinds: a usage error."""
@@ -312,8 +305,11 @@ async def _resolved(
     agent: Any, name: str, kind: str | None
 ) -> tuple[str | None, Mapping[str, Any] | None, Mapping[str, Any]]:
     """(kind, term) that `name` reaches, the term None when none has the name, and the
-    listing's answer."""
-    answer = await _listing(agent, name, kind)
+    listing of every term, of any status, that `name` names, of `kind` when given."""
+    body: dict[str, Any] = {"names": [name], "status": None}
+    if kind:
+        body["kind"] = kind
+    answer: dict[str, Any] = await agent.call(LIST_OP, body)
     terms = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     kind = _kind_of(name, kind, terms)
     return kind, _chosen(name, [t for t in terms if t.get("kind") == kind]), answer
@@ -503,9 +499,12 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
     kind = kind or "entity_type"
     if term is not None:
         _using(args, term)
-    edits_refs = args.add_code_ref or args.remove_code_ref
-    if term is not None and listing.get("degraded") and edits_refs:
-        # The edited list goes back whole: a ref the listing could not read would be dropped.
+    edits_refs = args.code_ref is not None or args.no_code_refs
+    edits_refs = edits_refs or args.add_code_ref or args.remove_code_ref
+    hid = term is not None and term.get("code_refs_hidden") and listing.get("degraded")
+    if hid and edits_refs:
+        # A hidden ref may be one the register reads, and drops when it is not sent back;
+        # the dry run could not show that either.
         cli_output.print_notes(listing)
         raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)

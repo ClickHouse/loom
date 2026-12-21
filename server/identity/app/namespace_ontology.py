@@ -24,6 +24,7 @@ from hashlib import sha256
 from typing import Any, NamedTuple
 
 from server.auth import machines
+from server.auth.fail_closed import answered_unverified
 from server.code.app.repo_scope import repositories_by_id
 from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, sequential_reads
@@ -380,7 +381,9 @@ def _vocabulary_columns(
 async def _view(org: str, refs: Sequence[str]) -> RefView:
     """How the caller sees `refs`: the repositories among theirs it may read, and the
     org's repository names. No read for no refs. An unread registry leaves every ref
-    unreadable, so each counts as hidden (closed)."""
+    unreadable, and a grant read that failed leaves its repository so, so each counts as
+    hidden (closed); both are noted, so a client that sends the list back knows it is
+    short."""
     if not refs:
         return RefView()
     try:
@@ -389,6 +392,8 @@ async def _view(org: str, refs: Sequence[str]) -> RefView:
         degradations.partial("identity", "repo_registry_unread", e)
         return RefView()
     readable = await code_refs.readable_repo_ids(org, (split_stored(r)[0] for r in refs))
+    if answered_unverified():
+        degradations.partial("identity", "repo_access_unverified")
     return RefView(readable, names)
 
 

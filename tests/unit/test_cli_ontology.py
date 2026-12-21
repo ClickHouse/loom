@@ -490,19 +490,30 @@ def test_a_refused_code_ref_is_named_as_sent(
 def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A listing that could not read the repository registry shows no stored ref: an added
-    ref sent with that list would drop every stored one."""
+    """A listing that could not read the repository registry shows no stored ref: a list
+    sent from it would drop every stored one the register reads, and a dry run would
+    show less than the change."""
     server = wired(CUSTOMER | {"code_refs": [], "code_refs_declared": [], "code_refs_hidden": 3})
     server.degraded = ["identity: repo_registry_unread"]
-    for flags in (["--add-code-ref", "acme/billing:x.py"], ["--remove-code-ref", "x"]):
-        code, out, err = _run(capsys, "set", "customer", *flags, "--apply")
-        assert (code, out) == (1, "")
-        assert err.startswith("degraded: identity: repo_registry_unread\n")
-        assert err.endswith(
-            "could not read every code ref the term stores; --add-code-ref and "
-            "--remove-code-ref send the stored ones back, so try again when it can\n"
+    for flags in (
+        ["--add-code-ref", "acme/billing:x.py", "--apply"],
+        ["--remove-code-ref", "x", "--apply"],
+        ["--code-ref", "acme/billing:x.py", "--apply"],
+        ["--no-code-refs", "--apply"],
+        ["--add-code-ref", "acme/billing:x.py"],
+    ):
+        code, out, err = _run(capsys, "set", "customer", *flags)
+        assert (code, out) == (1, ""), flags
+        assert err == (
+            "degraded: identity: repo_registry_unread\nloom ontology set: the server could "
+            "not read every code ref the term stores, so a code ref change could drop the "
+            "ones it hid; try again when it can\n"
         )
     assert server.bodies(REGISTER) == []
+    # A term that hides no ref has none to drop, whatever else the listing could not read.
+    server.terms = [CUSTOMER | {"code_refs_hidden": 0}]
+    code, _, _ = _run(capsys, "set", "customer", "--add-code-ref", "acme/billing:x.py")
+    assert code == 0
     # Another field is sent without the refs, so the stored ones stay; the note follows.
     code, out, err = _run(capsys, "set", "customer", "--usage-notes", "x", "--apply")
     assert code == 0 and "code_refs" not in _sent(server.bodies(REGISTER)[0])
