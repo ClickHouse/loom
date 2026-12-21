@@ -104,13 +104,17 @@ class _Twice(dict[str, Any]):
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """A JSON object's pairs as a dict, marked with the first key it writes twice."""
+    """A JSON object's pairs as a dict, marked with the first key it writes twice. The
+    pairs are searched only when the dict holds fewer keys than they do."""
+    obj = dict(pairs)
+    if len(obj) == len(pairs):
+        return obj
     seen: set[str] = set()
     for name, _ in pairs:
         if name in seen:
             return _Twice(pairs, name)
         seen.add(name)
-    return dict(pairs)
+    return obj
 
 
 def key_path(where: str, key: str) -> str:

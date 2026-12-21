@@ -35,7 +35,9 @@ from .mapping_budget import (
     MAX_LISTING_LEVELS,
     MAX_SPEC_BYTES,
     MappingRefused,
+    NestedTooDeep,
     is_number,
+    param_values,
     sent_values,
 )
 from .mapping_budget import Rule as BudgetRule
@@ -144,22 +146,11 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
 def _call_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     """Each value a mapping's calls send upstream, with its JSON path: a value inside a
     call's template members, and a value the file writes for a live operation's `$param`
-    placeholders, in its `golden` parameters or in a parameter's `enum`. Neither is a
-    template, so the budget does not read them."""
+    placeholders."""
     for where, _kind, value in sent_values(document):
         yield _json_path(where), value
-    ops = document.get("live_ops")
-    for n, op in enumerate(ops if isinstance(ops, list) else ()):
-        if not isinstance(op, dict):
-            continue
-        if "golden" in op:
-            yield from walk(op["golden"], f"$.live_ops[{n}].golden")
-        parameters = op.get("parameters")
-        properties = parameters.get("properties") if isinstance(parameters, dict) else None
-        for name, prop in properties.items() if isinstance(properties, dict) else ():
-            if isinstance(prop, dict) and "enum" in prop:
-                at = key_path(f"$.live_ops[{n}].parameters.properties", name)
-                yield from walk(prop["enum"], f"{at}.enum")
+    for where, value in param_values(document):
+        yield _json_path(where), value
 
 
 def _reader_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -265,9 +256,11 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
         findings.append(_written_twice(e))
     except ValidationError as e:
         findings += _validation_findings(e, document)
-    except ValueError:
-        # The budget's refusal of a document nested deeper than its walk reads.
+    except NestedTooDeep:
         findings.append(_TOO_DEEP)
+    except ValueError as e:
+        # Any other refusal of the format, which names no value.
+        findings.append(Finding("$", str(e), "invalid"))
     return (None, sorted(set(findings))) if findings else (mapping, [])
 
 

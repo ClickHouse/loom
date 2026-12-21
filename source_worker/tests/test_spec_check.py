@@ -213,8 +213,9 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     a PEM block, or a value a request carries that starts with an authorization scheme
     in any case, is not refused `credential_inline`, or when the output holds it. A
     request carries a call's path parts, query values, headers, body and tool arguments,
-    and the golden parameters and `enum` strings a live operation's call is filled
-    with; a PEM block is refused in free text too."""
+    the golden parameters and `enum` strings a live operation's call is filled with,
+    and a profile's reader keys at any depth; a PEM block is refused in free text
+    too."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
     mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY, "q": f"Bearer {_CANARY}"}
@@ -253,7 +254,13 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
         }
     ]
     path = _file(tmp_path, "mapping.json", mapping)
-    profile = _file(tmp_path, "profile.json", {**_SITEMAP, "token": _CANARY})
+    bearer = f"Bearer {_CANARY}"
+    reader = {
+        "token": _CANARY,
+        "sitemap_path": bearer,
+        "markdown_alternate": {"mode": "llms_txt", "index_path": bearer},
+    }
+    profile = _file(tmp_path, "profile.json", {**_SITEMAP, **reader})
     assert _spec_check(monkeypatch, str(path), "--profile", str(profile)) == 1
     out, err = capsys.readouterr()
     inline = "a credential's value: name a file the operator mounts instead (credential_inline)"
@@ -275,7 +282,8 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
         "$.list.http.body.filter.key",
     ):
         assert f"{path}: {at}: {inline}" in out
-    assert f"{profile}: $.token: {inline}" in out
+    for at in ("$.token", "$.sitemap_path", "$.markdown_alternate.index_path"):
+        assert f"{profile}: {at}: {inline}" in out
     assert _CANARY not in out + err
 
     keys = {"note": pem, "drop_leading_blockquote_prefix": pem}
@@ -446,7 +454,8 @@ def test_a_file_that_is_no_json_or_cannot_be_read(
 def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a mapping or a profile nested deeper than a check reads is not one
     finding at `$`, whichever step of the check reaches the depth: the credential
-    check, the mapping budget's parse or the profile's."""
+    check, the mapping budget's parse or the profile's; or when another refusal of the
+    mapping format is reported as nested too deep."""
     deep = b'{"x": ' + b"[" * 5_000 + b"]" * 5_000 + b"}"
     too_deep = Finding("$", "the document nests too deep", "invalid")
     assert check_mapping(deep) == check_profile(deep) == (None, [too_deep])
@@ -458,6 +467,13 @@ def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) 
     assert check_mapping(json.dumps(_MAPPING).encode()) == (None, [too_deep])
     monkeypatch.setattr(spec_check, "parse_profile", recursed)
     assert check_profile(json.dumps(_SITEMAP).encode()) == (None, [too_deep])
+
+    def refused(*_: object) -> None:
+        raise ValueError("a rule of the format")
+
+    monkeypatch.setattr(spec_check, "load", refused)
+    other = Finding("$", "a rule of the format", "invalid")
+    assert check_mapping(json.dumps(_MAPPING).encode()) == (None, [other])
 
 
 def test_the_check_reads_no_settings_file_and_opens_no_socket(

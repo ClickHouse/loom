@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from loom_source_worker._syntax import WrittenTwice
 from loom_source_worker.mapping import load
-from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused
+from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused, NestedTooDeep
 from test_mapping_v2 import _LIVE_OP, json_fetch, v2
 
 # A value planted in every mapping below: no refusal may echo it.
@@ -309,6 +309,6 @@ def test_a_deep_file_is_refused() -> None:
     assert not isinstance(refused.value, MappingRefused)
     deep = "[" * 2_000 + "]" * 2_000
     twice = f'{{"version": 2, "x": {deep}, "y": {{"a": 1, "a": 1}}}}'
-    with pytest.raises(ValueError) as too_deep:
+    with pytest.raises(NestedTooDeep) as too_deep:
         load(twice.encode())
     assert str(too_deep.value) == "a mapping nests too deep"

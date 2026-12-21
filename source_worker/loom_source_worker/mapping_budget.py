@@ -87,6 +87,13 @@ class MappingRefused(ValueError):
         self.rule, self.where = rule, where
 
 
+class NestedTooDeep(ValueError):
+    """A mapping nested deeper than the budget's rules read."""
+
+    def __init__(self) -> None:
+        super().__init__("a mapping nests too deep")
+
+
 def _at(document: Any, *keys: str) -> Any:
     """The value at `keys`, or None where the document holds no object."""
     for key in keys:
@@ -133,6 +140,21 @@ def sent_values(document: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
         for key, template in _templates(call, where):
             for inner, value in walk(template, key):
                 yield inner, kind, value
+
+
+def param_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """Every value the file writes for a live operation's `$param` placeholders, as (key
+    path, value): its `golden` parameters and each parameter's `enum`. Neither is a
+    template, so no budget rule reads them."""
+    for n, op in enumerate(_items(_at(document, "live_ops"))):
+        if isinstance(op, dict) and "golden" in op:
+            yield from walk(op["golden"], f"live_ops[{n}].golden")
+        properties = _at(op, "parameters", "properties")
+        if isinstance(properties, dict):
+            for name, prop in properties.items():
+                if isinstance(prop, dict) and "enum" in prop:
+                    at = key_path(f"live_ops[{n}].parameters.properties", name)
+                    yield from walk(prop["enum"], f"{at}.enum")
 
 
 def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -358,7 +380,8 @@ def check(raw: bytes, v2_keys: Iterable[str]) -> None:
     version 2 mapping `expressions`, `read_only`, `pinned_tools`, `follow_up_count`,
     `follow_up_hops` and `listing_levels`. A key written twice is refused right after
     `size`, at its key path (`WrittenTwice`); a document that is no JSON object is then
-    left to the model, which refuses it."""
+    left to the model, which refuses it. One nested deeper than the parser or a rule
+    reads raises `NestedTooDeep`."""
     if len(raw) > MAX_SPEC_BYTES:
         raise MappingRefused("size", "$")
     try:
@@ -370,4 +393,4 @@ def check(raw: bytes, v2_keys: Iterable[str]) -> None:
             for rule in (_expressions, _read_only, _pinned, _follow_ups, _levels):
                 rule(document)
     except RecursionError:
-        raise ValueError("a mapping nests too deep") from None
+        raise NestedTooDeep from None
