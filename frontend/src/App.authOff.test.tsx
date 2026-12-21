@@ -10,10 +10,11 @@ vi.hoisted(() => {
   window.__LOOM_AUTH_OFF_ORG = "acme";
   window.__LOOM_DEFAULT_NAMESPACE = "local";
 });
+const { preloadView } = vi.hoisted(() => ({ preloadView: vi.fn() }));
 // The views load through the registry's loaders (App.tsx), so the mock keeps them.
 vi.mock("./views/registry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./views/registry")>()),
-  preloadView: vi.fn(),
+  preloadView,
 }));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
@@ -34,6 +35,8 @@ const row = (namespace: string, kind = "memory") => ({
 
 let mine: { ok: boolean; rows: ReturnType<typeof row>[] } = { ok: true, rows: [] };
 let health: Record<string, unknown> = {};
+// What list_mine waits on before it answers.
+let mineHeld: Promise<void> = Promise.resolve();
 const asked: { path: string; body: Record<string, unknown>; auth: string | null }[] = [];
 
 describe("boot with auth off", () => {
@@ -41,6 +44,8 @@ describe("boot with auth off", () => {
     localStorage.clear();
     invalidateShared();
     asked.length = 0;
+    preloadView.mockClear();
+    mineHeld = Promise.resolve();
     mine = { ok: true, rows: [row("local"), row("my-app"), row("code-loom", "code")] };
     health = {};
     useStore.setState({
@@ -60,10 +65,12 @@ describe("boot with auth off", () => {
         const sent = typeof init?.body === "string" ? JSON.parse(init.body) : {};
         asked.push({ path, body: sent, auth });
         if (path === "/v1/health") return new Response(JSON.stringify(health), { status: 200 });
-        if (path === "/v1/namespace.list_mine")
+        if (path === "/v1/namespace.list_mine") {
+          await mineHeld;
           return mine.ok
             ? new Response(JSON.stringify({ rows: mine.rows }), { status: 200 })
             : new Response(JSON.stringify({ detail: "down" }), { status: 400 });
+        }
         return new Response(JSON.stringify({ rows: [], entries: [], next_cursor: null }), { status: 200 });
       }),
     );
@@ -85,11 +92,10 @@ describe("boot with auth off", () => {
     expect(myNamespaces?.map((r) => r.namespace)).toEqual(["local", "my-app", "code-loom"]);
     expect(asked.find((a) => a.path === "/v1/namespace.list_mine")?.body).toMatchObject({ org: "acme" });
     expect(asked.map((a) => a.path)).not.toContain("/v1/whoami");
+    // A bare root starts Memories' chunk, where the default namespace lands it.
+    expect(preloadView).toHaveBeenCalledWith("memories");
   });
 
-  // A token left from a sign-in while auth was on would make every call act as its owner,
-  // not as the single user the page names: boot signs it out before any call, and its
-  // owner's chats go with the session, as at Sign out. The single user's stay.
   // Fails if the sign-in's health read stops writing the policy mode the drawer lists
   // Policies by. On a code namespace the sidebar polls no badge, so that read is the only one.
   it("reads the deployment's policy mode at sign-in", async () => {
@@ -100,6 +106,9 @@ describe("boot with auth off", () => {
     await waitFor(() => expect(useStore.getState().policiesOn).toBe(true));
   });
 
+  // A token left from a sign-in while auth was on would make every call act as its owner,
+  // not as the single user the page names: boot signs it out before any call, and its
+  // owner's chats go with the session, as at Sign out. The single user's stay.
   it("forgets a token left from a sign-in before any call, and keeps the single user's chats", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ sub: "ada", org: "acme" })}.sig`);
@@ -163,6 +172,20 @@ describe("boot with auth off", () => {
     await booted();
     expect(useStore.getState().identity?.namespace).toBe("code-loom");
     expect(useStore.getState().view).toBe("code");
+  });
+
+  it("loads the view the address names before list_mine answers", async () => {
+    let answer!: () => void;
+    mineHeld = new Promise((resolve) => {
+      answer = resolve;
+    });
+    window.history.replaceState(null, "", "/runs");
+    render(<App />);
+    await waitFor(() => expect(asked.map((a) => a.path)).toContain("/v1/namespace.list_mine"));
+    expect(preloadView).toHaveBeenCalledWith("runs");
+    answer();
+    await booted();
+    expect(useStore.getState().view).toBe("runs");
   });
 
   it("passes over a saved pick no row backs for the default", async () => {

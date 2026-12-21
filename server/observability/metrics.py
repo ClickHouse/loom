@@ -73,6 +73,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
+_vocabulary_reads: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -99,6 +100,9 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_source_fields_dropped: Any = None
+_source_redactions: Any = None
+_source_profile_refused: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -224,6 +228,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_governance_instruments(meter)
         _init_access_instruments(meter)
         _init_catalog_instruments(meter)
+        _init_source_field_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
@@ -364,7 +369,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused
+    global _suggestion_events, _links_refused, _vocabulary_reads
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -411,6 +416,16 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+
+    # Team vocabulary reads by `read` (the presence read or the build) and `result`: hit
+    # (answered from this process's cache), miss (read now), failed (serves no vocabulary
+    # for 10 s and is noted on no pack of a namespace without it) or stale (a build not
+    # kept because a register of its namespace moved its generation meanwhile).
+    _vocabulary_reads = meter.create_counter(
+        name="loom.vocabulary.reads",
+        description="Team vocabulary presence reads and builds, by read and result",
         unit="1",
     )
 
@@ -571,6 +586,28 @@ def _init_catalog_instruments(meter: Any) -> None:
         "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+
+
+def _init_source_field_instruments(meter: Any) -> None:
+    """The instruments of what the field profiles of source workers did to the records
+    they read."""
+    global _source_fields_dropped, _source_redactions, _source_profile_refused
+    _source_fields_dropped = meter.create_counter(
+        name="loom.source.fields_dropped",
+        description="Fields a source worker's field profile left out of the records it read",
+        unit="1",
+    )
+    _source_redactions = meter.create_counter(
+        name="loom.source.redactions",
+        description="Values a source worker's field profile redacted, by kind (domain, mask, drop)",
+        unit="1",
+    )
+    _source_profile_refused = meter.create_counter(
+        name="loom.source.profile_refused",
+        description="Documents a source worker did not send because their record does not "
+        "have the shape its field profile needs",
+        unit="1",
     )
 
 
@@ -2007,6 +2044,18 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
 
 
 @public_only
+def record_vocabulary_read(read: str, result: str) -> None:
+    """Count one team vocabulary read: `read` "presence" or "build", `result` "hit",
+    "miss", "failed" or "stale". Never raises."""
+    if _vocabulary_reads is None:
+        return
+    try:
+        _vocabulary_reads.add(1, attributes={"read": read[:32], "result": result[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_instruction_plan(*, outcome: str) -> None:
     """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
     only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
@@ -2151,6 +2200,25 @@ def record_catalog_request(result: str) -> None:
     try:
         if _catalog_requests is not None:
             _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_fields(*, dropped: int, redactions: dict[str, int], refused: int) -> None:
+    """Add what a source worker's field profile did since the turn's last commit:
+    `dropped` fields, `redactions` by kind (domain, mask, drop) and `refused` documents.
+    No org, namespace or source; one committed inside a private scope is not counted.
+    Never raises."""
+    try:
+        if _source_fields_dropped is not None and dropped > 0:
+            _source_fields_dropped.add(dropped)
+        if _source_redactions is not None:
+            for kind, n in redactions.items():
+                if n > 0:
+                    _source_redactions.add(n, attributes={"kind": kind})
+        if _source_profile_refused is not None and refused > 0:
+            _source_profile_refused.add(refused)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

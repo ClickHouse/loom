@@ -740,6 +740,24 @@ _FOLLOW = (
 )
 
 
+class KnowledgeSourceSyncFields(BaseModel):
+    """What the field profile of a source's worker did in its last sync pass."""
+
+    dropped: int = Field(
+        default=0, description="Fields the profile left out of the records the reader read."
+    )
+    redactions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Values redacted in the fields it kept, by form: domain (an email "
+        "address's domain kept), mask (replaced with `masked`) and drop (deleted).",
+    )
+    refused: int = Field(
+        default=0,
+        description="Documents not sent: their record does not have the shape the profile "
+        "needs, so none of it left the worker.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -850,6 +868,22 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject: what its reader counted "
         "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
         "redirects followed or refused. Empty for every other source.",
+    )
+    profile_changed: bool = Field(
+        default=False,
+        description="Only for a source assigned to a worker subject: the field profile its "
+        "worker's reader reads through changed after copies were made, so some may hold what "
+        "the earlier one let leave. False once a full listing that reads through the new one "
+        "completes with every document it listed sent again or already current, an absence "
+        "check that ran to its end and every copy it found absent retired, and for every "
+        "other source.",
+    )
+    fields: KnowledgeSourceSyncFields | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject whose reader has a field "
+        "profile: what the profile left out, redacted and refused in the last sync pass. "
+        "Null when it did none of them, for every other source, and for a source whose "
+        "copies are in a mirror.",
     )
     slack_changes_reflected_at: str = Field(
         default="",

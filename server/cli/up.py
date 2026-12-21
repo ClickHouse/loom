@@ -488,15 +488,26 @@ def _install_line(base_url: str, token: str) -> str:
 
 
 def print_connect(
-    *, base_url: str, mode: str, org: str, namespace: str, token: str, build_commit: str
+    *,
+    base_url: str,
+    mode: str,
+    org: str,
+    namespace: str,
+    token: str,
+    build_commit: str,
+    filled: str,
 ) -> None:
     """The "how to connect" block: dashboard, first write (curl + SDK), and
     the Claude Code MCP line. Single-user prints tokenless snippets; auth-on
-    prints the minted token first and threads it through every snippet."""
+    prints the minted token first and threads it through every snippet.
+    `filled`: the org/namespace a single-user server gives a call that names none."""
     dashboard = f"{base_url}/"
     print(f"\n✓ Loom is up at {base_url} (build {build_commit}, {mode} mode)")
     if mode == "single-user":
-        print(f"  No login and no token: every call lands in {org}/{namespace}.")
+        print(
+            "  No login and no token: a memory or search call that names no namespace "
+            f"uses {filled}."
+        )
         print("  Never expose single-user mode to a network — it is a laptop mode.")
     else:
         print(f"  Minted a writer token for {org}/{namespace}; sign-up also works at {dashboard}.")
@@ -618,9 +629,15 @@ def _resolve_identity(args: argparse.Namespace, env: dict[str, str]) -> tuple[st
             subject = getpass.getuser()
         except Exception:  # noqa: BLE001 — no passwd entry in some containers
             subject = "you"
-    org = args.org or env.get("LOOM_SELF_SIGNUP_ORG", "").strip() or "dev"
-    namespace = args.namespace or env.get("LOOM_DEFAULT_NAMESPACE", "").strip() or "local"
-    return subject, org, namespace
+    org, namespace = _server_scope(env)
+    return subject, args.org or org, args.namespace or namespace
+
+
+def _server_scope(env: dict[str, str]) -> tuple[str, str]:
+    """The org and namespace the server gives a call without a token that names none,
+    from the .env it starts with: --org and --namespace change only the snippets."""
+    org = env.get("LOOM_SELF_SIGNUP_ORG", "").strip() or "dev"
+    return org, env.get("LOOM_DEFAULT_NAMESPACE", "").strip() or "local"
 
 
 def _cmd_up(args: argparse.Namespace) -> int:
@@ -703,6 +720,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
         namespace=namespace,
         token=token,
         build_commit=build_commit,
+        filled="/".join(_server_scope(env)),
     )
     if args.open:
         import webbrowser

@@ -1485,8 +1485,11 @@ class OverloadedError(LoomServerError):
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field,
-    an archive import (`knowledge.source.import_archive`), a `knowledge.ingest` of an
-    audio or video upload, and a live source's add, rotate
+    an archive import (`knowledge.source.import_archive`), a source's assignment to a
+    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
+    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
@@ -1642,6 +1645,9 @@ class BackendUnavailableError(LoomServerError):
     while its process has not read the approved live source hosts: nothing was checked.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
+    `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
+    when the namespace's team vocabulary could not be read, never an empty block: resend
+    the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

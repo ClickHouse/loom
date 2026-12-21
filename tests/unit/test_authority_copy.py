@@ -776,11 +776,11 @@ def test_refusals_stay_in_the_copy_as_under_the_postgres_authority() -> None:
 
 
 def test_the_copy_holds_no_revision_and_a_floor_per_scope() -> None:
-    """Fails when the copy fills `loom.memory_revisions`, which no build writes since the
-    journal took its place, or when the journal floor a scope's copy writes is not removed
-    with the scope while kept out of the tables an erasure counts a user's rows in."""
-    assert authority_copy.TABLE_CLASSES["memory_revisions"] == "empty by design"
-    assert "memory_revisions" not in authority_copy._KEYS
+    """Fails when the copy fills `loom.memory_journal`, which holds no migrated revision, or
+    when the journal floor a scope's copy writes is not removed with the scope while kept
+    out of the tables an erasure counts a user's rows in."""
+    assert authority_copy.TABLE_CLASSES["memory_journal"] == "empty by design"
+    assert "memory_journal" not in authority_copy._KEYS
     assert authority_copy.SUMMARY_TABLES == ("memory_journal_floor",)
     assert not set(authority_copy.SUMMARY_TABLES) & set(authority_copy.SCOPE_TABLES)
     assert authority_copy.residue_tables() == [

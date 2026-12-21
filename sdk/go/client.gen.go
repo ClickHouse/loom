@@ -2759,6 +2759,9 @@ type KnowledgeSourceSetRulesOutput = wire.KnowledgeSourceSetRulesOutput
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
 
+// KnowledgeSourceSyncFields is a model used by Loom operations.
+type KnowledgeSourceSyncFields = wire.KnowledgeSourceSyncFields
+
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
 type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 
@@ -4145,6 +4148,12 @@ type NamespaceTaxonomyOutput = wire.NamespaceTaxonomyOutput
 // NamespaceTopEntity is a model used by Loom operations.
 type NamespaceTopEntity = wire.NamespaceTopEntity
 
+// NamespaceTryOntologyInput is the request to namespace.try_ontology.
+type NamespaceTryOntologyInput = wire.NamespaceTryOntologyInput
+
+// NamespaceTryOntologyOutput is the response from namespace.try_ontology.
+type NamespaceTryOntologyOutput = wire.NamespaceTryOntologyOutput
+
 // NamespaceTuneApplyInput is the request to namespace.tune_apply.
 type NamespaceTuneApplyInput = wire.NamespaceTuneApplyInput
 
@@ -5414,6 +5423,9 @@ type SkillUsageInput = wire.SkillUsageInput
 // SkillUsageOutput is the response from skill.usage.
 type SkillUsageOutput = wire.SkillUsageOutput
 
+// SkippedEntry is a model used by Loom operations.
+type SkippedEntry = wire.SkippedEntry
+
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow = wire.SnapshotAuditRow
 
@@ -5921,8 +5933,17 @@ type TransferListOutput = wire.TransferListOutput
 // TraversalNode is a model used by Loom operations.
 type TraversalNode = wire.TraversalNode
 
+// TriedEntry is a model used by Loom operations.
+type TriedEntry = wire.TriedEntry
+
 // TrunkChange is a model used by Loom operations.
 type TrunkChange = wire.TrunkChange
+
+// TryEntry is a model used by Loom operations.
+type TryEntry = wire.TryEntry
+
+// TryPreview is a model used by Loom operations.
+type TryPreview = wire.TryPreview
 
 // TuneApply is a model used by Loom operations.
 type TuneApply = wire.TuneApply
@@ -6077,6 +6098,18 @@ type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 // VisibleTo is a model used by Loom operations.
 type VisibleTo = wire.VisibleTo
 
+// VocabularyDelivery is a model used by Loom operations.
+type VocabularyDelivery = wire.VocabularyDelivery
+
+// VocabularyKey is a model used by Loom operations.
+type VocabularyKey = wire.VocabularyKey
+
+// VocabularyManifest is a model used by Loom operations.
+type VocabularyManifest = wire.VocabularyManifest
+
+// VocabularyManifestEntry is a model used by Loom operations.
+type VocabularyManifestEntry = wire.VocabularyManifestEntry
+
 // WaitingErasure is a model used by Loom operations.
 type WaitingErasure = wire.WaitingErasure
 
@@ -6172,6 +6205,9 @@ type WorkerProfileChoice = wire.WorkerProfileChoice
 
 // WorkerProfileCursor is a model used by Loom operations.
 type WorkerProfileCursor = wire.WorkerProfileCursor
+
+// WorkerProfileFields is a model used by Loom operations.
+type WorkerProfileFields = wire.WorkerProfileFields
 
 // WorkerProfilesInput is a model used by Loom operations.
 type WorkerProfilesInput = wire.WorkerProfilesInput
@@ -12277,6 +12313,19 @@ func (s NamespaceService) Taxonomy(ctx context.Context, opts ...Option[Namespace
 	return callOperation[NamespaceTaxonomyOutput](s.client, ctx, "namespace.taxonomy", in)
 }
 
+// TryOntology calls namespace.try_ontology.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) TryOntology(ctx context.Context, opts ...Option[NamespaceTryOntologyInput]) (*NamespaceTryOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceTryOntologyOutput](s.client, ctx, "namespace.try_ontology", in)
+}
+
 // Tune calls namespace.tune.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Tune(ctx context.Context, opts ...Option[NamespaceTuneInput]) (*NamespaceTuneOutput, error) {
@@ -14637,6 +14686,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.snapshot":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.summary":                      {idempotent: true, readOnly: true, replays: true},
 	"namespace.taxonomy":                     {idempotent: true, readOnly: true, replays: true},
+	"namespace.try_ontology":                 {idempotent: true, readOnly: true, replays: true},
 	"namespace.tune":                         {idempotent: true, readOnly: true, replays: true},
 	"namespace.tune_apply":                   {idempotent: true, readOnly: false, replays: true},
 	"namespace.validate":                     {idempotent: true, readOnly: true, replays: true},
@@ -14818,6 +14868,7 @@ var sessionContentOperations = map[string]bool{
 	"memory.search":             true,
 	"memory.set":                true,
 	"memory.set_from_messages":  true,
+	"namespace.try_ontology":    true,
 	"namespace.validate":        true,
 	"observe.crystallize":       true,
 	"observe.record":            true,
@@ -14900,6 +14951,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.set_from_messages":               {{"source_class", ""}},
 	"namespace.worklist":                     {{"upstream_key", ""}},
+	"ops.capabilities":                       {{"cursor", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
 	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"reply_chars", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},

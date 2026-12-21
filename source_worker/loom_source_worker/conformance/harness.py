@@ -233,22 +233,30 @@ def failed(
     return CapabilityResult(subject.spec_digest, stage, subject.api_version, results, (), now())
 
 
+async def qualified(
+    subject: Subject, *, stage: Stage, deadline: float, now: Callable[[], datetime]
+) -> tuple[CapabilityResult, FixtureSet | None]:
+    """`run` on the fixtures the subject's block names, read only when their digest is
+    the one it pins, and those fixtures; fixtures that cannot be read fail every claimed
+    word `fixtures_<rule>` and are None. The caller closes the subject's readers."""
+    block = subject.conformance
+    if block.fixtures is None or block.fixtures_sha256 is None:
+        return await run(subject, None, stage=stage, deadline=deadline, now=now), None
+    try:
+        fixtures = await asyncio.to_thread(
+            load_fixtures, Path(block.fixtures), sha256=block.fixtures_sha256
+        )
+    except FixtureRefused as e:
+        return failed(subject, f"fixtures_{e.rule}", stage=stage, now=now), None
+    return await run(subject, fixtures, stage=stage, deadline=deadline, now=now), fixtures
+
+
 async def qualify(
     subject: Subject, *, stage: Stage, deadline: float, now: Callable[[], datetime]
 ) -> CapabilityResult:
-    """`run` on the fixtures the subject's block names, read only when their digest is
-    the one it pins; fixtures that cannot be read fail every claimed word
-    `fixtures_<rule>`. The subject's readers are closed before it returns."""
-    block = subject.conformance
+    """`qualified`'s report. The subject's readers are closed before it returns."""
     try:
-        fixtures = None
-        if block.fixtures is not None and block.fixtures_sha256 is not None:
-            try:
-                fixtures = await asyncio.to_thread(
-                    load_fixtures, Path(block.fixtures), sha256=block.fixtures_sha256
-                )
-            except FixtureRefused as e:
-                return failed(subject, f"fixtures_{e.rule}", stage=stage, now=now)
-        return await run(subject, fixtures, stage=stage, deadline=deadline, now=now)
+        result, _fixtures = await qualified(subject, stage=stage, deadline=deadline, now=now)
+        return result
     finally:
         await subject.aclose()
