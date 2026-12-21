@@ -9,7 +9,9 @@ from and the models directory), and may start threads but no process, under its 
 address-space and CPU limits.
 It works on PCM alone: voice activity regions, whole-file speaker clustering, then
 recognition with word times. The diarizer is freed before the recognizer loads, so
-the peak is the larger of the two plus the PCM.
+the peak is the larger of the two plus the PCM. In `regions` mode (the openai_compatible
+backend, where the service has each region recognized remotely) it stops before the
+recognizer loads.
 
 The parent reads the output as untrusted input (`ModelOutput.of`).
 """
@@ -35,7 +37,7 @@ MAX_WORD_CHARS = 200
 
 @dataclass(frozen=True)
 class ModelRequest:
-    mode: Literal["transcribe"]
+    mode: Literal["transcribe", "regions"]  # regions: voice activity and speakers alone
     profile: str
     models_dir: str
     threads: int
@@ -129,7 +131,7 @@ class ModelOutput:
 
 
 def run(request: ModelRequest, fd: int) -> ModelOutput:
-    """Regions, speakers and words of the PCM at `fd`."""
+    """Regions, speakers and, unless in `regions` mode, words of the PCM at `fd`."""
     import mmap
 
     import numpy as np
@@ -151,6 +153,8 @@ def run(request: ModelRequest, fd: int) -> ModelOutput:
         threads = PROFILES[request.profile].diarizer_threads
         speakers = diarize.segments(audio, request.models_dir, threads)
         gc.collect()  # the diarizer's sessions go before the recognizer's load
+    if request.mode == "regions":
+        return ModelOutput(speech, tuple(regions), tuple(speakers), ())
     words = align.recognize(audio, regions, request.models_dir, request.threads)
     return ModelOutput(speech, tuple(regions), tuple(speakers), tuple(words))
 

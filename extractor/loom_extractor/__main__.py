@@ -248,8 +248,7 @@ def _start_stt(config: Config) -> Declared:
     models.verify(stt.models_dir, stt.profile)
     startup.sweep(stt.work_dir)
     declared = qualify.declared(qualify.load(stt), stt)
-    startup.check_capabilities(config, declared)
-    return declared
+    return startup.check_capabilities(config, declared)
 
 
 def check_ocr(config: Config, env: Mapping[str, str]) -> None:

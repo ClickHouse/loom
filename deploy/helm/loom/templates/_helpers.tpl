@@ -48,6 +48,49 @@ app.kubernetes.io/name: {{ include "loom.name" . | trunc 53 | trimSuffix "-" }}-
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/* The token the Loom pods and the extractor's or transcriber's share is the Secret key
+those pods read; one set anywhere else would reach the Loom pods alone, and every format
+would read as unavailable. LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON stays open: it gives an
+operator's own services, routed by LOOM_DOCUMENT_EXTRACTORS_JSON, their own tokens. */}}
+{{- define "loom.extractorTokenChecked" -}}
+{{- $refused := "the extractor's token is the release Secret's LOOM_DOCUMENT_EXTRACTOR_TOKEN: set it through secrets.extractorToken (or secrets.existingSecret)" }}
+{{- $k := "LOOM_DOCUMENT_EXTRACTOR_TOKEN" }}
+{{- if hasKey .Values.env $k }}{{ fail (printf "%s, not env.%s" $refused $k) }}{{ end }}
+{{- range .Values.extraEnv }}{{ if eq .name $k }}{{ fail (printf "%s, not extraEnv %s" $refused $k) }}{{ end }}{{ end }}
+{{- $settingsFile := dict }}
+{{- $_ := include "loom.settingsFileMap" (list . $settingsFile) }}
+{{- if hasKey $settingsFile "document_extractor_token" }}{{ fail (printf "%s, not document_extractor_token in settingsFile or settingsFileWithPostgres" $refused) }}{{ end }}
+{{- end }}
+
+{{/* The transcriber's pods are named and labelled apart for the same reason. */}}
+{{- define "loom.transcriberName" -}}
+{{- include "loom.suffixed" (dict "root" . "suffix" "transcriber") }}
+{{- end }}
+
+{{- define "loom.transcriberSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "loom.name" . | trunc 51 | trimSuffix "-" }}-transcriber
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/* "true" with transcriber.enabled. A release upgraded with --reuse-values from a chart
+without the block has none. */}}
+{{- define "loom.transcriberEnabled" -}}
+{{- if dig "enabled" false (.Values.transcriber | default dict) }}true{{ end }}
+{{- end }}
+
+{{/* "true" when the operator sets the setting `name` (an env name) for the Loom pods:
+through env, extraEnv, secrets.extra or the settings file. Takes (dict "root" $ "name"
+<env name>). */}}
+{{- define "loom.operatorSets" -}}
+{{- $root := .root -}}
+{{- $file := dict -}}
+{{- $_ := include "loom.settingsFileMap" (list $root $file) -}}
+{{- $key := .name | trimPrefix "LOOM_" | lower -}}
+{{- $set := or (hasKey $root.Values.env .name) (hasKey $root.Values.secrets.extra .name) (hasKey $file $key) -}}
+{{- range $root.Values.extraEnv }}{{ if eq .name $.name }}{{ $set = true }}{{ end }}{{ end -}}
+{{- if $set }}true{{ end -}}
+{{- end }}
+
 {{- define "loom.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "loom.fullname" .) .Values.serviceAccount.name }}
@@ -353,6 +396,19 @@ LOOM_SQL_SURFACE_PG_CONNECTIONS: {{ $sizes.sqlSurfaceConnections | quote }}
 {{- if and .Values.extractor.enabled (not $ownUrl) }}
 # The release's extractor (extractor.yaml); its token is in the release Secret.
 LOOM_DOCUMENT_EXTRACTOR_URL: {{ printf "http://%s:8790" (include "loom.extractorName" .) | quote }}
+{{- end }}
+{{- if include "loom.transcriberEnabled" . }}
+{{- /* An operator's routes replace these whole: the chart never merges JSON. */}}
+{{- if not (include "loom.operatorSets" (dict "root" . "name" "LOOM_DOCUMENT_EXTRACTORS_JSON")) }}
+{{- $url := printf "http://%s:8790" (include "loom.transcriberName" .) }}
+# The release's transcriber (transcriber.yaml); its token is in the release Secret.
+LOOM_DOCUMENT_EXTRACTORS_JSON: {{ dict "audio" $url "video" $url | toJson | quote }}
+{{- end }}
+{{- if not (include "loom.operatorSets" (dict "root" . "name" "LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT")) }}
+# One transcription call a transcriber pod (transcriber.replicaCount): more calls than pods
+# would wait extractor_busy, and more pods than calls would sit idle.
+LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT: {{ .Values.transcriber.replicaCount | int | toString | quote }}
+{{- end }}
 {{- end }}
 {{- $ownAssistant := hasKey .Values.env "LOOM_ASSISTANT_ENABLED" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_ASSISTANT_ENABLED" }}{{ $ownAssistant = true }}{{ end }}{{ end }}
@@ -817,7 +873,7 @@ root secret, so the pod template carries nothing to test a guess of any one
 key against; a root change itself rolls through the publish token. */}}
 {{- define "loom.secretChecksum" -}}
 {{- $s := .Values.secrets -}}
-{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" .Values.extractor.enabled) -}}
+{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}
 

@@ -120,6 +120,14 @@ spec:
       ports:
         - port: 8790
     {{- end }}
+    {{- if include "loom.transcriberEnabled" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "loom.transcriberSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8790
+    {{- end }}
     {{- if .Values.devClickhouse.enabled }}
     - to:
         - podSelector:

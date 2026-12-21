@@ -161,7 +161,7 @@ names a record to read instead of the image's.
 | --------------------------------------- | ------------ | ------------------------------------------------------------------------------ |
 | `LOOM_EXTRACTOR_STT`                    | `off`        | `on` serves the transcriber instead of the document parsers                    |
 | `LOOM_EXTRACTOR_STT_PROFILE`            | `cpu`        | the models and capabilities it runs; `cpu` is the one profile                  |
-| `LOOM_EXTRACTOR_STT_BACKEND`            | `local`      | where recognition runs; `local` is the one backend                             |
+| `LOOM_EXTRACTOR_STT_BACKEND`            | `local`      | where recognition runs: `local`, or `openai_compatible` (below)                |
 | `LOOM_EXTRACTOR_STT_MODELS_DIR`         | `/models`    | the pinned model files, read-only to the service                               |
 | `LOOM_EXTRACTOR_STT_WORK_DIR`           | `/work`      | where each job's directory lives for one call; the service's own, writable     |
 | `LOOM_EXTRACTOR_STT_THREADS`            | `4`          | the recognizer's threads in a job's model process, 1 to 64                     |
@@ -174,3 +174,27 @@ The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space. The
 work directory may not lie at, above or under the models directory or one
 Python loads from, since a job's children read those, and the models directory
 may not be or hold the home directory, which a model process would then read.
+
+With `LOOM_EXTRACTOR_STT_BACKEND=openai_compatible` the pod still finds the speech
+regions and the speakers, and the service posts each speech region to an
+OpenAI-compatible transcription endpoint
+([the remote backend](../docs/architecture/document-extraction.md#the-transcriber)).
+It then also takes a `vocabulary`, sent as the endpoint's prompt, and its words
+carry no confidence. The service needs the `httpx` client, which the `stt` extra
+holds. These settings are refused on the local backend:
+
+| Variable                               | Default | Meaning                                                                                   |
+| -------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `LOOM_EXTRACTOR_STT_REMOTE_URL`        | unset   | the endpoint's base, `https://` with a host and no user name, query or fragment; required |
+| `LOOM_EXTRACTOR_STT_REMOTE_MODEL`      | unset   | the model the endpoint runs, 1 to 80 letters, digits or `.` `_` `:` `/` `+` `-`; required |
+| `LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE` | unset   | a file holding the bearer token, read at each job; unset sends no `Authorization` header  |
+| `LOOM_EXTRACTOR_STT_REMOTE_CA_FILE`    | unset   | PEM certificates that replace the default roots to verify the endpoint                    |
+| `LOOM_EXTRACTOR_STT_REMOTE_LANGUAGES`  | `*`     | the languages declared: `*` for any, or tags joined by commas (`en,de,pt-BR`)             |
+
+The image's qualification record measures the bundled models, so on this backend
+the transcriber declares no format until `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`
+names a record of the endpoint's model, which
+`python bench/transcriber.py --backend openai_compatible --out <file>` writes with
+the same variables set. A failed or refused call to the endpoint is a
+`503 remote_unavailable`, and a startup check the endpoint fails stops the start
+naming the endpoint's scheme and host, never its path or token.
