@@ -922,14 +922,14 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
 
 
 async def enter_embedding(
-    repo: Any, org: str, ns: str, *, configured: bool = False, first: bool = False
+    repo: Any, org: str, ns: str, *, configured: bool = False, handoff: bool = False
 ) -> bool:
     """A full backfill has ended its index phase: an entry still `queued` is `embedding`
     from here, and so is a `configured` entry still `cloning`: the backfill indexed it
     from its own checkout, so no worker pass clones it or moves it on, while the worker
-    clones and builds a registry entry itself and owns its `cloning` stage. A `first`
-    watermark ends the worker's first index too, whose `indexing` stage no pass moves on
-    once the watermark is written (`first_index_head` pins the commit both count). Written BEFORE
+    clones and builds a registry entry itself and owns its `cloning` stage. On a `handoff`
+    the backfill ends a first index the worker had under way, whose `indexing` stage no
+    pass moves on once the watermark is written. Written BEFORE
     the first watermark, so a run that ends after the watermark leaves a stage
     `maybe_finish_embedding` finishes for a registry entry, and a rerun of the full
     backfill settles for a configured one; a `queued` entry with a watermark and no such write
@@ -942,7 +942,11 @@ async def enter_embedding(
     watermark over it, and no pass moves a `queued` entry that has a watermark."""
     with sequential_reads():
         stage = await repo.get_state(org, ns, STAGE_KEY)
-    if stage == "queued" or (configured and stage == "cloning") or (first and stage == "indexing"):
+    if (
+        stage == "queued"
+        or (configured and stage == "cloning")
+        or (handoff and stage == "indexing")
+    ):
         await set_stage(repo, org, ns, "embedding")
         return True
     return bool(stage == "embedding")

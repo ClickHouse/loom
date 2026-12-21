@@ -450,8 +450,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     head = await _backfill_head(git_dir, cfg, args)
+    # Whether the run takes over a first index the worker has under way.
+    handoff = False
     if not (repair or suffix):
-        head = await _first_index_commit(
+        head, handoff = await _first_index_commit(
             repo, cfg, org, ns, head, chosen=bool(getattr(args, "commit", ""))
         )
     prefixes = cfg.path_prefixes
@@ -590,7 +592,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # leaves `embedding`, which the worker finishes for a registry entry and a rerun
         # of the full backfill settles for a configured one.
         embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config", first=first_watermark
+            repo, org, ns, configured=cfg.source == "config", handoff=handoff
         )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await repo.set_state(org, ns, HEAD_KEY, "")
@@ -1217,28 +1219,32 @@ async def _backfill_batch_rounds(
 
 async def _first_index_commit(
     repo: Any, cfg: Any, org: str, ns: str, head: str, *, chosen: bool
-) -> str:
+) -> tuple[str, bool]:
     """The commit a run builds a first index at, pinned so that a worker resumes the
     cursor on the tree it counted. A cursor beside another pin resumes at that commit
     while the branch contains it, and the index starts over at the tip after a
     force-push (`bootstrap.first_index_head`). A cursor that counted another tree (one
     an N-1 build left with no pin, or another pin's on a commit the run was given)
     starts it over at `head`. A pin with no cursor beside it counts no file, and one
-    beside a watermark is one a finished index left: neither is read."""
+    beside a watermark is one a finished index left: neither is read. The flag says
+    whether a pin and a cursor show the worker's first index under way, which the run's
+    watermark ends wherever it resumes."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     if await repo.get_state(org, ns, "git_head"):
-        return head
+        return head, False
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if pinned != head and await repo.get_state(org, ns, CURSOR_KEY):
+    cursor = bool(await repo.get_state(org, ns, CURSOR_KEY))
+    handoff = bool(pinned) and cursor
+    if pinned != head and cursor:
         if pinned and not chosen:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
-            return await first_index_head(addressed, repo, head)
+            return await first_index_head(addressed, repo, head), handoff
         await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head:
         await repo.set_state(org, ns, HEAD_KEY, head)
-    return head
+    return head, handoff
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
