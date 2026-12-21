@@ -293,6 +293,7 @@ def _register_world(monkeypatch: pytest.MonkeyPatch, *, taken: bool) -> tuple[li
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", _async_none)
+    monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", _async_none)
     monkeypatch.setattr(repo_admin.seed, "offer", _offer)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin.reg, "insert_entry", _insert)
