@@ -65,9 +65,9 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
 
 
 async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> Any:
-    """The model a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
-    else the default client; None without synthesis or with the namespace over its cost
-    cap. The caller asks only while server-side LLM jobs are on."""
+    """The client a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
+    else the default one; None without synthesis or with the namespace over its cost cap.
+    The caller asks only while server-side LLM jobs are on."""
     if not input.synthesize:
         return None
     from server.llm.client import get_llm_client, get_llm_client_for_model
