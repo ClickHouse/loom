@@ -566,9 +566,8 @@ async def test_a_manifest_check_below_a_workspace_counts_each_build_s_names_befo
     each module's file has a newest build of its own: every file shares one set of the
     2,048 manifests (`_reaching`), and the check counts each build's names against
     `_BUILT_NAMES` before it joins them, so it reads the batch's commit and 47 builds,
-    98,304 names, its peak memory a small part of what joining every build's names takes.
-    Before, each module held a copy of the set (4,194,304 entries) and each build's names
-    were joined before the bound, near 550 MB at the check's peak."""
+    98,304 names, its peak memory a small part of what a copy of the set per module
+    (4,194,304 entries) and every build's names joined before the bound would take."""
     import tracemalloc
 
     reads = _manifest_reads(monkeypatch)
@@ -618,6 +617,37 @@ async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alon
     built = await scip_delta.built_against("o", "n", C, rows, reach)
     assert built == {f"m{i}/f.go" for i in range(5)}
     assert sum(pairs) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_check_charges_each_set_the_pairs_it_adds_and_passes_over_a_large_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One file's rows hold 320 commits, its own 102,080 pairs past `_ANCESTRY_PAIRS`, and
+    899 files each hold a base the builds share and a build of their own: the sets are
+    taken smallest first, so each of the 899 has its newest build, and the large one, which
+    cannot fit, is passed over. A set whose pairs the sets before it asked costs only the
+    pairs it adds: with room for 12, `{a, b, c}` takes 6, and `{a, b, c, d}` the 6 of `d`
+    and fits."""
+    from server.code.app.index import gitrepo
+
+    _manifest_reads(monkeypatch)
+    order = [f"{i + 1:040x}" for i in range(2000)]  # each commit contains the ones before
+
+    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
+        return {s for s in shas if order.index(s) > order.index(tip)}
+
+    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
+    files = [f"m{i}/f.go" for i in range(900)]
+    reach = {f: frozenset({f.replace("f.go", "go.mod")}) for f in files}
+    rows = {f: {order[-1], order[320 + i]} for i, f in enumerate(files[1:])}
+    rows[files[0]] = set(order[:320])  # first by its commits, last by its size
+    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(files[1:])
+    monkeypatch.setattr(scip_delta, "_ANCESTRY_PAIRS", 12)
+    a, b, c, d = order[:4]
+    rows = {"m0/f.go": {a, b, c}, "m1/f.go": {a, b, c, d}}
+    reach = {f: frozenset({f"{f[:2]}/go.mod"}) for f in rows}
+    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(rows)
 
 
 def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_below() -> None:
@@ -900,14 +930,60 @@ async def test_a_go_link_read_that_fails_makes_the_batch_wait(
         await scip_delta.go_links_changed("o", "n", E, C)
 
 
+class _Behind(_Uploads):
+    """`_Uploads` whose Go watermark holds `E`, a commit before the batches'."""
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        entry = await super().get_state_entry(org, ns, key)
+        return {**entry, "value": E} if entry and key == "scip_commit_go" else entry
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_whose_window_diff_fails_waits_with_its_watermark_unmoved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watermark holds `E`, a mirror here holds it and the batch's commit, and the
+    diff of the window between fails: `b`'s batch waits for a read that works, its
+    watermark unmoved and only its own files marked (`_keep_stale`), as a `go.mod` the
+    window changed can reach a file of another module that the move would vouch for."""
+    from server.code.app.index import gitrepo
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return []
+
+    async def not_later(git_dir: str, commit: str, other: str) -> bool:
+        return False
+
+    async def no_links(*args: object, **kw: object) -> list[tuple[str, str, str, str]]:
+        return []
+
+    async def fails(*args: object, **kw: object) -> list[str]:
+        raise gitrepo.GitError("git diff rc=128")
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", missing)
+    monkeypatch.setattr(gitrepo, "is_ancestor", not_later)
+    monkeypatch.setattr(gitrepo, "diff_raw", no_links)  # the links read, which works
+    monkeypatch.setattr(gitrepo, "diff_name_only", fails)
+    repo = _Behind([_module_b()], rows={"w/a/x.go", "b/y.go"}, written=[])
+    repo.modules = ["b/go.mod", "w/a/go.mod"]
+    repo.workspaces = ["w/go.work"]
+    await _run(monkeypatch, repo)
+    assert repo.writes == [("marks", {"scip_stale:go:b/y.go": C})]
+    assert "b0 applied" not in repo.statuses
+
+
 @pytest.mark.asyncio
 async def test_a_go_window_read_that_fails_makes_the_batch_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A mirror here holds both ends of the window from the watermark's commit to the
-    batch's, but its diff fails: the batch waits for a read that works (`OrderUnread`).
-    Before, the failure read as no window, so a `go.mod` it changed, of a module beside a
-    workspace's, marked none of the files it reaches, and the move vouched for them."""
+    batch's, but its diff fails: the batch waits for a read that works (`OrderUnread`), as
+    a failure read as no window would mark none of the files a `go.mod` it changed
+    reaches, and the move would vouch for them."""
     from server.code.app.index import gitrepo
     from server.code.app.index.entry_lock import OrderUnread
 

@@ -2737,9 +2737,8 @@ async def test_a_deletion_whose_restored_read_fails_waits_and_retires_no_row(
     """As above, `a` deletes `web/app.ts`, `b` restores it and the fast tier indexed the
     restoration, but the mirror's read of the file's blob at `a` fails once while `a`'s
     batch applies. The batch waits for a read that works, its watermark unmoved and the
-    file's rows kept; the next pass reads the restoration and keeps them, marked at `a`.
-    Before, the failed read counted as no restoration: the deletion retired the rows, and
-    no later mark could find a file with none."""
+    file's rows kept; the next pass reads the restoration and keeps them, marked at `a`:
+    retired, the file would read current with no row a later mark could find."""
     from server.code.app.index import gitrepo
 
     root = tmp_path / "mirror"
@@ -4072,7 +4071,7 @@ async def test_a_batch_marks_the_importer_past_a_window_that_retargets_a_link_to
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("window", ["unbuilt", "late"])
+@pytest.mark.parametrize("window", ["unbuilt", "late", "own"])
 async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_manifest_s_target(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str
 ) -> None:
@@ -4082,8 +4081,9 @@ async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_ma
     so the import in `packages/app/src/a.ts` moves. Past a window no build covered that
     changes it, the batch of `y`, built from `x`, marks the importer, which it does not
     list, with that window; and where `a` changes it and `b` changes it back, the late
-    batch of `a` marks the file its build wrote with the window from `a` to `b`. Before,
-    neither window counted the link, and the importer read current."""
+    batch of `a` marks the file its build wrote with the window from `a` to `b`. Where
+    `y` itself changes `manifest.txt` back, the batch's own window puts back what the
+    window before it changed, through the link too, and the importer stays current."""
     manifest = '{"name": "lib", "exports": {"./api": "./dist/api.js"}}\n'
     retarget = {"packages/lib/manifest.txt": manifest.replace("api.js", "api2.js")}
     first = {
@@ -4094,11 +4094,12 @@ async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_ma
         _APP: "import { b } from 'lib/api'\n",
         _APP_OTHER: "// base\n",
     }
-    if window == "unbuilt":
-        steps = [("base", first), ("b", {}), ("x", retarget), ("y", {_APP_OTHER: "// y\n"})]
-    else:
-        back = {"packages/lib/manifest.txt": manifest, _APP_OTHER: "// b\n"}
+    back = {"packages/lib/manifest.txt": manifest, _APP_OTHER: "// b\n"}
+    if window == "late":
         steps = [("base", first), ("a", retarget), ("b", back)]
+    else:
+        y = back if window == "own" else {_APP_OTHER: "// y\n"}
+        steps = [("base", first), ("b", {}), ("x", retarget), ("y", y)]
     root = tmp_path / "mirror"
     c = _commits(root, steps)
     org, ns = unique_org("scip-ts-linked-manifest"), "code-ts-linked-manifest"
@@ -4109,14 +4110,7 @@ async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_ma
     _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c[head], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in (_APP, _APP_OTHER)])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
-    if window == "unbuilt":
-        moved = ScipDelta(commit=c["b"], base=c["base"])
-        await _stage_and_apply(repo, org, ns, monkeypatch, moved, 160)
-        past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(_APP_OTHER, "z.y")])
-        await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
-        assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
-        marked = f"window:{c['b']}..{c['x']}"
-    else:
+    if window == "late":
         later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(_APP_OTHER, "z.b")])
         await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
         call = ScipEdge(from_qualified_name=_APP, to_qualified_name="packages.lib.api2::b")
@@ -4125,8 +4119,16 @@ async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_ma
         await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
         assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
         marked = f"window:{c['a']}..{c['b']}"
-    assert await repo.scip_stale_marks(org, ns, "typescript", value=marked) == {_APP}
-    assert await repo.scip_stale_paths(org, ns, [_APP, _APP_OTHER]) == {_APP}
+    else:
+        moved = ScipDelta(commit=c["b"], base=c["base"])
+        await _stage_and_apply(repo, org, ns, monkeypatch, moved, 160)
+        past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(_APP_OTHER, "z.y")])
+        await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+        marked = f"window:{c['b']}..{c['x']}"
+    expected = set() if window == "own" else {_APP}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=marked) == expected
+    assert await repo.scip_stale_paths(org, ns, [_APP, _APP_OTHER]) == expected
 
 
 @pytest.mark.asyncio

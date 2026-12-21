@@ -351,9 +351,8 @@ def test_a_window_that_retargets_an_export_rebuilds_every_member_without_the_rew
     compiler to `packages/lib`, and `app`, under NodeNext, resolves `@x/lib` by the
     export its `package.json` names. Retargeting that export from `./src/index.ts` to
     `./src/two.ts` moves `app`'s import, though no file of `app` changed: the window
-    rebuilds every member. Before, the manifest's exports were compared only where the
-    rewrite ran, and the window rebuilt `lib` alone, leaving `app`'s edge to
-    `src/index.ts` current. A version bump still rebuilds `lib` alone."""
+    rebuilds every member, or `app`'s edge to `src/index.ts` would stay current. A
+    version bump rebuilds `lib` alone."""
     sources = {"index.ts": "export const b = 1;\n", "two.ts": "export const b = 2;\n"}
     repo = _lib_workspace(tmp_path, sources)
     (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.ts"))

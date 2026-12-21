@@ -1889,16 +1889,21 @@ def _entries(listed: bytes) -> Iterator[tuple[bytes, bytes, bytes, str]]:
 _OBJECT_ID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def _followed_at(checkout: Path, commit: str, names: list[str]) -> dict[str, bytes]:
+def _followed_at(
+    checkout: Path, commit: str, names: list[str]
+) -> tuple[dict[str, bytes], set[str]]:
     """The blob each of `names` leads to at `commit`, read through the links on its way in
-    the tree (`git cat-file --batch-check --follow-symlinks`), by name. One whose read leads
-    out of the tree, to nothing, round in a loop or to no blob, or that the batch input
-    cannot name (a newline), is left out. git answers a link it cannot follow on two lines:
-    `dangling`, `loop` or `notdir` with the name asked, or `symlink` with the target outside
-    the tree, of the size the header gives; a name it cannot find, on one, after the name."""
-    asked = [name for name in names if "\n" not in name]
+    the tree, a link to a directory included (`git cat-file --batch-check
+    --follow-symlinks`), by name, and the names whose read leads out of the tree, to
+    nothing or round in a loop, or that the batch input cannot name (a newline). A name
+    the tree holds no file at is in neither. git answers a link it cannot follow on two
+    lines: `dangling`, `loop` or `notdir` with the name asked, or `symlink` with the target
+    outside the tree, of the size the header gives; a name it cannot find, on one, after
+    the name."""
+    unread = {name for name in names if "\n" in name}
+    asked = [name for name in names if name not in unread]
     if not asked:
-        return {}
+        return {}, unread
     payload = b"".join(f"{commit}:{name}\n".encode() for name in asked)
     out = _git_out(checkout, "cat-file", "--batch-check", "--follow-symlinks", stdin=payload)
     found: dict[str, bytes] = {}
@@ -1909,11 +1914,13 @@ def _followed_at(checkout: Path, commit: str, names: list[str]) -> dict[str, byt
         kind, _, rest = line.partition(b" ")
         if kind in (b"dangling", b"loop", b"notdir"):
             at = out.find(b"\n", at) + 1  # the name asked, which holds no newline
+            unread.add(name)
         elif kind == b"symlink":
             at += int(rest) + 1  # the target, which can hold one
+            unread.add(name)
         elif _OBJECT_ID.fullmatch(kind) and rest.startswith(b"blob "):
             found[name] = kind
-    return found
+    return found, unread
 
 
 def _sizes_at(checkout: Path, oids: list[bytes]) -> dict[bytes, int]:
@@ -2089,10 +2096,10 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     and without it the compiler resolves the import through the workspace's link in
     node_modules by the same fields, so the window moves an import of a member whose
     files it does not change, whether the rewrite runs or not. A manifest the base holds
-    as a link is read through it to the file it leads to in the tree, as TypeScript reads
-    it (`_followed_at`). Without `base`, or where the base's link leads out of the tree or
-    to nothing, or its manifest is past the read limit, each such `package.json` moves
-    one."""
+    as a link, or below a link to a directory, is read through it to the file it leads to
+    in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or where the
+    base's link leads out of the tree or to nothing, or its manifest is past the read
+    limit, each such `package.json` moves one."""
     wanted = {
         path
         for path in map(posix_path, paths)
@@ -2106,9 +2113,9 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
         return True
     tree = _tree_at(checkout, base, wanted)
     asked = {oid: list(names) for oid, names in tree.asked.items()}
-    if linked := sorted(wanted & tree.links.keys()):
-        followed = _followed_at(checkout, base, linked)
-        if len(followed) < len(linked):
+    if rest := sorted(wanted.difference(*tree.asked.values())):  # links, absent names
+        followed, unread = _followed_at(checkout, base, rest)
+        if unread:
             return True
         for name, oid in followed.items():
             asked.setdefault(oid, []).append(name)

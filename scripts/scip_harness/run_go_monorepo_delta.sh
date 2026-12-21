@@ -175,9 +175,10 @@ literal_pathspec() {
 # and where it passes a directory the base holds as no directory: `a/go.mod` leading to
 # `config/../module.txt` reads `v1/module.txt` while `a/config` links to `../v1/dir`, and
 # `a/module.txt` once a directory replaces that link. A pathspec of the directory would
-# match each file below it, so the base's tree is asked instead.
+# match each file below it, so one read of the base's tree asks for every directory on
+# the way.
 link_reads() {
-  local rest=$1 at="" name step target hops=0
+  local rest=$1 at="" name step target hops=0 dirs=() kinds expected
   while [[ -n "$rest" ]]; do
     name=${rest%%/*}
     if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=""; fi
@@ -191,7 +192,8 @@ link_reads() {
     esac
     step=${at:+$at/}$name
     if [[ -n "$rest" && -d "$CHECKOUT/$step" && ! -L "$CHECKOUT/$step" ]]; then
-      [[ "$(git -C "$CHECKOUT" cat-file -t "$BASE:$step" 2>/dev/null)" == tree ]] || return 1
+      [[ "$step" != *$'\n'* ]] || return 1 # no line of the base's read names it
+      dirs+=("$BASE:$step")
     fi
     if [[ -L "$CHECKOUT/$step" ]]; then
       printf '%s\0' "$step"
@@ -206,6 +208,12 @@ link_reads() {
     at=$step
   done
   [[ -n "$at" && -f "$CHECKOUT/$at" ]] || return 1
+  if ((${#dirs[@]})); then
+    kinds=$(printf '%s\n' "${dirs[@]}" | git -C "$CHECKOUT" cat-file --batch-check='%(objecttype)') \
+      || return 1
+    expected=$(printf 'tree\n%.0s' "${dirs[@]}")
+    [[ "$kinds" == "$expected" ]] || return 1
+  fi
   printf '%s\0' "$at"
 }
 

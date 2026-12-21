@@ -942,9 +942,8 @@ def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
     so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
     a directory holding `.keep` makes it read `a/module.txt`, whose `replace` differs, and
     `a` builds whole: the walk passes a directory the base held as a link
-    (`link_reads`). Before, it named only the links on the way and the file it ended at,
-    none of which the window changed, and `a` had nothing to build. Adding a file in that
-    directory once it is one leaves the read as it was."""
+    (`link_reads`), though the window changes none of the links on the way nor the file it
+    ends at. Adding a file in that directory once it is one leaves the read as it was."""
     w = _Window(tmp_path, "go")
     for d in ("a", "v1/dir"):
         (w.repo / d).mkdir(parents=True)

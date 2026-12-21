@@ -1533,8 +1533,10 @@ async def built_against(
 
 
 # The commit pairs `_newest_builds` asks the mirror's ancestry about for one batch at most:
-# each file's rows can hold a base its builds share beside a build of its own.
+# each file's rows can hold a base its builds share beside a build of its own. Finding the
+# pairs a set adds reads each commit of it against the others, at most ten times as many.
 _ANCESTRY_PAIRS = 100_000
+_ANCESTRY_READ = 10 * _ANCESTRY_PAIRS
 
 
 async def _newest_builds(
@@ -1545,20 +1547,28 @@ async def _newest_builds(
     and one where none contains the others has none. A commit is asked only about the
     commits it shares a set with, one ancestry read per commit (`not_contained`): files of
     4,000 builds over one shared base ask 8,000 pairs, not each commit about every other
-    one (16,004,000). Past `_ANCESTRY_PAIRS` pairs, counted a set at a time before it is
-    joined, the sets left have none, and their files read as unbuilt."""
+    one (16,004,000). The sets are taken smallest first, each charged the pairs it adds
+    to those of the sets before it; one that does not fit in `_ANCESTRY_PAIRS` is passed
+    over, and once a set's own pairs exceed that bound, as each later one's do, or the
+    pairs read to find what the sets add pass `_ANCESTRY_READ`, so are the rest. A set
+    passed over has none, and its files read as unbuilt."""
     from server.code.app.index import gitrepo
 
     newest = {commits: next(iter(commits)) for commits in sets if len(commits) == 1}
     peers: dict[str, set[str]] = {}
     asked: list[frozenset[str]] = []
-    left = _ANCESTRY_PAIRS
-    for commits in sorted((s for s in sets if len(s) > 1), key=sorted):
-        if (left := left - len(commits) * (len(commits) - 1)) < 0:
+    left, read = _ANCESTRY_PAIRS, _ANCESTRY_READ
+    for commits in sorted((s for s in sets if len(s) > 1), key=lambda s: (len(s), sorted(s))):
+        own = len(commits) * (len(commits) - 1)
+        if own > _ANCESTRY_PAIRS or (read := read - own) < 0:
             break
+        added = {c: commits - {c} - peers.get(c, set()) for c in commits}
+        if (cost := sum(map(len, added.values()))) > left:
+            continue
+        left -= cost
         asked.append(commits)
-        for c in commits:
-            peers.setdefault(c, set()).update(commits - {c})
+        for c, more in added.items():
+            peers.setdefault(c, set()).update(more)
     outside = {c: await gitrepo.not_contained(git_dir, peers[c], c) for c in sorted(peers)}
     for commits in asked:
         if top := next((c for c in sorted(commits) if not commits & outside[c]), ""):

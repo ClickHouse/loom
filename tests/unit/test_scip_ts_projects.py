@@ -3118,28 +3118,38 @@ def test_exports_moved_reads_a_linked_manifest_at_the_base_through_its_link(
     tmp_path: Path,
 ) -> None:
     """`packages/lib/package.json` is a link to `manifest.txt` at both ends of the window,
-    as TypeScript reads it: a version bump in `manifest.txt` moves no export, and a
-    retarget does. Before, a manifest the base held as a link moved one whatever changed,
-    which, with the check running for every pass, rebuilt every member for any edit of
-    the file it names. One whose link at the base leads to nothing moves one."""
+    and `packages/web` a link to the directory `apps/web`, as TypeScript reads them: a
+    version bump in `manifest.txt` or in `apps/web/package.json` moves no export, and a
+    retarget does. One whose link at the base leads to nothing moves one, and one the base
+    does not hold is compared as added."""
     lib = tmp_path / "packages/lib"
     lib.mkdir(parents=True)
     (lib / "package.json").symlink_to("manifest.txt")
+    (tmp_path / "apps/web").mkdir(parents=True)
+    (tmp_path / "packages/web").symlink_to("../apps/web")
     (tmp_path / "packages/gone").mkdir()
     (tmp_path / "packages/gone/package.json").symlink_to("missing.txt")
 
-    def manifest(target: str, version: str = "1.0.0") -> None:
-        data = {"name": "@x/lib", "version": version, "exports": {".": target}}
-        (lib / "manifest.txt").write_text(json.dumps(data))
+    def manifest(path: Path, name: str, target: str, version: str = "1.0.0") -> None:
+        path.write_text(json.dumps({"name": name, "version": version, "exports": {".": target}}))
 
-    manifest("./dist/a.js")
+    manifest(lib / "manifest.txt", "@x/lib", "./dist/a.js")
+    manifest(tmp_path / "apps/web/package.json", "@x/web", "./dist/a.js")
     base = _commit(tmp_path, "base")
     changed = ["packages/lib/manifest.txt", "packages/lib/package.json"]
-    manifest("./dist/a.js", version="1.0.1")
+    web = ["packages/web/package.json"]
+    manifest(lib / "manifest.txt", "@x/lib", "./dist/a.js", version="1.0.1")
+    manifest(tmp_path / "apps/web/package.json", "@x/web", "./dist/a.js", version="1.0.1")
     assert _MOD.exports_moved(tmp_path, base, changed) is False
-    manifest("./dist/b.js")
+    assert _MOD.exports_moved(tmp_path, base, web) is False
+    manifest(lib / "manifest.txt", "@x/lib", "./dist/b.js")
+    manifest(tmp_path / "apps/web/package.json", "@x/web", "./dist/b.js")
     assert _MOD.exports_moved(tmp_path, base, changed) is True
+    assert _MOD.exports_moved(tmp_path, base, web) is True
     assert _MOD.exports_moved(tmp_path, base, ["packages/gone/package.json"]) is True
+    (tmp_path / "packages/new").mkdir()
+    manifest(tmp_path / "packages/new/package.json", "@x/new", "./dist/a.js")
+    assert _MOD.exports_moved(tmp_path, base, ["packages/new/package.json"]) is True
 
 
 def _consumer(root: Path) -> None:

@@ -227,8 +227,7 @@ async def test_a_window_that_turns_a_link_on_a_module_file_s_way_into_a_director
     so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
     a directory holding `.keep`, which git reports as those two paths, makes it read
     `a/module.txt`, whose `replace` differs: the walk passes `a/config` as a directory now,
-    and the module file counts as changed. Before, the walk named only the links on the
-    way, and the window selected no module."""
+    and the module file counts as changed, as the window selects `a`."""
     co = tmp_path / "co"
     for d in ("a/config", "v1/dir"):
         (co / d).mkdir(parents=True)
@@ -1740,8 +1739,7 @@ async def test_a_window_that_changes_only_the_file_a_linked_go_mod_leads_to_buil
     the `replace` the go command reads for `a`: the pass runs `a`, and not `b`, and answers
     for every file of `a`, as for a change of its `go.mod`, so `a/z.go`, which the build's
     index leaves out, keeps its rows as a skipped document. A retry of `a` from an older
-    base whose window changed `module.txt` reads it the same way (`_answered`). Before, no
-    module held the change, and the retry answered for no file of `a`."""
+    base whose window changed `module.txt` reads it the same way (`_answered`)."""
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
     outputs: dict[Any, Any] = {"a": {"files": ["a/x.go"]}}

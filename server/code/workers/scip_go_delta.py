@@ -404,9 +404,9 @@ def _link_reads(checkout: Path, path: str) -> set[str] | None:
     them, a link's target read from the directory that holds the link. A directory counts
     as a link does: `a/go.mod` leading to `config/../module.txt` reads `v1/module.txt`
     while `a/config` links to `../v1/dir`, and `a/module.txt` once a directory replaces
-    that link, a window git reports as a change of `a/config` alone. None where the walk
-    leaves the checkout (an absolute target, a `..` past its root), passes more links than
-    the kernel follows or ends at no file."""
+    that link, a window git reports as changes of `a/config` and the files below it. None
+    where the walk leaves the checkout (an absolute target, a `..` past its root), passes
+    more links than the kernel follows or ends at no file."""
     rest = path.split("/")
     at: list[str] = []  # the names walked so far, none of them a link
     names: set[str] = set()
