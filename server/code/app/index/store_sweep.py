@@ -6,16 +6,15 @@ leaves its content behind; `free_store` deletes the rows nobody names. It runs w
 branch is erased (`erasure` saga step `code_index.purge`, which a removal runs too) and once
 a day (`sweep_when_due`, from the ingest pass).
 
-It holds the store's lease (`code_store:<org>/<store>`), the lease the copy of a base into
-a shared branch holds, and deletes the rows that no live member row names. No writer's
-clock is read. A writer puts its member rows in before its store rows
+It holds the store's lease (`code_store:<org>/<store>`), which a pin holds too while it copies
+a branch's rows out of the store, and deletes the rows that no live member row names. No
+writer's clock is read. A writer puts its member rows in before its store rows
 (`content_store.write_chunk_rows`), always writes the store row of a chunk it names, also when
 the store has it, and both inserts are complete when it goes on. A DELETE changes only the
 parts that exist when it is submitted, and reads the members as it runs: a store row it can
 take was inserted before it, so its member row was too and names it; a row inserted after it
 is not its to take, and the row it takes of a chunk a writer names again is replaced by the
-writer's new one. The only step that names store rows without writing them, the copy from a
-sibling, holds the lease. The statements run under `sequential_reads()`, so a replica that
+writer's new one. The statements run under `sequential_reads()`, so a replica that
 runs them has the members a writer's insert acknowledged.
 
 A member row counts whatever namespace it is in, except those of the branches `_dropped`
@@ -86,9 +85,9 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
 
 
 async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
-    """Delete the rows of `store` older than now that no branch of it names, in every chunk
-    table; the rows freed. EntryLockHeld when a copy into the store runs: nothing is
-    deleted, the next call frees."""
+    """Delete the rows of `store` that no branch of it names, in every chunk
+    table; the rows freed. EntryLockHeld while a pin or another freeing holds the store:
+    nothing is deleted, the next call frees."""
     ch = ch or ch_core.get_client()
     async with pass_lease("code_store", org, store):
         with governance_journal.not_journalled("code.reindex"), sequential_reads():
@@ -148,6 +147,8 @@ async def sweep_when_due() -> None:
         try:
             await free_store(org, store)
         except EntryLockHeld:
-            logger.info("store %s/%s is being copied into; freed on a later pass", org, store)
+            logger.info(
+                "store %s/%s is held by a pin or another freeing; freed on a later pass", org, store
+            )
         except Exception:
             logger.exception("freeing store %s/%s failed", org, store)
