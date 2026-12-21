@@ -3153,13 +3153,13 @@ async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inferenc
 async def test_a_free_slot_starts_no_inference_the_checks_leave_too_little_of_a_timeout_it_fits(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, own_deadline: bool
 ) -> None:
-    """A free slot scores at least the first candidate whatever the estimate unless the time
-    the checks before the inference spent is what leaves none fitting: the alias's rate
-    fits the first in the time from the call to the deadline, here the whole rerank
-    timeout, but none in what the checks left. Started,
-    it would be cut for that time alone, a provider failure in memory search, and hold the
-    slot for scores nobody reads, so the search keeps its order as for a timeout the checks
-    spent, and never takes the slot."""
+    """A free slot scores at least the first candidate whatever the estimate unless the
+    time the checks before the inference spent is what leaves none fitting: the alias's
+    rate fits the first in the time from the call to the deadline, here the whole rerank
+    timeout, but none in what the checks left. Started, it would be cut for that time
+    alone, a provider failure in memory search, and hold the slot for scores nobody
+    reads, so the search keeps its order as for a timeout the checks spent, and never
+    takes the slot."""
     await _loaded()
     _spending_checks(monkeypatch, 0.9)
     failures: list[str] = []
