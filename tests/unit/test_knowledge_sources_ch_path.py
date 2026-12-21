@@ -270,6 +270,23 @@ def test_a_source_filter_binds_every_readable_namespace_in_parameters_that_each_
     assert not any(column in sent.sql for column in held)
 
 
+def test_the_mirrors_of_every_readable_namespace_bind_in_parameters_that_each_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source filter reads the live mirrors of its mirrored sources' namespaces. Fails
+    when 5,000 of them bind as one parameter, past the server's default field limit, or
+    a namespace is bound other than once and in order."""
+    _clickhouse_alone(monkeypatch)
+    namespaces = [f"team-{i:05d}-{'x' * 24}" for i in range(5000)]
+    ch = RecordingCH(strict=False)
+    asyncio.run(mirrors.mirrors_of(ORG, namespaces, live_only=True, ch=ch))
+    (sent,) = ch.calls
+    bound = {name: value for name, value in sent.params.items() if name != "org"}
+    assert len(bound) > 1
+    assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+    assert [ns for value in bound.values() for ns in value] == namespaces
+
+
 @pytest.mark.parametrize(
     ("assignment", "terms"),
     [

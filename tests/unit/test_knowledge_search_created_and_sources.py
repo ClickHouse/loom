@@ -2,7 +2,9 @@
 ClickHouse server: a document that records no creation time is left out of the page and
 counted once in `coverage.trimmed.no_created_at`, on the page past which no later page
 reads it again, and the read is twice as deep so the page still fills; a `sources` or
-`kinds` that selects no readable source answers an empty page without reading a chunk."""
+`kinds` that selects no readable source answers an empty page without reading a chunk;
+the coverage judges the selected sources alone; and a search at a past time refuses
+both filters."""
 
 from __future__ import annotations
 
@@ -13,11 +15,12 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import PastTimeUnsupportedError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.app import coverage_sources, source_filter
 from server.knowledge.app import knowledge_search as ks
 from server.knowledge.app import search as search_app
-from server.knowledge.app import source_filter
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from tests.unit.ch_fake import RecordingCH
 
@@ -233,3 +236,78 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
     assert (scope.namespaces, scope.skipped) == (("ops",), ())
     kinds = await ks.resolve_scope(_input(kinds=["wiki"]))
     assert (kinds.namespaces, kinds.skipped) == (("ns-0", "ns-1", "ns-2"), ("ops",))
+    # The source past the limit binds no home and is not judged in the coverage.
+    assert kinds.sources is not None
+    assert [s.name for s in kinds.sources.sources] == ["wiki-0", "wiki-1", "wiki-2"]
+    assert [ns for ns, _tag in kinds.sources.homes] == ["ns-0", "ns-1", "ns-2"]
+
+
+async def test_a_selected_source_alone_judges_the_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search filtered to `team-wiki`, current, in a namespace whose `archive` fails
+    to sync. Fails when the coverage lists `archive`, which could serve no hit, or reads
+    the answer as incomplete for its state."""
+    registry = [_source("team-wiki"), _source("archive")]
+
+    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
+        return [s for s in registry if s.namespace in namespaces]
+
+    async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
+        listed = (_listed("archive", "not_syncing"), _listed("team-wiki", "current"))
+        return {ns: listed if ns == "team" else () for ns in namespaces}
+
+    _world(monkeypatch, [_row("new", 9)], dated={"new"})
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
+    monkeypatch.setattr(coverage_sources, "_read", states)
+    out = await ks.handle_knowledge_search(_input(sources=["team-wiki"]))
+    assert out.coverage is not None
+    assert [(s.name, s.state) for s in out.coverage.sources] == [("team-wiki", "current")]
+    assert out.coverage.complete
+    coverage_sources.reset()
+    every = await ks.handle_knowledge_search(_input())
+    assert every.coverage is not None and not every.coverage.complete
+    assert {s.name for s in every.coverage.sources} == {"archive", "team-wiki"}
+
+
+def _listed(name: str, state: str) -> Any:
+    return coverage_sources._Listed(
+        source_id=f"id-{name}",
+        shown_to_all=True,
+        name=name,
+        kind="wiki",
+        state=state,  # type: ignore[arg-type]
+        last_synced_at=None,
+        lag_bound_s=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"sources": ["team-wiki"]}, "sources or kinds"),
+        ({"kinds": ["wiki"]}, "sources or kinds"),
+        ({"date": "created", "since": datetime(2024, 1, 1, tzinfo=UTC)}, 'date "created"'),
+    ],
+)
+async def test_a_search_at_a_past_time_refuses_a_source_or_creation_filter(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], named: str
+) -> None:
+    """Its legs apply neither filter. Fails when `knowledge.search` with `known_as_of`
+    serves `sources`, `kinds` or `date: "created"`, which would answer every source's
+    documents dated by their last change, or reads anything before it refuses."""
+
+    async def no_read(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused search read")
+
+    monkeypatch.setattr(ks, "resolve_search", no_read)
+    asked = KnowledgeSearchInput(
+        org="acme",
+        namespace="team",
+        query="harbour pilot",
+        known_as_of=datetime(2024, 6, 1, tzinfo=UTC),
+        **fields,
+    )
+    with pytest.raises(PastTimeUnsupportedError) as refused:
+        await ks.handle_knowledge_search(asked)
+    assert refused.value.code == "PAST_TIME_UNSUPPORTED" and named in str(refused.value)

@@ -4313,6 +4313,8 @@ loom call search.query query="" kinds:='["notion"]' since=2024-03-01T00:00:00Z
   those the selected sources are registered on. The repository documents a
   [code scope](#how-do-agents-search-documents-beside-their-code) adds are left out: they
   belong to no source.
+- **Coverage.** `coverage.sources` lists the selected sources alone: another source of a
+  namespace searched serves no hit, so its sync state does not decide `complete`.
 
 A filtered search records no [knowledge gap](#knowledge-gaps), and `live_sources` is
 refused beside it. A server a release behind names `sources`, `kinds` and `date` in
@@ -6651,7 +6653,10 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   today's embedding model. When a document it could return was live then with passages
   under another model, the block lists `cut` and names no document: `knowledge.list`
   gives the addresses, and `knowledge.get` with the same `known_as_of` reads each
-  ([another embedding model](memory/past-time-reads.md#documents)).
+  ([another embedding model](memory/past-time-reads.md#documents)). Its legs apply no
+  source or creation-date filter: `sources`, `kinds` and `date: "created"` are refused
+  beside it with `PAST_TIME_UNSUPPORTED`, as `namespaces`, `order: "recent"` and the
+  other options it cannot honour are ([refusals](memory/past-time-reads.md#documents)).
 - **`restored_since`** marks a document that was restored after the time asked by a
   build that recorded no delete time: it may have been deleted then.
 - **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that

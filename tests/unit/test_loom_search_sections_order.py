@@ -168,10 +168,13 @@ def test_a_short_word_is_a_word_the_knowledge_section_matches(filters: dict[str,
 
 def test_the_conversation_leg_lists_newest_first_within_its_bound() -> None:
     """Fails when the conversation search is asked for more than it answers, or a
-    search ordered by date ranks its turns by relevance."""
+    search ordered by date ranks its turns by relevance or fuses in turns close in
+    meaning, which hold none of its words."""
     recent = fanout._conversation_input(_plan(order="recent", top_k=300))
     assert recent.order == "recent" and recent.top_k == CONVERSATION_TOP_K_MAX
-    assert fanout._conversation_input(_plan()).order is None
+    assert recent.search_mode == "lexical"
+    relevance = fanout._conversation_input(_plan())
+    assert (relevance.order, relevance.search_mode) == (None, "hybrid")
 
 
 def test_a_source_filter_with_no_section_that_applies_it_is_refused(

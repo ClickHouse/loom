@@ -742,6 +742,7 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
             plan.org,
             request.namespaces,
             mirrors=plan.searched_sources,
+            selection=request.sources,
         )
         source_publication.retain(checked.proofs)
         found = await task
@@ -893,7 +894,7 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
     of all of them (`source_filter.resolve`, which refuses a name it does not find unless
     `refuse` is off), and narrow the namespaces to the selected sources' before the limit
     applies, so a selected source past it is read in place of a namespace that holds
-    none."""
+    none. The selection then keeps the sources of the namespaces read alone."""
     input = _scoped_for_caller(input)
     namespaces, skipped = await _search_scope(input)
     readable = [*namespaces, *skipped]
@@ -905,6 +906,7 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
         limit = len(namespaces)
         kept = [ns for ns in readable if ns in selection.namespaces]
         namespaces, skipped = kept[:limit], kept[limit:]
+        selection = selection.within(namespaces)
     return SearchScope(tuple(namespaces), tuple(skipped), selection)
 
 
@@ -956,6 +958,7 @@ async def checked_knowledge_search(
         plan.org,
         request.namespaces,
         mirrors=plan.searched_sources,
+        selection=request.sources,
     )
     checked.sources = sources
     return checked

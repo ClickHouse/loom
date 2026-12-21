@@ -15,9 +15,11 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
 from server.core import errors
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -356,6 +358,24 @@ def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
     where, params = _common_where(_q(created=DateRange(None, UNTIL)))
     assert [term for term in where if "created_" in term] == [created[1]]
     assert "created_since" not in params and "src_homes" not in params
+
+
+def test_a_source_filter_binds_any_number_of_sources_in_parameters_that_each_fit() -> None:
+    """5,000 selected sources, one in each namespace a caller reads, are past the
+    server's default field limit of 128 KiB as one parameter. Fails when the source term
+    binds its tags or homes whole, binds one other than once, or names a parameter it
+    does not bind."""
+    homes = tuple((f"team-{i:05d}-{'x' * 24}", f"source:wiki-{i:05d}") for i in range(5000))
+    assert len(format_bind_value(list(homes)).encode()) > 128 * 1024
+    where, params = _common_where(_q(source_homes=homes))
+    [term] = [w for w in where if "src_homes" in w]
+    for name, column in (("src_tags", "tags"), ("src_homes", "arrayMap(")):
+        bound = {k: v for k, v in params.items() if k == name or k.startswith(f"{name}_")}
+        assert len(bound) > 1
+        assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+        assert all(f"hasAny({column}" in term and f"{{{k}:Array(" in term for k in bound)
+        values = [v for value in bound.values() for v in value]
+        assert values == (sorted(t for _, t in homes) if name == "src_tags" else list(homes))
 
 
 @needs_clickhouse

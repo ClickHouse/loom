@@ -405,19 +405,38 @@ async def test_a_page_says_when_its_listing_changed(
     assert page is not None and page.set_changed is True
 
 
+def _stored(monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]) -> None:
+    """The lists `blobs` holds, read back by their handles as the store reads them."""
+    stored = {search_pages.page_blob_key(row["content"]): row["blob"] for row in blobs}
+
+    async def read(_ch: Any, org: str, namespace: str, handle: str, **_k: Any) -> Any:
+        assert (org, namespace) == (ORG, NS)
+        parsed = search_pages.parse_handle(handle)
+        return None if parsed is None else (parsed[0], parsed[1], stored[parsed[0]])
+
+    monkeypatch.setattr(search_pages, "read_page", read)
+
+
 async def test_a_version_4_page_is_read_by_its_principal_alone(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:
-    """Fails when another caller, or a reader of version 3 pages, serves a version 4
-    page, or the handler answers one as expired."""
+    """A listing's next page, parked by one caller and sent back through the handler.
+    Fails when another caller is served it instead of `page_expired`, when its own
+    caller is answered `page_expired`, or when a reader of version 3 pages serves it."""
     _Listing(monkeypatch)
-    found = ("page/x", 0, _blob([]))
+    knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(), knowledge, _note())
+    _stored(monkeypatch, blobs)
+    sent = SearchInput.model_validate(knowledge["cut"]["next"]["arguments"])
     set_current_auth(_auth("bob"))
-    assert await parked.search_query_recent_page(_call(), found) is None
+    other = await handler.handle_search(sent)
+    assert other.abstain_code == "page_expired" and not other.knowledge.get("results")
     set_current_auth(_auth())
+    own = await handler.handle_search(sent)
+    assert own.abstain_code != "page_expired"
+    assert [h["source_uri"] for h in own.knowledge["results"]] == ["doc://z"]
+    found = ("page/x", 0, _blob([]))
     assert await parked.serve_page(op="search.query", found=found) is None
-    assert parked.PAGE_VERSION_RECENT in handler._PAGE_VERSIONS
-    assert {PAGE_VERSION, parked.PAGE_VERSION_REFS} < handler._PAGE_VERSIONS
 
 
 def test_a_page_of_a_listing_drops_set_changed_when_unknown() -> None:
@@ -437,14 +456,7 @@ async def test_a_listing_s_next_call_reads_its_next_documents(
     listing = _Listing(monkeypatch)
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
     await parked.continue_listing(_call(), knowledge, _note())
-    stored = {search_pages.page_blob_key(row["content"]): row["blob"] for row in blobs}
-
-    async def read(_ch: Any, org: str, namespace: str, handle: str, **_k: Any) -> Any:
-        assert (org, namespace) == (ORG, NS)
-        parsed = search_pages.parse_handle(handle)
-        return None if parsed is None else (parsed[0], parsed[1], stored[parsed[0]])
-
-    monkeypatch.setattr(search_pages, "read_page", read)
+    _stored(monkeypatch, blobs)
     arguments = knowledge["cut"]["next"]["arguments"]
     assert arguments["query"] == "" and "kinds" not in arguments
     page = await handler.handle_search(SearchInput.model_validate(arguments))

@@ -591,7 +591,9 @@ def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
         agent="*",
         query=query,
         phrase=phrase,
-        search_mode="lexical" if _exact_text(plan) else "hybrid",
+        # In date order by words alone, as the knowledge section reads: a turn found by
+        # meaning may hold none of them.
+        search_mode="lexical" if _exact_text(plan) or plan.order == "recent" else "hybrid",
         # Unset lists the turns holding the literal newest first, as without a query.
         order="recent" if plan.order == "recent" and query else None,
         top_k=min(plan.top_k, CONVERSATION_TOP_K_MAX),
@@ -648,6 +650,7 @@ class _KnowledgeSection:
             plan.org,
             prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
             mirrors=read.searched_sources,
+            selection=plan.selection,
             left=cut_deadline.left_s,
         )
         if read.marked:
@@ -718,8 +721,10 @@ class _ConversationsSection:
     search matches a literal word-bounded, never as a whole identifier, and keeps no
     document address or every-word filter: under `contains_whole`, `match: "all"` or
     `uri_prefix`, and under a source filter, it is skipped. A search ordered by date lists
-    the turns that hold its words newest first; with no word, the turns that hold its
-    literal, else it is skipped (`no_query`)."""
+    the turns that hold its words newest first, by words alone, which it matches as
+    `conversation.search` does: a query whose every word is shorter than three bytes
+    finds no turn. With no word it lists the turns that hold its literal, else it is
+    skipped (`no_query`)."""
 
     name = "conversations"
 

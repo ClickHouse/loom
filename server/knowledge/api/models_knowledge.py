@@ -700,8 +700,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
-    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
-    # `live_sources` are refused with it. None = what is held now.
+    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor`,
+    # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
+    # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.

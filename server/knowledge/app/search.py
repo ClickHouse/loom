@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
+from server.core import ch_params
 from server.core.ch import set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -527,7 +528,9 @@ def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     document with no creation time passes on purpose: the render leaves it out after the
     access check and counts it, so the count holds only what the caller may read. The
     source term names the tags alone first, which the tags bloom index skips granules
-    by, then binds each to its namespace: a source name is unique only there."""
+    by, then binds each to its namespace: a source name is unique only there. Each list
+    binds in as many parameters as one form field each carries (`ch_params.has_one_of`),
+    however many sources are selected."""
     where: list[str] = []
     params: dict[str, Any] = {}
     for side, op in (("since", ">="), ("until", "<=")):
@@ -536,12 +539,16 @@ def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
             where.append(f"({_CREATED} IS NULL OR {_CREATED} {op} {{created_{side}:DateTime}})")
             params[f"created_{side}"] = bound
     if q.source_homes:
-        where.append(
-            "hasAny(tags, {src_tags:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), "
-            "tags), {src_homes:Array(Tuple(String, String))})"
+        tags = sorted({tag for _, tag in q.source_homes})
+        any_tag, by_tag = ch_params.has_one_of("tags", tags, "src_tags")
+        any_home, by_home = ch_params.has_one_of(
+            "arrayMap(t -> (namespace, t), tags)",
+            list(q.source_homes),
+            "src_homes",
+            of="Tuple(String, String)",
         )
-        params["src_tags"] = sorted({tag for _, tag in q.source_homes})
-        params["src_homes"] = list(q.source_homes)
+        where.append(f"{any_tag} AND {any_home}")
+        params |= by_tag | by_home
     return where, params
 
 

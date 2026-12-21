@@ -482,22 +482,23 @@ time is left out and counted in `coverage.trimmed.no_created_at`
 them, and the live section asks only the selected sources. Memory, profile, conversations
 and tracker hold no source's documents, so under `sources` or `kinds` they are `skipped`
 with `filtered_out`, which leaves the answer `complete` and its summary with no absence
-sentence. Under a code scope the scoped repository's documents, which belong to no source,
-are left out of the knowledge section. A request whose `sections` leaves out `knowledge`
-and does not ask for `live` is refused with 422 `VALIDATION_FAILED`, `reason`
-`sources_without_section` and `field` naming `sources`, or `kinds` when only that was
-sent.
+sentence. `coverage.sources` then lists the selected sources alone, so a source left out
+cannot make the answer incomplete. Under a code scope the scoped repository's documents,
+which belong to no source, are left out of the knowledge section. A request whose
+`sections` leaves out `knowledge` and does not ask for `live` is refused with 422
+`VALIDATION_FAILED`, `reason` `sources_without_section` and `field` naming `sources`, or
+`kinds` when only that was sent.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`
 `limit_exceeded`, naming the setting. Over MCP, `loom_search` clamps a larger `top_k` to
-the setting and names the clamp in `applied`, which its text prints too, as it prints every
-option served otherwise than sent. A source name the caller cannot read is
-refused with `reason` `unknown_source` and up to five readable names close to it, the same
-answer whether the source does not exist or sits where the caller does not read. A search
-under `sources` or `kinds` records no [knowledge gap](../architecture/knowledge-gaps.md),
-and a server that does not know the fields names them in `ignored_args` and searches
-every source.
+the setting and names the clamp in `applied`, which its text prints too, as it prints
+every option served otherwise than sent. A source name the caller cannot read is refused
+with `reason` `unknown_source` and up to five readable names close to it, the same answer
+whether the source does not exist or sits where the caller does not read. A search under
+`sources` or `kinds` records no [knowledge gap](../architecture/knowledge-gaps.md), and a
+server that does not know the fields names them in `ignored_args` and searches every
+source.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
@@ -514,22 +515,24 @@ names it in `applied` (`field: order`, `reason: no_query`); with neither it is r
 with 422 `ORDER_RECENT_NEEDS_A_WORD`, whose `detail.admits` names those filters and whose
 `detail.list_op` names `knowledge.list`. Each section answers the order on its own terms:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word              |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | Newest first                               |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                  |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                  |
+| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no
 similarity floor, and its leg names the reranker `skipped` with `order_recent`. Under a
 code scope the scoped repository's documents do not join it: their search ranks by
-relevance and reads no cursor. Each skipped leg leaves the answer `complete`. The knowledge section pages past `top_k` by its
-`cut.next` ([paging](#paging)), and such a search records no
-[knowledge gap](../architecture/knowledge-gaps.md). Neither the order nor the filters of
-this section apply at another time: beside `known_as_of` or `as_of` they are refused with
-422 `PAST_TIME_UNSUPPORTED`.
+relevance and reads no cursor. The conversations section reads by words alone too, and
+matches them as `conversation.search` does, so a query whose every word is shorter than
+three bytes finds no turn there. Each skipped leg leaves the answer `complete`. The
+knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)), and such a
+search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither the order
+nor the filters of this section apply at another time: beside `known_as_of` or `as_of`
+they are refused with 422 `PAST_TIME_UNSUPPORTED`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

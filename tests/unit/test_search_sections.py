@@ -742,6 +742,43 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert not finished.complete
 
 
+async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search filtered to `wiki`, current, in a namespace whose `archive` fails to
+    sync. Fails when the answer lists `archive`, which could serve no hit, or reads as
+    incomplete for its state."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    def listed(name: str, state: Any) -> Any:
+        return coverage_sources._Listed(f"id-{name}", True, name, "wiki", state, None, None)
+
+    async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
+        found = (listed("archive", "not_syncing"), listed("wiki", "current"))
+        return {ns: found if ns == HOME else () for ns in namespaces}
+
+    monkeypatch.setattr(coverage_sources, "_read", states)
+    asked = KnowledgeSearchInput(org=ORG, namespace=HOME, query="deploy day")
+    prepared = RepoSearchRequest(SearchRequest(asked, (HOME,), ()), None, "", 0.0)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    plan = dataclasses.replace(plan, knowledge=(prepared, ReadPlan(ORG)))
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    every = finish_coverage(cov, empty=True, view="full")
+    assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
+    wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
+    selected = dataclasses.replace(plan, selection=SourceSelection.of([wiki]))
+    _, cov = await fanout.search_sections(selected, NO_DEADLINE)
+    finished = finish_coverage(cov, empty=True, view="full")
+    assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]
+    assert finished.complete
+
+
 _NOTE_KEYS = ("connect_to_read", "source_withheld", "rechecked", "recheck_unavailable")
 
 

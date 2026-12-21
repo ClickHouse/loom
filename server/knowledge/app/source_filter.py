@@ -18,7 +18,7 @@ worker paused is still selected: pausing stops its syncs, not its documents.
 from __future__ import annotations
 
 import difflib
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from server.core.errors import NEAREST_SOURCES_MAX, unknown_source
@@ -37,6 +37,22 @@ class SourceSelection:
     homes: tuple[tuple[str, str], ...]
     # The namespaces they are registered on.
     namespaces: frozenset[str]
+
+    @classmethod
+    def of(cls, sources: Iterable[KnowledgeSource]) -> SourceSelection:
+        """The selection of `sources`, with where each one's documents live."""
+        chosen = tuple(sources)
+        homes = sorted({home(s) for s in chosen if has_home(s)})
+        return cls(chosen, tuple(homes), frozenset(s.namespace for s in chosen))
+
+    def within(self, namespaces: Iterable[str]) -> SourceSelection:
+        """The selection less its sources registered outside `namespaces`, the ones a
+        search reads: a source past its namespace limit binds no home and is not judged
+        in its coverage."""
+        searched = set(namespaces)
+        if self.namespaces <= searched:
+            return self
+        return SourceSelection.of(s for s in self.sources if s.namespace in searched)
 
 
 async def resolve(
@@ -68,9 +84,7 @@ async def resolve(
     def wanted(src: KnowledgeSource) -> bool:
         return (not named or src.name in named) and (not of_kind or src.kind in of_kind)
 
-    chosen = await mirrors.homed_all(org, [s for s in active if wanted(s)])
-    homes = sorted({home(s) for s in chosen if has_home(s)})
-    return SourceSelection(chosen, tuple(homes), frozenset(s.namespace for s in chosen))
+    return SourceSelection.of(await mirrors.homed_all(org, [s for s in active if wanted(s)]))
 
 
 __all__ = ["SourceSelection", "resolve"]
