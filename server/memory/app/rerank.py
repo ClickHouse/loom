@@ -214,11 +214,12 @@ async def rerank(
     the response gave it (`rank_score`); entries missing from the response are appended
     in input order. `timeout_s` bounds the provider call; builtin:local counts it from its
     call (`_rerank_with_builtin_local`), so its checks and its wait for the slot count
-    against it, and a timeout they spend keeps the order with no provider failure. Past
-    it, a provider call fails like any other, unless `own_deadline` says it is the
-    caller's own deadline (knowledge.search's): builtin:local, which that caller lets
-    bound itself, then keeps the order with no provider failure, as the caller's own cut
-    of any other reranker does.
+    against it: a timeout they spend keeps the order with no provider failure, and so does
+    one the checks leave too little of to score any candidate where the whole timeout would
+    fit the first, by its alias's rate. Past it, a provider call fails like any other,
+    unless `own_deadline` says it is the caller's own deadline (knowledge.search's):
+    builtin:local, which that caller lets bound itself, then keeps the order with no
+    provider failure, as the caller's own cut of any other reranker does.
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).
@@ -395,6 +396,8 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 # (org, namespace) pairs whose stored builtin:local alias this install does not serve,
 # logged once per process so an operator can find the rows to change.
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
+# The kept order's reason when the checks before the inference leave it too little time.
+_SPENT_BEFORE_INFERENCE = "timeout spent before inference"
 
 
 async def _rerank_with_builtin_local(
@@ -418,8 +421,11 @@ async def _rerank_with_builtin_local(
     one. With `own_deadline` it is the caller's, and an inference it cuts counts no provider
     failure. Fail-open: an alias this install does not serve (`local_rerankers` does not
     list it, or fastembed is missing), a model still loading or that failed to load, a busy
-    slot, a timeout or an inference error keeps the input order; a timeout the checks
-    spent starts no inference and counts no provider failure."""
+    slot, a timeout or an inference error keeps the input order. A timeout the checks spent
+    starts no inference and counts no provider failure, and so does one they spent enough
+    of that the alias's rate fits no candidate in what is left but the first in the whole
+    timeout (`local_rerank.Spent`); a free slot otherwise scores at least the first whatever
+    the rate says, and a timeout that cuts it counts."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -439,23 +445,29 @@ async def _rerank_with_builtin_local(
     left = budget - (loop.time() - called)
     if left <= 0:
         # no provider was waited on: a kept order, not a failed call
-        _degradations.partial("rerank:local", "input_order_kept", "timeout spent before inference")
+        _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
         return candidates
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                scores = await local_rerank.reranker(alias).scores(query, passages, left, org=org)
+                scores = await local_rerank.reranker(alias).scores(
+                    query, passages, left, org=org, spent_s=budget - left
+                )
                 if span is not None:
                     span.set_attribute("scored", len(scores))
             # caught inside the span: a loading model, a busy slot (a deadline passed while
-            # waiting for it included) or an inference the caller's own deadline cut is a
-            # kept order, not a failed span or call
+            # waiting for it included), a timeout the checks spent too much of, or an
+            # inference the caller's own deadline cut is a kept order, not a failed span or
+            # call
             except local_rerank.Unready as unready:
                 _note_unready(alias, unready.cause)
                 return candidates
             except local_rerank.Busy:
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
+                return candidates
+            except local_rerank.Spent:
+                _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
                 return candidates
             except TimeoutError as cut:
                 if not own_deadline:

@@ -1482,8 +1482,9 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
     ends. Taking it queues the end of the displaced waiter's slice, so the waiter is
     cancelled before it resumes: with the release in the same callback it had won the slot,
     which its cancelled acquire hands on (`Semaphore.acquire`); with the release queued
-    after, the release passes it by. Either way it keeps its order as busy holding nothing,
-    the displacing search runs, the slot ends free, and a later search takes it at once."""
+    after, the slice's end has cancelled the waiter's acquire when the release runs, and the
+    release passes it by. Either way it keeps its order as busy holding nothing, the
+    displacing search runs, the slot ends free, and a later search takes it at once."""
 
     async def _case() -> None:
         await _loaded()
@@ -1495,24 +1496,39 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
         turns.holder = "a"
         waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
         displacing: list[asyncio.Task[list[float]]] = []
-        won: list[list[bool]] = []
+        # per queued acquire, the waiter's first: cancelled as the release runs, then woken
+        noted: list[tuple[list[bool], list[bool]]] = []
+
+        def release_noting() -> None:
+            # No public signal says which acquire a release woke (`locked()` is True
+            # whichever won), so this reads `_waiters`. That rests on asyncio's Semaphore
+            # as of Python 3.12, which the image ships: `_wake_up_next` leaves the future it
+            # woke in the queue, as a cancel leaves a cancelled one, until its acquire
+            # removes it in its `finally`, which runs only once its task resumes.
+            waiters = list(turns.slot._waiters or ())
+            cancelled = [f.cancelled() for f in waiters]
+            turns.release()
+            noted.append((cancelled, [f.done() and not f.cancelled() for f in waiters]))
 
         def displace() -> None:
             search = reranker.scores("q", ["d 1"], 30, org="b")
             displacing.append(asyncio.eager_task_factory(loop, search))
             if release == "with the displacement":
-                turns.release()
-                # No public signal says which waiter a release woke (`locked()` is True
-                # whichever won): the waiter's acquire, first in the queue, has won, and
-                # the displacing one waits.
-                won.append([f.done() for f in turns.slot._waiters or ()])
+                release_noting()
             else:
-                loop.call_soon(turns.release)
+                loop.call_soon(release_noting)
 
         loop.call_soon(displace)
         with pytest.raises(local_rerank.Busy):
             await waiter
-        assert won == ([[True, False]] if release == "with the displacement" else [])
+        if release == "with the displacement":
+            # the waiter's acquire, not yet cancelled, wins, and the displacing one waits
+            assert noted == [([False, False], [True, False])]
+        else:
+            # The slice's end, queued before the release, has cancelled the waiter's
+            # acquire, which stays queued until its task resumes; the release passes it by
+            # and wakes the displacing search's.
+            assert noted == [([True, False], [False, True])]
         assert await displacing[0] == [1.0]
         assert stub_model.calls == [("q", ["d 1"])]
         assert not turns.slot.locked() and turns.holder is None and turns.seat is None
@@ -1931,9 +1947,10 @@ def _pair_rate(passage: str, seconds: float) -> float:
 async def test_a_search_that_finds_the_slot_free_scores_its_first_candidate_whatever_the_estimate(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A search that finds the slot free scores at least its first candidate however long
-    the estimate says it takes: an estimate past every budget would otherwise stop every
-    inference, and with them the readings that would correct it."""
+    """With nothing spent before the call, a search that finds the slot free scores at
+    least its first candidate however long the estimate says it takes: refusing one past
+    every budget would stop every inference, and with them the readings that would correct
+    it."""
     await _loaded()
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     local_rerank._turns().rate[alias] = 1e6
@@ -2654,6 +2671,18 @@ async def test_a_switched_off_org_is_refused_not_kept_in_order(
     assert stub_model.calls == [] and stub_model.made == []
 
 
+def _spending_checks(monkeypatch: pytest.MonkeyPatch, spent_s: float) -> ManualClock:
+    """A manual loop clock, and checks before the inference that spend `spent_s` of it."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+
+    async def _slow_checks() -> None:
+        clock.advance(spent_s)
+
+    monkeypatch.setattr(R.customer, "require", _slow_checks)
+    return clock
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("own_deadline", [False, True], ids=["memory.search", "own deadline"])
 async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inference(
@@ -2664,13 +2693,7 @@ async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inferenc
     search keeps its order as a partial result, with no provider failure, since no
     provider was waited on, whether the timeout is memory search's or its caller's."""
     await _loaded()
-    clock = ManualClock(t=0.0)
-    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
-
-    async def _slow_checks() -> None:
-        clock.advance(2.0)
-
-    monkeypatch.setattr(R.customer, "require", _slow_checks)
+    _spending_checks(monkeypatch, 2.0)
     failures: list[str] = []
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
@@ -2683,6 +2706,94 @@ async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inferenc
     assert degradations.current() == [
         "rerank:local: input_order_kept (timeout spent before inference)"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_deadline", [False, True], ids=["memory.search", "own deadline"])
+async def test_a_free_slot_starts_no_inference_the_checks_leave_too_little_of_a_timeout_it_fits(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, own_deadline: bool
+) -> None:
+    """A free slot scores at least the first candidate whatever the estimate unless the time
+    the checks before the inference spent is what leaves none fitting: the alias's rate
+    fits the first in the whole rerank timeout but none in what the checks left. Started,
+    it would be cut for that time alone, a provider failure in memory search, and hold the
+    slot for scores nobody reads, so the search keeps its order as for a timeout the checks
+    spent, and never takes the slot."""
+    await _loaded()
+    _spending_checks(monkeypatch, 0.9)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    turns = local_rerank._turns()
+    taken: list[None] = []
+    acquire = turns.slot.acquire
+
+    async def _counted() -> bool:
+        taken.append(None)
+        return await acquire()
+
+    monkeypatch.setattr(turns.slot, "acquire", _counted)
+    texts = ("a 1", "b 2")
+    # a pair takes 0.25 s: it fits the 1 s timeout, not the 0.1 s the checks leave
+    turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 0.25)
+    degradations.begin()
+    out = await _local(_cands(*texts), timeout_s=1.0, own_deadline=own_deadline)
+    assert [c.content_excerpt for c in out] == list(texts)
+    assert stub_model.calls == [] and failures == [] and taken == []
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (timeout spent before inference)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_free_slot_scores_the_head_that_fits_what_the_checks_left(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks' time refuses a free slot only when it leaves no candidate fitting: with
+    some fitting what is left, the search scores those, though the whole timeout would fit
+    every one, and names the head it scored."""
+    await _loaded()
+    _spending_checks(monkeypatch, 0.5)
+    # a pair takes 0.2 s: two fit the 0.45 s left before the hand-off, all three the 0.95 s
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 0.2)
+    handed = _handed(monkeypatch)
+    degradations.begin()
+    out = await _local(_cands("a 1", "b 2", "c 3"), timeout_s=1.0)
+    assert handed == [["a 1", "b 2"]]
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1", "c 3"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 3 scored)"]
+
+
+@pytest.mark.asyncio
+async def test_a_free_slot_starts_an_inference_estimated_past_the_whole_timeout(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An estimate for the first candidate past the whole rerank timeout says the model is
+    slower than the timeout whatever the checks spent: the search scores its first
+    candidate on the free slot all the same, and memory search counts the cut as a
+    provider failure."""
+    await _loaded()
+    clock = _spending_checks(monkeypatch, 0.9)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    texts = ("a 1", "b 2")
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
+    handed = _handed(monkeypatch)
+    stub_model.hold = threading.Event()
+    cands = _cands(*texts)
+    degradations.begin()
+    search = asyncio.create_task(_local(cands, timeout_s=1.0))
+    await _until(lambda: len(stub_model.calls) == 1)
+    clock.advance(0.1)  # the timeout ends during the inference
+    assert await search is cands
+    assert handed == [["a 1"]]
+    assert failures == ["rerank:local"]
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
+    stub_model.hold.set()
+    await _until(lambda: not local_rerank._turns().slot.locked())
 
 
 # ---- the searches ---------------------------------------------------------------------

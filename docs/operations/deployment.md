@@ -1051,8 +1051,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     it takes the slot, ends 50 ms before its rerank timeout, the time its scores take to
     reach it; it keeps the rest after them in fused order and names `partly_reranked`
     with the count in `degraded`. A search that finds the slot free scores at least its
-    first candidate, so the rate stays current. One that finds the slot taken and fits
-    none, before its wait or after it, keeps its order as `busy`: it starts no inference,
+    first candidate, so an alias slower than the rerank timeout fails as such and the
+    rate stays current, unless the checks before the inference are what leave it fitting
+    none: the rate fits its first candidate in the whole timeout but none in what they
+    left. It then starts no inference and names
+    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
+    which counts no provider failure. One that finds the slot taken and fits none,
+    before its wait or after it, keeps its order as `busy`: it starts no inference,
     which would end past its deadline and hold the slot from the next search. Before the
     wait, what is left counts from when the running inference should end, so a search
     that would fit were the running inference faster can still keep its order; waiting
