@@ -13,11 +13,12 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_why
+from loom import _checkout, cli, cli_why
 from loom.cli_person import TEXT
 
 from server.cli.login import SDK_COMMANDS
 from tests.unit.git_repo import git
+from tests.unit.test_checkout import NOT_SENT, SENT, reads_alike
 from tests.unit.test_cli_curator import _wired
 
 WORDS = json.loads(
@@ -403,6 +404,46 @@ def test_a_repo_other_than_the_checkouts_reads_as_outside_it(
             "limit_prs": 3,
             "repo": sent,
         }
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+def test_a_repo_goes_as_a_text_both_builds_read_as_the_typed_repository(
+    monkeypatch, tmp_path, outside, capsys, typed: str, sent: str | None
+) -> None:
+    """Fails when `--repo` sends the host and path of a value written `host:path` whose
+    path holds a `:`, a text the two builds that serve during an upgrade read as two
+    repositories: such a value goes as read, and one that holds an `@` ends the command
+    with the line that holds none of it."""
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    code, out, err = _why(capsys, "lib/x.py:10", "--repo", typed)
+    if sent is None:
+        assert (code, out, err) == (2, "", f"loom why: {NOT_SENT}\n") and not server.sent
+        return
+    assert (code, err) == (0, "")
+    assert server.sent[-1]["repo"] == sent and reads_alike(typed, sent)
+
+
+@pytest.mark.parametrize(("origin", "sent"), SENT)
+def test_the_checkout_goes_as_a_text_both_builds_read_as_its_origin(
+    monkeypatch, tmp_path, checkout, capsys, origin: str, sent: str | None
+) -> None:
+    """Fails when the command names the checkout it reads, with no `--repo` or with one
+    that names it, by the host and path of an origin written `host:path` whose path
+    holds a `:`: the origin goes as read, and one that holds an `@` ends the command
+    with the line that offers `repo:<id>` and a code namespace and holds none of it."""
+    work, _ = checkout
+    git(work, "remote", "set-url", "origin", origin)
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    named = _checkout.canonical_remote(origin)
+    for argv in (["a.py:1"], ["a.py:1", "--repo", named]):
+        code, out, err = _why(capsys, *argv)
+        if sent is None:
+            assert (code, out, err) == (2, "", f"loom why: {_checkout.ORIGIN_NOT_SENT}\n")
+            continue
+        assert (code, err) == (0, "")
+        assert (server.sent[-1]["repo"], server.sent[-1]["path"]) == (sent, "src/a.py")
+        assert reads_alike(origin, sent)
+    assert len(server.sent) == (0 if sent is None else 2)
 
 
 @pytest.mark.parametrize(

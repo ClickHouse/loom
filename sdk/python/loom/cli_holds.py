@@ -653,28 +653,16 @@ def list_command(args: argparse.Namespace) -> str:
 
 def _repository(value: str) -> str | None:
     """What a repository option sends and prints for `value`, its value as read
-    (`_checkout.without_user_info`): what names the repository in it
-    (`_checkout.repo_reference`), the host and path of a remote or a host/owner/name,
-    and a `repo:<id>`, an id or another name as given. The server derives a hold's
-    repository id from the value it is sent alone, so that reduction goes only where
-    the server reads in it the host/owner/name it reads in the value
-    (`_checkout.canonical_remote`) and it holds no `:` after its host: the two builds
-    that serve during an upgrade read a `:` there as two repositories (the rule "A
-    remote names its host, owner and name whatever its scheme is called, and a `:`
-    ends the host only before the first `/`" of docs/architecture/rolling-upgrades.md).
-    Where the reduction holds one, or the server reads another repository in it (a name
-    that ends in `.git` twice) or none (a name of `.git` alone, which it cuts), the
-    value goes as read. None for a value that names no repository
-    (`_checkout.unnamed`), and for one that would go as read and holds an `@`, since
-    what stands before it can be a login."""
-    if _checkout.unnamed(value):
+    (`_checkout.without_user_info`), by the rule of every command whose operation
+    resolves the repository from the value it is sent (`_checkout.repo_sent`): the
+    host and path of a remote or a host/owner/name where both builds that serve during
+    an upgrade read it as the value, else the value as read, and a `repo:<id>`, an id
+    or another name as given. None for a value nothing is sent for: one that names no
+    repository, and one that would go as read and holds an `@`."""
+    try:
+        return _checkout.repo_sent(value)
+    except ValueError:
         return None
-    named = _checkout.repo_reference(value)
-    # The host of a reduction holds no `/`, in brackets or not.
-    alike = ":" not in named.partition("/")[2]
-    if alike and _checkout.canonical_remote(named) == _checkout.canonical_remote(value):
-        return named
-    return None if "@" in value else value
 
 
 def _name_repositories(args: argparse.Namespace) -> str:

@@ -12426,11 +12426,20 @@ in ClickHouse as before.
      path, or as a host and a port. With the client and the server on N, a repository
      whose owner holds a `:` is so not found by its `owner/name`: a lookup by that
      text (`code.repos` from the coding-agent plugins and `loom doctor`) is answered
-     the entry that holds the key the text reads as, where there is one, and a
-     `loom docs` command, which keeps the rows of the reference's id or key, reads the
-     checkout as one this server does not index. Such a repository is named by its
-     `host/owner/name`, its `repo:<id>` or its code namespace. One whose name alone
-     holds the `:` is found by its `owner/name`. A memory that a hook, `loom ingest-transcript` or
+     the entry that holds the key the text reads as, where there is one. A
+     `loom docs` command that looks a repository up asks `code.repos` by the host and
+     path of a reference that states a host, and keeps the rows of the reference's id
+     or key. N keys that host and path as it keys an entry whose `repo` states the
+     host, so on N the command finds such an entry, whatever port its remote states.
+     N-1 keys both by the parts around the `:` and serves the id it derives, so on a
+     replica of N-1 the command keeps the row by its key: it finds an entry whose
+     remote states no port that is not the default, and reads the checkout of one
+     whose remote states such a port as one this server does not index. Until every
+     replica runs N, a `loom docs` command that looks such a repository up takes its
+     code namespace. Such a
+     repository is named by its `host/owner/name`, its `repo:<id>` or its code
+     namespace. One whose name alone holds the `:` is found by its `owner/name`. A
+     memory that a hook, `loom ingest-transcript` or
      `loom import-native-memory` tagged keeps its tags: one captured by a client
      without the rule carries the id N-1 derives and stays in that id's scope, or,
      where N-1 derives none, its `project:` tag and no `repo:` tag; a capture by a
@@ -12440,13 +12449,21 @@ in ClickHouse as before.
      `repository:<remote>` stores the id its build derives and keeps holding the rows
      under it: where the ids differ, an operator places it again on N by the remote or
      by `repo:<id>`; where one build alone derives an id, the other refuses the
-     remote. A `--repo` of a command of the Python SDK with the rule sends the host
-     and path of such a remote, which a replica of N-1 reads by its own reduction:
-     until every replica runs N, name such a repository to those commands by its
-     `repo:<id>`. A repository option of `loom holds` sends that host and path only
-     where it holds no `:` after its host, a text both builds read alike: a value
-     whose host and path holds one is sent as read, which each build reads by its own
-     reduction, and is sent nowhere where it holds an `@`. A run begun with such a remote,
+     remote. A command of the Python SDK with the rule that sends a repository for the
+     server to resolve (`loom why`, `loom catch-up`, `loom runs`,
+     `loom docs from-code`, `covering`, `stale` and `confirm --commit`, and the
+     repository options of `loom holds`) sends, for a `--repo` and for the origin of a
+     checkout it reads alike, the host and path of the value only where that text
+     holds no `:` after its host, a text both builds read alike. A value whose host
+     and path holds
+     one is sent as read, without the user info of a URL, so each replica resolves
+     the entry it holds for the remote as typed, by its own reduction. It is sent
+     nowhere where it holds an `@`: the command ends with a line that holds none of
+     the value and names the `repo:<id>`, which each build answers for the id it
+     derives. `loom skill save --source-repo`, a label the server stores and resolves
+     nothing from, and `loom pr decisions`, which compares the value with the URL of
+     the pull request, keep the host and path for every value. A run begun with such
+     a remote,
      or with the `host/owner/name` a client sends for it, as its `repo`, for a
      repository the registry does not name for the caller, keeps the `repo_id` and the
      name its begin stored. For a document whose `loom-repo:` is such a remote, a
@@ -12466,7 +12483,8 @@ in ClickHouse as before.
      and one placed under the id N-1 derives covers the documents N-1's pass brings
      back.
      `tests/unit/test_checkout.py`, `tests/unit/test_code_repos_key.py`,
-     `tests/unit/test_repo_ref.py` and `tests/unit/test_cli_holds.py` check N's side,
+     `tests/unit/test_repo_ref.py`, `tests/unit/test_cli_holds.py` and
+     `tests/unit/test_cli_docs_common.py` check N's side,
      and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` and
      `integrations/claude-code-plugin/tests/code-shunt.test.mjs` the plugins; the
      mixed-version gate does not check this rule.

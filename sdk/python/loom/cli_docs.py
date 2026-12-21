@@ -930,13 +930,14 @@ def need_terminal(cmd: str) -> int:
 
 
 def sent_reference(ref: str, *, cmd: str) -> str:
-    """`ref` as a command sends and prints it (`_checkout.repo_reference`): its host and
-    path, the `host/owner/name` with any part after it, else the value itself, which
-    holds none of `://`, `@`, `?`, `#` and `\\` and is no path on the machine; '' for
-    none. A reference that names no repository ends the command with the line that
-    holds none of it."""
+    """`ref` as a command sends and prints it (`_checkout.repo_sent`): its host and
+    path, the `host/owner/name` with any part after it, where both builds that serve
+    during an upgrade read that text as the reference, else the value as read, which
+    holds no `@`; a value that names no host as given, which holds none of `://`, `@`,
+    `?`, `#` and `\\` and is no path on the machine; '' for none. A reference nothing
+    is sent for ends the command with the line that holds none of it."""
     try:
-        return _checkout.repo_reference(ref)
+        return _checkout.repo_sent(ref)
     except ValueError:
         warn("cli.repo_not_named", cmd=cmd)
         raise Stop(EXIT_FAILED) from None
@@ -944,16 +945,19 @@ def sent_reference(ref: str, *, cmd: str) -> str:
 
 async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
-    a reference by its owner/name, which may name one repository on each of several
-    hosts, so a reference that holds a `/` is asked for by its owner/name alone
-    (`_checkout.owner_name`) and the host it states is matched here, as are a code
-    namespace and an id. A reference that holds a `/` and names no owner and name
+    a reference by the last two parts of its reduction, which may name one repository
+    on each of several hosts, so the host a reference states is matched here, as are a
+    code namespace and an id. A reference that states a host is asked for by its host
+    and path (`_checkout.host_and_path`), which the server keys as it keys the entry:
+    the owner/name of an owner that holds a `:`, written alone, reads as a host and a
+    path. One that holds a `/` and states no host is asked for by its owner/name
+    (`_checkout.owner_name`). A reference that holds a `/` and names no owner and name
     (`_names_none`), or that `_checkout.unnamed` holds back, names no repository, and
     nothing is sent for it."""
     named = "/" in ref
     if _names_none(ref) or _checkout.unnamed(ref):
         return []
-    asked = {"repo": _checkout.owner_name(ref)} if named else {}
+    asked = {"repo": _checkout.host_and_path(ref) or _checkout.owner_name(ref)} if named else {}
     answer = await agent.call("code.repos", {"org": code_org(agent), **asked})
     rows = [
         r

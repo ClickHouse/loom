@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import re
 import shlex
 import sys
 from pathlib import Path
@@ -21,7 +20,7 @@ from server.cli.login import SDK_COMMANDS
 from server.core.errors import ValidationError
 from server.knowledge.domain.legal_holds import Target, normalized_targets
 from tests.unit.cli_commands import parsed
-from tests.unit.test_checkout import IDENTITIES, TYPED
+from tests.unit.test_checkout import IDENTITIES, TYPED, read_one_release_behind
 from tests.unit.test_cli_curator import _wired
 
 HOLD = {
@@ -1088,28 +1087,6 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
     assert "@" not in sent and "made" not in sent
 
 
-def _read_one_release_behind(value: str) -> str:
-    """The `host/owner/name` a server replica one release behind reads in `value`, a
-    value with no scheme and no remote-helper prefix: after the login of
-    `login@host:path` and a host in brackets, it drops a `:` before a `/`, with the
-    digits between them where the value has no such login, and then splits at the first
-    `:` left, wherever it stands. The first part is read after its last `@`. '' for
-    fewer than three parts. The rolling-upgrade rule "A remote names its host, owner and
-    name whatever its scheme is called, and a `:` ends the host only before the first
-    `/`" states the two readings."""
-    login = re.match(r"[^@/]+@", value)
-    text = value[login.end() :] if login else value
-    host = re.match(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]", text)
-    at = host.end() if host else 0
-    port = r":/" if login and ":" not in login.group() else r":(\d+)?/"
-    rest = re.sub(port, "/", text[at:], count=1).replace(":", "/", 1)
-    reduced = re.sub(r"\.git$", "", (text[:at] + rest).rstrip("/"), flags=re.IGNORECASE)
-    parts = [part for part in reduced.rstrip("/").lower().split("/") if part]
-    if parts:
-        parts[0] = parts[0].rpartition("@")[2]
-    return "/".join(parts[:3]) if len(parts) >= 3 else ""
-
-
 @pytest.mark.parametrize(
     ("typed", "sent"),
     [
@@ -1130,10 +1107,10 @@ def test_a_colon_in_the_path_goes_as_typed_so_each_build_reads_the_typed_reposit
     host and path that holds no `:` after its host is read alike by both."""
     assert cli_holds._repository(typed) == sent
     named = _checkout.canonical_remote(typed)
-    assert _read_one_release_behind(typed) == named
-    assert _read_one_release_behind(COLON_IN_NAME) != _checkout.canonical_remote(COLON_IN_NAME)
+    assert read_one_release_behind(typed) == named
+    assert read_one_release_behind(COLON_IN_NAME) != _checkout.canonical_remote(COLON_IN_NAME)
     if sent is not None:
-        assert _checkout.canonical_remote(sent) == _read_one_release_behind(sent) == named
+        assert _checkout.canonical_remote(sent) == read_one_release_behind(sent) == named
 
 
 @pytest.mark.parametrize("typed", sorted({row[0] for row in (*TYPED, *IDENTITIES)}))
@@ -1149,7 +1126,7 @@ def test_the_host_and_path_a_repository_option_sends_reads_alike_one_release_beh
     if sent is None or sent == read:
         return
     assert ":" not in sent.partition("/")[2]
-    assert _read_one_release_behind(sent) == _checkout.canonical_remote(sent)
+    assert read_one_release_behind(sent) == _checkout.canonical_remote(sent)
 
 
 @pytest.mark.parametrize(
