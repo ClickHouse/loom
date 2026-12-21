@@ -63,9 +63,11 @@ TITLE = "Quarterly roadmap secrets"
 
 @pytest.fixture(autouse=True)
 async def _stores() -> AsyncIterator[None]:
-    """Each case's in-process store calls, on the loop the tests share."""
+    """Each case's in-process store calls, on the loop the tests share. The scan-slot
+    wait runs on every exit path, so a failing search case still leaves the pool closed."""
     async with stores():
         yield
+        await _scan_slots_released()
 
 
 async def _add(org: str, ns: str, uri: str, content: str, *, original: bytes = b"") -> Any:
@@ -461,7 +463,6 @@ async def test_a_removed_document_leaves_every_read_at_once() -> None:
     before = await reads(int(out.revision))
     await _remove(org, ns, uri)
     after = await reads(int(out.revision))
-    await _scan_slots_released()
     assert all(before.values()), before
     assert not any(after.values()), after
 
@@ -650,6 +651,5 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     assert copies(uri) == 0 and copies(kept) > 0
     kept_hits = await through_the_index(kept_text)
     purged_hits = await through_the_index(purged_text)
-    await _scan_slots_released()
     assert kept_hits[:1] == [kept]
     assert uri not in purged_hits

@@ -254,8 +254,8 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
         "Loom has no emails for the people of this Slack conversation, so only people"
     ), nameless["review_refusal_text"]
     for read in (other, nameless):
-        refused_edits = {a: read["review_refusal_text"][a] for a in WRITER_ONLY}
-        assert refused_edits == dict.fromkeys(WRITER_ONLY, EDIT_NEEDS_WRITE), read
+        text = read["review_refusal_text"]
+        assert (text["correct"], text["reject"]) == (EDIT_NEEDS_WRITE, EDIT_NEEDS_WRITE), read
     for said in (
         other["review_refusal_text"]["confirm"],
         nameless["review_refusal_text"]["confirm"],
