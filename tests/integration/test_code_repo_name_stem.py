@@ -212,3 +212,56 @@ async def test_two_branch_adds_of_one_branch_from_differently_named_entries_make
     assert repo_for_namespace(org, right.namespace) is not None
     assert repo_for_namespace(org, "code-left-feat") is None
     assert await reg.active_count(org) == 3
+
+
+async def test_a_registry_read_that_fails_under_the_claim_refuses_the_add(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index import repos as domain
+    from server.core import pg, pg_code_repos
+    from server.core.errors import GrantBusyError, ValidationError
+
+    org = as_platform_admin
+    reached, go = _pause_register_of(monkeypatch, "left")
+    left = asyncio.create_task(
+        repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
+        )
+    )
+    await asyncio.wait_for(reached.wait(), 30)
+    await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
+    )
+    # This process's snapshot is the empty one `left` last read, and the next read times out.
+    domain.set_registry_repos([], frozenset())
+    monkeypatch.setattr(reg, "_cursor", None)
+    owner: Any = pg_code_repos
+    if not pg.enabled():
+        from server.code.store.index import CodeRepo
+
+        owner = CodeRepo
+    name = "registry_rows"
+    real = getattr(owner, name)
+    failed: list[bool] = []
+
+    async def times_out_once(*a: Any, **k: Any) -> Any:
+        if not failed:
+            failed.append(True)
+            raise TimeoutError
+        return await real(*a, **k)
+
+    monkeypatch.setattr(owner, name, times_out_once)
+    go.set()
+    with pytest.raises(GrantBusyError):
+        await left
+    assert failed == [True]
+    assert await reg.active_count(org) == 1
+    with pytest.raises(ValidationError) as again:
+        await repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
+        )
+    assert again.value.to_detail()["code"] == "REPO_EXISTS"
+    assert await reg.active_count(org) == 1

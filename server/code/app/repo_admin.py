@@ -237,8 +237,10 @@ async def _register(
     # check. Taken before the namespace's own claim in every add path, so none waits on
     # another.
     async with account_change(org, _branch_claim_key(repo, git_remote, branch)):
-        # A fresh registry, read under the claim: an add that finished meanwhile is seen.
-        await reg.refresh_db_repos(force=True)
+        # A fresh registry, read under the claim: an add that finished meanwhile is seen. A
+        # failed read keeps the last snapshot, which may not hold it: no add on that.
+        if not await reg.read_registry():
+            raise GrantBusyError("the self-service registry cannot be read; retry shortly")
         if _indexed(org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             raise ValidationError(

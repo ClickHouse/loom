@@ -4,7 +4,7 @@ remote probe, writes the creator's grant first, and waits on no claim inside it.
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -39,7 +39,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
-    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     insert = AsyncMock()
     monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
     make = AsyncMock()
@@ -104,7 +104,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
         events.append("grant")
 
     monkeypatch.setattr(repo_admin.reg, "insert_entry", _entry)
-    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
     monkeypatch.setattr(registry, "ensure_registered", _ensure)
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", _grant)
@@ -151,8 +151,9 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
         claims.append(namespace)
         yield
 
-    async def _refresh(force: bool = False) -> None:
+    async def _read() -> bool:
         state.append("refresh")
+        return True
 
     def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
         assert state == ["refresh"]  # read after the claim, before the check
@@ -160,7 +161,7 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
-    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", _refresh)
+    monkeypatch.setattr(repo_admin.reg, "read_registry", _read)
     monkeypatch.setattr(repo_admin, "_indexed", _indexed)
     insert = AsyncMock()
     monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
@@ -182,4 +183,46 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
         )
     assert ei.value.to_detail()["code"] == "REPO_EXISTS"
     assert claims == [repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main")]
+    insert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The duplicate check would run on the last snapshot, which may miss an add that has
+    just finished: the add is refused as retryable, before the namespace claim and any write."""
+    from server.core.errors import GrantBusyError
+
+    claims: list[str] = []
+
+    @asynccontextmanager
+    async def _account_change(org: str, namespace: str) -> Any:
+        claims.append(namespace)
+        yield
+
+    monkeypatch.setattr(repo_admin, "account_change", _account_change)
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=False))
+    indexed = Mock(return_value=False)
+    monkeypatch.setattr(repo_admin, "_indexed", indexed)
+    insert = AsyncMock()
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
+    with pytest.raises(GrantBusyError):
+        await repo_admin._register(
+            org="dev",
+            namespace="code-right",
+            repo="o/x",
+            git_remote="https://github.com/o/x",
+            provider="github",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            remote_head="abc",
+        )
+    assert len(claims) == 1  # the branch's only
+    indexed.assert_not_called()
     insert.assert_not_awaited()
