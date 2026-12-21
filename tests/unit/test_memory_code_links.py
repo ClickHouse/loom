@@ -22,7 +22,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import anchor_follow, anchor_reads
 from server.code.domain import anchor_rows
-from server.code.domain.anchor import NO_BASELINE, Definition, Shape
+from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
@@ -2917,6 +2917,27 @@ def _linked(mid: str, path: str, commit: str) -> dict[str, Any]:
     )
 
 
+def _read_at_c2(path: str, commit: str, state: str) -> Link:
+    """The link `_linked(_, path, commit)` becomes in `state` once read at c2, every field:
+    the body it was anchored on kept, its lines and checked prints those of c2."""
+    (was,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    (now,) = _file(path, _PARKED_HISTORY["c2"][path]).defs
+    return Link(
+        path,
+        now.qualified_name,
+        was.body_hash,
+        state,
+        changed_since="c2" if state == "changed" else "",
+        start_line=now.start_line,
+        end_line=now.end_line,
+        checked_hash=now.body_hash,
+        checked_sig_hash=now.sig_hash,
+        checked_doc_blind_hash=now.doc_blind_hash,
+        checked_own_hash=now.own_hash,
+        checked_member_prints=now.member_prints,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_in_order(
     monkeypatch,
@@ -2934,7 +2955,7 @@ async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_i
     diffs = {("c0", "c2"): {"a.py": "a.py"}, ("c1", "c2"): {"c.py": "c.py", "d.py": "d.py"}}
     cursors = {"unparsed/o/code-a": json.dumps(["a.py", "b.py"])}
     checked = ["c1"]
-    written: list[list[tuple[str, str, str]]] = []
+    written: list[list[tuple[str, Link | None]]] = []
 
     async def parsed(org, cns, commit, path, *, named=""):
         text = _PARKED_HISTORY[commit].get(path)
@@ -2965,7 +2986,7 @@ async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_i
         return [], None
 
     async def write_moves(moves, head):
-        written.append([(m.row["memory_id"], m.link.state, m.link.changed_since) for m in moves])
+        written.append([(m.row["memory_id"], m.link) for m in moves])
 
     async def passed(moves_or_org, *a, **k):
         return a[0] if a else []
@@ -2998,8 +3019,8 @@ async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_i
     result = code_link_pass.PassResult()
     await code_link_recheck._recheck_repository("o", "code-a", code_link_pass.Budget(0), result)
     assert written == [
-        [("ma", "changed", "c2"), ("mb", "fresh", "")],
-        [("mc", "changed", "c2"), ("md", "fresh", "")],
+        [("ma", _read_at_c2("a.py", "c0", "changed")), ("mb", _read_at_c2("b.py", "c0", "fresh"))],
+        [("mc", _read_at_c2("c.py", "c1", "changed")), ("md", _read_at_c2("d.py", "c1", "fresh"))],
     ]
     assert (cursors["unparsed/o/code-a"], cursors["recheck/o/code-a"]) == ("[]", "")
     assert checked == ["c1", "c2"] and result.rechecked == 4 and result.errors == []

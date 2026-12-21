@@ -414,8 +414,9 @@ async def test_a_follow_cut_at_until_resumes_at_the_next_chunk_and_records_the_h
     assert [m.row["path"] for m in cut.written] == ["a.py", "b.py", "c.py", "d.py"]
     assert json.loads(state.values[progress]) == {"head": c1, "after": "d.py"}
     assert ("o", CNS, MARK) not in state.values
-    # a call that starts past `until` still completes a chunk: here the last one
-    assert await anchor_follow.follow_to(cut, "o", CNS, c0, c1, files, _Result(), until=1001.5)
+    # a call that starts past `until` still completes a chunk: here the last one, so it
+    # records the head, and says the deadline passed
+    assert not await anchor_follow.follow_to(cut, "o", CNS, c0, c1, files, _Result(), until=1001.5)
     assert [m.row["path"] for m in cut.written][4:] == ["e.py"]
     assert (state.values[progress], state.values["o", CNS, MARK]) == ("", c1)
     # with no `until`, one call writes the same moves, in the same order
@@ -447,8 +448,8 @@ async def test_a_pass_cut_at_another_head_that_ends_past_until_records_that_head
     assert (state.values[progress], state.values["o", CNS, MARK]) == ("", c1)
     # nothing of c1..c2 is followed past `until`: every row is still checked at c1
     assert {r["checked_commit"] for r in subject.rows} == {c1}
-    # the next call follows c1..c2 from the head recorded
-    assert await anchor_follow.follow_to(subject, "o", CNS, c1, c2, files, _Result(), until=1003.5)
+    # the next call follows c1..c2 from the head recorded, within its deadline
+    assert await anchor_follow.follow_to(subject, "o", CNS, c1, c2, files, _Result(), until=1004.5)
     assert [m.row["path"] for m in subject.written][5:] == ["a.py"]
     assert state.values["o", CNS, MARK] == c2
 

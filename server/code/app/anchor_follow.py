@@ -153,11 +153,11 @@ async def follow_to[R: FollowRow](
 ) -> bool:
     """Follow `checked..head` and record `head` checked under the subject's mark. A pass
     the deadline cut at another head is finished there first, or restarted in full when
-    a rewrite took that head. False, with `head` not recorded, when `until`
-    (`time.monotonic()`) passed with work left: the next call resumes from the progress
-    cursor, or from the other head once its pass is finished and recorded. The last
-    chunk always completes, so True can come after `until`: a caller that chains another
-    step checks the clock first."""
+    a rewrite took that head. True when `head` is recorded before `until`
+    (`time.monotonic()`), False once `until` has passed, so a caller that chains another
+    step stops at False. A follow cut with paths left records no head, and the next call
+    resumes from the progress cursor; one whose last chunk passed `until` records the
+    head it reached, `head` or the other one, and the next call follows on from it."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     cut_at = (await progress.read()).get("head", "")
     if cut_at and cut_at != head and not await files.has(cut_at):
@@ -179,7 +179,7 @@ async def follow_to[R: FollowRow](
     if not await follow(subject, org, cns, checked, head, files, result, until=until):
         return False
     await code.set_checked_head(org, cns, head, mark=subject.checked_mark)
-    return True
+    return time.monotonic() < until
 
 
 # paths rechecked between two writes: a pass the deadline cuts keeps what it did, and a
@@ -388,7 +388,8 @@ async def recheck_rows[R: FollowRow](
         by_commit[a["checked_commit"]].append(a)
     still, failed, version = set[str](), set[str](), fingerprint_version()
     for commit, rows in by_commit.items():
-        # rows of another version are parked unread (`_recheck_paths`): no diff for them
+        # rows of another version are parked, not compared (`_recheck_paths`): no diff
+        # for them alone
         ours = any(a["fingerprint_version"] == version for a in rows)
         changed = await files.range(commit, head) if commit and ours else None
         by_path: dict[str, list[R]] = defaultdict(list)
