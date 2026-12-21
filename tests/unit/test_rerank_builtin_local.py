@@ -2343,16 +2343,57 @@ async def test_a_memory_search_re_read_takes_no_seat_its_wall_budget_would_cut(
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     monkeypatch.setattr(consistency.pg, "enabled", lambda: False)
     fresh = SimpleNamespace(created_at=naive_utc_now().strftime("%Y-%m-%d %H:%M:%S"))
-    ctx = SimpleNamespace(
-        input=MemorySearchInput(org="a", namespace="n", agent="x", query="q"),
-        search_budget=SearchBudget(max_wall_ms=300),
-        namespaces=["n"],
-    )
     try:
         held, waiting = await _held_with_seat(reranker, "b", "b")
+        # The wall budget's clock starts here, after b's inference and waiter are set up.
+        ctx = SimpleNamespace(
+            input=MemorySearchInput(org="a", namespace="n", agent="x", query="q"),
+            search_budget=SearchBudget(max_wall_ms=300),
+            namespaces=["n"],
+        )
         degradations.begin()
         out = await asyncio.wait_for(consistency._consistency_reread(ctx, [fresh]), 5)  # type: ignore[arg-type]
         assert out is not None and out.results is reread
+        assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+        seat = turns.seat
+        assert seat is not None and seat.org == "b" and not waiting.done()
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0] and await waiting == [1.0]
+    assert [docs for _, docs in stub_model.calls] == [["h 1"], ["s 1"]]
+
+
+@pytest.mark.asyncio
+async def test_a_code_search_fan_out_member_takes_no_seat_its_fan_out_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code.search over several namespaces cuts a member still running at its fan-out
+    deadline, here 0.3 s (`search_fanout.run_all`). The member's rerank, of org a, finds
+    org b's inference running and another search of b waiting for the slot. Judged by its
+    5 s rerank timeout alone, it would take the seat from b's waiter and then be cut, and
+    neither would rerank; with the fan-out's cut declared, it keeps its order as busy at
+    once and answers, and b's waiter keeps the seat and gets its turn."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app import search_fanout
+
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    turns = local_rerank._turns()
+    stub_model.hold = threading.Event()
+    member = _cands("m 1", "m 2")
+
+    async def _single(sub: CodeSearchInput) -> Any:
+        return await _local(member, timeout_s=5, org="a")
+
+    inp = CodeSearchInput(org="a", namespace="n1", namespaces=["n1"], query="q")
+    try:
+        held, waiting = await _held_with_seat(reranker, "b", "b")
+        degradations.begin()
+        answered, dropped = await asyncio.wait_for(
+            search_fanout.run_all(inp, ["n1"], _single, timeout_ms=300), 5
+        )
+        assert list(answered) == ["n1"] and answered["n1"][0] is member and dropped == []
         assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
         seat = turns.seat
         assert seat is not None and seat.org == "b" and not waiting.done()

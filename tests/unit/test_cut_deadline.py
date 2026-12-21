@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +24,17 @@ def test_a_nested_cut_holds_the_sooner_of_the_two() -> None:
             assert cut_deadline.left_s() == 2.0
         assert cut_deadline.left_s() == 5.0
     assert cut_deadline.left_s() == math.inf
+
+
+def test_a_nested_cut_follows_the_outer_cut_as_it_moves() -> None:
+    outer = [5.0]
+    with cut_deadline.cut_by(lambda: outer[0]):
+        with cut_deadline.cut_by(lambda: 3.0):
+            assert cut_deadline.left_s() == 3.0
+            outer[0] = 1.0
+            assert cut_deadline.left_s() == 1.0
+            outer[0] = 4.0
+            assert cut_deadline.left_s() == 3.0
 
 
 @pytest.mark.asyncio
@@ -106,10 +118,50 @@ async def test_the_iterative_retry_runs_under_the_wall_budget_s_cut(
 async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.assistant.app import agent, runtime
-    from server.assistant.app.tools import Receipt
+    """The call goes the whole way a model's does: `Tools.call`'s child task, then the
+    in-process request to `/mcp?toolset=assistant`, which reaches the op's handler."""
+    from fastapi import FastAPI
+
+    from server.assistant.app import agent, runtime, tools
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.search import handler
+    from server.settings import settings
+    from server.transport import mcp
 
     seen: list[float] = []
+
+    async def _afford(org: str, namespace: str) -> None:
+        return None
+
+    async def _search(_input: Any) -> MemorySearchOutput:
+        seen.append(cut_deadline.left_s())
+        return MemorySearchOutput(results=[], embedding_model="e")
+
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(runtime, "_afford", _afford)
+    monkeypatch.setattr(handler, "handle_memory_search", _search)
+    app = FastAPI()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+    called = tools.Tools(settings.self_signup_org, "default", "t", "assistant-run")
+    state = agent.State(ends=asyncio.get_running_loop().time() + 60.0)
+    receipt = await agent._call(
+        called, "loom_memory_search", {"query": "q"}, origin="model", state=state
+    )
+    assert receipt.op == "memory.search" and receipt.result["results"] == []
+    assert len(seen) == 1 and 30.0 < seen[0] <= 60.0
+
+
+@pytest.mark.asyncio
+async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.assistant.app import agent, runtime
+    from server.assistant.app.tools import Receipt
+    from server.settings import settings
+
+    loop = asyncio.get_running_loop()
+    seen: list[tuple[float, float]] = []
 
     async def _afford(org: str, namespace: str) -> None:
         return None
@@ -118,10 +170,30 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
         org, namespace = "o", "n"
 
         async def call(self, op: str, args: dict[str, Any], *, origin: str) -> Receipt:
-            seen.append(cut_deadline.left_s())
+            seen.append((cut_deadline.left_s(), loop.time()))
             return Receipt(op, args, {}, origin, 0)
 
+    async def _run(
+        org: str, namespace: str, token: str, asker: str, messages: Any, state: Any, **kw: Any
+    ) -> AsyncIterator[dict[str, Any]]:
+        await agent._call(_Tools(), "memory.search", {}, origin="model", state=state)  # type: ignore[arg-type]
+        return
+        yield {}
+
+    async def _ended(*args: Any, **kwargs: Any) -> AsyncIterator[bytes]:
+        return
+        yield b""
+
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", 90)
     monkeypatch.setattr(runtime, "_afford", _afford)
-    state = agent.State(ends=asyncio.get_running_loop().time() + 3.0)
-    await agent._call(_Tools(), "memory.search", {}, origin="model", state=state)  # type: ignore[arg-type]
-    assert len(seen) == 1 and 2.5 < seen[0] <= 3.0
+    monkeypatch.setattr(agent, "run", _run)
+    monkeypatch.setattr(runtime, "_ended", _ended)
+    ticket = runtime.Ticket(org="o", namespace="n", token="t", slot=0, asker="")
+    answer = runtime.Answer()
+    started = loop.time()
+    assert [chunk async for chunk in runtime._stream(ticket, [], answer, live=False)] == []
+    ended = loop.time()
+    assert answer.state is not None
+    assert started + 90 <= answer.state.ends <= ended + 90
+    [(left, at)] = seen
+    assert answer.state.ends - at <= left <= answer.state.ends - started
