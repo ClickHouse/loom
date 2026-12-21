@@ -13465,7 +13465,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - while a base build without the person sources gate serves, this build refuses a
   person erasure whose scope names an upstream id with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and writes no keep-out entry
-  (`person_sources_wait_for_the_fleet`, rule 602; skipped where the base build has the
+  (`person_sources_wait_for_the_fleet`, rule 603; skipped where the base build has the
   gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
