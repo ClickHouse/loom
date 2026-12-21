@@ -16,14 +16,17 @@ from bench import bot_parity_replay as replay
 TOKENS = {"PERSON_TOKEN": "p-token", "BOT_TOKEN": "b-token", "DELEGATED_TOKEN": "d-token"}
 
 
-def _server(cited: dict[str, list[tuple[str, str]]]) -> httpx.MockTransport:
-    """Each token's `/v1/whoami` roles (`support`) and the documents its answers cite."""
+def _server(cited: dict[str, list[tuple[str, str]]], *, times_out: str = "") -> httpx.MockTransport:
+    """Each token's `/v1/whoami` roles (`support`) and the documents its answers cite; the
+    `times_out` caller's question gets no response."""
     who = {"p-token": "person", "b-token": "bot", "d-token": "delegated"}
 
     def answer(request: httpx.Request) -> httpx.Response:
         caller = who[request.headers["Authorization"].removeprefix("Bearer ")]
         if request.url.path == "/v1/whoami":
             return httpx.Response(200, json={"ns_roles": {"support": "viewer"}})
+        if caller == times_out:
+            raise httpx.ReadTimeout("no answer", request=request)
         citations = [{"kind": "doc", "namespace": ns, "ref": ref} for ns, ref in cited[caller]]
         return httpx.Response(200, json={"answer": "...", "citations": citations})
 
@@ -31,11 +34,15 @@ def _server(cited: dict[str, list[tuple[str, str]]]) -> httpx.MockTransport:
 
 
 def _run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cited: dict[str, list[tuple[str, str]]]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cited: dict[str, list[tuple[str, str]]],
+    *,
+    times_out: str = "",
 ) -> tuple[int, dict[str, Any]]:
     for name, token in TOKENS.items():
         monkeypatch.setenv(name, token)
-    transport = _server(cited)
+    transport = _server(cited, times_out=times_out)
     real = httpx.Client
     monkeypatch.setattr(replay.httpx, "Client", lambda **kw: real(transport=transport, **kw))
     questions = tmp_path / "q.jsonl"
@@ -52,6 +59,19 @@ def test_a_run_reports_the_overlap_of_each_pair_of_callers(monkeypatch, tmp_path
     code, report = _run(monkeypatch, tmp_path, cited)
     assert code == 0 and report["outside_roles"] == []
     assert report["overlap"] == {"person/bot": 0.5, "person/delegated": 1.0, "bot/delegated": 0.5}
+
+
+def test_a_timed_out_answer_is_reported_and_keeps_the_others(monkeypatch, tmp_path) -> None:
+    """Fails when a caller's timeout ends the run before the report is written, losing
+    every answer already paid for."""
+    runbook = ("support", "gdrive:runbook")
+    cited = {"person": [runbook], "bot": [runbook], "delegated": [runbook]}
+    code, report = _run(monkeypatch, tmp_path, cited, times_out="bot")
+    assert code == 0
+    (row,) = report["answers"]
+    assert row["bot"] == {"status": 0, "cited": [], "error": "ReadTimeout"}
+    assert row["person"]["cited"] == [list(runbook)]
+    assert report["overlap"] == {"person/bot": None, "person/delegated": 1.0, "bot/delegated": None}
 
 
 def test_a_bot_answer_citing_outside_its_roles_fails_the_run(monkeypatch, tmp_path) -> None:

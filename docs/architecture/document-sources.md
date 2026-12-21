@@ -2966,8 +2966,11 @@ row says the group still exists upstream. A source assigned to a worker subject 
 membership, so its mapped groups admit nobody. The bot is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
-mapping and cost no row read. An unread bot row fails the leg with
-`knowledge: mirror_unread`, and a stored mapping that does not read maps nothing. Search
+mapping and cost no row read. A token alone cannot tell a bot from another service
+account, such as a self-signup agent's, so each `sa:` token on its own costs one memoised
+row read; the registry's options are read only when an active bot holds the name and
+declares a label. An unread bot row fails the leg with `knowledge: mirror_unread` for any
+such token, and a stored mapping that does not read maps nothing. Search
 and listing narrow their candidates for such a bot to `anyone`, `group` when a source
 maps a group, and the mapped emails; the strict check per source still decides. A fresh
 read of a cited copy checks the list it reads now for the bot the same way. Only a

@@ -18,7 +18,6 @@ from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import (
     BotReader,
     ReaderIdentity,
-    bot_name,
     bot_reader,
     reader_subject,
     resolve_reader,
@@ -84,7 +83,7 @@ def principals_mapped(mapping: Mapping[str, Sequence[str]], labels: Sequence[str
     )
 
 
-def mapped_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
+def row_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
     """What an `active_sources` row read with its options maps `labels` to
     (`principals_mapped`); NO_MAPPING too for a row whose mapping does not read."""
     mapping = stored_reads_as(json_object(str(row.get("options_json") or ""))) or {}
@@ -567,12 +566,14 @@ class ReadPlan:
         permissions: dict[tuple[str, str], AccessList],
         sources: dict[tuple[str, str], str],
     ) -> dict[tuple[str, str], dict[str, datetime]]:
-        wanted = [
-            (ns, source_id(uri, docs[(ns, uri)]["tags"]), group)
-            for (ns, uri), access in permissions.items()
-            for group in access.groups
-            if (ns, source_id(uri, docs[(ns, uri)]["tags"])) in sources
-        ]
+        # No group admits a person with no verified email, nor a bot no source maps.
+        if not (self.reader.emails if self.reader else self.mappings):
+            return {}
+        wanted: list[tuple[str, str, str]] = []
+        for (ns, uri), access in permissions.items():
+            key = (ns, source_id(uri, docs[(ns, uri)]["tags"]))
+            if key in sources:
+                wanted.extend((*key, group) for group in access.groups)
         return await self._fresh_groups(wanted)
 
     async def _fresh_groups(
@@ -798,8 +799,11 @@ async def prepare(
         with sequential_reads():
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
+            # Only an `sa:` token on its own reads a bot row (`bot_name`), and the registry's
+            # options are read only for a bot whose row declares a label.
+            plan.bot = await bot_reader(auth, org)
             sources = await store.active_sources(
-                org, namespaces, workers=_worker_copies(), mappings=bool(bot_name(auth))
+                org, namespaces, workers=_worker_copies(), mappings=plan.bot is not None
             )
             if not sources:
                 return plan
@@ -810,8 +814,6 @@ async def prepare(
                 plan.marked = True
             with private_work():
                 plan._reader_subject = reader_subject(auth)
-                # Only a bot's own token reads its row: every other token costs no read.
-                plan.bot = await bot_reader(auth, org)
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
@@ -1069,7 +1071,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     }
     pairs = {pair: s["namespace"] for pair, s in rows_of.items()}
     if plan.bot is not None:
-        principals = {pair: mapped_principals(s, plan.bot.labels) for pair, s in rows_of.items()}
+        principals = {pair: row_principals(s, plan.bot.labels) for pair, s in rows_of.items()}
         plan.mappings = {pair: m for pair, m in principals.items() if m != NO_MAPPING}
     plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
     plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))

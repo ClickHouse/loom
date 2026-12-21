@@ -1980,11 +1980,12 @@ _UNRETIRED = (
 
 async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """After `retire_sources_of` retired the namespaces' sources under their leases, each
-    registry row of theirs that is still active or holds a credential retired as a
-    retirement leaves it (`domain.retired`), the retirement entries filed under the
-    namespaces and their exclusion lists deleted, as `code_index.purge` deletes their
-    ClickHouse rows, and the step marked in the same transaction. A Postgres restore's
-    replay runs this alone, on the rows the restore brought back. The rows changed."""
+    registry row of theirs that is still active or holds a credential or a reads_as
+    mapping retired as a retirement leaves it (`domain.retired`), the retirement entries
+    filed under the namespaces and their exclusion lists deleted, as `code_index.purge`
+    deletes their ClickHouse rows, and the step marked in the same transaction. A Postgres
+    restore's replay runs this alone, on the rows the restore brought back. The rows
+    changed."""
     names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0

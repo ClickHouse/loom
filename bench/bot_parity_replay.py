@@ -10,12 +10,13 @@ Each line of `--questions` is a JSON object with `question`, and optionally `id`
 `namespace` it is asked in (else `--namespace`). The tokens are read from the variables
 `--person-token-env`, `--bot-token-env` and `--delegated-token-env` name, never from the
 command line; each bot token's roles come from its `/v1/whoami`, before any question. Per
-question and caller the report keeps the status and the cited documents (namespace and
-address); per pair of callers, the mean overlap of their cited sets (Jaccard, over the
-questions both answered). A cited document in a namespace outside the bot token's roles
-fails the run. The report goes to `--out` as `bot-parity.json`. Exit codes: 0 the report
-is written and no bot answer cites outside its roles; 1 one does, or a bot token's roles
-could not be read; 2 bad flags or input.
+question and caller the report keeps the status (0, with the error's type, when no
+response came back) and the cited documents (namespace and address); per pair of callers,
+the mean overlap of their cited sets (Jaccard, over the questions both answered). A cited
+document in a namespace outside the bot token's roles fails the run. The report goes to
+`--out` as `bot-parity.json`. Exit codes: 0 the report is written and no bot answer cites
+outside its roles; 1 one does, or a bot token's roles could not be read; 2 bad flags or
+input.
 """
 
 from __future__ import annotations
@@ -61,12 +62,16 @@ def _roles(client: httpx.Client, server: str, token: str) -> set[str]:
 
 
 def _ask(client: httpx.Client, server: str, token: str, org: str, q: dict[str, str]) -> dict:
-    """One answer as the report keeps it: the status and the cited documents."""
+    """One answer as the report keeps it: the status and the cited documents, or status 0
+    and the error's type when no response came back."""
     body = {"org": org, "namespace": q["namespace"], "question": q["question"]}
     try:
         answer = post(client, f"{server}/v1/assistant.ask", body, token=token, timeout_s=300)
     except httpx.HTTPStatusError as e:
         return {"status": e.response.status_code, "cited": []}
+    except httpx.HTTPError as e:
+        # A timeout or a dropped connection loses this answer, never those already paid for.
+        return {"status": 0, "cited": [], "error": type(e).__name__}
     cited = {
         (str(c.get("namespace") or q["namespace"]), str(c.get("ref") or ""))
         for c in answer.json().get("citations") or ()

@@ -1,8 +1,9 @@
 """A bot reading mirrored copies on its own token reads a copy whose list names a
 principal a namespace administrator mapped one of the bot's labels to, on the copy's
 source, and nothing else; a delegated or acting-for token, and a person's, reads no bot
-row. The registry, the mirrors, the copies, the memberships, the bot rows and the clock
-are fakes."""
+row, and only a bot whose row declares a label reads the registry's options. The
+registry, the mirrors, the copies, the memberships, the bot rows and the clock are
+fakes."""
 
 from __future__ import annotations
 
@@ -261,6 +262,27 @@ async def test_any_other_token_reads_no_bot_row_and_no_mapping(world, changes):
     await app.prepare("acme", ["docs"])
     assert world.bot_rows == []
     assert not any(kw.get("mappings") for kw in world.sources_asked)
+
+
+@pytest.mark.parametrize(
+    ("subject", "labels"),
+    [("sa:agent-1a2b3c", ["support"]), ("sa:triage", [])],
+)
+async def test_a_service_account_with_no_labelled_bot_maps_nothing_and_reads_no_options(
+    world, subject, labels
+):
+    """A self-signup agent's or a CLI-minted service token is a bot's on the token alone:
+    one memoised row read says no bot holds the name, or that its bot declares no label,
+    and the registry is then read without its options."""
+    world.auth, world.labels = _bot_auth(subject=subject), labels
+    name = subject.removeprefix("sa:")
+    assert bot_name(world.auth) == name
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.bot is None and plan.mappings == {}
+    assert await plan.check([candidate()], chunks=True) == []
+    await app.prepare("acme", ["docs"])
+    assert world.bot_rows == [name]
+    assert world.sources_asked and not any(kw.get("mappings") for kw in world.sources_asked)
 
 
 async def test_no_bot_reads_through_a_mapping_where_sign_in_is_not_required(world, monkeypatch):

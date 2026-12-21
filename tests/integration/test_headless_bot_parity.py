@@ -6,7 +6,7 @@ copies whose lists name a principal its label maps to, and never a copy whose li
 only the person; its delegation token reads exactly what the person reads, within the
 bot's roles; no answer of either names a namespace outside the bot's roles; and every
 token the bot holds introspects to roles within them. What the assistant answers each
-caller is compared by `bench/parity_replay.py`, on request only."""
+caller is compared by `bench/bot_parity_replay.py`, on request only."""
 
 from __future__ import annotations
 

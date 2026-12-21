@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 from typing import Any
 
 import pytest
 
 from server.core.errors import BadConfigError
+from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -186,3 +188,19 @@ def test_only_a_shared_mirrored_or_an_assigned_source_takes_a_mapping(
     else:
         with pytest.raises(BadConfigError, match="reads_as applies"):
             source_ops._require_mappable(src)
+
+
+def test_the_audit_row_of_a_mapping_names_counts_and_a_hash_never_a_principal() -> None:
+    """Fails when the audit subject of a mapping change stores a principal: the audit log
+    outlives the erasure of the people the principals name."""
+    principals = ["user:ann@example.com", "group:eng"]
+    sent = KnowledgeSourceUpdateInput(
+        org="acme", namespace="docs", name="drive", reads_as={"desk": principals}
+    )
+    subject = source_ops.source_update_audit_subject(
+        sent, {"name": "drive", "reads_as": {"desk": principals}}
+    )
+    assert subject["reads_as"] == {"desk": 2}
+    assert re.fullmatch("[0-9a-f]{64}", subject["reads_as_sha256"])
+    written = json.dumps(subject)
+    assert not any(p in written or p.partition(":")[2] in written for p in principals)

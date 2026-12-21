@@ -1204,10 +1204,11 @@ def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
 DISCOVER_ORG_WIDE = "discover_org_wide"
 
 
-def discovers_org_wide(options_json: str) -> bool:
-    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
-    row an older build rewrote, or one that does not read, hides what it would hide."""
-    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+def discovers_org_wide(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) turn
+    `discover_org_wide` on: true alone does, so a row an older build rewrote, or one that
+    does not read, hides what it would hide."""
+    return options.get(DISCOVER_ORG_WIDE) is True
 
 
 def with_option(options_json: str, key: str, value: Any) -> str:

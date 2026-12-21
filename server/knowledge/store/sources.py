@@ -101,6 +101,7 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     WorkerSourceHistory,
+    discovers_org_wide,
     id_list_config,
     is_worker_source,
     items_from_config,
@@ -455,7 +456,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         kind_options=_kind_options(native),
         rate_budget=_rate_budget(row, native),
         # Every mode keeps it in the same column, a worker row in its history bytes.
-        discover_org_wide=stored.get(DISCOVER_ORG_WIDE) is True,
+        discover_org_wide=discovers_org_wide(stored),
         reads_as=_reads_as(row, stored),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
@@ -1465,12 +1466,14 @@ async def _retire_where(
     if not namespaces:
         return 0
     client = ch or _default_client()
-    rows = await client.query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND {condition}",
-        params={"org": org, "names": namespaces},
-    )
+    # A decision statement: a row this listing misses keeps what the erasure clears.
+    with decision_reads():
+        rows = await client.query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
+            f"AND {condition}",
+            params={"org": org, "names": namespaces},
+        )
     written = []
     for row in rows:
         src = retired(_source(row), bool(row.get("pending_delete")))

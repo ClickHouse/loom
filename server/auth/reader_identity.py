@@ -50,10 +50,13 @@ class BotReader:
 
 
 def bot_name(auth: AuthInfo | None) -> str:
-    """The name of the bot `auth` is when it may read mirrored lists through its labels:
-    a bot (`sa:<name>`, no agent's) on its own token, which acts for nobody, names no end
+    """The name of the bot whose labels `auth` would read mirrored lists through: an
+    `sa:<name>` subject (no agent's) on its own token, which acts for nobody, names no end
     user, was made from no other token and reads as no person (`reader_subject`), on a
-    deployment that requires sign-in; '' for every other credential. Reads nothing."""
+    deployment that requires sign-in; '' for every other credential. Reads nothing: the
+    token cannot tell a bot from another service account (a self-signup agent's or one
+    minted from the CLI), so whether an active bot holds the name is its row's answer
+    (`bot_reader`)."""
     if (
         auth is None
         or not settings.auth_actually_required()
@@ -74,8 +77,10 @@ def bot_name(auth: AuthInfo | None) -> str:
 async def bot_reader(auth: AuthInfo | None, org: str) -> BotReader | None:
     """The bot `auth` is (`bot_name`) with the labels its row in `org` declares
     (`bot_flags.for_subject`), never the token's, so a replace that changes them reaches
-    its next request. None for every other credential, which costs no row read, and for a
-    bot that declares no label. BackendUnavailableError when the row cannot be read."""
+    its next request. None for a credential `bot_name` names no bot for, which costs no
+    row read, and for an `sa:` token no active bot holds or one whose bot declares no
+    label, each after one memoised row read. BackendUnavailableError when the row cannot
+    be read, for any `sa:` token `bot_name` names: the caller fails closed."""
     name = bot_name(auth)
     if not name or auth is None:
         return None
