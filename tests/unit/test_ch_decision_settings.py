@@ -437,8 +437,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "held documents naming a user": lambda c: steps_living_documents.held_documents_naming_before(
         "acme",
         ["ada"],
+        [("legal", "doc://held")],
         before=datetime(2026, 1, 1),
-        holders=(["legal"], {}),
         ch=c,  # type: ignore[arg-type]
     ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),

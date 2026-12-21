@@ -1702,8 +1702,8 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         hold_reads.append(("waits", org, erasure_id, list(addresses), ch))
         return set(addresses)
 
-    async def named(org, folded, *, before, holders, ch=None):
-        hold_reads.append(("named", org, list(folded), before, holders, ch))
+    async def named(org, folded, addresses, *, before, ch=None):
+        hold_reads.append(("named", org, list(folded), list(addresses), before, ch))
         return set()
 
     async def no_pages(*_a, **_k):
@@ -1738,7 +1738,7 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         ("holders", client),
         ("scope", spellings, client),
         ("waits", "o", "c1", [("legal", "doc://held")], client),
-        ("named", "o", spellings, since, (["legal"], {}), client),
+        ("named", "o", spellings, [("legal", "doc://held")], since, client),
     ]
     if not resume:
         assert (left, steps) == (2, [counted])
@@ -1763,6 +1763,8 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
     assert erasure_mutations.current_saga() == ("", "")
 
 
+# Two held addresses of the user's scope: ClickHouse lists the first as held, and the
+# second is held only through a head a delivery still owes.
 _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
 
 
@@ -1773,6 +1775,7 @@ _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
         (_HELD_PAIR, (), _HELD_PAIR),
         (_HELD_PAIR[1:], _HELD_PAIR[:1], _HELD_PAIR),
         ((), _HELD_PAIR[:1], _HELD_PAIR[:1]),
+        ((), _HELD_PAIR[1:], _HELD_PAIR[1:]),
         (_HELD_PAIR[1:], (), _HELD_PAIR[1:]),
         ((), (), ()),
     ],
@@ -1780,6 +1783,7 @@ _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
         "both waited on",
         "one waited on, one still named",
         "the first still named",
+        "the second still named",
         "the second waited on",
         "neither",
     ],
@@ -1791,10 +1795,10 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
     owed rows that name the user under the filter by address of that saga: a held
     address is left out where a `waiting` row of the saga names it, or where a version
     ClickHouse stores there still names the user with a name set before the census, and
-    counted where neither holds. The wait rows are read once, under the saga's id, for
-    every held address of the user, and the named versions once, under the command's
-    spellings, the census time and the holders the first read gave, both through the
-    command's client."""
+    counted where neither holds, whichever store lists the held document there. The wait
+    rows are read once, under the saga's id, for every held address of the user, and the
+    named versions once, under the command's spellings and the census time, at the same
+    addresses, both through the command's client."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1830,8 +1834,8 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
         wait_reads.append((org, erasure_id, list(addresses), ch))
         return set(waiting)
 
-    async def still_named(org, folded, *, before, holders, ch=None):
-        name_reads.append((org, list(folded), before, holders, ch))
+    async def still_named(org, folded, addresses, *, before, ch=None):
+        name_reads.append((org, list(folded), list(addresses), before, ch))
         return set(named)
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
@@ -1850,7 +1854,7 @@ async def test_completed_since_leaves_out_a_held_head_its_saga_waits_on_or_click
         DocFilter(mode="exclude", docs=kept, namespaces=("legal",), by_address=True)
     ]
     assert wait_reads == [("o", "c1", list(_HELD_PAIR), client)]
-    assert name_reads == [("o", ["alice"], since, (["legal"], {}), client)]
+    assert name_reads == [("o", ["alice"], list(_HELD_PAIR), since, client)]
 
 
 @pytest.mark.legal_holds

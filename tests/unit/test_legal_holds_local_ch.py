@@ -531,11 +531,13 @@ VALUES ('acme', 'team', 1, 'active', 'M',
 def test_the_held_documents_that_still_name_a_user_are_the_versions_the_count_leaves_out(
     tmp_path: Path,
 ) -> None:
-    """The read a name rewrite keeps held heads by answers the held documents with a
-    stored version that names the user with a name set before the bound, and no other:
-    not one named since, one whose name is rewritten, one no hold covers or one of a
-    namespace with no hold. The count of the versions naming the user before the bound
-    reads every other such version, so the two share no document."""
+    """The read a name rewrite keeps held heads by answers, of the held documents of the
+    user's scope, those with a stored version that names the user with a name set before
+    the bound, and no other: not one named since, and no address outside the ones it is
+    given. A document whose name is rewritten holds no row of the user, and one no hold
+    covers or of a namespace with no hold is no held document of the scope. The count of
+    the versions naming the user before the bound reads every other such version, so the
+    two share no document."""
     from datetime import datetime
 
     from server.erasure.store import steps_held
@@ -545,19 +547,122 @@ def test_the_held_documents_that_still_name_a_user_are_the_versions_the_count_le
     ch = clickhouse_local.KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors")),
+        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors", "blob_uploads")),
     )
     for rows in (_NAMING, _NAMING_HOLD):
         asyncio.run(ch.execute(rows))
     cut = datetime(2026, 12, 3)
-    holders = asyncio.run(steps_held.scope_holders(ORG, "user_id", "ana", ch=ch))  # type: ignore[arg-type]
-    assert holders == (["team"], {})
+    held = asyncio.run(
+        steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    addresses = sorted((ns, uri) for ns, uri, _ in held.docs)
+    assert addresses == [("team", "docs://held"), ("team", "docs://held-later")]
     named = asyncio.run(
-        living.held_documents_naming_before(ORG, ["ana"], before=cut, holders=holders, ch=ch)  # type: ignore[arg-type]
+        living.held_documents_naming_before(ORG, ["ana"], addresses, before=cut, ch=ch)  # type: ignore[arg-type]
     )
     assert named == {("team", "docs://held")}
     counted = asyncio.run(living.count_document_people_before(ORG, ["ana"], verified_at=cut, ch=ch))  # type: ignore[arg-type]
     assert counted == 2  # team's docs://free and open's docs://held
+
+
+# bo's documents in team that name ana as their protector since before the cut. H-1 holds
+# the source plans: ClickHouse stores docs://listed under the source's tag, and
+# docs://owed under none, since the head that brought it under the source is committed in
+# Postgres and not yet published. docs://free is under no hold.
+_OWED_NAMING = """
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, version, ingested_at, user_id, protected_by,
+   protected_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://listed', 'Listed', ['source:plans'], 1, '2026-12-01 10:00:00',
+   'bo', 'human:ana', '2026-12-01 11:00:00'),
+  ('acme', 'team', 'docs://owed', 'Owed', [], 1, '2026-12-01 10:00:00',
+   'bo', 'human:ana', '2026-12-01 11:00:00'),
+  ('acme', 'team', 'docs://free', 'Free', [], 1, '2026-12-01 10:00:00',
+   'bo', 'human:ana', '2026-12-01 11:00:00')
+"""
+_SOURCE_HOLD = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 1, 'active', 'M', [('source', 'plans', 'id-plans')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_still_names_the_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document held only through a head committed in Postgres and not yet published,
+    with a stored ClickHouse version that names the user before the bound and no wait
+    row, is in the filter by address of the re-verify and of the replay after a Postgres
+    restore, beside the held document ClickHouse lists: the Postgres rewrite leaves out
+    both, as ClickHouse's side of the rewrite does. A document no hold covers is in
+    neither filter. The holds, the held scope, the wait rows and the named versions are
+    read from ClickHouse; the heads and upload records Postgres holds are stand-ins."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.core import pg
+    from server.erasure.app import replay
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import hold_waits, steps_held, steps_pg
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_living_documents as living
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads", "erasure_hold_waits")
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+    )
+    for rows in (_OWED_NAMING, _SOURCE_HOLD):
+        asyncio.run(ch.execute(rows))
+    cut = datetime(2026, 12, 3)
+    filters: list[DocFilter | None] = []
+
+    async def no_mirror(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def owed_heads(org: str, namespaces: Any, tags: Any, *_a: Any, **_k: Any) -> Any:
+        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        head = {"namespace": "team", "source_uri": "docs://owed", "tags": ["source:plans"]}
+        return [{**head, "blob_path": "", "artifact_sha256": "", "mine": True}]
+
+    async def no_upload_record(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    async def counted(org: str, spellings: Any, *, before: datetime) -> int:
+        filters.append(erasure_mutations.current_doc_filter())
+        return 0
+
+    async def rewritten(org: str, spellings: Any, *, before: datetime) -> Any:
+        filters.append(erasure_mutations.current_doc_filter())
+        return steps_pg.ScrubbedHeads(0, [])
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", no_mirror)
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
+    monkeypatch.setattr(steps_pg, "uploaded_by", no_upload_record)
+    monkeypatch.setattr(steps_pg, "count_pg_document_people", counted)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", rewritten)
+    monkeypatch.setattr(replay, "folded_spellings", spellings)
+    for module in (steps_held, hold_waits, living):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+
+    row = {"org": ORG, "id": ERASURE}
+    asyncio.run(
+        hygiene._document_people_left(ch, row, "user_id", "ana", ["ana"], cut, resume=False)
+    )
+    asyncio.run(replay._scrub_restored_names(ORG, "ana", erasure_id=ERASURE, before=cut))
+    assert len(filters) == 2
+    for f in filters:
+        assert f is not None and f.by_address and f.namespaces == ("team",)
+        assert sorted(f.docs) == [("team", "docs://listed"), ("team", "docs://owed")]
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins

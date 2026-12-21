@@ -758,16 +758,16 @@ def test_a_held_address_is_left_out_by_address_only_where_the_erasure_waits_on_i
 
 def _name_reads(monkeypatch: pytest.MonkeyPatch, named: Any = ()) -> list[tuple[Any, ...]]:
     """The reads `held_by_address` makes of the held documents ClickHouse still names the
-    user on: (org, spellings, bound, holders, client). Each answers the addresses
+    user on: (org, spellings, addresses, bound, client). Each answers the addresses
     `named`, or raises `named` when it is an error."""
     from server.erasure.store import steps_living_documents as living
 
     reads: list[tuple[Any, ...]] = []
 
     async def held_documents_naming_before(
-        org: str, spellings: Any, *, before: Any, holders: Any, ch: Any = None
+        org: str, spellings: Any, addresses: Any, *, before: Any, ch: Any = None
     ) -> set[tuple[str, str]]:
-        reads.append((org, list(spellings), before, holders, ch))
+        reads.append((org, list(spellings), list(addresses), before, ch))
         if isinstance(named, Exception):
             raise named
         return set(named)
@@ -794,9 +794,9 @@ def test_a_name_rewrite_also_leaves_out_a_held_address_clickhouse_still_names_th
     held addresses a `waiting` row of the erasure names and those where a version
     ClickHouse stores still names the user with a name set before the bound, with a row
     of the erasure or without. The named versions are read once, under the caller's
-    spellings and bound and the holders the first read gave, through the caller's
-    client. A caller that gives no bound, as a replay's two delete steps do, reads
-    none and keeps the waited addresses alone."""
+    spellings and bound, at every held address of the scope, whichever store lists the
+    held document there, through the caller's client. A caller that gives no bound, as
+    a replay's two delete steps do, reads none and keeps the waited addresses alone."""
     from server.erasure.store import steps_pg
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
@@ -806,7 +806,7 @@ def test_a_name_rewrite_also_leaves_out_a_held_address_clickhouse_still_names_th
     client = object()
     held = asyncio.run(_held_by_address(["u", "U@x"], names_before=CUT, ch=client))
     assert held == DocFilter(mode="exclude", docs=kept, namespaces=("legal",), by_address=True)
-    assert reads == [("o", ["u", "U@x"], CUT, (["legal"], {}), client)]
+    assert reads == [("o", ["u", "U@x"], [HELD, SECOND], CUT, client)]
 
     reads.clear()
     waited = tuple(a for a in (HELD, SECOND) if a in waiting.get(ERASURE, ()))

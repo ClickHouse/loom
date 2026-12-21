@@ -3292,7 +3292,7 @@ def _two_held_addresses(
     namespace, address, state). `named` are the held addresses where a version
     ClickHouse stores still names the user before a name rewrite's bound. The
     parameters of each read of the wait rows, and for each read of the named versions
-    its bound."""
+    its bound and the addresses it asks about."""
     from server.erasure.app import saga_steps
     from server.erasure.store import hold_waits as wait_store
     from server.erasure.store import steps_held, steps_living_documents
@@ -3300,10 +3300,10 @@ def _two_held_addresses(
     reads: list[dict[str, Any]] = []
 
     async def still_named(
-        org: str, spellings: Any, *, before: datetime, holders: Any, ch: Any = None
+        org: str, spellings: Any, addresses: Any, *, before: datetime, ch: Any = None
     ) -> set[tuple[str, str]]:
-        assert (org, list(spellings), holders) == ("o", ["u"], (["legal"], {}))
-        reads.append({"named before": before})
+        assert (org, list(spellings)) == ("o", ["u"])
+        reads.append({"named before": before, "pairs": list(addresses)})
         return set(named)
 
     async def scope_holders(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str]]:
@@ -3354,6 +3354,7 @@ def _two_held_addresses(
     [
         ([], (), (), ()),
         ([], (_LISTED,), (), (_LISTED,)),
+        ([], (_OWED,), (), (_OWED,)),
         ([(_REPLAYED, *_LISTED, "waiting")], (), (_LISTED,), (_LISTED,)),
         ([(_ANOTHER, *_LISTED, "waiting"), (_ANOTHER, *_OWED, "waiting")], (), (), ()),
         ([(_REPLAYED, *_LISTED, "done"), (_REPLAYED, *_OWED, "waiting")], (), (_OWED,), (_OWED,)),
@@ -3373,6 +3374,7 @@ def _two_held_addresses(
     ids=[
         "no-row",
         "no-row-and-still-named",
+        "no-row-and-the-owed-still-named",
         "the-listed",
         "of-another-erasure",
         "done-and-the-owed",
@@ -3396,7 +3398,8 @@ def test_a_postgres_replay_leaves_out_a_held_head_its_erasure_waits_on_and_a_nam
     nowhere else: with no row, a `done` row or another erasure's row they delete the
     head, as with a document outside the holds. A user's name rewrite also leaves out
     a held head where a version ClickHouse stores still names the user before its bound,
-    the second after the erasure completed, which it reads once."""
+    the second after the erasure completed, which it reads once, at the same addresses:
+    the head of a document ClickHouse lists as held, and one only an owed head holds."""
     reads = _two_held_addresses(monkeypatch, waits, named)
     seen = _filters_seen(monkeypatch)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -3414,10 +3417,11 @@ def test_a_postgres_replay_leaves_out_a_held_head_its_erasure_waits_on_and_a_nam
         steps["document_people.scrub"] = by_address(rewrite_kept)
     assert beside == steps
     # One read a step, under the replayed erasure's id, of every held address; then the
-    # name rewrite's one read of the named versions.
+    # name rewrite's one read of the named versions, at the same addresses.
     asked = {"org": "o", "eid": _REPLAYED, "pairs": [_LISTED, _OWED]}
     bound = _completed()["completed_at"] + timedelta(seconds=1)
-    rewrite = [{"named before": bound}] if scope_type == "user_id" else []
+    named_read = {"named before": bound, "pairs": [_LISTED, _OWED]}
+    rewrite = [named_read] if scope_type == "user_id" else []
     assert reads == [asked] * len(steps) + rewrite
 
 

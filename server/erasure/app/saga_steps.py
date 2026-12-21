@@ -898,9 +898,11 @@ async def held_by_address(
     (`hold_waits.waiting_addresses`, one read): the documents a run of the erasure
     skipped beside a hold and recorded. With `names_before`, a name rewrite's bound, it
     also keeps the held addresses where a version ClickHouse stores still names the
-    user with a name set before it (`held_documents_naming_before`, one read), whether
-    a row names them or not: ClickHouse's side of the rewrite leaves out every held
-    document, so the rewrite touches such a document in neither store. The head at any
+    user with a name set before it (`held_documents_naming_before`, one read of the
+    same addresses), whether a row names them or not, and whether ClickHouse lists the
+    document as held or only a head committed in Postgres and not yet published holds
+    it: ClickHouse's side of the rewrite leaves out every held document of the scope,
+    so the rewrite touches such a document in neither store. The head at any
     other held address is left to the statement, as a document outside the holds. The
     filter also carries, of the originals the held documents of the scope's held
     namespaces name, those the user's own upload records name, read with the held
@@ -930,7 +932,7 @@ async def held_by_address(
         kept = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
         if names_before is not None:
             kept |= await living_steps.held_documents_naming_before(
-                org, spellings or (), before=names_before, holders=holders, ch=ch
+                org, spellings or (), addresses, before=names_before, ch=ch
             )
     except Exception as e:  # an unread wait row or version may be one the filter keeps
         raise HoldsUnreadable(type(e).__name__) from e

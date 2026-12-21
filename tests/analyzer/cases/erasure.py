@@ -595,7 +595,7 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     if user:
         await living.count_document_people_before(ORG, spellings, verified_at=cut, ch=ch)
         await living.held_documents_naming_before(
-            ORG, spellings, before=cut, holders=holders, ch=ch
+            ORG, spellings, [("n", "doc://b")], before=cut, ch=ch
         )
     await erasure_census.document_residue(ORG, kind, scope, keys, spellings=spellings, ch=ch)
 
