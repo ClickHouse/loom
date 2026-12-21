@@ -1296,3 +1296,46 @@ def test_every_token_answer_says_this_build_keeps_sessions() -> None:
     ]
     assert [r.status_code for r in answers] == [200, 400, 400, 503]
     assert all(r.headers.get(oauth.SESSIONS_HEADER) == "1" for r in answers)
+
+
+@pytest.mark.parametrize("agent", ["", "a1"])
+def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
+    monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """Fails when a flagged bot's token, an agent's of its trust too, leaves its flags out
+    and is served wider, when a row-only attribute enters the claim, or when an unflagged
+    bot's token gains a claim a build before the flags would not read."""
+    from server.auth import agents, bot_flags, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("n", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return roles
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+
+    def claims_of(bot: dict[str, Any]) -> dict[str, Any]:
+        issued = asyncio.run(oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, agent))
+        return dict(jwt.decode(issued["access_token"], options={"verify_signature": False}))
+
+    plain = {"name": "triage", "org": "o"}
+    assert "bot_flags" not in claims_of(plain)
+    assert "bot_flags" not in claims_of(
+        {**plain, "reads_as": ["support"], "delegation": "consented"}
+    )
+    flagged = {
+        **plain,
+        "grants_only": 1,
+        "reads_as": ["support"],
+        "redirect_uris": ["https://bot.example.com/back"],
+    }
+    claims = claims_of(flagged)
+    assert claims["bot_flags"] == {"grants_only": True, "grants_only_max_role": "viewer"}
+    issued = asyncio.run(oauth._machine_tokens(flagged, now, now + 3600, {"by": "key"}, agent))
+    assert verify_token(issued["access_token"]).bot_flags == bot_flags.BotFlags(grants_only=True)

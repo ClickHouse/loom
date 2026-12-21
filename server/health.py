@@ -66,8 +66,10 @@ async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bo
 
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
-    each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
+    each code-index entry that is not restricted. No token, one that does not verify, or
+    a grants-only bot's, which no route outside the op endpoint serves, is an anonymous
+    caller (None): `/v1/health` refuses no one."""
+    from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
@@ -79,7 +81,9 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    return info if info.has_role(Role.PLATFORM_ADMIN) else None
+    if bot_flags.refuses(info) or not info.has_role(Role.PLATFORM_ADMIN):
+        return None
+    return info
 
 
 def _health_provider_fields(

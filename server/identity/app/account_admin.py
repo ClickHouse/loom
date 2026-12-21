@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, namespace_rows, revocation, sso_links
+from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
@@ -612,7 +612,22 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
+        # No input sets a flag.
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
     }
+
+
+def _refuse_dropping_flags(existing: machines.Machine) -> None:
+    """Refuse to replace a bot whose row carries a flag or an attribute: this build
+    cannot set one, so the replace would drop it and serve the bot wider."""
+    flags = bot_flags.from_row(existing)
+    if flags.any_set():
+        named = sorted(flags.attributes() | set(flags.unknown))
+        held = ", ".join(filter(None, [bot_flags.label(flags), *named]))
+        raise ValueError(
+            f"bot {existing['name']!r} carries flags or attributes this build cannot set "
+            f"({held}); replace it from a build that sets them, or disable it"
+        )
 
 
 def _wanted_claims(claims: list[str]) -> dict[str, str]:
@@ -764,6 +779,8 @@ async def _save_checked(
             existing = live or await machines.get(name, active_only=False)
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
+            if existing is not None:
+                _refuse_dropping_flags(existing)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:

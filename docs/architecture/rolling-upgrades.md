@@ -6680,7 +6680,7 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 600),
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 601),
      `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
@@ -13053,7 +13053,35 @@ in ClickHouse as before.
      `tests/unit/test_live_query_reduce.py` checks N's answer while the fleet is behind;
      the mixed-version gate does not check this rule.
 
-598. **A user erasure rewrites the user's name on other writers' documents in a step of
+598. **A bot's flags are stored, copied into its tokens and refused where they are not
+     enforced** (`321_bot_flags.sql` and `pg_migrations/142_bot_flags.sql`): the
+     migrations add the flag columns of `loom.machine_identities` in ClickHouse and
+     Postgres, each defaulting to "no flag", so a row N-1 writes reads as an unflagged
+     bot, its state before flags existed. N carries the columns on every write of a bot
+     row and refuses to replace a bot whose row carries one, which no input of N sets.
+     N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
+     when one is set, so an unflagged bot's token is the same on both builds and either
+     serves the other's. N serves a grants-only token (`grants_only`) by refusing its
+     content reads as missing namespaces and every other call, and refuses a token with
+     any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
+     (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
+     `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
+     columns. Under the Postgres authority its save updates only the columns it knows,
+     so a flag survives it, but its move of a bot to another org writes the defaults.
+     Under ClickHouse every N-1 write of a bot row (a namespace's release, a disable, a
+     replace) inserts the whole row, which returns its flags to their defaults. Both are
+     safe because no build sets a flag before every replica enforces it, so no flag is
+     set while N-1 serves. A build without these columns must never serve while a
+     flagged bot exists, so a rollback past N waits until no bot row carries a flag. N
+     also reserves the grant subject `public` for writes: it writes no grant under it,
+     refuses it as a token's or an acted-for subject, and gives no new account that
+     handle. N-1 may still store a grant under `public` during the rollout; both builds
+     read such a row as its account's own grant through the directory tie, so the gate,
+     a revoke and erasure agree on it whichever build serves.
+     `tests/unit/test_bot_flags.py` and `tests/integration/test_bot_flags.py` check the
+     refusals; the mixed-version gate checks that the base's bot rows read unflagged.
+
+599. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after the external backends and every delete but the removal from a
@@ -13083,7 +13111,7 @@ in ClickHouse as before.
      and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-599. **A replay after a Postgres restore rewrites an erased user's name on the restored
+600. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**
      (`loom reconcile --restored postgres` and
      `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
@@ -13111,8 +13139,8 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-600. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
-     `142_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+601. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+     `143_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
      and every hold read stays on ClickHouse. N's first boot runs the step
@@ -13134,7 +13162,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-601. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+602. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
      N's step deletes the catalog row of each original whose bytes are gone and that no
@@ -13151,8 +13179,8 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-602. **The time of a knowledge head's first commit** (`first_committed_at` on
-     `loom.knowledge_heads`, Postgres migration `143_knowledge_head_first_commit.sql`):
+603. **The time of a knowledge head's first commit** (`first_committed_at` on
+     `loom.knowledge_heads`, Postgres migration `144_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no
      commit of either build sets it; a head stored before the column reads the time the

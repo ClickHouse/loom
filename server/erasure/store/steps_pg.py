@@ -3833,7 +3833,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "subjects above it; no memory content."
     ),
     "loom.machine_identities": (
-        "registered bots and workload trusts with their public keys; no memory content."
+        "registered bots and workload trusts with their public keys, flags, redirect URIs "
+        "and identity and group labels; no memory content."
     ),
     "loom.namespace_invites": (
         "invitations to a namespace: the email each was made for, the role it gives, who "

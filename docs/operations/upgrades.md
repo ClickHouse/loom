@@ -567,6 +567,40 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    replica resolves an edge's far end by row id, and drops it when the row's id follows
    `upstream_id`.
 
+## The reserved subject `public`
+
+From this release `public` is a reserved grant subject, kept for writes. No grant is
+written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
+and no self-signup, org claim or `namespace.register` gives a new account that login
+handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
+is already `public` signs in to nothing: a password sign-in answers 403
+`AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
+page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
+tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
+revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle, and so is that
+person's `namespace.join` where it would write over a row the handle holds; the grants it
+holds keep serving its email, read through the directory as before. An instance import and
+a snapshot restore leave out a grant they would write under `public` and count it as
+`grants_public_reserved`. No migration is involved.
+
+Before upgrading, list such accounts and their live grant rows, and give each person an
+account under another handle with the grants the rows hold:
+
+```sql
+SELECT org, namespace, owner_email, contact_email
+FROM loom.namespaces FINAL
+WHERE lower(owner_email) = 'public' AND active;
+
+SELECT org, namespace, subject, role
+FROM loom.namespace_grants FINAL
+WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
+```
+
+Under the Postgres memory authority, run the same two statements in Postgres, without
+`FINAL`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
