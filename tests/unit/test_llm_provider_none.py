@@ -407,7 +407,7 @@ async def test_a_code_ask_returns_its_units_with_a_note(no_llm: Any, monkeypatch
     monkeypatch.setattr(no_llm, "code_intel_enabled", True)
     monkeypatch.setattr(answers, "ask", ask)
     monkeypatch.setattr(code_ask, "resolve_code_thresholds", thresholds)
-    monkeypatch.setattr(code_ask, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(code_ask, "resolve_code_identity", lambda org, ns: ("o", "code-x"))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Embedder())
     out = await code_ask.handle_code_ask(
@@ -457,7 +457,7 @@ async def test_a_code_ask_serves_a_cached_answer_with_no_note(
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _ask_cache._Embedder())
     monkeypatch.setattr(code_ask, "CodeRepo", lambda: repo)
     monkeypatch.setattr(code_ask, "resolve_code_thresholds", thresholds)
-    monkeypatch.setattr(code_ask, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(code_ask, "schedule_code_trace", lambda **k: None)
     monkeypatch.setattr(
         code_ask, "resolve_code_identity", lambda org, ns: (_ask_cache.ORG, _ask_cache.NS)
