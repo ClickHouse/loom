@@ -227,12 +227,14 @@ async def tracker_leg(
 
 def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str, Any] | None:
     """`section`, each of its records noted where a reply budget cut parks it: under the
-    org the plan read, which a record does not name (`parked.note_records`)."""
+    org the plan read, which a record does not name, and, for the records of a duplicate
+    check of one tracker, which name none, in that tracker (`parked.note_records`)."""
     # Imported here: `parked` imports the plan module, which imports this one.
     from server.memory.app.loom_search import parked
 
     if section is not None:
-        parked.note_records(plan.org, section.get("results") or [])
+        only = plan.namespaces[0] if len(plan.namespaces) == 1 else ""
+        parked.note_records(plan.org, section, only)
     return section
 
 

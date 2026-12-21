@@ -96,10 +96,12 @@ PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
 }
 
 
-def parked_refs(op_name: str) -> AbstractContextManager[object]:
+def parked_refs(op_name: str, budget: ReplyBudget) -> AbstractContextManager[object]:
     """The ref book a parker of `op_name` reads (`parked.ref_book`), bound around the
-    handler and the fit; nothing for an op no parker serves."""
-    return parked.ref_book() if op_name in PARKERS else nullcontext()
+    handler and the fit; nothing for an op no parker serves, or a call with no budget,
+    which is never cut."""
+    parks = op_name in PARKERS and budget.chars is not None
+    return parked.ref_book() if parks else nullcontext()
 
 
 class InvalidConnectionParam(ValueError):

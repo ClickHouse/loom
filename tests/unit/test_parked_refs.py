@@ -9,6 +9,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +35,7 @@ from server.operations.base import Role
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG, NS = "acme", "team"
+T0 = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
 # The keys that hold a hit's text or what it is about, which no parked ref may carry.
 _TEXT_KEYS = {"content", "content_excerpt", "title", "snippet", "text", "said", "value"}
 
@@ -151,9 +153,8 @@ def _note_documents() -> None:
         "doc-ref-2",
         parked.chunk_ref(NS, "doc://b", 0, 3, 9, ("mirror-ns", "mirror://b"), ["lexical"]),
     )
-    parked.note_records(
-        "acme-qa", [{"namespace": "tracker-acme", "kind": "issue", "number": 41, "title": "t"}]
-    )
+    record = {"namespace": "tracker-acme", "kind": "issue", "number": 41, "title": "t"}
+    parked.note_records("acme-qa", {"mode": "search", "results": [record]})
 
 
 async def test_a_parked_list_holds_addresses_and_no_text(
@@ -453,6 +454,221 @@ async def test_a_page_serves_each_section_and_counts_what_failed(
     assert answer.failed == 2
     assert noted == ["search.query:page_section_unread"]
     assert narrowed == [(ORG, ["other", NS, "tracker-acme"])]
+
+
+async def test_a_tracker_record_read_in_another_org_narrows_that_orgs_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page narrows the request's capture to each namespace it carries text from in the
+    org that holds it: a tracker record's in the org it was read in, every other ref's in
+    the request's org."""
+    narrowed: list[tuple[str, list[str]]] = []
+
+    async def narrow(org: str, namespaces: list[str]) -> None:
+        narrowed.append((org, namespaces))
+
+    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+        return [], len(refs)
+
+    monkeypatch.setattr(parked, "narrow_to", narrow)
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    refs = [
+        {"section": "memory", "row": _row("kept", namespace="other")},
+        {"section": "tracker", "org": "acme-qa", "ns": "tracker-qa", "item": "9"},
+        {"section": "tracker", "org": ORG, "ns": "tracker-acme", "item": "4"},
+    ]
+    blob = {
+        "v": 3,
+        "op": "search.query",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS},
+        "refs": refs,
+    }
+    assert await parked.serve_page(op="search.query", found=("page/k", 0, blob)) is not None
+    assert sorted(narrowed) == [
+        ("acme", ["other", NS, "tracker-acme"]),
+        ("acme-qa", ["tracker-qa"]),
+    ]
+
+
+async def test_an_answer_at_another_time_parks_nothing(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """A page reads today's rows, so an answer at another time parks none of the hits its
+    cut left out and names no page."""
+    memory = [_memory_hit("kept"), _memory_hit("dropped")]
+    for instant in ({"as_of": "2026-01-02T00:00:00Z"}, {"known_as_of": "2026-01-02T00:00:00Z"}):
+        input = SearchInput(org=ORG, namespace=NS, query="q", reply_chars=500, **instant)
+        with parked.ref_book():
+            call = await parked.park(
+                op="search.query",
+                auth=_auth(),
+                input=input,
+                result=_search_answer(memory),
+                kept=1,
+                dropped=4,
+            )
+        assert call is None
+    assert parked_blobs == []
+
+
+def test_a_call_with_no_budget_binds_no_ref_book() -> None:
+    """A call that is never cut takes no notes: the book is bound for a parking op only
+    under a budget."""
+    from server.core.read_envelope import ReplyBudget
+    from server.transport.reply_budget import parked_refs
+
+    for op, budget, bound in (
+        ("search.query", ReplyBudget(), False),
+        ("search.query", ReplyBudget(900, "call"), True),
+        ("knowledge.search", ReplyBudget(900, "call"), True),
+        ("memory.search", ReplyBudget(900, "call"), False),
+    ):
+        with parked_refs(op, budget):
+            assert (parked._BOOK.get() is not None) is bound, (op, budget)
+
+
+_DUPLICATE_ITEM: dict[str, Any] = {
+    "kind": "issue",
+    "number": 41,
+    "title": "the export crashes on an empty sheet",
+    "state": "closed",
+    "url": "https://example.com/acme/issues/41",
+    "confidence": 0.91,
+    "relation": "duplicate",
+    "why": ["lexical", "frames"],
+    "links": [{"number": 57, "title": "fix the empty export", "state": "merged"}],
+    "fixed_in": "4.2",
+}
+
+
+async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_keeps_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]]
+) -> None:
+    """A duplicate check of one tracker answers records that name no namespace: each is
+    noted in that tracker, so a cut parks it, with the check's verdict and its reading of
+    the record and no text. A page serves it under the verdict, read again by number with
+    its linked fix's title read again."""
+    from server.tracker.api.models import TrackerDuplicateCheckOutput
+    from server.tracker.app import dupcheck
+
+    async def check(plan: Any) -> TrackerDuplicateCheckOutput:
+        return TrackerDuplicateCheckOutput(verdict="duplicate_of", items=[dict(_DUPLICATE_ITEM)])
+
+    monkeypatch.setattr(dupcheck, "execute_duplicate_check", check)
+    deadline = asyncio.get_running_loop().time() + 30
+    plan = tracker_leg.TrackerSearchPlan(
+        "acme-qa",
+        ("tracker-qa",),
+        deadline,
+        8,
+        duplicate=object(),  # type: ignore[arg-type]
+    )
+    input = SearchInput(org=ORG, namespace=NS, query="export crash", reply_chars=900)
+    with parked.ref_book():
+        section = await tracker_leg.tracker_leg("export crash", plan=plan)
+        assert section is not None and "namespace" not in section["results"][0]
+        answer = SearchOutput.model_validate({"memory": {"results": []}, "tracker": section})
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=0, dropped=1
+        )
+    assert call is not None
+    [ref] = parked_blobs[0]["blob"]["refs"]
+    assert ref == {
+        "section": "tracker",
+        "org": "acme-qa",
+        "ns": "tracker-qa",
+        "item": "41",
+        "kind": "issue",
+        "verdict": "duplicate_of",
+        "reading": {
+            "relation": "duplicate",
+            "confidence": 0.91,
+            "why": ["lexical", "frames"],
+            "links": [{"number": 57, "state": "merged"}],
+            "fixed_in": "4.2",
+        },
+        "rank": 1,
+    }
+
+    async def readable_of(org: str, namespaces: Any) -> set[str]:
+        return set(namespaces)
+
+    async def item(input: Any) -> Any:
+        assert (input.org, input.namespace, input.numbers) == ("acme-qa", "tracker-qa", [41, 57])
+        return SimpleNamespace(
+            items=[
+                {"number": 41, "kind": "issue", "state": "closed", "title": "export crash"},
+                {"number": 57, "kind": "pr", "state": "merged", "title": "fix empty export"},
+            ]
+        )
+
+    async def narrow(org: str, namespaces: list[str]) -> None:
+        return None
+
+    monkeypatch.setattr(parked, "readable_of", readable_of)
+    monkeypatch.setattr(parked, "handle_tracker_item", item)
+    monkeypatch.setattr(parked, "narrow_to", narrow)
+    handle = call.arguments["page"]
+    blob_key, offset = search_pages.parse_handle(handle) or ("", 0)
+    page = await parked.search_query_page(
+        SearchInput(org=ORG, namespace=NS, query="export crash", page=handle),
+        (blob_key, offset, parked_blobs[0]["blob"]),
+    )
+    assert page is not None and page.tracker is not None
+    assert page.tracker["verdict"] == "duplicate_of" and "mode" not in page.tracker
+    assert page.tracker["namespaces"] == ["tracker-qa"]
+    [record] = page.tracker["results"]
+    assert record["title"] == "export crash" and record["relation"] == "duplicate"
+    assert record["confidence"] == 0.91 and record["fixed_in"] == "4.2"
+    assert record["links"] == [{"number": 57, "state": "merged", "title": "fix empty export"}]
+
+
+async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parked turns of a page are read in one call with no window: a turn found in
+    the namespace it was served in is served with its place in the list; one no longer
+    found, or whose session is now read in another namespace, is withheld."""
+    from server.knowledge.api.models_conversations import ConversationGetOutput, _SessionTurn
+
+    asked: list[tuple[str, str, list[str], int]] = []
+
+    def turn(ref: str) -> _SessionTurn:
+        return _SessionTurn(ref=ref, said="user", ts=T0, content="we moved the launch")
+
+    async def read(
+        org: str, namespace: str, refs: list[Any], *, window: int, max_chars: int
+    ) -> list[ConversationGetOutput]:
+        asked.append((org, namespace, [f"{r.session_id}#{r.turn}" for r in refs], window))
+        return [
+            ConversationGetOutput(
+                found=True,
+                thread_id="s1",
+                namespace=NS,
+                source="conversation",
+                title="planning chat",
+                turns=[turn("session:s1#3")],
+            ),
+            ConversationGetOutput(found=False, thread_id="s2"),
+            ConversationGetOutput(
+                found=True, thread_id="s3", namespace="elsewhere", turns=[turn("session:s3#1")]
+            ),
+        ]
+
+    monkeypatch.setattr(parked, "read_turns_around", read)
+    refs: list[Any] = [
+        (2, {"section": "conversations", "ns": NS, "item": "session:s1#3", "matched_by": ["both"]}),
+        (5, {"section": "conversations", "ns": NS, "item": "session:s2#8"}),
+        (7, {"section": "conversations", "ns": NS, "item": "session:s3#1"}),
+    ]
+    served, failed = await parked._serve_conversations({"org": ORG, "namespace": NS}, refs)
+    assert asked == [(ORG, NS, ["s1#3", "s2#8", "s3#1"], 0)]
+    assert [(i, hit["ref"], hit["match"], hit["title"]) for i, hit in served] == [
+        (2, "session:s1#3", "both", "planning chat")
+    ]
+    assert served[0][1]["content_excerpt"] == "we moved the launch"
+    assert failed == 2
 
 
 async def test_the_tracker_leg_notes_each_record_under_the_org_its_plan_read(

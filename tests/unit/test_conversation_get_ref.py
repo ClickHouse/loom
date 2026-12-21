@@ -259,3 +259,45 @@ async def test_the_reads_run_with_sequential_consistency(world: World) -> None:
     world.turns = _turns(1)
     await _get("session:s#1")
     assert world.sequential == [True, True]
+
+
+async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Several refs read at once, as a parked page reads its turns: the fan-out, the
+    reach, the labels and who may delete are read once, each session's holder and thread
+    once, and each ref gets its own answer in order; a turn its window does not hold
+    answers as missing."""
+    from server.knowledge.domain.session_refs import parse_ref
+
+    world.turns = _turns(5)
+    world.thread = {"title": "cache layer redesign", "created_at": T0, "updated_at": T0}
+    fanouts: list[str] = []
+    labelled: list[set[str]] = []
+    fanout, creators = app.namespaces_to_search, app.token_creators
+
+    async def counted_fanout(org: str, namespace: str, scope: str | None, **kw: Any) -> Split:
+        fanouts.append(namespace)
+        return await fanout(org, namespace, scope, **kw)
+
+    async def counted_creators(org: str, writers: Any) -> dict[str, str]:
+        labelled.append(set(writers))
+        return await creators(org, writers)
+
+    monkeypatch.setattr(app, "namespaces_to_search", counted_fanout)
+    monkeypatch.setattr(app, "token_creators", counted_creators)
+    refs = [parse_ref(r) for r in ("session:s#2", "session:s#4", "session:t#9", "session:s#40")]
+    out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
+    assert [(o.found, o.thread_id) for o in out] == [
+        (True, "s"),
+        (True, "s"),
+        (False, "t"),
+        (False, "s"),
+    ]
+    assert [[t.content for t in o.turns] for o in out[:2]] == [["turn 2"], ["turn 4"]]
+    assert out[0].title == "cache layer redesign" and out[0].msg_count == 5
+    assert fanouts == ["home"] and len(labelled) == 1
+    assert world.asked_sources == [["home"], ["home"]] and world.reach_asked == [["home"]]
+    assert [w[2:5] for w in world.windows] == [("s", 2, 2), ("s", 4, 4), ("t", 9, 9), ("s", 40, 40)]
+    assert world.threads_read == 2
+    assert world.deletable_asked == [({("home", "s")}, (ME,))]

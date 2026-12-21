@@ -199,8 +199,9 @@ async def serve_parked_rows(
     shaped as that page shapes its rows; and how many it does not serve: a row of a
     namespace the caller no longer reads, one outside the caller's read scope, and one the
     store no longer serves at its parked version. `read_scope` is the scope the rows were
-    parked under: a row with no identity to check (a tier or anchor row of the addressed
-    namespace) passes only a caller who reads under the same scope. No retrieval runs."""
+    parked under: a row with no identity to check other than a fact or anchor row (an
+    entity summary, say) passes only a caller who reads under the same scope, and a fact
+    or anchor row with no identity never passes. No retrieval runs."""
     if not rows:
         return [], 0
     payload = {

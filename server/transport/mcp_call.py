@@ -602,7 +602,7 @@ async def _handled_within_budget(
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
     budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
-    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name):
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
                 _handler_starts(op, input_obj),

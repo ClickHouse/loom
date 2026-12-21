@@ -476,11 +476,15 @@ the call records the budget (`args.reply_chars`) and the cut (`args.cut`, as
 
 A `search.query` or `knowledge.search` reply cut by its budget parks the hits it left out
 and names the call that reads them in `cut.next`: the same op with `page`
-(`page/<id>@<offset>`), `query`, `namespace` and `reply_chars`. The parked list holds the
-address of each document, conversation and tracker hit, never its text: a document chunk's
-key at the version it was served at, a conversation turn's ref, a tracker record's number
-in its tracker namespace and org. A memory hit is parked as a `memory.search` page parks
-it: the row with its identity, its version and its text. It is kept for
+(`page/<id>@<offset>`), `org`, `namespace`, `query` and `reply_chars`. The parked list
+holds the address of each document, conversation and tracker hit, never its text: a
+document chunk's key at the version it was served at, a conversation turn's ref, a tracker
+record's number in its tracker namespace and org. A record of a duplicate check is parked
+with the check's reading of it (its relation, confidence, reasons, linked fixes by number
+and release), which a page cannot compute again. A memory hit is parked as a
+`memory.search` page parks it: the row with its identity, its version and its text. An
+answer at another time (`as_of` or `known_as_of`) parks nothing, since a page reads
+today's rows: its cut names no `next`. The list is kept for
 `search_page_ttl_s` (1,800 seconds by default), under the caller's org, namespace and
 identity, which the erasure of a namespace or a user covers as it covers a `memory.search`
 page, and only the caller who made it can read it.
@@ -488,10 +492,12 @@ page, and only the caller who made it can read it.
 A page runs no search. Each parked hit is read again by its address, under the caller's
 access at that time and the filters of the first call: a document chunk at the version it
 was served at, a mirrored copy only while its access list admits the caller, a memory row
-under the checks of a `memory.search` page. A hit that changed since, was removed or
-excluded, or that the caller can no longer read is left out and counted in
-`coverage.withheld.changed_since_page`. The others are served in the order of the first
-answer. A page that serves none of its hits counts them so and carries no
+under the checks of a `memory.search` page, a tracker record while the caller reads its
+tracker namespace. A hit that changed since, was removed or excluded, or that the caller
+can no longer read is left out and counted in `coverage.withheld.changed_since_page`. The
+others are served in the order of the first answer. A duplicate check's records are served
+under its verdict, each with the check's reading of it and its linked fixes' titles as
+read now. A page that serves none of its hits counts them so and carries no
 `abstain_code`. A page cut again names the rest of the same list in its own `cut.next`.
 Each page counts the hits it withholds from its place in the list to the end, so when a
 page is cut again, a withheld hit past the cut is counted again by the next page.

@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -1360,94 +1360,137 @@ async def handle_conversation_get(
 
     if input.ref is not None:
         # The model checked the ref, so it parses.
-        return await _read_around_ref(input, parse_ref(input.ref))
+        [around] = await read_turns_around(
+            input.org,
+            input.namespace,
+            [parse_ref(input.ref)],
+            window=input.window,
+            max_chars=input.max_chars,
+        )
+        return around
     if input.thread_id is None:  # the model refuses a call with neither
         raise ValidationError("pass ref or thread_id")
     with sequential_reads():
         return await _conversation_get_reads(input, input.thread_id)
 
 
-async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> ConversationGetOutput:
-    """The live turns `input.window` either side of the ref's turn, numbered as search
-    numbers them. The session is read in the first namespace that holds it, the addressed
-    one and then the caller's others in fan-out order (where a search hit can come from),
-    under the caller's reach in that namespace. A missing session, a turn outside the
-    reach and a held-back turn answer alike, so a turn the caller may not read looks
-    missing."""
+async def read_turns_around(
+    org: str, namespace: str, refs: Sequence[SessionRef], *, window: int, max_chars: int
+) -> list[ConversationGetOutput]:
+    """For each of `refs`, in order, the live turns `window` either side of its turn,
+    numbered as search numbers them, each cut to `max_chars`. A session is read in the
+    first namespace that holds it, the addressed one and then the caller's others in
+    fan-out order (where a search hit can come from), under the caller's reach in that
+    namespace. A missing session, a turn outside the reach and a held-back turn answer
+    alike, so a turn the caller may not read looks missing. The fan-out, the reach, the
+    writers' labels and who may delete are read once for all the refs, and each session's
+    holder and thread once."""
     from server.core.ch import sequential_reads
 
-    org, sid = input.org, ref.session_id
-    missing = ConversationGetOutput(found=False, thread_id=sid)
-    namespaces = (await namespaces_to_search(org, input.namespace, "all_mine")).read
-    first, last = max(1, ref.turn - input.window), ref.turn + input.window
+    out = [ConversationGetOutput(found=False, thread_id=ref.session_id) for ref in refs]
+    namespaces = (await namespaces_to_search(org, namespace, "all_mine")).read
+    sessions = list(dict.fromkeys(ref.session_id for ref in refs))
     # As on a thread read: a read right after the caller's own append sees the turn.
     with sequential_reads():
-        held = first_holder(await session_lexical.session_source(org, namespaces, sid), namespaces)
-        if held is None:
-            return missing
-        namespace, source = held
-        reach = await session_reach(org, [namespace])
-        readable = reach.by_ns[namespace]
-        writers = None if readable.everyone else reach.mine
-        thread: Mapping[str, Any] | None = None
-        if source == "conversation":
-            rows, thread = await asyncio.gather(
-                session_lexical.conversation_window(
-                    org, namespace, sid, first, last, writers=writers
-                ),
-                thread_heads.fetch_thread(org, namespace, None, sid),
-            )
-        else:
-            rows = await session_lexical.evidence_window(
-                org, namespace, sid, first, last, writers=writers
-            )
-    # Turns can be long: the sensitivity check runs off the event loop.
-    rows = await asyncio.to_thread(without_high, rows, lambda r: str(r["turn_text"]))
-    if not any(int(r["n"]) == ref.turn for r in rows):
-        return missing
-    turns, may_delete = await asyncio.gather(
-        _session_turns(org, sid, rows, reach.mine, own=readable.own, cut=input.max_chars),
-        deletable_sessions(org, {(namespace, sid)}, reach.mine),
-    )
-    thread = thread or {}
-    return ConversationGetOutput(
-        found=True,
-        thread_id=sid,
-        namespace=namespace,
-        source=source,
-        title=thread.get("title", "") or "",
-        created_at=thread.get("created_at"),
-        updated_at=thread.get("updated_at"),
-        msg_count=int(rows[0]["total"]),
-        turns=turns,
-        deletable=bool(may_delete),
-    )
-
-
-async def _session_turns(
-    org: str,
-    session_id: str,
-    rows: list[dict[str, Any]],
-    mine: tuple[str, ...],
-    *,
-    own: bool,
-    cut: int,
-) -> list[_SessionTurn]:
-    """The window rows as the answer lists them: each with its ref, who wrote it as a
-    search hit labels it, and its text cut to `cut` characters."""
-    writers = [_turn_writer(r["writers"], mine) for r in rows]
-    labels = await _writer_labels(org, set(writers), mine, own=own)
-    return [
-        _SessionTurn(
-            ref=format_ref(session_id, int(r["n"])),
-            said=r["said"],
-            ts=r["ts"],
-            by=labels[writer],
-            content=str(r["turn_text"])[:cut],
-            truncated=len(str(r["turn_text"])) > cut,
+        sources = await asyncio.gather(
+            *(session_lexical.session_source(org, namespaces, sid) for sid in sessions)
         )
-        for r, writer in zip(rows, writers, strict=True)
-    ]
+        held = {
+            sid: holder
+            for sid, found in zip(sessions, sources, strict=True)
+            if (holder := first_holder(found, namespaces)) is not None
+        }
+        if not held:
+            return out
+        reach = await session_reach(org, sorted({ns for ns, _ in held.values()}))
+        recorded = [sid for sid, (_, source) in held.items() if source == "conversation"]
+        read = [(i, ref) for i, ref in enumerate(refs) if ref.session_id in held]
+        windows, heads = await asyncio.gather(
+            asyncio.gather(
+                *(_turn_window(org, held[ref.session_id], ref, window, reach) for _, ref in read)
+            ),
+            asyncio.gather(
+                *(thread_heads.fetch_thread(org, held[sid][0], None, sid) for sid in recorded)
+            ),
+        )
+    # Turns can be long: the sensitivity check runs off the event loop.
+    kept = await asyncio.to_thread(lambda: [without_high(rows, _turn_text) for rows in windows])
+    around = {
+        i: rows
+        for (i, ref), rows in zip(read, kept, strict=True)
+        if any(int(r["n"]) == ref.turn for r in rows)
+    }
+    if not around:
+        return out
+    mine = reach.mine
+    writers = {_turn_writer(r["writers"], mine) for rows in around.values() for r in rows}
+    creators, may_delete = await asyncio.gather(
+        token_creators(org, writers.difference(mine)),
+        deletable_sessions(
+            org, {(held[refs[i].session_id][0], refs[i].session_id) for i in around}, mine
+        ),
+    )
+    threads = dict(zip(recorded, heads, strict=True))
+    for i, rows in around.items():
+        sid = refs[i].session_id
+        ns, source = held[sid]
+        own = reach.by_ns[ns].own
+        thread = threads.get(sid) or {}
+        out[i] = ConversationGetOutput(
+            found=True,
+            thread_id=sid,
+            namespace=ns,
+            source=source,
+            title=thread.get("title", "") or "",
+            created_at=thread.get("created_at"),
+            updated_at=thread.get("updated_at"),
+            msg_count=int(rows[0]["total"]),
+            turns=[
+                _session_turn(
+                    sid,
+                    r,
+                    by=by_label(_turn_writer(r["writers"], mine), mine, own=own, creators=creators),
+                    cut=max_chars,
+                )
+                for r in rows
+            ],
+            deletable=(ns, sid) in may_delete,
+        )
+    return out
+
+
+async def _turn_window(
+    org: str, held: tuple[str, str], ref: SessionRef, window: int, reach: Reach
+) -> list[dict[str, Any]]:
+    """The rows `window` either side of `ref`'s turn in the namespace and source that hold
+    its session (`held`), those the caller's reach there admits."""
+    namespace, source = held
+    writers = None if reach.by_ns[namespace].everyone else reach.mine
+    first, last = max(1, ref.turn - window), ref.turn + window
+    read = (
+        session_lexical.conversation_window
+        if source == "conversation"
+        else session_lexical.evidence_window
+    )
+    return await read(org, namespace, ref.session_id, first, last, writers=writers)
+
+
+def _turn_text(row: Mapping[str, Any]) -> str:
+    return str(row["turn_text"])
+
+
+def _session_turn(session_id: str, row: Mapping[str, Any], *, by: str, cut: int) -> _SessionTurn:
+    """A window row as the answer lists it: its ref, who wrote it as a search hit labels
+    it (`by`), and its text cut to `cut` characters."""
+    text = str(row["turn_text"])
+    return _SessionTurn(
+        ref=format_ref(session_id, int(row["n"])),
+        said=row["said"],
+        ts=row["ts"],
+        by=by,
+        content=text[:cut],
+        truncated=len(text) > cut,
+    )
 
 
 async def _writer_labels(

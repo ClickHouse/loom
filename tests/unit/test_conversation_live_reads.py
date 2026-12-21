@@ -714,6 +714,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/memory/app/loom_search/parked.py": (
+        "a section's name and the user a parked list is stored under, no statement"
+    ),
     "server/observability/event_args.py": "event arguments, no statement",
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",

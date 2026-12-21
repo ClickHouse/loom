@@ -1009,7 +1009,7 @@ async def _handled_within_budget(
     """The handler and its answer under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. Returns the response body."""
     budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
-    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name):
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
         return await _finish_success(
