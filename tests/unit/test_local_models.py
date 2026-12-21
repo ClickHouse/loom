@@ -15,7 +15,6 @@ import types
 import urllib.error
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -458,7 +457,7 @@ class _CrossEncoder:
 class _OneScore:
     """A cross-encoder that answers one score however many passages it reads."""
 
-    def rerank(self, query: str, documents: Any, batch_size: int = 64) -> Iterator[float]:
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> Iterator[float]:
         list(documents)
         yield 1.0
 
@@ -482,7 +481,7 @@ def test_fetch_reranker_refuses_a_model_that_answers_another_count_of_scores(
 class _RefusesInput:
     """A cross-encoder whose libraries refuse the input with their own ValueError."""
 
-    def rerank(self, query: str, documents: Any, batch_size: int = 64) -> Iterator[float]:
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> Iterator[float]:
         raise ValueError("the input ids are out of range")
         yield 0.0  # a generator, as the library's call is
 
