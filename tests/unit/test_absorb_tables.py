@@ -325,12 +325,13 @@ def test_a_last_pass_waits_until_every_replica_runs_this_build(
 ) -> None:
     """The last pass lands the orgs' bots with their flags, which a build before them leaves
     out of a bot's tokens: it waits for the rollout, as `instance.absorb` and its worker do
-    (`absorb_ready`); an unread fleet waits too."""
-    import asyncio
-
+    (`absorb_ready`); an unread fleet waits too. The fleet is read without enrolling the
+    process, which may enrol once, for the announce after a landing."""
     from server.auth import machines
     from server.cli import _ch
+    from server.core import ch as ch_core
     from server.identity.app.instance_transfers import ABSORB_MIGRATION
+    from server.insights.app import provider_command
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage", "clickhouse")
@@ -343,8 +344,17 @@ def test_a_last_pass_waits_until_every_replica_runs_this_build(
         assert fleet is not None, "a pass that lands no bot read the fleet"
         return fleet
 
+    async def connected(_ch: Any) -> None:
+        return None
+
+    def enrolled() -> Any:
+        pytest.fail("the fleet read enrolled the process, which the announce enrols once")
+
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(_ch, "run_connected", lambda run, **_: asyncio.run(run(object())))
+    monkeypatch.setattr(_ch, "connect_verified", connected)
+    monkeypatch.setattr(_ch, "disconnect", connected)
+    monkeypatch.setattr(ch_core, "get_client", object)
+    monkeypatch.setattr(provider_command, "model_command", enrolled)
     ran: list[instance_absorb.Request] = []
 
     def absorb(request: instance_absorb.Request) -> instance_absorb.Outcome:
