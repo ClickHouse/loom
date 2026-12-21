@@ -687,7 +687,7 @@ async def _probe() -> tuple[str, bool, str]:
         # where it is unset. A write repairs it.
         return "insights.query does not run under LOOM_CH_PROFILE_ANALYST", True, ""
 
-    def reserved() -> dict[str, Any]:
+    def probe_scope() -> dict[str, Any]:
         # One query id per statement: a statement still running past its
         # client deadline must not hold the id the next one is sent with.
         return _scope_extra(boundary.CANARY_ORG, [boundary.PROBE_NAMESPACE])
@@ -696,19 +696,19 @@ async def _probe() -> tuple[str, bool, str]:
         # Every allowlisted table's sort key leads with (org, namespace), which its
         # policy, or an event view's signed predicate, reads, so this count reads
         # a granule or so, however large the table.
-        # No row sits in the reserved scope: a row here means a policy Loom did
-        # not write widens what the analyst reads.
+        # The probe's scope holds no row: a row counted here means a policy Loom
+        # did not write widens what the analyst reads.
         try:
-            admitted = await store.count_rows(t.name, password=_password(), extra=reserved())
+            admitted = await store.count_rows(t.name, password=_password(), extra=probe_scope())
         except Exception as e:
             if error_code(e) == boundary.ACCESS_DENIED:
                 return f"{boundary.ANALYST_USER} lacks its grants on {t.name}", True, ""
             if _no_answer(e):
                 raise
-            # A cap the count hit: no policy narrows the reserved scope to nothing.
+            # A cap the count hit: no policy narrows the table to the empty scope.
             cause, _ = shown_cause(e)
             return (
-                f"{t.name}'s count in the reserved scope failed with {cause}: "
+                f"{t.name}'s count in the probe's empty scope failed with {cause}: "
                 f"{boundary.ANALYST_USER} may have no scope policy on it",
                 True,
                 error_line(e),
@@ -718,14 +718,14 @@ async def _probe() -> tuple[str, bool, str]:
             # user with none reads every row) and a widening one look alike, so
             # a write is tried; what it leaves is a policy for an admin to drop.
             return (
-                f"{t.name} admits rows in the reserved scope: {boundary.ANALYST_USER} has no "
+                f"{t.name} admits rows in the probe's empty scope: {boundary.ANALYST_USER} has no "
                 "scope policy on it, or a row policy Loom did not write widens it",
                 True,
                 "",
             )
     for shown in store.REFUSED_READS:
         try:
-            await store.read_refused(shown, password=_password(), extra=reserved())
+            await store.read_refused(shown, password=_password(), extra=probe_scope())
         except Exception as e:  # a refusal (497) is the expected answer
             if error_code(e) == boundary.ACCESS_DENIED:
                 continue
