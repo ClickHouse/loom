@@ -58,6 +58,7 @@ GOVERNANCE_SITES = {
             "_carried",
             "_column_default",
             "_committed",
+            "_rewritten",
             "_rules",
             "_settled",
             "record_key",

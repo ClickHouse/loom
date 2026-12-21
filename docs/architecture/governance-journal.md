@@ -160,9 +160,10 @@ content table.
 
 Every write of a governance table runs through `governance_journal.governed_write(table,
 rows, write)`, which compares the stored row of each key with the row the write commits.
-A column the stored row holds and the committed row omits is compared as what the insert
-commits: its DEFAULT, which the table's `TABLE_KEYS` entry names when it is not the type's
-empty value.
+A column the committed row omits is compared as what the insert commits: its DEFAULT,
+which the table's `TABLE_KEYS` entry names when it is not the type's empty value, and
+which the Postgres heads commit as ClickHouse does. A new row reads any other column it
+omits as its rule's default.
 The inventory in `governance_fields.py` names every column of the 21 governance tables:
 a **governed** field carries a rule that gives a change its effect, an **ordinary** one
 the reason no access or retention reads it. `classify` returns the changed governed fields

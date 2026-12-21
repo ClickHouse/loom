@@ -898,18 +898,24 @@ def _column_default(table: str, name: str, stored: Any) -> Any:
 def _committed(
     table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
 ) -> Mapping[str, Any] | None:
-    """`new` as its insert over `old` commits it: each governed or write-once column `old`
-    holds and `new` omits takes its column default, which a field and the columns its
-    `live_when` names then read. Any other key of `old` is a column nothing compares, or a
-    read alias."""
-    if old is None or new is None:
-        return new
-    omitted = {
-        name: _column_default(table, name, value)
-        for name, value in old.items()
-        if name not in new
-        and ((table, name) in GOVERNED_FIELDS or ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE)
-    }
+    """`new` as its insert commits it, which a field and the columns its `live_when` names
+    then read: a governed or write-once column it omits takes its column default. Over a
+    stored row that is each such column `old` holds (`_column_default`); a new row takes
+    each DEFAULT the table names, and any other field reads as its rule's default. Any
+    other key of `old` is a column nothing compares, or a read alias."""
+    if new is None:
+        return None
+    if old is None:
+        omitted = {n: v for n, v in TABLE_KEYS[table].defaults.items() if n not in new}
+    else:
+        omitted = {
+            name: _column_default(table, name, value)
+            for name, value in old.items()
+            if name not in new
+            and (
+                (table, name) in GOVERNED_FIELDS or ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
+            )
+        }
     return {**new, **omitted} if omitted else new
 
 
@@ -958,7 +964,8 @@ def _members(rule: FieldRule, value: Any) -> set[str]:
 
 def _digest(value: Any) -> str:
     text = value if isinstance(value, str) else json.dumps(canon(value), sort_keys=True)
-    return hashlib.sha256(text.encode()).hexdigest()
+    # A lone surrogate (half a UTF-16 pair) has no strict UTF-8 form.
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _limit(rule: FieldRule, value: Any) -> float | None:
@@ -1160,25 +1167,27 @@ def _rules(table: str, row: Mapping[str, Any]) -> list[tuple[str, FieldRule]]:
     return [(f, r) for (t, f), r in GOVERNED_FIELDS.items() if t == table]
 
 
-def unclassified_fields(
-    table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
-) -> list[str]:
-    """The committed fields in neither list, and the write-once columns a stored and a
-    committed row differ in. With a stored row, `new` is the committed row (`_committed`),
-    which holds every write-once column the stored one does."""
-    out = [
+def unclassified_fields(table: str, row: Mapping[str, Any] | None) -> list[str]:
+    """The columns of a committed row in neither list."""
+    return [
         name
-        for name in new or ()
+        for name in row or ()
         if (table, name) not in GOVERNED_FIELDS and (table, name) not in ORDINARY_FIELDS
     ]
-    if old is not None and new is not None:
-        out += [
-            name
-            for name, value in old.items()
-            if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
-            and canon(new.get(name)) != canon(value)
-        ]
-    return sorted(set(out))
+
+
+def _rewritten(
+    table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
+) -> list[str]:
+    """The write-once columns a stored row and its committed one (`_committed`, which
+    holds each one the stored row does) differ in."""
+    if old is None or new is None:
+        return []
+    return [
+        name
+        for name, value in old.items()
+        if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE and canon(new.get(name)) != canon(value)
+    ]
 
 
 def _field_change(
@@ -1232,14 +1241,14 @@ def classify(
     default: Any = UNREAD,
 ) -> Classified:
     """Compare a key's stored row (`old`, None for a new row) with the committed one
-    (`new`, None for a removal), field by field through `canon`; a column `old` holds and
-    `new` omits is committed as its column default (`_committed`), and a key of `old` the
-    inventory does not name is a read alias. A table with a row rule records a created or
-    removed row by that rule alone. Elsewhere a new row records only what it widens against
-    the defaults, and a removed one only what it restricts: a new row restricts nothing
-    that existed. A `per_value` field set to a value its rule does not list, on a new row
-    too, records nothing and is returned in `unlisted`. `default`: what a runtime override
-    reads as with no row or a cleared one."""
+    (`new`, None for a removal), field by field through `canon`; a column `new` omits is
+    committed as its column default (`_committed`), and a key of `old` the inventory does
+    not name is a read alias. A table with a row rule records a created or removed row by
+    that rule alone. Elsewhere a new row records only what it widens against the defaults,
+    and a removed one only what it restricts: a new row restricts nothing that existed. A
+    `per_value` field set to a value its rule does not list, on a new row too, records
+    nothing and is returned in `unlisted`. `default`: what a runtime override reads as with
+    no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
     unlisted: list[tuple[str, str]] = []
@@ -1285,7 +1294,7 @@ def classify(
         sides["restrictive"],
         sides["widening"],
         filed,
-        tuple(unclassified_fields(table, old, new)),
+        tuple(sorted({*unclassified_fields(table, new), *_rewritten(table, old, new)})),
         tuple(unlisted),
     )
 

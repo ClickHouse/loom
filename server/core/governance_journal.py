@@ -1281,7 +1281,7 @@ async def governed_write[T](
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises
     KeyError."""
     for name in fields:
-        if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
+        if unclassified_fields(table, {name: None}) or (table, name) in GOVERNED_FIELDS:
             _unclassified(table, name)
     restrictive: list[Change] = []
     widening: list[Change] = []
@@ -1294,7 +1294,7 @@ async def governed_write[T](
         restrictive, widening = _changes(table, pairs, actor=_actor(), default=default)
     else:
         for r in rows if sets is None else [sets]:
-            for name in unclassified_fields(table, None, r):
+            for name in unclassified_fields(table, r):
                 _unclassified(table, name)
     with _governing(frozenset({table})):
         if restrictive:
