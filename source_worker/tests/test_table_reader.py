@@ -910,22 +910,28 @@ async def test_a_row_whose_text_is_not_utf8_fails_alone(
     ],
     ids=["title", "link", "tag", "revision"],
 )
+@pytest.mark.parametrize("stored", [None, "sha-0"], ids=["new", "held"])
 async def test_a_row_whose_title_link_tag_or_revision_is_not_utf8_fails_alone(
-    password: Path, fields: dict[str, Any] | None, column: str, value: Any
+    password: Path, fields: dict[str, Any] | None, column: str, value: Any, stored: str | None
 ) -> None:
     """Fails when half of a surrogate pair in a row's title, link, tag or revision, which
     ClickHouse's answer carries as the bytes the table holds, ends the turn instead of
     failing that one row: the put's JSON cannot write it, and the engine folds a field
     profile into a listed revision before any fetch. A listed revision that is no UTF-8
-    is none."""
+    is none, and a copy the source holds of the row stays as it is: the removal check
+    finds the row present."""
     rows = _rows(2, revision="sha-1", tags=["area/search"])
     setattr(rows[0], column, value)
     table, loom = Table(rows), _Held()
+    if stored is not None:
+        # Older than any revision the row lists, so the row is fetched.
+        loom.copies["row-1"] = stored
     held = profile(password, "revision", "tags", **({} if fields is None else {"fields": fields}))
     report = await _turn(loom, table, held, http=True)
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+    assert (loom.retired, loom.copies.get("row-1")) == ([], stored)
     (page,) = await _pages(table.reader(held))
     listed = "" if column == "revision" else "sha-1"
     assert [item.revision for item in page.items] == [listed, "sha-1"]

@@ -666,7 +666,7 @@ deleted, or marked private under a profile without `allow_private`, is in the pa
 `gone` list and not among its items, so the engine never fetches it and retires the
 copy it holds. A private mark that is `NULL` reads as private. An item's revision is
 the `revision` column, and the row's time when the profile maps none. A revision that
-is no UTF-8 is listed as none, so the engine fetches the row and the fetch refuses it.
+is not UTF-8 is listed as none, so the engine fetches the row and the fetch refuses it.
 
 The checkpoint is a time, an id and two flags: whether the listing has pages left, and
 whether it began at the table's start. The id is held in base64, so the checkpoint of
@@ -683,16 +683,15 @@ sorts before the cursor, as a time column finer than a millisecond causes, raise
 full page that does not move the cursor raises `protocol` too.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
-reads the deleted and private marks again: no row, a row that is marked, a row whose
-body is `NULL`, and one whose text, revision, or title, link or tag the copy would
-carry holds half of a surrogate pair, which is no UTF-8, refuse with `protocol`, which
-costs the one document. A title,
-link, date or revision that is `NULL`, and a date before 1970, read as none. The
-statement answers an empty body for a row over 4,000,000 bytes,
-and `fetch` raises `too_large`. The document's date is the `date` column, and the
-row's time when the profile maps none; its media type follows `body_format`. Its tags
-are the row's, without a tag over 64 characters, a tag that starts with a prefix the
-put sets itself, and any tag after the 32nd.
+reads the deleted and private marks again: no row, a row that is marked and a row whose
+body is `NULL` refuse with `protocol`, which costs the one document. A row whose text
+or revision, or the title, link or a tag the reader keeps, holds half of a surrogate
+pair is not UTF-8 and refuses with `protocol` too. A title, link, date or revision that
+is `NULL`, and a date before 1970, read as none. The statement answers an empty body
+for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's date is
+the `date` column, and the row's time when the profile maps none; its media type
+follows `body_format`. Its tags are the row's, without a tag over 64 characters, a tag
+that starts with a prefix the put sets itself, and any tag after the 32nd.
 
 **Field profile.** A profile with `fields` reads a row as the record of the columns its
 keep paths name, each a plain column name: the fetch statement selects those columns
