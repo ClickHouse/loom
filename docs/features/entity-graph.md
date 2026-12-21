@@ -165,6 +165,8 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
+A type can also carry usage notes, code refs and aliases, other names of the type; extraction
+reads none of them ([team vocabulary](team-vocabulary.md)).
 Each server process caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds
 by default), so an accepted type reaches another process's extraction and reads within that time. While a namespace has
 accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its

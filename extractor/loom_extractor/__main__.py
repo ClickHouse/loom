@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 _LIFTING_CAPS = (21, 24)
 # The exit status of a start refused (sysexits' EX_CONFIG), its reason on stderr.
 EXIT_REFUSED_TO_START = 78
+# The request line and headers the service reads, past h11's 16 KiB (the image has no
+# httptools, so uvicorn parses with h11): a transcriber's query may carry 100 vocabulary
+# terms of 64 characters, up to 16 bytes a character once escaped and percent-encoded.
+REQUEST_HEAD_MAX_BYTES = 256 * 1024
 
 
 def permitted_capabilities(status: str | None = None) -> int:
@@ -248,8 +252,7 @@ def _start_stt(config: Config) -> Declared:
     models.verify(stt.models_dir, stt.profile)
     startup.sweep(stt.work_dir)
     declared = qualify.declared(qualify.load(stt), stt)
-    startup.check_capabilities(config, declared)
-    return declared
+    return startup.check_capabilities(config, declared)
 
 
 def check_ocr(config: Config, env: Mapping[str, str]) -> None:
@@ -318,6 +321,7 @@ def _serve(config: Config, port: int, declared: Declared | None) -> None:
         host=os.environ.get("LOOM_EXTRACTOR_HOST", "127.0.0.1"),
         port=port,
         access_log=False,
+        h11_max_incomplete_event_size=REQUEST_HEAD_MAX_BYTES,
     )
 
 

@@ -1,26 +1,31 @@
 """namespace.register_ontology + namespace.list_ontology.
 
-Operator/admin surface for typed entity/relation registration. The statements are in
+Operator/admin surface for typed entity/relation registration and the team vocabulary
+an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), an entity
+type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
 and cached (`_snapshot`): the extraction prompt offers the accepted entity types and
 verbs, the triple writer reads the verbs' cardinality, `facts.list` and `facts.related`
-read the accepted types (`load_ontology`), and link writers and readers read the
-relation registry, the seed vocabulary merged under the namespace's relation verbs
-(`load_relations`).
+read the accepted types (`load_ontology`), link writers and readers read the relation
+registry, the seed vocabulary merged under the namespace's relation verbs
+(`load_relations`), and a closure walk reads the transitive verbs (`load_transitive`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 import time
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, NamedTuple
 
 from server.auth import machines
+from server.code.app.repo_scope import repositories_by_id
+from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
 from server.core.errors import ValidationError
@@ -34,9 +39,20 @@ from server.identity.api.models_namespace_catalog import (
     _OntologyEntry,
     _RelationAttribute,
 )
+from server.identity.app import code_refs
 from server.identity.domain import relations
+from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
+from server.identity.domain.vocabulary import (
+    CODE_REFS_MAX,
+    DESCRIPTION_CHARS,
+    DESCRIPTION_WIRE_MAX,
+    VOCABULARY_MIGRATION,
+    kept,
+)
+from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -46,10 +62,34 @@ log = logging.getLogger(__name__)
 _SEED_UPDATED_AT = datetime(1970, 1, 1)
 _SECOND = timedelta(seconds=1)
 
+# A kind as a person reads it, in a sentence.
+KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
+
 _TEXT = {
     "relation_fields_on_kind": (
-        "Not registered: inverse, direction, authority_class, from_types, to_types, "
-        "attributes and aliases apply to a relation_verb entry only."
+        "Not registered: inverse, direction, authority_class, from_types, to_types and "
+        "attributes apply to a relation only."
+    ),
+    "transitive_on_kind": (
+        "Not registered: transitive applies to a relation only; {kind_word} {name} is not one."
+    ),
+    "aliases_on_attribute": (
+        "Not registered: an attribute takes no aliases; register another spelling as an "
+        "attribute of its own."
+    ),
+    "description_too_long": (
+        "Not registered: a description holds at most {max} characters; this one has {n}."
+    ),
+    "code_refs_max": "Not registered: at most {max} code refs; this term would hold {n}{hidden}.",
+    "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
+    "alias_taken_name": (
+        "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
+        "instead, or remove that alias from it first: in Structure, or with `{set}` (add "
+        "`--remove-alias {alias}` to remove it)."
+    ),
+    "name_taken": (
+        "Not registered: {name} matches the same words as {kind_word} {other}; edit {other} "
+        "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -95,19 +135,21 @@ async def handle_namespace_register_ontology(
     actor = auth.subject if auth is not None and auth.subject else ""
     org, ns, relation = input.org, input.namespace, input.kind == "relation_verb"
     sent = input.relation_fields()
-    if sent and not relation:
-        raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
-    if sent:
+    _refuse_misplaced(input, sent)
+    if sent and relation:
         await require_registry_fleet()
-    # Uncached: the conflict and count checks must see what another replica just stored.
-    with sequential_reads():
-        if relation:
-            stored, rows = await asyncio.gather(
-                store.read_entry(org, ns, input.kind, input.name),
-                store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS),
-            )
-        else:
-            stored, rows = await store.read_entry(org, ns, input.kind, input.name), []
+    if input.vocabulary_fields():
+        # Uncached, as the registry's gate: a build before the columns would drop them.
+        await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
+    if input.code_refs is not None:
+        await code_refs.require_code_refs_writable()
+    stored, rows = await _read_for_register(input)
+    if len(input.description) > DESCRIPTION_WIRE_MAX and input.description != (stored or {}).get(
+        "description"
+    ):
+        n = len(input.description)
+        text = _TEXT["description_too_long"].format(max=DESCRIPTION_WIRE_MAX, n=n)
+        raise ValidationError(text, reason="description_too_long", count=n)
     now = naive_utc_now_seconds()
     # `version` is the second of `updated_at`: a change in the same second still wins.
     updated_at = now if stored is None else max(now, to_naive_utc(stored["updated_at"]) + _SECOND)
@@ -116,6 +158,9 @@ async def handle_namespace_register_ontology(
         candidate = _candidate(input, stored, sent)
         _check_definition(candidate, rows, attributes_sent="attributes" in sent)
         _check_count(input, stored, rows)
+    _check_names(input, stored, rows)
+    refs = await _final_refs(input, stored)
+    seed = relations.seed_entry(input.name) if relation else None
     row = {
         "org": org,
         "namespace": ns,
@@ -129,13 +174,13 @@ async def handle_namespace_register_ontology(
         "created_at": now if stored is None else stored["created_at"],
         "updated_at": updated_at,
         **_columns(candidate),
+        **_vocabulary_columns(input, stored, refs.final, seed),
     }
     await store.insert_entry(row)
     _forget(org, ns)
-    seed = relations.seed_entry(input.name) if relation else None
     previous: _OntologyEntry | None = None
     if stored is not None:
-        previous = _served(stored)
+        previous = _served(stored, refs.view)
     elif seed is not None:
         previous = _seed_served(seed)
     return NamespaceRegisterOntologyOutput(
@@ -146,8 +191,205 @@ async def handle_namespace_register_ontology(
         name=input.name,
         status=input.status,
         previous=previous,
-        entry=_served(row),
+        entry=_served(row, refs.view),
     )
+
+
+def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, Any]) -> None:
+    """A field the entry's kind does not take, refused before anything is read: transitive
+    off a relation verb, aliases on an attribute, and the other relation fields off a
+    relation verb (an entity type's aliases are other names of the type)."""
+    if input.transitive is not None and input.kind != "relation_verb":
+        text = _TEXT["transitive_on_kind"].format(kind_word=KIND_WORD[input.kind], name=input.name)
+        raise ValidationError(text, reason="transitive_on_kind")
+    if input.aliases is not None and input.kind == "attribute":
+        raise ValidationError(_TEXT["aliases_on_attribute"], reason="aliases_on_attribute")
+    allowed = "aliases" if input.kind == "entity_type" else ""
+    if input.kind != "relation_verb" and set(sent) - {allowed}:
+        raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
+
+
+async def _read_for_register(
+    input: NamespaceRegisterOntologyInput,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The stored entry, and the namespace's snapshot rows where a check reads them: a
+    relation's definition and count checks, and the name check of sent aliases and of the
+    entry's name (`_name_checked`). Uncached: the checks must see what another replica
+    just stored."""
+    org, ns = input.org, input.namespace
+    with sequential_reads():
+        if input.kind == "relation_verb" or input.aliases is not None:
+            stored, rows = await asyncio.gather(
+                store.read_entry(org, ns, input.kind, input.name),
+                store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS),
+            )
+            return stored, rows
+        stored = await store.read_entry(org, ns, input.kind, input.name)
+        if not _name_checked(input, stored):
+            return stored, []
+        return stored, await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+
+
+def _name_checked(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> bool:
+    """Whether the write checks the entry's own name: a new entry not written retired, or
+    one never accepted that this write accepts. A retired entry matches no words, so a
+    draft can always be rejected and is checked once accepted; the status change of an
+    entry accepted before is not checked, so a collision stored before the check never
+    blocks a retire or a restore."""
+    if input.status == "tombstoned":
+        return False
+    return stored is None or (input.status == "accepted" and not stored.get("ever_accepted", 1))
+
+
+def _check_names(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Sent aliases, and the entry's name where `_name_checked`, against the names and
+    aliases of every other accepted entry of any kind, compared in the vocabulary's one
+    space (`key_text`): two terms that fold alike would match the same words in every
+    prompt and file. A write that stores the entry retired checks nothing."""
+    named = _name_checked(input, stored)
+    if input.status == "tombstoned" or (not named and input.aliases is None):
+        return
+    names: dict[str, Mapping[str, Any]] = {}
+    aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    for r in rows:
+        if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
+            continue
+        names.setdefault(key_text(r["name"]), r)
+        for alias in r.get("aliases") or ():
+            aliases.setdefault(key_text(alias), (alias, r))
+    for i, alias in enumerate(input.aliases or ()):
+        key = key_text(alias)
+        held, other = ("the name", names[key]) if key in names else ("", None)
+        if other is None and key in aliases:
+            held, other = "an alias", aliases[key][1]
+        if other is not None:
+            text = _TEXT["alias_taken"].format(alias=alias, held=held, **_other(other))
+            raise ValidationError(text, reason="alias_taken", field=f"aliases[{i}]", **_who(other))
+    if not named:
+        return
+    key = key_text(input.name)
+    if key in aliases:
+        alias, other = aliases[key]
+        commands = _commands(other, input.namespace)
+        quoted = shlex.quote(alias)
+        text = _TEXT["alias_taken_name"].format(
+            name=input.name, alias=quoted, set=commands["set"], **_other(other)
+        )
+        raise ValidationError(text, reason="alias_taken", field="name", **_who(other))
+    if key in names:
+        other = names[key]
+        text = _TEXT["name_taken"].format(
+            name=input.name, **_commands(other, input.namespace), **_other(other)
+        )
+        raise ValidationError(text, reason="name_taken", field="name", **_who(other))
+
+
+def _other(row: Mapping[str, Any]) -> dict[str, str]:
+    return {"kind_word": KIND_WORD.get(row["kind"], row["kind"]), "other": row["name"]}
+
+
+def _who(row: Mapping[str, Any]) -> dict[str, str]:
+    """The detail that names the entry a refusal points at."""
+    return {"other_kind": row["kind"], "other": row["name"]}
+
+
+def _commands(row: Mapping[str, Any], namespace: str) -> dict[str, str]:
+    """The `loom ontology` commands that edit and retire the entry `row`, each value
+    quoted for a shell: a name may hold a space."""
+    tail = ["--kind", row["kind"], "--namespace", namespace]
+    return {
+        verb: shlex.join(["loom", "ontology", verb, row["name"], *tail])
+        for verb in ("set", "retire")
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RefView:
+    """What a reader may see of an entry's code refs: the repositories it may read, and
+    every configured repository's owner/name by id."""
+
+    readable: frozenset[str] = frozenset()
+    names: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Refs:
+    final: list[str]  # the refs the entry stores after the write, id form
+    view: RefView  # how the writer sees them, and the refs stored before
+
+
+async def _final_refs(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+) -> _Refs:
+    """The refs the entry stores after the write: those sent, resolved, then the stored
+    ones the writer cannot read, which a write never drops; the stored ones when none are
+    sent. A sent ref equal to a stored one is kept as stored, unresolved."""
+    org, ns = input.org, input.namespace
+    stored_refs = list((stored or {}).get("code_refs") or [])
+    if input.code_refs is None:
+        return _Refs(stored_refs, await _view(org, stored_refs))
+    resolved = []
+    if input.code_refs:
+        # Before ref rows exist every stored ref reads as current, so each is kept.
+        resolved = await code_refs.resolve_refs(
+            org, ns, input.code_refs, stored=dict.fromkeys(stored_refs, "current")
+        )
+    sent = [r.stored for r in resolved]
+    view = await _view(org, [*stored_refs, *sent])
+    hidden = [r for r in stored_refs if split_stored(r)[0] not in view.readable]
+    final = list(dict.fromkeys([*sent, *hidden]))
+    if len(final) > CODE_REFS_MAX:
+        clause = f", {len(hidden)} of them in repositories you cannot read" if hidden else ""
+        text = _TEXT["code_refs_max"].format(max=CODE_REFS_MAX, n=len(final), hidden=clause)
+        raise ValidationError(text, reason="code_refs_max", count=len(final), hidden=len(hidden))
+    return _Refs(final, view)
+
+
+def _vocabulary_columns(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    refs: list[str],
+    seed: RelationDef | None,
+) -> dict[str, Any]:
+    """The vocabulary columns of the row: a field not sent keeps the stored value, an
+    entity type's aliases among them; `ever_accepted` is 1 once the entry was accepted,
+    which a seed relation was before the namespace first stores it."""
+    held = stored or {}
+    if input.status == "accepted":
+        ever = 1
+    elif stored is None:
+        ever = int(seed is not None and seed.status == "accepted")
+    else:  # a row a build before the column wrote reads 1: its history is unknown
+        ever = int(held.get("ever_accepted", 1))
+    columns = {
+        "usage_notes": kept(input.usage_notes, held.get("usage_notes"), ""),
+        "code_refs": refs,
+        "transitive": int(kept(input.transitive, held.get("transitive"), False)),
+        "ever_accepted": ever,
+    }
+    if input.kind == "entity_type":
+        aliases = kept(input.aliases, held.get("aliases"), [])
+        columns["aliases"] = list(dict.fromkeys(aliases))
+    return columns
+
+
+async def _view(org: str, refs: Sequence[str]) -> RefView:
+    """How the caller sees `refs`: the repositories among theirs it may read, and the
+    org's repository names. No read for no refs. An unread registry leaves every ref
+    unreadable, so each counts as hidden (closed)."""
+    if not refs:
+        return RefView()
+    try:
+        names = {rid: r.name for rid, r in repositories_by_id(org).items()}
+    except RegistryUnread as e:
+        degradations.partial("identity", "repo_registry_unread", e)
+        return RefView()
+    readable = await code_refs.readable_repo_ids(org, (split_stored(r)[0] for r in refs))
+    return RefView(readable, names)
 
 
 def _candidate(
@@ -283,22 +525,52 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
     }
 
 
-def _served(row: Mapping[str, Any]) -> _OntologyEntry:
+def _served(row: Mapping[str, Any], view: RefView) -> _OntologyEntry:
     """A stored entry as the list serves it: a relation verb with its relation fields, an
-    entry of a seed name with every one at its default taking the seed's."""
-    fields: dict[str, Any] = {}
-    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
-        fields = _relation_wire(relations.inherited(rel))
+    entry of a seed name with every one at its default taking the seed's, an entity type
+    with its aliases, and the code refs in repositories `view` reads, in display and in
+    id form; the others are only counted."""
+    fields = _kind_fields(row)
+    shown: list[str] = []
+    declared: list[str] = []
+    for ref in row.get("code_refs") or ():
+        repo_id, path, symbol = split_stored(ref)
+        if repo_id in view.readable and (name := view.names.get(repo_id)):
+            shown.append(shown_ref(name, path, symbol))
+            declared.append(ref)
+    status = str(row["status"])
     return _OntologyEntry(
         kind=str(row["kind"]),
         name=str(row["name"]),
-        status=str(row["status"]),
+        status=status,
         description=str(row.get("description") or ""),
         cardinality=str(row.get("cardinality") or ""),
         created_by=str(row.get("created_by") or ""),
         updated_at=row["updated_at"],
+        usage_notes=str(row.get("usage_notes") or ""),
+        code_refs=shown,
+        code_refs_declared=declared,
+        code_refs_hidden=len(row.get("code_refs") or ()) - len(declared),
+        transitive=bool(row.get("transitive")),
+        rejected=status == "tombstoned" and not row.get("ever_accepted", 1),
         **fields,
     )
+
+
+def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields an entry serves by its kind: a relation verb's relation fields, the
+    seed's where the entry follows it, and an entity type's aliases."""
+    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
+        return _relation_wire(relations.inherited(rel))
+    if row["kind"] == "entity_type":
+        return {"aliases": list(row.get("aliases") or [])}
+    return {}
+
+
+def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
+    """Whether the name or one of the aliases folds to a key of `wanted` (`key_text`). A
+    filter: two entries that fold alike are both kept, and the client chooses."""
+    return any(key_text(n) in wanted for n in (name, *aliases))
 
 
 def _seed_served(rel: RelationDef) -> _OntologyEntry:
@@ -319,17 +591,33 @@ async def handle_namespace_list_ontology(
     input: NamespaceListOntologyInput,
 ) -> NamespaceListOntologyOutput:
     """List the ontology terms (entity and relation kinds) registered for a namespace,
-    with the seed relations the namespace does not register itself."""
+    with the seed relations the namespace does not register itself; with `names`, those
+    with one of the names or aliases, compared in `key_text` space."""
     seeds = input.origin != "namespace" and input.kind in (None, "relation_verb")
     if input.origin == "seed" and not seeds:
         rows: list[dict[str, Any]] = []
     else:
         kind = "relation_verb" if input.origin == "seed" else input.kind
         rows = await store.read_entries(input.org, input.namespace, kind=kind, status=input.status)
-    entries = [] if input.origin == "seed" else [_served(r) for r in rows]
+    wanted = {key_text(n) for n in input.names}
+    entries: list[_OntologyEntry] = []
+    if input.origin != "seed":
+        # Filtered by name before the view, so a lookup of one term checks only the
+        # repositories of its own refs.
+        shown = [
+            r
+            for r in rows
+            if not wanted or _folds_to(wanted, r["name"], _kind_fields(r).get("aliases", ()))
+        ]
+        view = await _view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
+        entries = [_served(r, view) for r in shown]
     if seeds:
         registered = {r["name"] for r in rows if r["kind"] == "relation_verb"}
-        entries += [_seed_served(d) for d in relations.seed() if d.name not in registered]
+        entries += [
+            _seed_served(d)
+            for d in relations.seed()
+            if d.name not in registered and (not wanted or _folds_to(wanted, d.name, d.aliases))
+        ]
     if input.status is not None:
         entries = [e for e in entries if e.status == input.status]
     entries.sort(key=lambda e: (e.kind, e.name))
@@ -343,9 +631,12 @@ async def handle_namespace_list_ontology(
 def register_audit_subject(
     input: NamespaceRegisterOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
-    """Before and after of the entry, never its free text or a writer's name:
-    loom.audit_log outlives erasures. The description as its sha256 and length, the
-    attributes as their shape and a digest."""
+    """Before and after of the entry, never its free text, a code path or a writer's name:
+    loom.audit_log outlives erasures. The description and usage notes as their sha256 and
+    length, the attributes as their shape and a digest, and the code refs as their count
+    and a digest of the id forms the writer reads beside the count of the others. A write
+    never changes the refs its writer cannot read, so an equal digest means the refs were
+    kept, and none of a repository the writer may not read can be guessed from it."""
     return {
         "kind": input.kind,
         "name": input.name,
@@ -358,6 +649,9 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if entry is None:
         return None
     description = str(entry.get("description") or "")
+    notes = str(entry.get("usage_notes") or "")
+    declared = sorted(entry.get("code_refs_declared") or [])
+    hidden = int(entry.get("code_refs_hidden") or 0)
     attributes = list(entry.get("attributes") or [])
     shape = [
         [a["name"], a["type"], bool(a.get("required")), len(a.get("enum") or [])]
@@ -381,12 +675,12 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "attributes_sha256": sha256(canonical.encode()).hexdigest(),
         "description_sha256": sha256(description.encode()).hexdigest(),
         "description_chars": len(description),
+        "usage_notes_sha256": sha256(notes.encode()).hexdigest(),
+        "usage_notes_chars": len(notes),
+        "code_refs_count": len(declared) + hidden,
+        "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),
+        "transitive": bool(entry.get("transitive")),
     }
-
-
-# The characters of an entity type's description extraction is shown, and the most a
-# drafted definition keeps. Not a setting: it bounds the prompt.
-DESCRIPTION_CHARS = 160
 
 
 class OntologyEntry(NamedTuple):
@@ -468,6 +762,20 @@ async def load_relations(org: str, namespace: str) -> RelationIndex:
     """The namespace's relation registry: the seed merged under its relation verbs, every
     status kept, so a retired relation still renders stored links."""
     return (await _snapshot(org, namespace)).relations
+
+
+async def load_transitive(org: str, namespace: str) -> frozenset[str]:
+    """The accepted relation verbs marked transitive, as their lemma (the triple writer's
+    stored form, `graph_quality.lemma_relation`). A failed read raises: a closure walk
+    refuses rather than guess."""
+    from server.memory.domain.graph_quality import lemma_relation
+
+    index = (await _snapshot(org, namespace)).relations
+    return frozenset(
+        lemma_relation(r.name)
+        for r in index.relations.values()
+        if r.transitive and r.status == "accepted"
+    )
 
 
 async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:

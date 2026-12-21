@@ -975,6 +975,23 @@ binding `http_call` and `mcp_call` make around each call, so every MCP call reco
 outside any request records `worker`, and only an HTTP call's stated `dashboard`, `cli`,
 `cli_unattended` or `http` is recorded as sent.
 
+### Team vocabulary code refs
+
+An ontology entry's code refs point into repositories, and the readers of a namespace
+need not read every repository its admins do. `namespace.list_ontology` names only the
+refs in repositories the caller can read (`readable_repository` per repository, the
+code namespace's viewer grant) and counts the others in `code_refs_hidden`. A grant that
+could not be read, or a repository registry that could not be read, counts the ref as
+hidden. A register resolves each sent ref against a repository the caller can read, and
+appends the stored refs the caller cannot read to what it stores, so a write neither
+names nor drops them. A refusal names no repository the caller cannot read: an
+unreadable repository answers `ref_repository_unknown` with the words of an unknown one,
+and a ref that names no repository lists only the namespace's repositories the caller
+can read. A ref refusal quotes what the ref sent, which the call ledger's copy of the
+message removes, so a remote's credential typed into a ref stays out of the ledger. The
+audit records a digest of the refs, never a path
+([team vocabulary](team-vocabulary.md#isolation)).
+
 ### Session reach
 
 Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`
@@ -2484,9 +2501,15 @@ in-use read above, less the rows a read or a run leaves and open erasures, which
 namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
 by rows or by a live grant, stays readable, writable and erasable, and a saved default that
 names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write with auth off or with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one
-by an op of a plane `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing
-and is not judged.
+once per process, and a refusal is kept for 30 seconds. A write without a token on a
+single-user server is registered and judged as a signed-in first write is, with the single
+user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
+server, and the single user is granted admin, as `namespace.register` grants it for a name
+it creates (the gate already admits every call without a token there); its namespace is
+never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
+token on a server with sign-in off and another identity provider, a write with
+`LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
+`LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and is not judged.
 
 On a free name, the first write's row names a person as owner, or nobody
 (`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that

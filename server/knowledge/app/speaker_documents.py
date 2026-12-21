@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from server.auth.context import current_auth_var
 from server.clients import slack
+from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.person_hash import key_prefix
@@ -36,6 +37,7 @@ from server.knowledge.app import (
     discussion_reads,
     document_removals,
     document_state,
+    mirrors,
     removal_audit,
     source_draw,
     writes,
@@ -51,6 +53,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
+    is_assigned,
     json_object,
     served,
     turn_lease_name,
@@ -59,7 +62,6 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragrap
 from server.knowledge.domain.transcripts import drive_export_turn_map
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
-from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
@@ -85,6 +87,7 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
+_COUNTS_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _EMAIL_SCOPE = "users:read.email"
 
 
@@ -320,24 +323,29 @@ class SpeakerSources:
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
-    """The active sources of every namespace in one read, then, when a per-item source is
-    among them, the live mirrors of their namespaces in one more, and when a recording
-    source is, their sync states in one more. A registry row names no mirror: a per-item
-    source keeps its copies in its namespace's live mirror (`mirrors.homed`), and one in a
-    namespace with none yet holds no copy, so it is in no mirror's line."""
+    """The active sources of every namespace in one read, then, when one may keep copies in
+    a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
+    rule the sync reads), and when a recording source is, their sync states in one more.
+    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`), so
+    it is on that mirror's line. A source assigned to a worker and switched to namespace
+    access is on the line while copies the switch left there wait to be retired, counted as
+    the retirement counts them (`source_retirements.copies_left_at`, `_COUNTS_AT_ONCE`
+    sources at once). One in a namespace with no live mirror holds no copy in one, so it is
+    on no line."""
+    from server.knowledge.app import source_retirements  # its sync reaches this module
+
     found = await sources_store.active_sources_in(org, list(namespaces))
-    per_item = [s for s in found if s.access == MIRRORED_ACCESS]
-    homes: dict[str, str] = {}
-    if per_item:
-        live = await mirrors_store.mirrors_of(
-            org, sorted({s.namespace for s in per_item}), live_only=True
-        )
-        for mirror, ns in live.items():
-            homes.setdefault(ns, mirror)  # the first by name, as `mirrors.live_mirror` reads
-    mirrors: dict[str, dict[str, list[str]]] = {}
+    per_item = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
+    homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in per_item}))
+    wide = [s for s in per_item if s.access != MIRRORED_ACCESS and s.namespace in homes]
+    left = await bounded_gather(
+        _COUNTS_AT_ONCE, [source_retirements.copies_left_at(s, homes[s.namespace]) for s in wide]
+    )
+    none_left = {s.source_id for s, n in zip(wide, left, strict=True) if not n}
+    by_ns: dict[str, dict[str, list[str]]] = {}
     for s in per_item:
-        if code := homes.get(s.namespace):
-            mirrors.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
+        if (code := homes.get(s.namespace)) and s.source_id not in none_left:
+            by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
     unavailable = frozenset(key for key, state in states.items() if _no_participants(state))
@@ -349,7 +357,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         participants_unavailable=unavailable,
         mirrors={
             ns: {code: tuple(sorted(names)) for code, names in sorted(by.items())}
-            for ns, by in mirrors.items()
+            for ns, by in by_ns.items()
         },
         served=served_,
     )

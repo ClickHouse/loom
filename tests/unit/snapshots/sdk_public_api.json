@@ -2060,6 +2060,10 @@
               "body",
               "options"
             ],
+            "list_accessible": [
+              "body",
+              "options"
+            ],
             "list_categories": [
               "body",
               "options"

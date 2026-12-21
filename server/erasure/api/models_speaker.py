@@ -344,8 +344,8 @@ class ErasureSpeakerPreviewOutput(BaseModel):
     truncated: bool = False  # more matches than listed, or namespaces left unchecked
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
-    # or whose chat member ids would take the person's past the 20 an erasure request
-    # takes.
+    # holding more documents waiting for delivery to ClickHouse than one read lists, or
+    # whose chat member ids would take the person's past the 20 an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search
     # reads. The emails, then each upstream id's forms, then each chat member id's display

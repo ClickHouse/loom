@@ -99,6 +99,8 @@ BASELINE = {
     "server/identity/app/account_admin.py": 12,
     "server/identity/app/agent_shares.py": 6,
     "server/identity/app/claim_release.py": 2,
+    # A repository's 10-hex id (`repo:<id>`) the server made, which the scan reads as a name.
+    "server/identity/app/code_refs.py": 1,
     "server/identity/app/collections.py": 7,
     "server/identity/app/grants.py": 11,
     "server/identity/app/invites.py": 4,

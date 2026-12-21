@@ -248,12 +248,27 @@ async def test_registry_cache_expires_and_note_registered_fills_it(
     now[0] += 11
     assert reg.cached_class("o", "n") is None
     assert await reg.registry_class("o", "n", ch=ch) == "production" and len(ch.calls) == 2
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
     reg.note_registered("o", "fresh", {"kind": "bench", "tags": ["auto-registered", "bench"]})
     assert reg.cached_class("o", "fresh") == "bench"
 
 
 @pytest.mark.asyncio
-async def test_a_registry_read_under_way_across_a_register_keeps_nothing() -> None:
+async def test_a_registration_without_a_token_drops_the_class_and_caches_none(monkeypatch) -> None:
+    """Fails when a registration without a token, a first write's or a `namespace.register`,
+    caches its row's class: a call without a token reads only this cache and never fills it,
+    so its class would hold for the cache's lifetime and then fall back."""
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    ch = _RegistryCH({"kind": "memory", "tags": []})
+    assert await reg.registry_class("o", "n", ch=ch) == "production"
+    reg.note_registered("o", "n", {"kind": "bench", "tags": ["bench"]})
+    assert reg.cached_class("o", "n") is None
+
+
+@pytest.mark.asyncio
+async def test_a_registry_read_under_way_across_a_register_keeps_nothing(monkeypatch) -> None:
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
+
     class _Across(_RegistryCH):
         async def query_one(
             self, sql: str, params: dict[str, Any] | None = None

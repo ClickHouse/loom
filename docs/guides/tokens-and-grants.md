@@ -168,6 +168,13 @@ creator's grant; `namespace.list_mine` answers such a token's role on each of it
 prints beside a higher grant (`admin (token: writer)`, or `admin (token: none)` where the
 token holds no role there).
 
+To check what the current token can access, call
+[`namespace.list_accessible`](../reference/operations/namespace.md#namespacelist_accessible).
+It lists readable namespaces and the token's highest role in each.
+For a wildcard token, `wildcard_role` gives the default role on standard
+namespaces covered by the wildcard. Restricted namespaces and collections
+have separate access rules.
+
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
 > [restricted namespace](#restricted-namespaces-classificationrestricted).

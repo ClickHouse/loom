@@ -1602,11 +1602,12 @@ class SymbolsMixin(CodeRepoBase):
     async def file_parser_definitions(
         self, org: str, ns: str, path: str, *, names: list[str], qualified_names: list[str]
     ) -> list[dict[str, Any]]:
-        """`parser_definitions` of the one file `path`. The keys are found without FINAL,
-        where the path skip index prunes granules, then read under FINAL by key, so a bare
-        name the whole repository defines (`get`, `run`) reads its rows in this file, not
-        in every file that defines it. A key whose newest version is tombstoned or lives
-        at another path drops out in the FINAL read."""
+        """`parser_definitions` of the one file `path`, in `start_line` order, each with its
+        `signature` cut at 500 characters. The keys are found without FINAL, where the
+        path skip index prunes granules, then read under FINAL by key, so a bare name the
+        whole repository defines (`get`, `run`) reads its rows in this file, not in every
+        file that defines it. A key whose newest version is tombstoned or lives at another
+        path drops out in the FINAL read."""
         found: list[dict[str, Any]] = []
         empty: list[str] = []
         # one statement unless a list outgrows its form field
@@ -1615,7 +1616,8 @@ class SymbolsMixin(CodeRepoBase):
         ):
             found += await self._ch.query_all(
                 """
-                SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+                SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line,
+                       leftUTF8(signature, 500) AS signature
                 FROM loom.code_symbols FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
                   AND (qualified_name, symbol_id) IN (
@@ -1634,6 +1636,8 @@ class SymbolsMixin(CodeRepoBase):
                     "qns": by_qualified_name,
                 },
             )
+        # In line order across statements: a file's rows are few.
+        found.sort(key=lambda r: int(r["start_line"]))
         return found
 
     async def symbols_by_ids(

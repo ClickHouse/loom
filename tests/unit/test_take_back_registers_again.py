@@ -161,6 +161,10 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock()}
     cfg = SimpleNamespace(org="acme", namespace="code-p")
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    # No erasure reaches the name: the add reads the ledger and refuses while one does.
+    monkeypatch.setattr(
+        "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
@@ -287,6 +291,8 @@ async def test_an_add_cut_short_once_its_writes_began_keeps_the_name(
 
         client.insert = _first_row  # type: ignore[method-assign]
     task = asyncio.create_task(_code_add())
+    # An add that ends early fails below with its own error.
+    task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
     release.set()
@@ -316,6 +322,8 @@ async def test_a_put_back_cut_short_writes_every_name_back(
 
     client.insert = _slow  # type: ignore[method-assign]
     task = asyncio.create_task(put_back([_deleted(), None, _deleted(namespace="code-q")]))
+    # A put-back that ends early fails below: it returns from a failed write, which it only logs.
+    task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
     release.set()

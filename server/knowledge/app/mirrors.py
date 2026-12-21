@@ -3,7 +3,7 @@ and the sync writes a mirrored source's documents into one
 (docs/architecture/document-sources.md, The mirror)."""
 
 import dataclasses
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
@@ -49,9 +49,19 @@ async def assigned_homes(src: KnowledgeSource) -> list[str]:
 
 async def live_mirror(org: str, namespace: str) -> str:
     """The namespace's live mirror, or "" when it has none."""
+    return (await live_mirrors(org, [namespace])).get(namespace, "")
+
+
+async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+    """Each of `namespaces` that has a live mirror -> that mirror, the first by name where
+    it has several, in one read on every replica's writes, so a mirror another replica
+    made is found."""
     with sequential_reads():
-        live = await mirrors_of(org, [namespace], live_only=True)
-    return next(iter(live), "")
+        live = await mirrors_of(org, list(namespaces), live_only=True)
+    homes: dict[str, str] = {}
+    for mirror, ns in live.items():  # in name order
+        homes.setdefault(ns, mirror)
+    return homes
 
 
 async def ensure_mirror(
@@ -84,5 +94,6 @@ __all__ = [
     "forget_frozen",
     "forget_mirrors",
     "live_mirror",
+    "live_mirrors",
     "mirrors_of",
 ]

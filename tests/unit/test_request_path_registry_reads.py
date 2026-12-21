@@ -292,6 +292,8 @@ def _person() -> AuthInfo:
 async def test_under_postgres_note_registered_puts_nothing_and_drops_the_entry(
     seams: Seams, postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Signed in, so only the Postgres authority keeps the class out of the cache.
+    monkeypatch.setattr("server.auth.context.current_auth", _person)
     # Another process re-tagged the row after this one's write, and this process heard it.
     seams.rows = [{"kind": "memory", "tags": [], "capture_generation_io": None}]
     assert await reg.registry_class(ORG, "ns") == "production"
@@ -429,6 +431,8 @@ async def test_under_clickhouse_only_entries_live_their_ttl(
     assert await capture_consent.resolve(ORG, "ns") == "all"
     capture_consent.invalidate()
     assert not _consent_cached(ORG, "ns")
+    # A signed-in register: a call without a token never caches its class.
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: object())
     reg.note_registered(ORG, "ns", {"kind": "bench", "tags": []})
     assert reg.cached_class(ORG, "ns") == "bench"
     reg.forget_all()

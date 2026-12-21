@@ -12491,7 +12491,84 @@ in ClickHouse as before.
      `test_speaker_resolution_chain.py` check N's side; the mixed-version gate does not
      check this rule ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
 
-582. **A Go module the tier moved past without building** (no migration): N's
+582. **An ontology entry's vocabulary fields** (`315_ontology_vocabulary.sql`;
+     `vocabulary.VOCABULARY_MIGRATION`): the migration adds `usage_notes`, `code_refs`,
+     `transitive` and `ever_accepted` to `loom.namespace_ontology`. N-1 rewrites a row
+     without them, which resets the first three to their defaults and `ever_accepted` to
+     1, so N stores `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases`
+     only once `machines.fleet_at` says every live replica runs the migration: until then
+     `namespace.register_ontology` with any of them answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing. A register
+     that sends none of them is served as before. N-1 names the three fields in
+     `ignored_args` and stores the rest of the call, and refuses an entity type's
+     `aliases` with 422 `relation_fields_on_kind`; it ignores the list's `names` filter
+     and answers every entry. The SDKs raise `NotAppliedError` for each
+     (`APPLIED_FIELDS`), and `loom ontology` prints the not-applied line, or "this
+     server cannot store an entity type's aliases yet", and exits 1. So no row holds a
+     vocabulary value while N-1 serves. N writes `ever_accepted` from the deploy on; a
+     row N-1 writes reads 1, so a pending entry it rewrote and that is then retired
+     restores as accepted, as every entry did before. A rollback leaves the columns: N-1
+     reads none of them, and its next register of an entry resets them.
+     `tests/unit/test_namespace_ontology.py` checks the gate; the mixed-version gate
+     checks that N-1 names the three fields and the list's `names` in `ignored_args` and
+     stores none of them, that it refuses an entity type's `aliases` with a 422, and that
+     N refuses each of the four with a 503, a 30-second retry and reason
+     `rollout_incomplete` while N-1 serves (`vocabulary_fields_across`).
+
+583. **A registry entry's mirror and checkout are named for its org** (no migration, no
+     stored form): N keeps the mirror of an entry of the code registry (one added with
+     `code.repo.add` or `code.repo.add_branch`) at `<name>_<digest>.git` under
+     `LOOM_CODE_REPOS_ROOT`, the digest of the entry's org and the registry key of its
+     repository, and its compiler-tier checkout at `checkout-<namespace>_<digest>`, the
+     digest of its org and namespace. N-1, the build before this rule, keeps its own
+     names for both, and an operator entry keeps the directories its configuration
+     names on both builds. No name N derives is a name N-1 derives for a row
+     `code.repo.add` or `code.repo.add_branch` wrote: N's names hold one underscore,
+     before the digest, and N-1's hold an underscore only doubled. The names are derived
+     at each read and stored nowhere. A workers pod places an entry by its mirror's
+     directory, so while pods of both builds run, a registry entry can be run by a pod
+     of each, each run taking the entry's lease without waiting (rule 6), or by neither
+     until the pods of N-1 are replaced, when it is indexed again. Each host of N
+     clones the registry mirrors it keeps under N's names, at its warm-up, at a read or
+     at the ingest pass: a history read of the entry answers
+     `no_git_mirror: cloning <entry>` on a host until its clone ends, and a compiler
+     tier makes its checkout again at its next pass. What the remote still serves is
+     cloned again; a merge of the ledger that the remote no longer serves is not, and a
+     history read of that pull request answers without it (`loom doctor` reports
+     `code_mirror_unpinned_merges`). Under the Postgres authority a workers pod renews
+     its place in the entry shards once its warm-up has cloned its share under N's
+     names; where that outlasts `LOOM_CODE_SHARD_GRACE_S`, its entries move to the
+     other pods, which clone them, until it joins again. The host's sweep then removes
+     the directories under N-1's names once they are ten minutes old, with their lock
+     files. The warm-up clones before the first sweep, so until then a host needs room
+     for a second copy of every such mirror and of every compiler-tier checkout of such
+     an entry, with its build output. A host that runs no sweep
+     (`LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0`, `LOOM_GIT_HISTORY=none`,
+     `LOOM_CODE_INTEL_ENABLED` off or `LOOM_CODE_SELF_SERVICE_ENABLED` off) keeps N-1's
+     directories until an operator removes them, and a host whose sweep removes nothing
+     (it reports a configuration error of its repository entries,
+     `loom.code.repos_config_errors`, or cannot read the registry or a row of it) keeps
+     them until that ends. Two processes of the two builds on one
+     `LOOM_CODE_REPOS_ROOT` each sweep the other's directories at every round and each
+     clones again: a read, a fetch or a compiler-tier pass of the other build that
+     meets a removed directory fails and is retried, until one build stops. N's sweep
+     leaves a mirror no entry names while its clone lock, its fetch lock or its gc lock
+     is held, and removes it holding the three; it removes a checkout under no lock.
+     N-1's sweep leaves a mirror only while its clone lock is held. So N-1's sweep can
+     remove a mirror or a checkout while a job of N writes in it, and N's sweep a
+     checkout while a tier's build of N-1 writes in it. Such a job can leave a part of
+     the directory under its name, which the build that names it takes as it stands:
+     reads and fetches of that mirror fail, and the tier refuses the tree, until an
+     operator removes the directory. So stop the processes of the other build at once:
+     after `./redeploy.sh --rollback` of a
+     [zero-downtime pair](../operations/deployment.md#zero-downtime-pair), the colour it
+     leaves running. After a rollback N-1 clones under its own names again and its
+     sweep removes N's, with the same room until that sweep.
+     `tests/unit/test_code_repo_self_service.py`, `tests/unit/test_mirrors.py` and
+     `tests/unit/test_tier_checkout.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+584. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -12499,7 +12576,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 583), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 585), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -12528,7 +12605,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 583) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 585) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -12620,7 +12697,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-583. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+585. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -12635,7 +12712,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     582), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     584), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

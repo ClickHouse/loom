@@ -15,7 +15,9 @@ integers and other numbers within a double, and nesting depth in `attrs` and
 `options`. An audio or video artifact holds its text in a `transcript` object,
 never in blocks or tables, counts its coverage in `seconds` and names only
 MEDIA_LOST as lost; the transcript's own form is checked where it is read
-(`server.knowledge.domain.media`). A field the contract does not name is
+(`server.knowledge.domain.media`). A block's hidden-text mark carries one of the
+contract's reasons; a reader of an artifact the server stored after its screen
+passes the screen's reasons too. A field the contract does not name is
 dropped, so an extractor may add one without a version bump.
 
 Pure and I/O-free.
@@ -168,7 +170,7 @@ def _locator(d: dict[str, Any], path: str) -> Locator:
     return loc
 
 
-def _block(d: dict[str, Any], path: str, seen: set[str]) -> Block:
+def _block(d: dict[str, Any], path: str, seen: set[str], reasons: frozenset[str]) -> Block:
     block_id = _str(d, "id", path)
     if not block_id or block_id in seen:
         raise _fail(f"{path}.id", "is empty or repeats an earlier block's")
@@ -183,7 +185,7 @@ def _block(d: dict[str, Any], path: str, seen: set[str]) -> Block:
         raise _fail(f"{path}.depth", "is negative")
     attrs = _obj(d, "attrs", path)
     # A mark the server could not read would serve hidden text as visible: refused.
-    if fault := hidden_text.check_block_attrs(attrs, kind):
+    if fault := hidden_text.check_block_attrs(attrs, kind, reasons):
         raise _fail(f"{path}.attrs.{fault[0]}", fault[1])
     return Block(
         id=block_id,
@@ -322,9 +324,13 @@ def _finite(text: str) -> float:
     return value
 
 
-def parse_artifact(data: bytes, *, fmt: str, max_bytes: int) -> Artifact:
+def parse_artifact(
+    data: bytes, *, fmt: str, max_bytes: int, reasons: frozenset[str] = hidden_text.EXTRACTED
+) -> Artifact:
     """The artifact in `data`, an extractor's response for a `fmt` source, or
-    InvalidArtifact. `max_bytes` bounds the response before it is decoded."""
+    InvalidArtifact. `max_bytes` bounds the response before it is decoded. A block's
+    hidden-text reason is one of `reasons`: the extractor contract's, or for an artifact
+    the server stored after its screen, `hidden_text.DETECTED`."""
     if len(data) > max_bytes:
         raise _fail("artifact", f"is {len(data)} bytes, over the {max_bytes} allowed")
     try:
@@ -348,7 +354,7 @@ def parse_artifact(data: bytes, *, fmt: str, max_bytes: int) -> Artifact:
     seen: set[str] = set()
     blocks = []
     for i, b in enumerate(raw_blocks):
-        block = _block(_record(b, f"blocks[{i}]"), f"blocks[{i}]", seen)
+        block = _block(_record(b, f"blocks[{i}]"), f"blocks[{i}]", seen, reasons)
         seen.add(block.id)
         blocks.append(block)
     raw_tables = d.get("tables", [])

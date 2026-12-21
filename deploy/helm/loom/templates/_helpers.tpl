@@ -48,6 +48,58 @@ app.kubernetes.io/name: {{ include "loom.name" . | trunc 53 | trimSuffix "-" }}-
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/* The token the Loom pods and the extractor's or transcriber's share is the Secret key
+those pods read; one set anywhere else would reach the Loom pods alone, and every format
+would read as unavailable. LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON stays open: it gives an
+operator's own services, routed by LOOM_DOCUMENT_EXTRACTORS_JSON, their own tokens. */}}
+{{- define "loom.extractorTokenChecked" -}}
+{{- $refused := "the extractor's token is the release Secret's LOOM_DOCUMENT_EXTRACTOR_TOKEN: set it through secrets.extractorToken (or secrets.existingSecret)" }}
+{{- $k := "LOOM_DOCUMENT_EXTRACTOR_TOKEN" }}
+{{- if hasKey .Values.env $k }}{{ fail (printf "%s, not env.%s" $refused $k) }}{{ end }}
+{{- range .Values.extraEnv }}{{ if eq .name $k }}{{ fail (printf "%s, not extraEnv %s" $refused $k) }}{{ end }}{{ end }}
+{{- $settingsFile := dict }}
+{{- $_ := include "loom.settingsFileMap" (list . $settingsFile) }}
+{{- if hasKey $settingsFile "document_extractor_token" }}{{ fail (printf "%s, not document_extractor_token in settingsFile or settingsFileWithPostgres" $refused) }}{{ end }}
+{{- end }}
+
+{{/* The transcriber's pods are named and labelled apart, as the extractor's are, so no
+policy or Service that selects Loom's pods takes them in. They are also apart per backend: a
+changed backend is a new Service URL, so no Loom pod calls the new backend's pods with the
+old one's capabilities, which it keeps up to a minute by URL, and no Service holds pods of
+both while they roll. */}}
+{{- define "loom.transcriberSuffix" -}}
+{{- if eq (toString (dig "backend" "" (.Values.transcriber | default dict))) "openai_compatible" }}transcriber-remote{{ else }}transcriber{{ end }}
+{{- end }}
+
+{{- define "loom.transcriberName" -}}
+{{- include "loom.suffixed" (dict "root" . "suffix" (include "loom.transcriberSuffix" .)) }}
+{{- end }}
+
+{{- define "loom.transcriberSelectorLabels" -}}
+{{- $suffix := include "loom.transcriberSuffix" . }}
+app.kubernetes.io/name: {{ include "loom.name" . | trunc (int (sub 62 (len $suffix))) | trimSuffix "-" }}-{{ $suffix }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/* "true" with transcriber.enabled. A release upgraded with --reuse-values from a chart
+without the block has none. */}}
+{{- define "loom.transcriberEnabled" -}}
+{{- if dig "enabled" false (.Values.transcriber | default dict) }}true{{ end }}
+{{- end }}
+
+{{/* "true" when the operator sets the setting `name` (an env name) for the Loom pods:
+through env, extraEnv, secrets.extra or the settings file. Takes (dict "root" $ "name"
+<env name>). */}}
+{{- define "loom.operatorSets" -}}
+{{- $root := .root -}}
+{{- $file := dict -}}
+{{- $_ := include "loom.settingsFileMap" (list $root $file) -}}
+{{- $key := .name | trimPrefix "LOOM_" | lower -}}
+{{- $set := or (hasKey $root.Values.env .name) (hasKey $root.Values.secrets.extra .name) (hasKey $file $key) -}}
+{{- range $root.Values.extraEnv }}{{ if eq .name $.name }}{{ $set = true }}{{ end }}{{ end -}}
+{{- if $set }}true{{ end -}}
+{{- end }}
+
 {{- define "loom.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "loom.fullname" .) .Values.serviceAccount.name }}
@@ -353,6 +405,19 @@ LOOM_SQL_SURFACE_PG_CONNECTIONS: {{ $sizes.sqlSurfaceConnections | quote }}
 {{- if and .Values.extractor.enabled (not $ownUrl) }}
 # The release's extractor (extractor.yaml); its token is in the release Secret.
 LOOM_DOCUMENT_EXTRACTOR_URL: {{ printf "http://%s:8790" (include "loom.extractorName" .) | quote }}
+{{- end }}
+{{- if include "loom.transcriberEnabled" . }}
+{{- /* An operator's routes replace these whole: the chart never merges JSON. */}}
+{{- if not (include "loom.operatorSets" (dict "root" . "name" "LOOM_DOCUMENT_EXTRACTORS_JSON")) }}
+{{- $url := printf "http://%s:8790" (include "loom.transcriberName" .) }}
+# The release's transcriber (transcriber.yaml); its token is in the release Secret.
+LOOM_DOCUMENT_EXTRACTORS_JSON: {{ dict "audio" $url "video" $url | toJson | quote }}
+{{- end }}
+{{- if not (include "loom.operatorSets" (dict "root" . "name" "LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT")) }}
+# One transcription call a transcriber pod (transcriber.replicaCount): more calls than pods
+# would wait extractor_busy, and more pods than calls would sit idle.
+LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT: {{ .Values.transcriber.replicaCount | int | toString | quote }}
+{{- end }}
 {{- end }}
 {{- $ownAssistant := hasKey .Values.env "LOOM_ASSISTANT_ENABLED" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_ASSISTANT_ENABLED" }}{{ $ownAssistant = true }}{{ end }}{{ end }}
@@ -817,7 +882,7 @@ root secret, so the pod template carries nothing to test a guess of any one
 key against; a root change itself rolls through the publish token. */}}
 {{- define "loom.secretChecksum" -}}
 {{- $s := .Values.secrets -}}
-{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" .Values.extractor.enabled) -}}
+{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}
 
@@ -1151,11 +1216,7 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
     than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
     sets the setting. This entry wins over existingSecret and envFrom, which the chart
     cannot read. */}}
-    {{- $settingsFile := dict }}
-    {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
-    {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
-    {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
-    {{- if not $own }}
+    {{- if not (include "loom.operatorSets" (dict "root" $ "name" $formingName)) }}
     - name: {{ $formingName }}
       value: "0"
     {{- end }}
@@ -1290,6 +1351,22 @@ tolerations:
     except:
       {{- toYaml . | nindent 6 }}
     {{- end }}
+{{- end }}
+
+{{/* The rule that lets a pod resolve names: the cluster DNS and NodeLocal DNSCache's
+default address, on 53 over UDP and TCP. Loom's policy holds it, and the transcriber's
+in openai_compatible mode unless transcriber.remote.allowDns is false. */}}
+{{- define "loom.dnsEgress" -}}
+- to:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # NodeLocal DNSCache's default address.
+    - ipBlock: { cidr: 169.254.20.10/32 }
+  ports:
+    - { port: 53, protocol: UDP }
+    - { port: 53, protocol: TCP }
 {{- end }}
 
 {{/* The rule that lets a pod reach 443, the ClickHouse port and the Postgres port on

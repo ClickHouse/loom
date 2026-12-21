@@ -272,9 +272,14 @@ describe("SpeakerErasure", () => {
     await preview();
     expect(await screen.findByText("Weekly (Zoom): 412 transcripts have no attendee emails.")).toBeInTheDocument();
     expect(screen.getByText("2 namespaces were not checked.")).toBeInTheDocument();
-    // Every cause is named, and the way past the one previewing again does not change.
+    // Every cause is named, and the way past each that previewing again at once does not change.
     expect(
-      screen.getByText(/ran out of time, past the first 500 namespaces, or when the Slack member IDs/),
+      screen.getByText(
+        /ran out of time, past the first 500 namespaces, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Documents waiting for delivery land in a moment: preview again then\./),
     ).toBeInTheDocument();
     expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();
     expect(screen.getByText("No match by these identifiers in the documents Loom could check.")).toBeInTheDocument();

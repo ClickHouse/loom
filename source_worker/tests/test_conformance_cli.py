@@ -16,6 +16,7 @@ from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
+from loom_source_worker.spec_check import BUDGET
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -117,6 +118,14 @@ def test_a_spec_that_cannot_be_qualified_exits_2(
     err = capsys.readouterr().err
     assert "no conformance block" in err and "cannot be read" in err
 
+    # A profile first passes the checks of `spec-check`, and each finding is printed.
+    inline = tmp_path / "inline.json"
+    inline.write_text(json.dumps({**document, "token": _CANARY, "reader": "feeds"}))
+    assert _qualify(monkeypatch, "--offline", "--profile", str(inline)) == 2
+    err = capsys.readouterr().err
+    assert f"error: {inline}: $.token: " in err and f"error: {inline}: $.reader: " in err
+    assert _CANARY not in err
+
 
 def test_the_fixtures_digest_is_the_one_a_spec_pins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -156,30 +165,30 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a mapping over the complexity budget or refused by the format is
-    qualified, or its refusal is not the text a host's run stops with or echoes a value
-    of the file; or when a mapping is qualified live here, or with a feature this worker
+    qualified, or its refusal is not the finding `spec-check` prints or echoes a value of
+    the file; or when a mapping is qualified live here, or with a feature this worker
     does not run."""
     raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
+    path = _mapping_file(tmp_path, raw)
     error = "loom-source-sync qualify: error: "
-    over = {**raw, "list": {**raw["list"], "id_path": f"$..{_CANARY}"}}
-    path = _mapping_file(tmp_path, over)
+    refused = f"{error}{path}: "
+    path.write_text(json.dumps({**raw, "list": {**raw["list"], "id_path": f"$..{_CANARY}"}}))
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    err = capsys.readouterr().err
-    assert err == f"{error}mapping refused by the expressions rule at list.id_path\n"
+    expressions = f"$.list.id_path: {BUDGET['expressions']} (budget:expressions)"
+    assert capsys.readouterr().err == f"{refused}{expressions}\n"
 
     text = json.dumps(raw)
     path.write_text(text[:-1] + " " * (66_560 - len(text)) + "}")
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    assert capsys.readouterr().err == f"{error}mapping refused by the size rule at $\n"
+    assert capsys.readouterr().err == f"{refused}$: {BUDGET['size']} (too_large)\n"
 
     path.write_text(json.dumps(raw)[:-1] + f', "version": "{_CANARY}"}}')
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    refused = f"{error}the mapping is refused: a key written twice at version\n"
-    assert capsys.readouterr().err == refused
-    path = _mapping_file(tmp_path, {**raw, "list": {**raw["list"], "lag_s": _CANARY}})
+    assert capsys.readouterr().err == f"{refused}$: a key written twice at version (invalid)\n"
+    path.write_text(json.dumps({**raw, "list": {**raw["list"], "lag_s": _CANARY}}))
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
     err = capsys.readouterr().err
-    assert err.startswith(f"{error}the mapping is refused: ") and "list.lag_s" in err
+    assert err == f"{refused}$.list.lag_s: Input should be a valid integer (invalid)\n"
     assert _CANARY not in err
 
     path = _mapping_file(tmp_path, raw)

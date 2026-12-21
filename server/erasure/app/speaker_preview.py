@@ -382,10 +382,10 @@ async def _resolve(
 ) -> _Ids:
     """The person's ids: the chat member ids given, every one S8 read beside an email and
     every one a workspace's lookup found in the namespaces `searched`, none the request
-    leaves out; with every workspace that answered asked each one's name, side by side, by
-    `deadline`. A chat source whose workspace did not answer, or whose names pass was not
-    read in full, reads no names: a member id may be one of its members, so whether it has
-    a name in that namespace is not known."""
+    leaves out. Each workspace that answered and that a namespace in `searched` reads is
+    asked every id's name, side by side, by `deadline`. A chat source whose workspace did
+    not answer, or whose names pass was not read in full, reads no names: a member id may
+    be one of its members, so whether it has a name in that namespace is not known."""
     left_out = frozenset(input.identifiers.left_out_slack_user_ids)
     kept = [r for r in stored_rows if r.namespace in searched and r.id not in left_out]
     stored: dict[str, set[str]] = {}
@@ -400,7 +400,12 @@ async def _resolve(
         looked_up.setdefault(f.email.lower(), set()).update(f.member_ids)
     found = sm.resolve(emails, looked_up, _given(input.identifiers.slack_user_ids), stored)
     ids = sorted(found)
-    spaces = slack.spaces if ids else ()
+    # Only a workspace that a searched namespace reads is asked: one read only by namespaces
+    # left unsearched would spend upstream budget and give an id a name from outside the
+    # answer.
+    spaces = (
+        [sp for sp in slack.spaces if any(ns in searched for ns, _ in sp.sources)] if ids else []
+    )
     answers = await asyncio.gather(
         *(person_directory.member_names(sp, ids, deadline=deadline) for sp in spaces)
     )
@@ -500,6 +505,12 @@ async def speaker_preview(
     org, given = input.org, input.identifiers
     person = sm.ClearPerson.of(given.emails, given.slack_user_ids, given.speaker_names)
     emails = sorted(person.emails)
+    # From the call's start, S0 included: no namespace block starts after `deadline`, and
+    # the upstream lookups end by `lookups_by`, LOOKUP_S in. That one is read from
+    # time.monotonic(), which the Slack calls compare it with, so a test's `clock` moves
+    # the blocks' deadline alone.
+    deadline = clock() + PREVIEW_DEADLINE_S
+    lookups_by = time.monotonic() + LOOKUP_S
     reach = await _authorized_namespaces(input, caller)
     logins = _logins(input)
     # Only an entry whose history is read from the code host names its authors by login;
@@ -509,11 +520,6 @@ async def speaker_preview(
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
     _check_named(input, namespaces)
-    # No namespace block starts after `deadline`; the upstream lookups end by `lookups_by`,
-    # LOOKUP_S in. That one is read from time.monotonic(), which the Slack calls compare
-    # it with, so a test's `clock` moves the blocks' deadline alone.
-    deadline = clock() + PREVIEW_DEADLINE_S
-    lookups_by = time.monotonic() + LOOKUP_S
     stored, cut = await docs.stored_ids(org, namespaces, emails) if emails else ([], frozenset())
     # A namespace whose stored ids S8 did not read in full is left unsearched, and none of
     # its ids keys another; so is one whose ids would take the request past its bound.
