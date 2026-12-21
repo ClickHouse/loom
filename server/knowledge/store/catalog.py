@@ -1133,17 +1133,17 @@ class IndexEntry:
 
 async def read_index(
     org: str, namespace: str, *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], IndexEntry]:
+) -> tuple[dict[tuple[str, str], IndexEntry], bool]:
     """{(card_type, card_key): its newest row} of the namespace's index, tombstones
-    included and its marker row left out, at most INDEX_READ_MAX rows."""
+    included, at most INDEX_READ_MAX rows, and whether it holds the namespace's marker
+    row, which the map leaves out: no reader takes the marker as a card."""
     rows = await (ch or _default_client()).query_all(
         "SELECT card_type, card_key, name, source_id, item_key, line_sha256, model,"
         f" length(embedding) AS dim, removed, written_at FROM {TABLE_INDEX} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND card_type != {marker:String} LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "marker": MARKER_TYPE, "n": INDEX_READ_MAX},
+        " WHERE org = {org:String} AND namespace = {ns:String} LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "n": INDEX_READ_MAX},
     )
-    return {
+    entries = {
         (str(r["card_type"]), str(r["card_key"])): IndexEntry(
             card_type=str(r["card_type"]),
             card_key=str(r["card_key"]),
@@ -1158,6 +1158,24 @@ async def read_index(
         )
         for r in rows
     }
+    return entries, entries.pop((MARKER_TYPE, ""), None) is not None
+
+
+async def live_lines(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{namespace: its live lines} of those of `namespaces` that hold one, read on the
+    table's key prefix: a tombstone and the marker are no live line."""
+    if not namespaces:
+        return {}
+    names = sorted(set(namespaces))
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, count() AS lines FROM {TABLE_INDEX} FINAL"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
+        " GROUP BY namespace LIMIT {n:UInt32}",
+        params={"org": org, "ns": names, "n": len(names)},
+    )
+    return {str(r["namespace"]): int(r["lines"]) for r in rows}
 
 
 async def indexed_namespaces(

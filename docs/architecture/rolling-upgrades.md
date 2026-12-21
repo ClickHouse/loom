@@ -13295,7 +13295,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   unknown tool unless it lists it (`fetch_tool_rename_across`, rule 457);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
-  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 603);
+  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 604);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

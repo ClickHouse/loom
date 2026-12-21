@@ -606,12 +606,15 @@ model or emitted width changed, inside the pass, in batches of 64; it starts no 
 started before then can run past it, and the next pass embeds the rest. A namespace not
 started by then marks the pass behind. Each refresh writes the namespace's marker row
 (card type `refresh`, no line and no vector, written as removed so no search reads it)
-with its time, whether a line changed or not and whether its embedding finished or
-failed; the table's key keeps one marker a namespace, and a namespace whose index holds no
-other row loses its marker. The lane takes a namespace with no marker first, then the
-others by their marker's time, the oldest first and by name among equals, so a pass with
-time for four refreshes takes the four namespaces refreshed longest ago, and n namespaces
-are each refreshed within ceil(n / 4) such passes. The order is read from the index table,
+with its time, whether a line changed or not and whether its cards' read or its embedding
+finished or failed, so a namespace that keeps failing waits its turn too; the table's key
+keeps one marker a namespace, and a refresh that leaves a namespace no other row deletes
+its marker, when it has one. The refresh that a source's add or removal or a card's edit
+starts waits up to the index lease's 60-second TTL for a refresh the lane is running, so
+the change is not lost behind that refresh's marker. The lane takes a namespace with no
+marker first, then the others by their marker's time, the oldest first and by name among
+equals, so a pass with time for four refreshes takes the four namespaces refreshed longest
+ago, and n namespaces are each refreshed within ceil(n / 4) such passes. The order is read from the index table,
 so the lane keeps nothing in the worker's cursor, which the release leg's walk uses.
 Nothing is read or written until every live replica runs the index table's migration. A
 refresh that fails is noted on the pass and keeps the lines it had; it marks no owner's

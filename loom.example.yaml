@@ -4420,9 +4420,7 @@ settings:
   # mcp_loom_search_knowledge_min_similarity: 0.3
 
   # Whether search.query's first page carries the `catalog` section, the catalogue cards
-  # the query names or means. Off: a search that names no `sections` answers without it,
-  # and one that names `catalog` gets it skipped as not configured. The governance pass
-  # keeps the index current either way. [live]
+  # the query names or means. [live]
   # mcp_loom_search_catalog_enabled: true
 
   # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card

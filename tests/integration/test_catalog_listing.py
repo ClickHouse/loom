@@ -99,7 +99,7 @@ async def test_adding_a_source_leaves_every_listing_byte_identical(
     # The index refresh the add started beside its answer.
     assert await background.drain_task_sets(timeout_s=60)
     with own_write_reads():
-        index = await catalog_store.read_index(org, ns)
+        index, _ = await catalog_store.read_index(org, ns)
     assert [(key, entry.removed) for key, entry in index.items()] == [(("source", NAME), False)]
 
     listed = await post(served, viewer, "knowledge.catalog", {"org": org, "namespace": ns})

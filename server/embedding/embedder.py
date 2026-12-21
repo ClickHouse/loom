@@ -297,9 +297,9 @@ def effective_embedding_dim() -> int:
 
 
 async def emitted_embedding_dim() -> int:
-    """The width the embedder emits, probed by the first call of a process that did not
-    probe at boot (the workers child, or a web process whose boot probe failed); the
-    configured width while the probe fails."""
+    """The width the embedder emits. A process that did not probe at boot (the workers
+    child, or a web process whose boot probe failed) probes at its first call, and again
+    at each call while the probe fails, which answers the configured width."""
     if _probed_dim is None:
         await probe_embedding_dim()
     return effective_embedding_dim()

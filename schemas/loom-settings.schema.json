@@ -5184,7 +5184,7 @@
         "mcp_loom_search_catalog_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Whether search.query's first page carries the `catalog` section, the catalogue cards the query names or means. Off: a search that names no `sections` answers without it, and one that names `catalog` gets it skipped as not configured. The governance pass keeps the index current either way."
+          "description": "Whether search.query's first page carries the `catalog` section, the catalogue cards the query names or means."
         },
         "mcp_loom_search_catalog_min_similarity": {
           "default": 0.3,

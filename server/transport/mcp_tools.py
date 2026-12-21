@@ -1483,8 +1483,8 @@ def _knowledge_hit_lines(
 
 
 CATALOG_HEADER = (
-    "Catalogue cards (where to look, not answers; fetch the address that ends a line to "
-    "read the card):"
+    "Catalogue cards (where to look, not answers; a card is read by knowledge.get of its "
+    "`source_uri`, the address that ends its line, and its `namespace`):"
 )
 
 

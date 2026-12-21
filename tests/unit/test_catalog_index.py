@@ -7,6 +7,7 @@ reads nothing while the lease is held or the fleet is behind."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal, leases
+from server.core import background, governance_journal, leases
 from server.core.datetimes import utc_now
 from server.embedding import embedder as embedder_mod
 from server.knowledge.app import catalog, catalog_leg, catalog_section
@@ -49,9 +50,7 @@ class _IndexCH(RecordingCH):
     def _final(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         newest: dict[tuple[str, str], dict[str, Any]] = {}
         for r in self.stored:
-            if (r["org"], r["namespace"]) == (params["org"], params["ns"]) and (
-                r["card_type"] != params["marker"]
-            ):
+            if (r["org"], r["namespace"]) == (params["org"], params["ns"]):
                 newest[(r["card_type"], r["card_key"])] = r
         return [r | {"dim": len(r["embedding"])} for r in newest.values()]
 
@@ -417,9 +416,8 @@ async def test_each_refresh_writes_the_namespaces_marker_and_no_read_takes_it_as
         "",
         [],
     )
-    [read] = world.ch.statements("length(embedding) AS dim")
-    assert "card_type != {marker:String}" in read.sql
-    assert read.params["marker"] == catalog_store.MARKER_TYPE
+    have, marked = await catalog_store.read_index(ORG, NS)
+    assert marked and sorted(have) == [("source", "chat"), ("source", "handbook")]
 
 
 async def test_a_namespace_whose_index_holds_no_row_loses_its_marker(world: _World) -> None:
@@ -437,6 +435,73 @@ async def test_a_namespace_whose_index_holds_no_row_loses_its_marker(world: _Wor
     assert marker.params["keys"] == [(catalog_store.MARKER_TYPE, "")]
     assert world.ch.markers() == [] and world.ch.stored == []
     assert await catalog_store.indexed_namespaces() == {}
+
+
+async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace never indexed whose cards' read fails writes no marker, or
+    sends a delete for a marker it does not have: it would come first in every pass's lane,
+    ahead of the namespaces behind it. Once its cards read as none, its marker goes, and a
+    namespace with no row and no line sends nothing but its read."""
+    readable = catalog.index_lines
+
+    async def unreadable(org: str, namespace: str) -> list[IndexLine]:
+        raise RuntimeError("the source registry did not answer")
+
+    monkeypatch.setattr(catalog, "index_lines", unreadable)
+    with pytest.raises(RuntimeError):
+        await _refresh()
+    [marker] = world.ch.markers()
+    assert world.ch.statements("DELETE FROM") == [] and world.ch.rows() == []
+    assert await catalog_store.indexed_namespaces() == {(ORG, NS): marker["written_at"]}
+    monkeypatch.setattr(catalog, "index_lines", readable)
+    world.lines = []
+    world.ch.calls.clear()
+    await _refresh()
+    [purge] = world.ch.statements("DELETE FROM")
+    assert purge.params["keys"] == [(catalog_store.MARKER_TYPE, "")]
+    assert world.ch.markers() == [] and world.ch.stored == []
+    world.ch.calls.clear()
+    await _refresh()
+    [read] = world.ch.calls
+    assert "length(embedding) AS dim" in read.sql
+
+
+async def test_the_refresh_a_change_starts_waits_for_a_refresh_holding_the_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refresh a source's add or removal or a card's edit starts gives up on
+    a held lease: the governance refresh holding it read the cards before the change and
+    writes its marker after, so the change would wait a whole round of the lane."""
+    lease = catalog_section.index_lease(ORG, NS)
+    freed = asyncio.Event()
+    waited: list[float] = []
+
+    @asynccontextmanager
+    async def cluster_lease(
+        name: str, *, ttl_s: float, wait_s: float = 0.0, **_: Any
+    ) -> AsyncIterator[None]:
+        waited.append(wait_s)
+        if name in world.held:
+            if not wait_s:
+                raise leases.LeaseBusy(name)
+            await freed.wait()
+        world.held.add(name)
+        try:
+            yield
+        finally:
+            world.held.discard(name)
+
+    monkeypatch.setattr(catalog_section.leases, "cluster_lease", cluster_lease)
+    world.held.add(lease)  # the lane's refresh of the namespace
+    catalog_section.start_refresh(ORG, NS)
+    await asyncio.sleep(0.05)
+    assert world.reads == 0 and waited == [catalog_section.INDEX_LEASE_TTL_S]
+    world.held.discard(lease)
+    freed.set()
+    assert await background.drain_task_sets(timeout_s=5)
+    assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
 
 
 async def test_every_namespace_is_refreshed_within_its_share_of_passes(

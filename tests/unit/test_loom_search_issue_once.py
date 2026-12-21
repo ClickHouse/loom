@@ -183,8 +183,12 @@ def _install(monkeypatch: pytest.MonkeyPatch, links: list[str | None]) -> None:
     async def catalog(*_args: Any, **_kwargs: Any) -> tuple[list[Any], None]:
         return [], None
 
+    async def catalog_lines(org: str, namespaces: Any) -> dict[str, int]:
+        return dict.fromkeys(namespaces, 1)
+
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(catalog_section, "search", catalog)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
     monkeypatch.setattr(knowledge_search, "run_checked_search", leaf)
     monkeypatch.setattr("server.memory.app.loom_search.plan.prepare", prepare)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)

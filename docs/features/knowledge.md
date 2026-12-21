@@ -2397,10 +2397,12 @@ leaves it as it is.
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
   default), so a source kept in a collection is a hit of a search addressed to a memory
   namespace; under `this`, the addressed namespace, and for a collection the collections
-  inside it the caller reads. It compares the lines of 32 of them at most, the addressed
-  one first: a trim, so its leg stays `searched` and names the rest (`namespace_bound`),
-  and the answer stays complete. When the fan-out itself left namespaces unread, the leg
-  is `partial` (`fanout_limit`), as the knowledge leg is, and names those too.
+  inside it the caller reads. It compares 64,000 lines at most: the namespaces that hold
+  lines are taken in the fan-out's order, the addressed one first, while their lines fit,
+  which 32 full namespaces do. That bound is a trim, so its leg stays `searched` and names
+  the namespaces past it (`namespace_bound`), and the answer stays complete. When the
+  fan-out itself left namespaces unread, the leg is `partial` (`fanout_limit`), as the
+  knowledge leg is, and names those too.
 - The section runs on the first page of a search that names no `sections`, or names
   `catalog` among them, and not on a later page or at another time (`known_as_of`,
   `as_of`). It runs beside the other sections, so it adds time to an answer only when it
@@ -2412,9 +2414,10 @@ leaves it as it is.
   skipped (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
-- The lines and their vectors are refreshed when a card's text changes, when a source is
-  added or removed, and by the governance worker's passes, which take the namespaces
-  refreshed longest ago first (its
+- The lines and their vectors are refreshed when a card's text changes or a source is
+  added or removed, after any refresh of the namespace the governance worker is running,
+  and by the governance worker's passes, which take the namespaces refreshed longest ago
+  first (its
   [index lane](../architecture/source-governance.md#card-tags)). A line is embedded again
   only when its text, the embedding model or the width the model emits changed, and a
   refresh that fails keeps the lines it had. A removed card's line is hidden at once and

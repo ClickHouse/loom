@@ -330,6 +330,7 @@ async def test_a_failed_embed_keeps_the_namespaces_the_fanout_left_unread(
 
     monkeypatch.setattr(catalog_section, "bounded_embed", timeout)
     index.on("lexical FROM", [])
+    _lines_held(index, {NS: 1})
     _knowledge_fanout(monkeypatch, [], ["archive", "legal"])
     plan = replace(_plan(query="chat"), namespace_scope="all_mine")
     result = await catalog_section.CatalogSection().run(plan)
@@ -358,39 +359,89 @@ def _knowledge_fanout(
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", fanout)
 
 
+def _lines_held(index: RecordingCH, held: dict[str, int]) -> None:
+    """The live lines each namespace of `held` holds, as the section's scope reads them;
+    one not named holds none."""
+
+    def counted(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"namespace": ns, "lines": held[ns]} for ns in params["ns"] if ns in held]
+
+    index.on("count() AS lines", counted)
+
+
+async def _embedded(*_args: Any) -> list[float]:
+    return [1.0, 0.0]
+
+
 async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the section reads the memory fan-out: a source kept in a collection,
-    which the knowledge section reads from a memory namespace, would never be a hit. Past
-    SCOPE_MAX namespaces the rest are named in the leg, which stays searched
-    (`namespace_bound`) unless the fan-out left namespaces unread, which it names too."""
-
-    async def embedded(*_args: Any) -> list[float]:
-        return [1.0, 0.0]
-
-    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    which the knowledge section reads from a memory namespace, would never be a hit. A
+    namespace of the fan-out that holds no line is not read."""
+    monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
     kept = "col-handbooks"
     world.sources[kept] = [replace(FOLDERS, namespace=kept)]
     world.readable.add(kept)
     line = {"card_type": "source", "card_key": "handbook", "name": "handbook"}
     index.on("similarity", _rows(line | {"namespace": kept, "similarity": 0.6, "exact": False}))
-    _knowledge_fanout(monkeypatch, [kept])
+    held = {NS: 3, kept: 1}
+    _lines_held(index, held)
+    _knowledge_fanout(monkeypatch, [kept, "col-empty"])
     plan = replace(_plan(query="travel policy"), namespace_scope="all_mine")
     result = await catalog_section.CatalogSection().run(plan)
-    assert index.statements("knowledge_catalog_index")[-1].params["ns"] == sorted([NS, kept])
+    [counted] = index.statements("count() AS lines")
+    assert counted.params["ns"] == sorted([NS, kept, "col-empty"])
+    assert index.statements("similarity")[-1].params["ns"] == sorted([NS, kept])
     assert [(h.namespace, h.name) for h in result.value["results"]] == [(kept, "handbook")]
     assert (result.leg.state, result.leg.namespaces) == ("searched", None)
-    many = [f"col-{n:02}" for n in range(catalog_section.SCOPE_MAX)]
-    _knowledge_fanout(monkeypatch, many)
+    held.clear()  # no namespace holds a line: nothing to embed or read
+    asked: list[str] = []
+
+    async def embedding(_embedder: Any, query: str) -> list[float]:
+        asked.append(query)
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedding)
+    index.calls.clear()
     result = await catalog_section.CatalogSection().run(plan)
-    read = index.statements("knowledge_catalog_index")[-1].params["ns"]
-    assert read == sorted([NS, *many[:-1]])
-    leg = result.leg
-    assert (leg.state, leg.reason, leg.namespaces) == ("searched", "namespace_bound", many[-1:])
-    _knowledge_fanout(monkeypatch, many, ["far"])
+    assert asked == [] and index.statements("similarity") == []
+    assert (result.value["results"], result.leg.state) == ([], "searched")
+
+
+async def test_the_sections_bound_is_one_of_lines_not_of_namespaces(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the section bounds its read by a count of namespaces: a source kept in
+    the 40th namespace of the fan-out would never be a hit while the answer says it is
+    complete. Past SCOPE_LINES_MAX lines, the namespaces that hold the rest are named in
+    the leg, which stays searched (`namespace_bound`) unless the fan-out left namespaces
+    unread, which it names too."""
+    monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
+    fanned = [NS, *(f"col-{n:02}" for n in range(39))]
+    far = fanned[39]
+    world.sources[far] = [replace(FOLDERS, namespace=far)]
+    world.readable.add(far)
+    line = {"card_type": "source", "card_key": "handbook", "name": "handbook"}
+    index.on("similarity", _rows(line | {"namespace": far, "similarity": 0.6, "exact": False}))
+    held = dict.fromkeys(fanned, 5)
+    _lines_held(index, held)
+    _knowledge_fanout(monkeypatch, fanned[1:])
+    plan = replace(_plan(query="travel policy"), namespace_scope="all_mine")
+    result = await catalog_section.CatalogSection().run(plan)
+    assert index.statements("similarity")[-1].params["ns"] == sorted(fanned)
+    assert [(h.namespace, h.name) for h in result.value["results"]] == [(far, "handbook")]
+    assert (result.leg.state, result.leg.reason, result.leg.namespaces) == ("searched", None, None)
+    full = catalog_section.INDEX_LINES_MAX
+    held.update(dict.fromkeys(fanned, full))
+    fit = catalog_section.SCOPE_LINES_MAX // full
     leg = (await catalog_section.CatalogSection().run(plan)).leg
-    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "fanout_limit", [many[-1], "far"])
+    assert index.statements("similarity")[-1].params["ns"] == sorted(fanned[:fit])
+    assert (leg.state, leg.reason, leg.namespaces) == ("searched", "namespace_bound", fanned[fit:])
+    _knowledge_fanout(monkeypatch, fanned[1:], ["far"])
+    leg = (await catalog_section.CatalogSection().run(plan)).leg
+    assert (leg.state, leg.reason) == ("partial", "fanout_limit")
+    assert leg.namespaces == [*fanned[fit:], "far"]
 
 
 async def test_the_similarity_floor_is_the_live_setting(

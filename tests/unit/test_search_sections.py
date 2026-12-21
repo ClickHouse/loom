@@ -12,7 +12,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -361,6 +361,8 @@ class _Reads:
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
+    # The live catalogue lines each namespace holds; one not named holds a line.
+    catalog_lines: dict[str, int] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -422,7 +424,11 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def catalog(*_args: Any, **_kwargs: Any) -> tuple[list[Any], None]:
         return [], None
 
+    async def catalog_lines(org: str, namespaces: Sequence[str]) -> dict[str, int]:
+        return {ns: got.catalog_lines.get(ns, 1) for ns in namespaces}
+
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
     monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
@@ -719,9 +725,9 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
 async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its_gap_recorded(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a knowledge fan-out past the catalogue's namespace bound leaves its leg
-    partial: every search over that many namespaces would answer incomplete and record no
-    gap when nothing answers it. The leg names the namespaces it left out."""
+    """Fails when a knowledge fan-out past the catalogue's line bound leaves its leg
+    partial: every search over that many lines would answer incomplete and record no gap
+    when nothing answers it. The leg names the namespaces it left out."""
     from server.knowledge.app import gaps as gaps_app
     from server.memory.app.loom_search import handler
     from server.settings import settings
@@ -732,6 +738,8 @@ async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its
         return fanned, []
 
     misses: list[dict[str, Any]] = []
+    full = catalog_section.INDEX_LINES_MAX
+    reads.catalog_lines = dict.fromkeys(fanned, full)
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
     monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
@@ -740,7 +748,7 @@ async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its
     payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
     [leg] = [leg for leg in cov.legs if leg.leg == "catalog"]
     assert (leg.state, leg.reason) == ("searched", "namespace_bound")
-    assert leg.namespaces == fanned[catalog_section.SCOPE_MAX :]
+    assert leg.namespaces == fanned[catalog_section.SCOPE_LINES_MAX // full :]
     done = finish_coverage(cov, empty=True, view="summary")
     assert done.complete
     handler._record_gap_miss(plan, payload, done)

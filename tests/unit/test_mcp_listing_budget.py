@@ -231,6 +231,7 @@ _CATALOGUE_READERS = (
     ("server.knowledge.store.catalog", "read_stats"),
     ("server.knowledge.store.catalog", "newest_clocks_of"),
     ("server.knowledge.store.catalog", "read_index"),
+    ("server.knowledge.store.catalog", "live_lines"),
     ("server.knowledge.store.catalog", "search_index"),
     ("server.knowledge.app.catalog", "cards_for"),
     ("server.knowledge.app.catalog", "provided_cards"),

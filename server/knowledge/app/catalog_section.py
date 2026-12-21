@@ -82,9 +82,6 @@ ROUTE = "catalog.index.refresh"
 SECTION = "catalog"
 FETCH_OP = "knowledge.get"
 CANDIDATE_MAX = 200  # not a setting: index rows one section read ranks
-# not a setting: namespaces of the knowledge fan-out one section read compares, the
-# addressed one first; the leg names the rest as a trim (`namespace_bound`)
-SCOPE_MAX = 32
 CARDS_PER_HIT = 3  # not a setting: ranked rows read as cards per hit asked, for those not shown
 NAMES_MAX = 32  # not a setting: the query's words matched as source names, and as shared words
 TERM_MIN = 3  # not a setting: a shorter word orders no line
@@ -92,6 +89,10 @@ INDEX_EMBED_BATCH = 64  # not a setting: lines one embed call takes
 # not a setting: lines of one namespace, its cards' own first; past it the rest is not
 # indexed, which bounds the vectors one search compares in the namespace
 INDEX_LINES_MAX = 2_000
+# not a setting: live lines one section read compares, 32 namespaces' worth: the namespaces
+# of the knowledge fan-out that hold lines are taken in its order while their lines fit, and
+# the leg names the rest as a trim (`namespace_bound`)
+SCOPE_LINES_MAX = 32 * INDEX_LINES_MAX
 TOMBSTONE_KEEP_DAYS = 30  # not a setting: a removed card's line is purged this long after removal
 PURGE_KEYS_MAX = 1_000  # not a setting: keys one purge statement names
 INDEX_LEASE_TTL_S = 60  # not a setting: how long the lease of a refresher that died holds on
@@ -225,17 +226,18 @@ class CatalogSection:
 
 @dataclass(frozen=True, slots=True)
 class Scope:
-    namespaces: list[str]  # those the section reads
-    trimmed: list[str]  # those of the fan-out past SCOPE_MAX
+    namespaces: list[str]  # those the section reads: each holds a live line
+    trimmed: list[str]  # those holding lines past SCOPE_LINES_MAX
     unread: list[str]  # those the knowledge fan-out's limit left out
 
 
 async def scope(plan: SearchPlan) -> Scope:
-    """The namespaces the section reads and those it leaves out: the knowledge section's
-    scope (`knowledge_search.resolve_search`: the fan-out of
+    """The namespaces the section reads and those it leaves out, of the knowledge
+    section's scope (`knowledge_search.resolve_search`: the fan-out of
     `knowledge_search_fanout_kinds`, which reaches the collections a source may be kept
-    in, or a collection and the collections inside it under `this`), at most SCOPE_MAX
-    of it in its order."""
+    in, or a collection and the collections inside it under `this`). Those that hold a
+    live line are taken in its order while their lines total SCOPE_LINES_MAX at most; the
+    rest of them are trimmed, and one with no line is not read."""
     request = await resolve_search(
         KnowledgeSearchInput(
             org=plan.org,
@@ -244,15 +246,27 @@ async def scope(plan: SearchPlan) -> Scope:
             namespace_scope=plan.namespace_scope,
         )
     )
-    read = list(request.namespaces)
-    return Scope(read[:SCOPE_MAX], read[SCOPE_MAX:], list(request.skipped))
+    held = await catalog_store.live_lines(plan.org, request.namespaces)
+    taken: list[str] = []
+    trimmed: list[str] = []
+    lines = 0
+    for ns in dict.fromkeys(n for n in request.namespaces if held.get(n)):
+        if trimmed or lines + held[ns] > SCOPE_LINES_MAX:
+            trimmed.append(ns)
+        else:
+            taken.append(ns)
+            lines += held[ns]
+    return Scope(taken, trimmed, list(request.skipped))
 
 
 async def search(
     org: str, namespaces: Sequence[str], query: str, *, top_k: int
 ) -> tuple[list[CatalogSearchHit], str | None]:
     """At most `top_k` hits of `query` over `namespaces`, as the request's principal is
-    shown them, and the error code of an embed that failed (None when it did not)."""
+    shown them, and the error code of an embed that failed (None when it did not). No
+    namespace, nothing embedded."""
+    if not namespaces:
+        return [], None
     (whole, names), shared = exact_names(query), terms(query)
     floor = float(settings.mcp_loom_search_catalog_min_similarity)
     embedder = get_embedder()
@@ -368,7 +382,12 @@ async def index_leases(
 
 
 async def refresh_index(
-    org: str, namespace: str, *, stop_at: float | None = None, retired: bool = False
+    org: str,
+    namespace: str,
+    *,
+    stop_at: float | None = None,
+    retired: bool = False,
+    wait_s: float = 0.0,
 ) -> bool:
     """The namespace's index brought to its cards under its index lease, embedding until
     REFRESH_BOUND_S from now or `stop_at` (monotonic), whichever is first. A `retired`
@@ -376,14 +395,16 @@ async def refresh_index(
     a tombstone, with no card read and nothing embedded. Its directory row is read again
     under the lease, and a namespace active again by then is refreshed as one. False, with
     nothing read, until every live replica runs the index table's migration, and while
-    another refresh holds the lease. A read, an embed or a write that fails raises,
-    keeping the lines written so far."""
+    another refresh holds the lease past `wait_s`. A read, an embed or a write that fails
+    raises, keeping the lines written so far."""
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
         if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
         bound = time.monotonic() + REFRESH_BOUND_S
         try:
-            async with leases.cluster_lease(index_lease(org, namespace), ttl_s=INDEX_LEASE_TTL_S):
+            async with leases.cluster_lease(
+                index_lease(org, namespace), ttl_s=INDEX_LEASE_TTL_S, wait_s=wait_s
+            ):
                 stop = bound if stop_at is None else min(bound, stop_at)
                 # The caller read the directory row before the lease: a namespace restored
                 # since has its cards again.
@@ -413,10 +434,10 @@ async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -
     then the namespace's marker (`_mark`): written again whether the lines changed, the
     embedding ran out of time or a read or an embed failed, so the next pass takes the
     namespaces refreshed longest ago first and one that keeps failing waits its turn."""
-    have = await catalog_store.read_index(org, namespace)
-    # Whether the index keeps a row of the namespace besides its marker: until the lines
-    # are read, whether it had one.
-    held = bool(have)
+    have, marked = await catalog_store.read_index(org, namespace)
+    # Whether the index keeps a row of the namespace besides its marker. A failed attempt
+    # writes the marker, which records it, so it holds until the refresh knows.
+    held = True
     try:
         lines = [] if retired else (await catalog.index_lines(org, namespace))[:INDEX_LINES_MAX]
         want = {(line.card_type, line.card_key): line for line in lines}
@@ -437,15 +458,18 @@ async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -
         held = bool(want) or bool(have.keys() - set(purged))
         await _embed(org, namespace, want, have, stop_at)
     finally:
-        await _mark(org, namespace, held=held)
+        await _mark(org, namespace, held=held, marked=marked)
 
 
-async def _mark(org: str, namespace: str, *, held: bool) -> None:
+async def _mark(org: str, namespace: str, *, held: bool, marked: bool) -> None:
     """The namespace's marker written with the refresh's time while its index `held` a
-    line or a tombstone, else purged: a namespace whose index holds no row leaves the
-    lane, unless an active source of it lists it there."""
+    line or a tombstone, or the refresh failed, else purged when it is `marked`: a
+    namespace whose index holds no row leaves the lane, unless an active source of it
+    lists it there."""
     if held:
         await catalog_store.write_index([catalog_store.index_marker(org, namespace)])
+        return
+    if not marked:
         return
     with governance_journal.not_journalled("knowledge.catalog_index_purge"):
         await catalog_store.purge_index_tombstones(
@@ -518,7 +542,9 @@ async def _write(
 
 async def _refresh_noted(org: str, namespace: str) -> None:
     try:
-        await refresh_index(org, namespace)
+        # A governance refresh holding the lease read the cards before the change: this
+        # one waits for it, or the change would wait a whole lane round.
+        await refresh_index(org, namespace, wait_s=INDEX_LEASE_TTL_S)
     except Exception as e:  # noqa: BLE001 — a failed refresh keeps the old lines; the governance pass refreshes again
         log.warning("catalogue index: not refreshed after a change: %s", error_kind(e))
 
