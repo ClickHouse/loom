@@ -39686,10 +39686,11 @@ class SearchQueryOutput(TypedDict, total=False):
 
 
 class LiveSearchResults(TypedDict, total=False):
-    "Connected-source results returned only in this response."
+    "Connected-source hits and live-source rows returned only in this response."
 
     live: NotRequired[Literal[True]]
     results: NotRequired[list["LiveSearchHit"]]
+    rows: NotRequired[list["LiveRowHit"]]
 
 
 class LiveSearchHit(TypedDict, total=False):
@@ -39702,6 +39703,19 @@ class LiveSearchHit(TypedDict, total=False):
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
     source_class: NotRequired[Literal["external"]]
+
+
+class LiveRowHit(TypedDict, total=False):
+    "One row a live source's search operation answered."
+
+    op: Required[str]
+    namespace: Required[str]
+    source: Required[str]
+    id: Required[str]
+    title: Required[str]
+    url: Required[str]
+    content: NotRequired[str]
+    live: NotRequired[Literal[True]]
 
 
 SearchSection = dict[str, Any]

@@ -12,6 +12,10 @@ An operation's catalogue line names it, its title, the first sentence of its des
 its parameters and its tags. It holds no probe state: a probe that flips changes no line,
 so nothing is embedded again.
 
+A search operation joins the live legs of a search (`joins_search`) when the search's
+words alone can call it, and its card ranks it among a source's search operations
+(`card_rank`).
+
 No I/O.
 """
 
@@ -28,6 +32,7 @@ from server.live.domain import schema_text
 from server.live.domain.model import Operation
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.domain.spec import CARD_COLUMN_TEXT_MAX, CARD_DESCRIPTION_MAX
+from server.live.domain.sqltext import words
 
 # The address prefix of every schema card, at which the knowledge plane refuses every
 # writer but the cards writer (`server.knowledge.domain.sources.require_live_card_writer`).
@@ -45,6 +50,20 @@ SAMPLED: Final = "values seen in a sample of the table"
 # Why a value column is not indexed.
 NOT_FINISHED: Final = "the read did not finish"
 TOO_LONG: Final = f"values longer than {VALUE_MAX_CHARS} characters"
+
+
+# The columns a search operation answers each hit in, as a search reads them; its
+# `EXCERPT_COLUMN`, when it answers one, is the hit's excerpt.
+SEARCH_COLUMNS: Final = ("id", "title", "url")
+EXCERPT_COLUMN: Final = "content"
+# The string parameter a search operation takes the search's words in.
+SEARCH_PARAM: Final = "query"
+# A search hit's bounds: a row with a longer id or link is not served, and a longer title
+# or excerpt is cut.
+HIT_ID_MAX: Final = 1024
+HIT_TITLE_MAX: Final = 1024
+HIT_URL_MAX: Final = 4096
+HIT_EXCERPT_MAX: Final = 200
 
 
 def too_many(most: int) -> str:
@@ -272,6 +291,26 @@ def op_line(namespace: str, source_name: str, op: Operation) -> str:
     if op.tags:
         parts.append("tags: " + ", ".join(op.tags))
     return clip(" ".join(" · ".join(parts).split()), INDEX_LINE_MAX)
+
+
+def joins_search(op: Operation) -> bool:
+    """Whether `op` runs in the live legs of a search: a `search` operation answering the
+    `id`, `title` and `url` columns that takes the search's words as its `query` string,
+    every other parameter optional and outside a time range, so the words alone call it."""
+    return (
+        op.kind == "search"
+        and set(SEARCH_COLUMNS) <= {name for name, _ in op.columns}
+        and any(p.name == SEARCH_PARAM and p.type == "string" for p in op.params)
+        and all(p.name == SEARCH_PARAM or not (p.required or p.pair) for p in op.params)
+    )
+
+
+def card_rank(asked: frozenset[str], op: Operation) -> tuple[int, int, str]:
+    """Where `op`'s card ranks for a search whose words are `asked` (`sqltext.words`),
+    lowest first: an operation whose id the search names, then the one whose title,
+    description and tags share more of its words, then by id."""
+    shared = asked & words(" ".join([op.title, op.description, *op.tags]))
+    return (0 if op.id in asked else 1, -len(shared), op.id)
 
 
 def drift_text(identifier: str, address: str, obj: str) -> str:

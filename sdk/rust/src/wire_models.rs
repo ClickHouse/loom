@@ -119494,6 +119494,40 @@ pub struct LiveSearchHit {
     pub source_class: LiveSearchHitSourceClass,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LiveRowHitLive;
+impl Serialize for LiveRowHitLive {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("true").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for LiveRowHitLive {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("true").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveRowHit {
+    pub op: String,
+    pub namespace: String,
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default = "default_live_row_hit_content")]
+    pub content: String,
+    #[serde(default = "default_live_row_hit_live")]
+    pub live: LiveRowHitLive,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSearchResults {
@@ -119501,6 +119535,8 @@ pub struct LiveSearchResults {
     pub live: LiveSearchResultsLive,
     #[serde(default = "default_live_search_results_results")]
     pub results: Vec<LiveSearchHit>,
+    #[serde(default = "default_live_search_results_rows")]
+    pub rows: Vec<LiveRowHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149725,6 +149761,15 @@ fn default_live_search_hit_source_class() -> LiveSearchHitSourceClass {
     serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_live_search_results_results() -> Vec<LiveSearchHit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_row_hit_content() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_row_hit_live() -> LiveRowHitLive {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_live_search_results_rows() -> Vec<LiveRowHit> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {

@@ -15909,6 +15909,26 @@ async def test_a_live_operation_outside_the_readers_audience_is_no_hit(
     assert address not in shown and f"`{NS}/{NAME}/errors_by_service`" in shown
 
 
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_search_operation_serves_no_row_outside_its_reach(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """A search operation only writers may call answers `search.query` with `live: true`
+    for a writer of its namespace (the positive control). A viewer of that namespace and a
+    writer of another get no row and no leg, and nothing of the source."""
+    from tests.integration.test_live_cards import NS, _live_legs, _live_search, _searchable
+
+    org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
+    writer = _live_targets.token(mint_test_token, org, NS, "writer")
+    rows = (await _live_search(served, writer, org, NS))["live"]["rows"]
+    assert [r["id"] for r in rows] == ["1"], rows
+    for role, ns in (("viewer", NS), ("writer", "other")):
+        bearer = _live_targets.token(mint_test_token, org, ns, role)
+        out = await _live_search(served, bearer, org, ns)
+        assert not (out.get("live") or {}).get("rows") and _live_legs(out) == {}, out
+        assert "errors.example.com" not in json.dumps(out), (role, ns)
+
+
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
 ) -> None:

@@ -22660,6 +22660,7 @@ export interface SearchQueryInput {
 export interface LiveSearchResults {
   live?: true;
   results?: LiveSearchHit[];
+  rows?: LiveRowHit[];
 }
 
 export interface LiveSearchHit {
@@ -22670,6 +22671,17 @@ export interface LiveSearchHit {
   content?: string;
   live?: true;
   source_class?: "external";
+}
+
+export interface LiveRowHit {
+  op: string;
+  namespace: string;
+  source: string;
+  id: string;
+  title: string;
+  url: string;
+  content?: string;
+  live?: true;
 }
 
 export interface SearchSection {

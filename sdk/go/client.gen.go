@@ -3236,6 +3236,9 @@ type LiveQueryOutput = wire.LiveQueryOutput
 // LiveReceipt is a model used by Loom operations.
 type LiveReceipt = wire.LiveReceipt
 
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit = wire.LiveRowHit
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 

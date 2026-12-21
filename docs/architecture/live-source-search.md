@@ -4,7 +4,9 @@
 Drive, Notion and Linear registrations. The default is false. Indexed retrieval,
 ranking, withholding and paging keep their existing paths; provider results join
 only the final response. No provider result becomes an indexed hit or an ingestion
-request.
+request. The same section also runs the search operations of the namespaces' live
+sources, which need none of the authority below
+([search operations](../features/live-queries.md#search-operations)).
 
 ## Authority and publication
 

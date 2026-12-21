@@ -13883,6 +13883,18 @@ type LiveReceipt struct {
 	Rows         int64                      `json:"rows"`
 }
 
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit struct {
+	Op        string  `json:"op"`
+	Namespace string  `json:"namespace"`
+	Source    string  `json:"source"`
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	URL       string  `json:"url"`
+	Content   *string `json:"content,omitempty"`
+	Live      *bool   `json:"live,omitempty"`
+}
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit struct {
 	ID          string  `json:"id"`
@@ -13898,6 +13910,7 @@ type LiveSearchHit struct {
 type LiveSearchResults struct {
 	Live    *bool            `json:"live,omitempty"`
 	Results *[]LiveSearchHit `json:"results,omitempty"`
+	Rows    *[]LiveRowHit    `json:"rows,omitempty"`
 }
 
 // LiveSourceAddInput is the request to live.source.add.

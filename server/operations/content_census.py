@@ -1428,6 +1428,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_loom_search:CatalogSearchSection.cut_off": "enum",
     "server.memory.api.models_loom_search:CatalogSearchSection.skipped": "enum",
     "server.memory.api.models_loom_search:DecisionQuoteHit.offset_text": "server_text",
+    "server.memory.api.models_loom_search:LiveRowHit.op": "address",
+    "server.memory.api.models_loom_search:LiveRowHit.source": "own_name",
     "server.memory.api.models_move:MemoryMoveOutput.advisories": "server_text",
     "server.memory.api.models_move:MemoryMoveOutput.sensitivity": "enum",
     "server.memory.api.models_pr_block:DecisionPrBlockOutput.degraded": "server_text",
