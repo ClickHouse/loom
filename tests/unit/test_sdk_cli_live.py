@@ -460,6 +460,29 @@ def test_calls_json_sends_the_calls_as_written_in_one_request(
     assert server.sent("live.query")[0]["namespace"] == "analytics"
 
 
+def test_calls_json_prints_a_table_with_its_constants_and_a_csv_text(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    columns = [["region", "String"], ["service", "String"], ["n", "UInt64"]]
+    table = _call(id="t", columns=columns, rows=[["checkout", 12], ["search", 3]])
+    table["constants"] = {"region": "eu"}
+    csv = _call(id="c", rows="service,n\r\ncheckout,12\r\n")
+    wired(ScriptedServer(live_query=[_answer(table, csv)]))
+    calls = [{"op": ADDRESS, "params": {}, "format": f} for f in ("table", "csv")]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(calls)))
+    code, out, _ = _live(capsys, "query", "--calls-json", "-")
+    assert code == 0
+    assert [line for line in out.splitlines() if not line.startswith("estimate")] == [
+        "t:",
+        "region  service   n",
+        "eu      checkout  12",
+        "eu      search    3",
+        "c:",
+        "service,n",
+        "checkout,12",
+    ]
+
+
 @pytest.mark.parametrize("held", ["{}", "[]", "[1]", "nope"])
 def test_calls_json_that_is_no_array_of_calls_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, held: str

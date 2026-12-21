@@ -514,13 +514,23 @@ def _column(column: object) -> str:
 
 def table_lines(call: Mapping[str, Any]) -> list[str]:
     """The call's rows under its column names, each cell on one line, the columns aligned.
-    A row is an object by column name or an array in column order."""
+    A row is an object by column name (format `objects`) or an array in column order
+    without the columns in `constants` (`table`), which are put back; a `csv` text prints
+    as it came, a line at a time."""
+    held = call.get("rows") or []
+    if isinstance(held, str):
+        return [_line(line) for line in held.splitlines()]
     names = [_column(c) for c in call.get("columns") or []]
-    rows = [
-        [_cell(row.get(n)) for n in names] if isinstance(row, Mapping) else list(map(_cell, row))
-        for row in call.get("rows") or []
-    ]
-    widths = [max([len(n), *(len(r[i]) for r in rows if i < len(r))]) for i, n in enumerate(names)]
+    constants = call.get("constants") or {}
+
+    def shown(row: Any) -> list[str]:
+        if isinstance(row, Mapping):
+            return [_cell(row.get(n)) for n in names]
+        values = iter(row)
+        return [_cell(constants[n] if n in constants else next(values, None)) for n in names]
+
+    rows = [shown(row) for row in held]
+    widths = [max([len(n), *(len(r[i]) for r in rows)]) for i, n in enumerate(names)]
 
     def joined(cells: Sequence[str]) -> str:
         return "  ".join(c.ljust(w) for c, w in zip(cells, widths, strict=False)).rstrip()

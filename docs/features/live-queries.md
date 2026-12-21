@@ -266,12 +266,16 @@ It prints the call's estimate when the source gave one, then its rows under thei
 names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
 and `--max-age-s` sends `max_age_s`. A call that answers no rows prints its `status`, its
 `reason` and the `rewrite` (its `text`, else the whole rewrite as JSON) on standard error,
-and the command exits 1. A call whose reading stopped short prints its rows, then on
-standard error how many it read and the least there are in all.
+and the command exits 1. The command sends no `reply_chars`, so each call answers whole
+and stores no handle. A call whose reading stopped short, at `max_rows` or
+`live_result_max_bytes`, prints its rows, then on standard error how many it read and the
+least there are in all.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
-any call field included, in one request, and prints each call's answer under its `id`; it
-exits 1 when any call answers no rows. `--json` prints the answer.
+any call field such as `max_rows` or `format` included, in one request, and prints each
+call's answer under its `id`: a `table` call's rows with its `constants` put back, a `csv`
+call's text as it came. It exits 1 when any call answers no rows. `--json` prints the
+answer.
 
 ## Where to use it
 
