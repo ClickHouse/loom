@@ -159,7 +159,9 @@ Rules:
   `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
   a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
   host, `localhost` included: git reads the path of a `file` URL and nothing of what
-  stands before it, so the operator writes the path.
+  stands before it except an escaped `/` (`%2F`), which it decodes, so the text after
+  it joins the path. Whatever stands there, the URL is refused, and the operator writes
+  the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller

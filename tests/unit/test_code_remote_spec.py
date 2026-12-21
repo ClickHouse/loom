@@ -135,7 +135,8 @@ _FILE_URLS_WITH_USER_INFO = [
     "file://user:secret@[x/srv/mirrors/widget.git",
     "file://@/srv/mirrors/widget.git",
 ]
-# `file` URLs with any other authority, of which git reads nothing.
+# `file` URLs with any other authority. git reads nothing of one except an escaped `/`,
+# which it decodes: in the last value the text after the escape joins the path.
 _FILE_URLS_WITH_A_HOST = [
     "file://host/srv/mirrors/widget.git",
     "file://localhost/srv/mirrors/widget.git",
@@ -145,6 +146,7 @@ _FILE_URLS_WITH_A_HOST = [
     "file://%6Cocalhost/srv/mirrors/widget.git",
     "file://[::1]/srv/mirrors/widget.git",
     "file://.",
+    "file://%2Fsrv/mirrors/widgets.git",
 ]
 # `file` URLs with no authority, which the registry holds.
 _FILE_URLS_HELD = [

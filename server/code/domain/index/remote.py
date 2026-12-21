@@ -121,12 +121,13 @@ def parse_remote(value: str) -> RemoteSpec:
 def require_local_file_url(remote: str) -> None:
     """ValueError unless the `file` URL `remote` is one a registry row can hold: one with
     an empty authority, `file:///<path>`. git reads the path of a `file` URL on this host
-    and nothing of its authority, the text between `file://` and the next `/`: a host, a
-    port, user info or a percent-escape there changes nothing of what it reads. A
+    and nothing of its authority, the text between `file://` and the next `/`, except an
+    escaped `/` there: git decodes it, so the text after it joins the path. A host, a
+    port, user info or any other percent-escape changes nothing of what git reads. A
     repository job mounts what follows `file://` as the path, so behind an authority,
-    `localhost` included, it mounts no repository. Every authority is refused: as
-    `CredentialInUrl` where it holds an `@`, since what stands before one can be a
-    credential."""
+    `localhost` included, it mounts no repository. Every authority is refused, one with
+    an escaped `/` included: as `CredentialInUrl` where it holds an `@`, since what
+    stands before one can be a credential."""
     authority = remote.removeprefix("file://").split("/", 1)[0]
     if "@" in authority:
         raise CredentialInUrl("a file URL must not contain user info")

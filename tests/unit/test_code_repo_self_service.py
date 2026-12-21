@@ -2598,6 +2598,8 @@ _REMOTES_NO_ROW_HOLDS = {
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
     "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",
     "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
+    # the one authority git reads: it decodes the escape and reads the path from there
+    "file-url-escaped-slash": "file://%2Fsrv/mirrors/widgets.git",
 }
 
 
