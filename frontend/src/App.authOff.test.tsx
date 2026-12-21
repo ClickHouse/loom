@@ -10,10 +10,11 @@ vi.hoisted(() => {
   window.__LOOM_AUTH_OFF_ORG = "acme";
   window.__LOOM_DEFAULT_NAMESPACE = "local";
 });
+const { preloadView } = vi.hoisted(() => ({ preloadView: vi.fn() }));
 // The views load through the registry's loaders (App.tsx), so the mock keeps them.
 vi.mock("./views/registry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./views/registry")>()),
-  preloadView: vi.fn(),
+  preloadView,
 }));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
@@ -34,6 +35,8 @@ const row = (namespace: string, kind = "memory") => ({
 
 let mine: { ok: boolean; rows: ReturnType<typeof row>[] } = { ok: true, rows: [] };
 let health: Record<string, unknown> = {};
+// What list_mine waits on before it answers.
+let mineHeld: Promise<void> = Promise.resolve();
 const asked: { path: string; body: Record<string, unknown>; auth: string | null }[] = [];
 
 describe("boot with auth off", () => {
@@ -41,6 +44,8 @@ describe("boot with auth off", () => {
     localStorage.clear();
     invalidateShared();
     asked.length = 0;
+    preloadView.mockClear();
+    mineHeld = Promise.resolve();
     mine = { ok: true, rows: [row("local"), row("my-app"), row("code-loom", "code")] };
     health = {};
     useStore.setState({
@@ -60,6 +65,7 @@ describe("boot with auth off", () => {
         const sent = typeof init?.body === "string" ? JSON.parse(init.body) : {};
         asked.push({ path, body: sent, auth });
         if (path === "/v1/health") return new Response(JSON.stringify(health), { status: 200 });
+        if (path === "/v1/namespace.list_mine") await mineHeld;
         if (path === "/v1/namespace.list_mine")
           return mine.ok
             ? new Response(JSON.stringify({ rows: mine.rows }), { status: 200 })
@@ -163,6 +169,22 @@ describe("boot with auth off", () => {
     await booted();
     expect(useStore.getState().identity?.namespace).toBe("code-loom");
     expect(useStore.getState().view).toBe("code");
+    // A bare root names no view, so no chunk was guessed before list_mine decided it.
+    expect(preloadView).not.toHaveBeenCalled();
+  });
+
+  it("loads the view the address names before list_mine answers", async () => {
+    let answer!: () => void;
+    mineHeld = new Promise((resolve) => {
+      answer = resolve;
+    });
+    window.history.replaceState(null, "", "/runs");
+    render(<App />);
+    await waitFor(() => expect(asked.map((a) => a.path)).toContain("/v1/namespace.list_mine"));
+    expect(preloadView).toHaveBeenCalledWith("runs");
+    answer();
+    await booted();
+    expect(useStore.getState().view).toBe("runs");
   });
 
   it("passes over a saved pick no row backs for the default", async () => {

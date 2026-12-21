@@ -379,6 +379,9 @@ export default function App() {
         // names: it is forgotten before any call, its session on the server left alone.
         if (isAuthDisabled()) {
           if (storedToken()) forgetToken();
+          // The view the address names loads beside list_mine. A bare root's waits for it:
+          // the namespace it lands on decides between Memories and Repositories.
+          if (initial) preloadView(initial);
           const w = authOffWhoami();
           const org = w.org ?? "";
           setAuthed(true);
