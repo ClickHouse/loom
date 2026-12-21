@@ -3989,7 +3989,8 @@ routes serve the dashboard; they are not an integration surface.
   namespace that holds data but has no registry row (an SDK write to a name never
   registered) is not listed. A pick stays in this browser: on a `single-user` server, a
   call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`,
-  on the ops whose transport fills one ([HTTP reference](../reference/http-api.md#request)).
+  on the ops whose transport fills one ([HTTP](../reference/http-api.md#request),
+  [MCP](../reference/mcp.md#sessions-and-identity)).
   The picker offers no joining and no invites, and connected accounts need sign-in on.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same

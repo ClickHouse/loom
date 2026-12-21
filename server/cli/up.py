@@ -496,7 +496,7 @@ def print_connect(
     dashboard = f"{base_url}/"
     print(f"\n✓ Loom is up at {base_url} (build {build_commit}, {mode} mode)")
     if mode == "single-user":
-        print(f"  No login and no token: every call lands in {org}/{namespace}.")
+        print(f"  No login and no token: a call that names no namespace uses {org}/{namespace}.")
         print("  Never expose single-user mode to a network — it is a laptop mode.")
     else:
         print(f"  Minted a writer token for {org}/{namespace}; sign-up also works at {dashboard}.")
