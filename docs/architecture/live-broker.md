@@ -776,7 +776,8 @@ no passing check. Native sources have no checklist and are not aged.
 
 Each pass of the `live_registration_check` worker probes first, before its re-checks, so
 slow re-checks never keep a pass from its probes (`server/live/workers/checks.py`). It
-reads the approved operations of ready registrations whose `probed_at` is 0.9 ×
+reads the approved operations of ready registrations that call with a credential of their
+own (never `connected` or `obo`, which `run_service` would skip) whose `probed_at` is 0.9 ×
 `source_probe_interval_seconds` old, the oldest first, the setting read on each pass. A pass
 starts at most 200, at most four registrations at once through `bounded_gather` and one
 operation of a registration at a time, starts none after 45 s, and bounds each by 60 s or

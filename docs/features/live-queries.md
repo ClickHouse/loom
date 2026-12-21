@@ -85,7 +85,8 @@ with its spec's golden parameters every `source_probe_interval_seconds` (300 s b
 60 to 86,400). A probe is Loom's own call of the operation, under the source's limits and
 its upstream budget, and the operation stores what it found: `probe_state` (`ok` or
 `failing`), `probed_at` and `probe_reason`, which `live.source.list`, the source's catalogue
-card and the operation's search hit show.
+card and the operation's search hit show. A source that calls with each caller's own
+identity (`connected` or `obo`) is never probed: a probe has no caller.
 
 | `probe_reason`           | What the golden call met                                                                                                                                                                                               |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

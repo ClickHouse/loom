@@ -39,10 +39,12 @@ _KEYS = (
 )
 # A spec's rows: its operations and its header.
 _ROWS_MAX: Final = specs.OPERATIONS_MAX + 1
-# The approved spec of each registration the check worker probes: ready and not removed.
+# The approved spec of each registration the check worker probes: ready, not removed,
+# and called with a credential of its own, as a probe runs under no caller's identity.
 _PROBED = (
     f"SELECT org, namespace, source_name, active_spec FROM {TABLE} FINAL "
-    "WHERE deleted = 0 AND check_state = 'ready' AND active_spec != ''"
+    "WHERE deleted = 0 AND check_state = 'ready' AND active_spec != '' "
+    "AND credential_mode NOT IN ('connected', 'obo')"
 )
 _ACTIVE_OPS = "state = 'active' AND operation != '' AND deleted = 0"
 
