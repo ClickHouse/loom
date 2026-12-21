@@ -1287,7 +1287,7 @@ async def test_a_search_arriving_after_the_running_inference_should_have_ended_c
     try:
         held = asyncio.create_task(reranker.scores("q", ["h 0", "h 1"], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
-        assert turns.ends == pytest.approx(2.0)
+        assert turns.running_ends == pytest.approx(2.0)
         clock.advance(5.0)
         late = asyncio.create_task(reranker.scores("q", [long], org="a", **_within(2)))
         await _until(lambda: late.done() or turns.seat is not None)
@@ -2508,7 +2508,7 @@ async def test_a_search_of_the_holders_org_takes_no_seat_for_an_inference_its_fi
     try:
         held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
-        assert turns.ends == pytest.approx(2.0)
+        assert turns.running_ends == pytest.approx(2.0)
         await _refused(reranker, 2.8)
         assert other not in turns.rate
         await _refused(local_rerank.reranker(other), 2.3)
@@ -2541,7 +2541,7 @@ async def test_a_seated_search_starts_no_inference_its_fixed_cut_leaves_no_time_
     try:
         held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
-        assert turns.ends == pytest.approx(1.0)
+        assert turns.running_ends == pytest.approx(1.0)
         with cut_deadline.cut_at(4.0):
             seated = asyncio.create_task(reranker.scores("q", ["s 1"], org="b", **_within(30)))
         await _until(lambda: turns.seat is not None)
@@ -2812,7 +2812,7 @@ async def test_code_search_takes_no_seat_its_deadline_would_cut(
         await _until(lambda: len(stub_model.calls) == 1)
         waiting = asyncio.create_task(_local(_cands("w 1", "w 2"), timeout_s=30, org="a"))
         await _until(lambda: turns.seat is not None)
-        assert turns.ends == pytest.approx(4.0)
+        assert turns.running_ends == pytest.approx(4.0)
 
         async def _slow_checks() -> None:
             clock.advance(checks_s)

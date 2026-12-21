@@ -1054,11 +1054,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     checks before the inference left less time than the rate needs
     (`rerank:local: input_order_kept (timeout spent before inference)`). The second
     applies only when the time from the rerank's call to its deadline (below) would have
-    been enough. Neither counts a provider failure. An alias slower than the rerank
-    timeout fails as such. When its caller cuts the search before the inference ends (a
-    `code.search` stage or fan-out, a `context.pack` section, memory search's re-read
-    and retry, an assistant tool call), the caller stops waiting with no provider
-    failure, and the inference runs on and holds the slot until it ends.
+    been enough. Neither counts a provider failure. A search whose inference outlasts
+    its rerank timeout stops waiting at it, which memory search and `code.search` count
+    as a provider failure and `knowledge.search` names in `degraded` without one. When
+    its caller cuts the search before the inference ends (a `code.search` stage or
+    fan-out, a `context.pack` section, memory search's re-read and retry, an assistant
+    tool call), the caller stops waiting with no provider failure. Either way the
+    inference runs on and holds the slot until it ends.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it. In `code.search` it is
     what `deadline_ms` leaves the stage when that ends first. That deadline cuts the
