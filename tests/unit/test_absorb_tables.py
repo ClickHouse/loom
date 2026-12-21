@@ -311,6 +311,70 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize(
+    ("live", "dry_run", "fleet", "lands"),
+    [
+        (False, False, True, True),
+        (False, False, False, False),
+        # Neither lands a bot, so neither reads the fleet.
+        (True, False, None, True),
+        (False, True, None, True),
+    ],
+)
+def test_a_last_pass_waits_until_every_replica_runs_this_build(
+    monkeypatch: pytest.MonkeyPatch, live: bool, dry_run: bool, fleet: bool | None, lands: bool
+) -> None:
+    """The last pass lands the orgs' bots with their flags, which a build before them leaves
+    out of a bot's tokens: it waits for the rollout, as `instance.absorb` and its worker do
+    (`absorb_ready`); an unread fleet waits too."""
+    import asyncio
+
+    from server.auth import machines
+    from server.cli import _ch
+    from server.identity.app.instance_transfers import ABSORB_MIGRATION
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
+    asked: list[int] = []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        assert fleet is not None, "a pass that lands no bot read the fleet"
+        return fleet
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(_ch, "run_connected", lambda run, **_: asyncio.run(run(object())))
+    ran: list[instance_absorb.Request] = []
+
+    def absorb(request: instance_absorb.Request) -> instance_absorb.Outcome:
+        ran.append(request)
+        return instance_absorb.Outcome(["globex"])
+
+    monkeypatch.setattr(instance_absorb, "absorb", absorb)
+    args = argparse.Namespace(
+        from_clickhouse="https://h",
+        from_postgres=None,
+        orgs=["globex"],
+        source_secret_file=None,
+        live=live,
+        dry_run=dry_run,
+    )
+    if lands:
+        assert instance_absorb.run_absorb(args) == 0
+        assert len(ran) == 1
+    else:
+        with pytest.raises(
+            instance_absorb.AbsorbRefused,
+            match=f"a live replica of this deployment runs a build before migration "
+            f"{ABSORB_MIGRATION}",
+        ):
+            instance_absorb.run_absorb(args)
+        assert ran == []
+    assert asked == ([ABSORB_MIGRATION] if fleet is not None else [])
+
+
+@pytest.mark.parametrize(
     ("authority", "here_pg", "refused"),
     [
         ("clickhouse", False, ""),

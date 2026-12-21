@@ -135,10 +135,36 @@ def run_absorb(args: argparse.Namespace) -> int:
         live=args.live,
         dry_run=args.dry_run,
     )
+    if not (request.dry_run or request.live):
+        _refuse_this_deployment(request)
+        _refuse_before_rollout()
     out = absorb(request)
     if out.landed:
         _announce(out.orgs)
     return 0
+
+
+def _refuse_before_rollout() -> None:
+    """Refuse a last pass while a live replica of this deployment runs a build before
+    `ABSORB_MIGRATION`, or no heartbeat is read, as `instance.absorb` answers 503 and its
+    worker holds a transfer (`absorb_ready`). The last pass lands the orgs' bots with their
+    flags, and a build before the flags mints a bot's token without those that narrow it,
+    which every replica then serves at the bot's whole roles. A pass with `--live` or
+    `--dry-run` lands no bot."""
+    from server.auth import machines
+    from server.cli._ch import reads, run_connected
+    from server.identity.app.instance_transfers import ABSORB_MIGRATION
+
+    async def ready(ch: Any) -> bool:
+        return await machines.fleet_at(ch, ABSORB_MIGRATION)
+
+    if not run_connected(ready, org_free=reads("reads the replicas' schema versions")):
+        raise AbsorbRefused(
+            f"a live replica of this deployment runs a build before migration "
+            f"{ABSORB_MIGRATION}, or no replica's heartbeat was read: the last pass lands the "
+            "orgs' bots with their flags, which an earlier build leaves out of a bot's tokens. "
+            "Finish the rollout, with a server of this build serving, and run it again"
+        )
 
 
 def source_orgs(request: Request) -> list[str]:

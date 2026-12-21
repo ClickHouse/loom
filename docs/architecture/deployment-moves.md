@@ -480,7 +480,10 @@ instead of replacing:
   absorb; they are read once the source passed the checks a pass runs first, so a source
   of another version is refused for it before a table it may lack is read. No replica
   serves or runs an absorb until every replica runs the migration that adds the two
-  columns (`ABSORB_MIGRATION`): an older worker would read one as an upload.
+  columns (`ABSORB_MIGRATION`): an older worker would read one as an upload. The CLI's
+  last pass waits for the same fleet (`instance_absorb._refuse_before_rollout`), since it
+  lands the orgs' bots with their flags, which a build before the flags leaves out of a
+  bot's tokens; a pass with `--live` or `--dry-run` lands no bot and does not wait.
 - **Originals and offloads in a bucket.** An original the source keeps as an object is
   copied, inside the store, into this deployment's bucket under its own prefix, keeping
   the key's last four segments (`<org>/<namespace>/<sha256>/<write id>`), before the row
