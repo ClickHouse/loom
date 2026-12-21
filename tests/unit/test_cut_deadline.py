@@ -1,5 +1,7 @@
 """The callers that cut a search declare the cut (`cut_deadline`), so the local reranker's
-wait for its slot inside ends before it (tests/unit/test_rerank_builtin_local.py)."""
+wait for its slot inside ends before it, and every caller but search.query's sections
+declares a fixed one, by which the inference it would wait for is judged too
+(tests/unit/test_rerank_builtin_local.py)."""
 
 from __future__ import annotations
 
@@ -13,6 +15,11 @@ import pytest
 
 from server.core import cut_deadline
 from server.memory.api.models_search import _MemorySearchHit
+
+
+def _fixed_s() -> float:
+    """Seconds before the current task's soonest fixed cut (`cut_deadline.fixed_at`)."""
+    return cut_deadline.fixed_at() - asyncio.get_running_loop().time()
 
 
 def test_a_nested_cut_holds_the_sooner_of_the_two() -> None:
@@ -38,30 +45,49 @@ def test_a_nested_cut_follows_the_outer_cut_as_it_moves() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_soonest_fixed_cut_holds_apart_from_a_moving_one() -> None:
+    """`left_s` counts every cut and `fixed_at` the fixed ones alone, the sooner of two
+    nested ones, however a moving one between them falls."""
+    now = asyncio.get_running_loop().time()
+    with cut_deadline.cut_at(now + 5.0):
+        assert cut_deadline.fixed_at() == now + 5.0
+        with cut_deadline.cut_by(lambda: 1.0):
+            assert cut_deadline.left_s() == 1.0 and cut_deadline.fixed_at() == now + 5.0
+            with cut_deadline.cut_at(now + 8.0):
+                assert cut_deadline.left_s() == 1.0 and cut_deadline.fixed_at() == now + 5.0
+            with cut_deadline.cut_at(now + 3.0):
+                assert cut_deadline.fixed_at() == now + 3.0
+        assert 4.0 < cut_deadline.left_s() <= 5.0 and cut_deadline.fixed_at() == now + 5.0
+    with cut_deadline.cut_by(lambda: 1.0):
+        assert cut_deadline.left_s() == 1.0 and cut_deadline.fixed_at() == math.inf
+    assert cut_deadline.left_s() == math.inf and cut_deadline.fixed_at() == math.inf
+
+
+@pytest.mark.asyncio
 async def test_wait_for_declares_its_cut_to_the_work_and_its_tasks() -> None:
     async def _read() -> float:
         return cut_deadline.left_s()
 
-    async def _left() -> tuple[float, float]:
+    async def _left() -> tuple[float, float, float]:
         task = asyncio.create_task(_read())
-        return cut_deadline.left_s(), await task
+        return cut_deadline.left_s(), await task, _fixed_s()
 
-    here, in_task = await cut_deadline.wait_for(_left(), 3.0)
-    assert 2.5 < in_task <= here <= 3.0
-    assert cut_deadline.left_s() == math.inf
+    here, in_task, fixed = await cut_deadline.wait_for(_left(), 3.0)
+    assert 2.5 < in_task <= here <= 3.0 and 2.5 < fixed <= 3.0
+    assert cut_deadline.left_s() == math.inf and cut_deadline.fixed_at() == math.inf
 
 
 @pytest.mark.asyncio
 async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
     from server.memory.app.context_pack import _sections_by
 
-    async def _left() -> float:
-        return cut_deadline.left_s()
+    async def _left() -> tuple[float, float]:
+        return cut_deadline.left_s(), cut_deadline.fixed_at()
 
     until = asyncio.get_running_loop().time() + 3.0
     cut: list[str] = []
-    [left] = await _sections_by(until, {"memories": _left()}, cut)
-    assert 2.5 < left <= 3.0 and cut == []
+    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut)
+    assert 2.5 < left <= 3.0 and fixed == until and cut == []
 
 
 @pytest.mark.asyncio
@@ -73,13 +99,13 @@ async def test_the_iterative_retry_runs_under_the_wall_budget_s_cut(
     from server.memory.app import search_llm
     from server.memory.app.search import fallbacks
 
-    seen: list[float] = []
+    seen: list[tuple[float, float]] = []
 
     async def _judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
         return False, "another query"
 
     async def _search(_input: Any) -> Any:
-        seen.append(cut_deadline.left_s())
+        seen.append((cut_deadline.left_s(), _fixed_s()))
         return SimpleNamespace(results=[])
 
     hit = _MemorySearchHit(
@@ -111,7 +137,8 @@ async def test_the_iterative_retry_runs_under_the_wall_budget_s_cut(
     monkeypatch.setattr(search_llm, "judge_results_iteratively", _judge)
     monkeypatch.setattr(search_package, "handle_memory_search", _search)
     await fallbacks._maybe_iterative_retry(ctx)  # type: ignore[arg-type]
-    assert len(seen) == 1 and 2.5 < seen[0] <= 3.0
+    [(left, fixed)] = seen
+    assert 2.5 < left <= 3.0 and 2.5 < fixed <= 3.0
 
 
 @pytest.mark.asyncio
@@ -128,13 +155,13 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     from server.settings import settings
     from server.transport import mcp
 
-    seen: list[float] = []
+    seen: list[tuple[float, float]] = []
 
     async def _afford(org: str, namespace: str) -> None:
         return None
 
     async def _search(_input: Any) -> MemorySearchOutput:
-        seen.append(cut_deadline.left_s())
+        seen.append((cut_deadline.left_s(), cut_deadline.fixed_at()))
         return MemorySearchOutput(results=[], embedding_model="e")
 
     monkeypatch.setattr(settings, "identity_provider", "single-user")
@@ -149,7 +176,8 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
         called, "loom_memory_search", {"query": "q"}, origin="model", state=state
     )
     assert receipt.op == "memory.search" and receipt.result["results"] == []
-    assert len(seen) == 1 and 30.0 < seen[0] <= 60.0
+    [(left, fixed)] = seen
+    assert 30.0 < left <= 60.0 and fixed == state.ends
 
 
 @pytest.mark.asyncio
@@ -161,7 +189,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     from server.settings import settings
 
     loop = asyncio.get_running_loop()
-    seen: list[tuple[float, float]] = []
+    seen: list[tuple[float, float, float]] = []
 
     async def _afford(org: str, namespace: str) -> None:
         return None
@@ -170,7 +198,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
         org, namespace = "o", "n"
 
         async def call(self, op: str, args: dict[str, Any], *, origin: str) -> Receipt:
-            seen.append((cut_deadline.left_s(), loop.time()))
+            seen.append((cut_deadline.left_s(), cut_deadline.fixed_at(), loop.time()))
             return Receipt(op, args, {}, origin, 0)
 
     async def _run(
@@ -195,5 +223,6 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     ended = loop.time()
     assert answer.state is not None
     assert started + 90 <= answer.state.ends <= ended + 90
-    [(left, at)] = seen
+    [(left, fixed, at)] = seen
     assert answer.state.ends - at <= left <= answer.state.ends - started
+    assert fixed == answer.state.ends

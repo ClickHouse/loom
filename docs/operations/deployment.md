@@ -1033,16 +1033,17 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   - **Before the wait, by when the running inference should end.** That end is the
     running inference's start plus its text at its alias's last rate; while that alias
     has no rate there is none, and the rate check below counts from now. A search whose
-    deadline (below) comes before then keeps its order at once, even when its own alias
-    has no rate yet: with both aliases served, the first search of one can answer `busy`
+    deadline, or fixed cut less 500 ms (below), comes before then keeps its order at
+    once, even when its own alias has no rate yet: with both aliases served, the first search of one can answer `busy`
     while the other's inference runs. A search of another org than the running
     inference's also keeps its order at once when its caller's cut (below), less 500 ms,
     comes before then; only a `search.query` section's own waits on providers or live
     sources move that cut. Waiting on that chance, it would keep the wait from the next
     search of the inference's org, which cannot take it back.
   - **The rate.** A search that finds the slot taken keeps its order, before its wait or
-    after it, when it has less time left than the alias's last finished inference took
-    for as much text. Before the wait, what is left counts from when the running
+    after it, when it has less time left, to its deadline or to its fixed cut less 500 ms
+    when that comes first (below), than the alias's last finished inference took for as
+    much text. Before the wait, what is left counts from when the running
     inference should end, so a search that would fit were the running inference faster
     can still keep its order; waiting on that chance, it would keep other searches from
     the wait. A search the rate refuses starts no inference, which would end past its
@@ -1060,10 +1061,14 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
     cuts any stage, named in `partial_reason` with no provider failure. A waiting search
     keeps its order when its deadline passes or its caller's cut comes within 500 ms:
-    the deadline of a `search.query` section, of a `context.pack` or of a `code.search`
-    over several namespaces or a repository group (`code_search_fanout_timeout_ms`), the
-    wall budget of memory search's read-your-writes re-read and iterative retry, or the
-    end of an assistant answer whose tool call runs the search. A search whose deadline
+    the deadline of a `search.query` section or of a `code.search` over several
+    namespaces or a repository group (`code_search_fanout_timeout_ms`), the three
+    quarters of a `context.pack`'s `deadline_ms` its sections get, the wall budget of
+    memory search's read-your-writes re-read and iterative retry, or the end of an
+    assistant answer whose tool call runs the search. Each of these cuts but a
+    `search.query` section's is fixed: a section's moves out while the request waits on
+    a provider, so it bounds only the wait, where a fixed cut, less 500 ms, also bounds
+    the inference a waiting search would run (the rate, above). A search whose deadline
     passes before the inference starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the

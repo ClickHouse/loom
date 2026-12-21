@@ -43,9 +43,10 @@ LOAD_RETRY_S = 60.0
 # query would hold the one inference slot.
 QUERY_CHARS = 2000
 # not a setting: how long before its caller's cut (`cut_deadline`) a search stops waiting
-# for the slot, keeping its order as busy, so the steps after the rerank still finish before
-# the cut: search.query's memory section then reads the namespace's serve line to drop the
-# hits off it (`serve_line.drop_off_line_search_hits`)
+# for the slot, keeping its order as busy, and before a fixed cut the inference it waits for
+# must end, so the steps after the rerank still finish before the cut: search.query's memory
+# section then reads the namespace's serve line to drop the hits off it
+# (`serve_line.drop_off_line_search_hits`)
 CUT_RESERVE_S = 0.5
 # not a setting: how often a search waiting for the slot reads its caller's cut again, which
 # can move out while another call is a provider wait (`BudgetDeadline`)
@@ -185,27 +186,36 @@ class _Turns:
         the time it lacks. A free slot is otherwise taken whatever the estimate, so the
         finished inference keeps the rate current: a model slower than the time from the
         call to `deadline` fails as such, and a caller whose earlier stages left that time
-        short (code.search's stage, `deadline_ms`) cuts the inference itself, with no
-        provider failure.
+        short (code.search's stage, `deadline_ms`), or whose own cut comes first, cuts the
+        inference itself, with no provider failure.
+
+        A search that waits must end its inference by `deadline`, or by the caller's fixed
+        cut (`cut_deadline.fixed_at`) less CUT_RESERVE_S when that is sooner: the end it is
+        judged by below. The reserve is the wait's own, kept for the steps after the rerank.
+        A moving cut (`search.query`'s sections) bounds only the wait: the caller's own
+        provider waits meanwhile can move it out (`BudgetDeadline`).
 
         Raises Busy, holding nothing:
         - the slot is free but the caller's cut is due;
         - another search holds the seat and this one may not take it (`_Turns`);
-        - before the wait: no time is left to wait; `deadline` comes before the running
+        - before the wait: no time is left to wait; that end comes before the running
           inference should end (`ends`); `org` is not the holder's and its wait ends before
-          `ends`; or less time is left after `ends` than `alias`'s last finished inference
-          here took for as much text (`_too_slow`);
+          `ends`; or less time is left from `ends` to that end than `alias`'s last finished
+          inference here took for as much text (`_too_slow`);
         - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
-          (`cut_deadline`, read again every _RECHECK_S) passes, or another search takes
-          the seat;
-        - after the wait: less time is left than that rate takes (`_too_slow`).
+          (`cut_deadline.left_s`, read again every _RECHECK_S) passes, or another search
+          takes the seat;
+        - after the wait: less time is left to that end than that rate takes (`_too_slow`).
 
         The checks before the wait are bets: another org's inference does not move the
-        caller's cut, but the caller's own provider waits meanwhile can (`BudgetDeadline`),
-        and the rate is the one before the running inference's, not known until it ends. A
-        search they refuse might have run; seated on that chance, it would keep other
-        searches from the seat, the holder's org's next one included, which cannot take it."""
+        caller's cut, but a moving one can move out meanwhile, and the rate is the one
+        before the running inference's, not known until it ends. A search they refuse might
+        have run; seated on that chance, it would keep other searches from the seat, the
+        holder's org's next one included, which cannot take it."""
         loop = asyncio.get_running_loop()
+        # Started past a fixed cut, the inference would hold the slot for scores the caller
+        # has thrown away; a moving cut may yet leave it the time.
+        ends_by = min(deadline, cut_deadline.fixed_at() - CUT_RESERVE_S)
 
         def wait_left() -> float:
             return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
@@ -226,15 +236,15 @@ class _Turns:
             await self.slot.acquire()  # free: returns without suspending
             self._hold(alias, chars, org)
             return
-        # The holder's org is judged against `ends` by `deadline` alone, since the running
-        # inference may be its own request's other section's, a provider wait that moves
-        # the cut out.
+        # The holder's org is judged against `ends` by its own end alone, not its wait, since
+        # the running inference may be its own request's other section's, a provider wait
+        # that moves a moving cut out.
         left = wait_left()
-        until = deadline if org == self.holder else loop.time() + left
+        until = ends_by if org == self.holder else loop.time() + left
         if (
             left <= 0
             or (self.ends is not None and until < self.ends)
-            or self._too_slow(alias, deadline, chars, self.ends)
+            or self._too_slow(alias, ends_by, chars, self.ends)
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
@@ -265,8 +275,8 @@ class _Turns:
         finally:
             if self.seat is seat:
                 self.seat = None
-        if self._too_slow(alias, deadline, chars):
-            # Started, it would end past its deadline and hold the slot from the next search,
+        if self._too_slow(alias, ends_by, chars):
+            # Started, it would end past its end and hold the slot from the next search,
             # leaving that one the same short time.
             self.release()
             raise Busy(alias)

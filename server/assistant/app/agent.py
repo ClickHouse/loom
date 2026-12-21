@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import math
@@ -247,11 +246,11 @@ async def _call(
     from server.assistant.app.runtime import _afford
 
     await _afford(tools.org, tools.namespace)
-    loop = asyncio.get_running_loop()
     with (
         provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget,
-        # the answer's cut, so a search's wait for the local reranker's slot ends before it
-        cut_deadline.cut_by(lambda: state.ends - loop.time()),
+        # the answer's cut, which does not move: a search's wait for the local reranker's
+        # slot ends before it, and no wait is taken for an inference that would end past it
+        cut_deadline.cut_at(state.ends),
     ):
         try:
             receipt = await tools.call(op, args, origin=origin)
