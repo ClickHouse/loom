@@ -1555,31 +1555,65 @@ async def test_the_record_counts_while_its_derive_is_behind(world: _World, tmp_p
 
 # -- the governance guard -----------------------------------------------------------------
 
-# One key each owner-keyed table of RETRACTED_BELOW reads as retracted below a.md's floor.
-_RETRACTED_KEYS: Final = {
-    "loom.item_links": [NS, "a.md", "stated:text", "mentions", 1, 2],
-    "loom.address_alias_owners": [3, NS, "kb://old-a.md", "a.md"],
-    "loom.document_facet_items": [NS, "priority", "high", "a.md"],
-}
+# The tables a purge below a floor takes the link, alias and facet keys their owner no
+# longer asserts from.
+_RETRACTED_TABLES: Final = frozenset(
+    {
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
+    }
+)
+
+
+def _retracted_of(owner: str) -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+    """The reads of retracted keys, finding one key of `owner` in each owner-keyed table
+    of RETRACTED_BELOW."""
+    keys = {
+        "loom.item_links": [NS, owner, "stated:text", "mentions", 1, 2],
+        "loom.address_alias_owners": [3, NS, f"kb://old-{owner}", owner],
+        "loom.document_facet_items": [NS, "priority", "high", owner],
+    }
+
+    def read(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"owner": owner, "k": key, "top": "1"}
+            for table, key in keys.items()
+            if f"FROM {table} " in sql
+        ]
+
+    return read
 
 
 def _deleted_from(ch: RecordingCH) -> set[str]:
     return {s.sql.split()[2] for s in _deletes(ch)}
 
 
+def _retracted_from(ch: RecordingCH) -> set[str]:
+    """The tables of the deletes of retracted keys, each bound by its key's newest version."""
+    return {s.sql.split()[2] for s in _deletes(ch) if "{tops:Array(UInt64)}" in s.sql}
+
+
 async def test_a_whole_purge_deletes_inside_the_workers_path(
     world: _World, census_guard: Callable[[Any], None]
 ) -> None:
-    """The purge worker's path holds every table a whole purge deletes from."""
-    world.heads = {"a.md": _head(3, "A", live=False)}
-    ch = _client(world)
+    """The purge worker's path holds every table a whole purge deletes from, and those of
+    the purge below the head of an address written again since its removal: b.md's
+    retracted keys too."""
+    world.heads = {"a.md": _head(3, "A", live=False), "b.md": _head(5, "B2", live=True)}
+    ch = _client(world, retracted=_retracted_of("b.md"))
     census_guard(ch)
+    removed = _removed({"a.md": {"A"}, "b.md": {"B"}})
     with governance_journal.not_journalled("knowledge.document_purge"):
         result = await document_purge.purge_documents(
-            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+            ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=ch
         )
-    assert result.done == ["a.md"]
+    assert result.done == ["a.md", "b.md"]
     assert set(document_purge.WHOLE_ONLY) | {"loom.link_audit_labels"} <= _deleted_from(ch)
+    assert _retracted_from(ch) == _RETRACTED_TABLES
 
 
 @asynccontextmanager
@@ -1603,23 +1637,14 @@ async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_path(
     """The paths that purge below a floor hold every table the purge takes there: the
     retracted link, alias and facet keys too."""
     world.heads = {"a.md": _head(3, "A", live=True)}
-
-    def retracted(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            {"owner": "a.md", "k": key, "top": "1"}
-            for table, key in _RETRACTED_KEYS.items()
-            if f"FROM {table} " in sql
-        ]
-
-    ch = _client(world, retracted=retracted)
+    ch = _client(world, retracted=_retracted_of("a.md"))
     census_guard(ch)
     async with _inside(path):
         await document_purge.purge_documents(
             ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
         )
-    owned = {o.table for o in document_purge.RETRACTED_BELOW}
-    partners = {t for o in document_purge.RETRACTED_BELOW for t, _ in o.partners}
-    assert owned | partners | {"loom.link_audit_labels"} <= _deleted_from(ch)
+    assert _retracted_from(ch) == _RETRACTED_TABLES
+    assert "loom.link_audit_labels" in _deleted_from(ch)
     # Outside a path the guard refuses the purge's first delete from a content table.
     with pytest.raises(GovernanceBypass):
         await document_purge.purge_documents(

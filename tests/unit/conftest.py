@@ -26,7 +26,8 @@ import time
 import types
 import unittest.mock
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -434,6 +435,29 @@ def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callabl
         monkeypatch.setattr(client, "execute", execute)
 
     return observed
+
+
+@pytest.fixture
+def journal_path(monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
+    """A function answering the path of the innermost `governance_journal.not_journalled`
+    block its caller runs inside ('' outside one): what a fake of a delete call records
+    where two paths hold the same tables, so `scope_tables` cannot tell them apart."""
+    from server.core import governance_journal
+
+    inside: ContextVar[str] = ContextVar("journal_path", default="")
+    enter = governance_journal.not_journalled
+
+    @contextmanager
+    def not_journalled(path: str) -> Iterator[None]:
+        token = inside.set(path)
+        try:
+            with enter(path):
+                yield
+        finally:
+            inside.reset(token)
+
+    monkeypatch.setattr(governance_journal, "not_journalled", not_journalled)
+    return inside.get
 
 
 @pytest.fixture(autouse=True)
