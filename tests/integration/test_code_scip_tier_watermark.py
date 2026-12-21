@@ -4642,17 +4642,18 @@ async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("document", ["empty", "held"])
+@pytest.mark.parametrize("document", ["empty", "held", "declaration"])
 async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, document: str
 ) -> None:
     """`web/extra.ts` holds only a call at `base`, `a` adds an exported function to it and
     `b` restores the bytes of `base`. The batch of `b`, built from `a`, applies first: its
     document of the file holds no symbol or edge, or only an edge held on the kind of a
-    target the store does not hold, which the apply drops, and the file holds no compiler
-    row, so the build is kept as `b`'s, as a deletion with no rows to retire is. The late
-    batch of `a` then leaves the file, with no rows, marked stale at `a`: written, its
-    function would read as the newest build's."""
+    target the store does not hold, or only a call on a line the parser tier's class
+    skeleton holds outside every function, both of which the apply drops, and the file
+    holds no compiler row, so the build is kept as `b`'s, as a deletion with no rows to
+    retire is. The late batch of `a` then leaves the file, with no rows, marked stale at
+    `a`: written, its function would read as the newest build's."""
     extra = "web/extra.ts"
     root = tmp_path / "mirror"
     call, added = "console.log(1)\n", "console.log(1)\nexport function transient() {}\n"
@@ -4668,8 +4669,25 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["base"], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
-    held = [ScipEdge(from_qualified_name="extra", to_qualified_name="unseen", line=1)]
-    built = ScipFile(path=extra, held_edges=held if document == "held" else [])
+    call = [ScipEdge(from_qualified_name="extra", to_qualified_name="unseen", line=1)]
+    if document == "declaration":
+        skeleton = build_row(
+            "code_chunks",
+            org=org,
+            namespace=ns,
+            path=extra,
+            chunk_id=str(uuid.uuid4()),
+            kind="class_skeleton",
+            scope="Extra",
+            start_line=1,
+            end_line=2,
+        )
+        await repo.insert_rows("code_chunks", [skeleton])
+    built = ScipFile(
+        path=extra,
+        edges=call if document == "declaration" else [],
+        held_edges=call if document == "held" else [],
+    )
     empty = ScipDelta(commit=c["b"], base=c["a"], files=[built])
     await _stage_and_apply(repo, org, ns, monkeypatch, empty, 120)
     assert await repo.get_state(org, ns, f"scip_dropped:typescript:{extra}") == c["b"]

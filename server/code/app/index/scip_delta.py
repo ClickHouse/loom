@@ -1912,10 +1912,11 @@ async def _with_rows_to_retire(
 
 def _rowless(files: list[ScipFile]) -> set[str]:
     """The paths of `files`, as an apply left them, their held edges settled
-    (`_settle_held_edges`), that hold no row of the build: each deleted one, and each whose
-    document holds no symbol or edge, whether or not the file held rows. A retirement is
-    no record of the build where the file's last row moved to another file: a merge of
-    the table can leave that file's row as the key's only one."""
+    (`_settle_held_edges`) and their calls on declaration lines dropped (`_diff_edges`),
+    that hold no row of the build: each deleted one, and each whose document holds no
+    symbol or edge, whether or not the file held rows. A retirement is no record of the
+    build where the file's last row moved to another file: a merge of the table can leave
+    that file's row as the key's only one."""
     return {f.path for f in files if f.deleted or not (f.symbols or f.edges)}
 
 
@@ -2222,7 +2223,9 @@ async def _diff_edges(
     """The edge rows a file writes — fresh edges, declaration lines dropped —
     plus the tombstones of live edges the delta no longer holds, the first edge whose live
     row it keeps, and whether a live edge row of the file holds `commit` (`_apply_file`).
-    Reads the live edges and chunk spans itself unless the round handed them in."""
+    Reads the live edges and chunk spans itself unless the round handed them in. The
+    dropped calls leave `f.edges`: a file they leave with no symbol or edge holds no row
+    of the build (`_rowless`)."""
     if existing_edges is None:
         existing_edges = await repo.live_edges_for_path(org, ns, f.path, "scip")
     existing_edge_keys: dict[tuple[str, str, str, str, int], dict[str, Any]] = {
@@ -2245,18 +2248,15 @@ async def _diff_edges(
             if spans is not None
             else await _declaration_line_test(repo, org, ns, f.path)
         )
+    if is_declaration_line is not None:
+        # Only a CALL on a declaration line is the false edge this test exists for;
+        # an `inherits` edge sits on the class line and a `uses_type` from an
+        # interface's field on the interface's, by definition
+        edges = [e for e in f.edges if not (e.edge_kind == "calls" and is_declaration_line(e.line))]
+        stats.edges_dropped_declarations += len(f.edges) - len(edges)
+        f.edges = edges
     if not f.deleted:
         for e in f.edges:
-            # Only a CALL on a declaration line is the false edge this test exists for;
-            # an `inherits` edge sits on the class line and a `uses_type` from an
-            # interface's field on the interface's, by definition
-            if (
-                e.edge_kind == "calls"
-                and is_declaration_line is not None
-                and is_declaration_line(e.line)
-            ):
-                stats.edges_dropped_declarations += 1
-                continue
             fid = symbol_id(e.from_qualified_name, e.from_signature)
             tid = symbol_id(e.to_qualified_name, e.to_signature)
             ekey = (str(e.edge_kind), fid, tid, f.path, e.line)
