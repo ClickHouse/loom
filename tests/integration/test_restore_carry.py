@@ -1187,3 +1187,79 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
         assert {t: held(t) for t in late} == ({t: 0 for t in late} if apply else copied), out
         assert bool(await traced()) is not apply, out
+
+
+async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_head(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backup copied the memory tables while an older head served the key, and the
+    chunk table once a long version was written after it: the copy holds that version's
+    chunks live, and not the version. After the backup the store replaced it with another
+    long value and redacted it, which purged its chunks. The apply judges the key's
+    memory.set chunks by the copy's head, not by the chunks the copy holds live: it purges
+    the version's, which the dry run counts and leaves, and a second apply finds none."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"chunked-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    await o.call("memory.set", {**k, "value": "the older head"})
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}  # the older head
+
+    def long(head: str) -> str:  # longer than a search row's excerpt: it is chunked
+        return f"{head} " + " ".join(f"note {i}" for i in range(400))
+
+    first = await o.call("memory.set", {**k, "value": long(f"the first head: {_HEAD_SECRET}.")})
+    chunks = (
+        "SELECT count() FROM loom.memory_chunks WHERE org = {o:String} "
+        "AND parent_memory_key = {k:String} AND position(content, {s:String}) > 0"
+    )
+
+    def held() -> int:
+        return _count(ch_client, chunks, o.org, k=key, s=_HEAD_SECRET)
+
+    assert held()
+    backup["memory_chunks"] = _rows(ch_client, o.org, "memory_chunks")  # copied later
+    ended = datetime.now(UTC)
+    await o.call("memory.set", {**k, "value": long("the second head.")})
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    assert not held()  # the store's redaction purged them
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    copied = held()
+    assert copied and await o.served("u", key)
+    cleared = "only the rows its key and text select: the copy does not hold"
+    for n, apply in enumerate((False, True, True)):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v{first['version']}" in x]
+        assert (cleared in line) is (n < 2), line
+        assert held() == (0 if apply else copied), out

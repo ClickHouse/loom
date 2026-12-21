@@ -2637,6 +2637,29 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     assert len(copy.absent) == 4 and copy.audits == [] and copy.issued == []
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_run_refuses_while_the_code_registry_is_unread(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+) -> None:
+    """An erasure checks the code registry, and so does a redaction of a version the copy
+    lacks, whose key's live code links it judges: neither the apply nor its dry run starts
+    while the registry cannot be read."""
+    from server.code.app.index import repo_registry
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+
+    async def unread(ch: Any = None) -> bool:
+        return False
+
+    monkeypatch.setattr(repo_registry, "read_registry", unread)
+    assert _run(_record(tmp_path, _redaction(AFTER)), apply=apply, ch=copy.ch) == 2
+    assert repo_registry.REGISTRY_UNREAD_MESSAGE in capsys.readouterr().err
+    assert copy.absent == [] and copy.issued == []
+
+
 def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

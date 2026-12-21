@@ -1269,12 +1269,13 @@ async def scrub_absent_version(
     version a restored copy does not hold, whose backup may have copied other tables after
     the memory tables. Against the key's live head, read again as the redaction reads it:
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
-    not, or the version's (`key_derivative_scrubs`); with `shared`, the shared copies
-    promoted from the key that hold the version's text, and their search rows; with
-    `suggestions`, the link and kind suggestions bound to the version's text. The last two
-    leave a text the head holds too. Without `apply`, counted and left. Returns whether any
-    held text, and the keys of the shared copies matched, whose cached answers and
-    precedents the caller deletes with the key's own."""
+    not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
+    copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
+    key that hold the version's text, and their search rows; with `suggestions`, the link
+    and kind suggestions bound to the version's text. The last two leave a text the head
+    holds too. Without `apply`, counted and left. Returns whether any held text, and the
+    keys of the shared copies matched, whose cached answers and precedents the caller
+    deletes with the key's own."""
     import server.memory.store as memory_repo
     from server.code.domain.index.repos import require_registry_read
     from server.memory.app import link_suggestions
@@ -1304,12 +1305,15 @@ async def scrub_absent_version(
             through=memory_repo.next_version(),
             redacted_sha=content_sha256,
             live_sha=_live_sha(head),
-            set_chunks_kept=await _kept_set_chunks(org, namespace, agent, user_id, memory_key),
+            set_chunks_kept=await _copy_set_chunks(org, key, head),
         )
         found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
     keys: set[str] = set()
     if shared:
-        held, keys = await _scrub_shared_copies(org, key, content_sha256, head, apply=apply)
+        held, keys = await _scrub_shared_copies(org, key, content_sha256, head, apply=False)
+        # Copies an earlier apply scrubbed alone are not written again.
+        if held and apply:
+            await _scrub_shared_copies(org, key, content_sha256, head)
         found = found or held
     if suggestions and content_sha256 != _live_sha(head):
         args = (org, namespace, memory_key, memory_id, content_sha256)
@@ -1318,6 +1322,35 @@ async def scrub_absent_version(
             if apply:
                 await link_suggestions.scrub_redacted(*args)
     return found, keys
+
+
+async def _copy_set_chunks(org: str, key: IdentityKey, head: MemoryRow | None) -> list[str]:
+    """The chunk hashes a restored copy's live heads of the memory key write: `head`, the
+    copy's head of `key`, and the rows search serves under every other identity
+    (`served_key_rows`). A backup that copied the chunk table after the memory tables holds
+    a later write's chunks live, which no head of the copy wrote: a memory.set chunk is
+    judged by the heads, as `_kept_set_chunks` judges one under Postgres. A chunk only a
+    head search does not serve writes is no live head's either."""
+    import server.memory.store as memory_repo
+    from server.memory.app.set_chunks import set_chunk_identities
+
+    _, namespace, agent, user_id, session_id, memory_key = key
+    rows = await memory_repo.served_key_rows(
+        org, namespace, memory_key, besides=(agent, user_id, session_id), scope=WHOLE_NAMESPACE
+    )
+    heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
+    if head is not None:
+        heads.append((head.value, head.memory_type))
+    if not heads:
+        return []
+    reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, memory_key)
+    return sorted(
+        {
+            sha
+            for value, kind in heads
+            for _, sha in set_chunk_identities(value, kind, memory_key, at_least=reach)
+        }
+    )
 
 
 def _live_sha(head: MemoryRow | None) -> str:

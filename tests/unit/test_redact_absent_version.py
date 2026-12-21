@@ -4,6 +4,7 @@ text, against the copy's live head, counted without writing in a dry run."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,19 +12,28 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.code.domain.index import repos
+from server.core import namespace_write_marks
+from server.core.hashing import sha256_value
 from server.memory.app import curation, link_suggestions
+from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.store.redaction import SharedCopy
 
 KEY = ("acme", "shop", "a", "u", "-", "k")
-SHA = "c" * 64
+SECRET = {"note": "the vault code is 4417"}
+SHA = sha256_value(SECRET)
 MID = "33333333-3333-3333-3333-333333333333"
+# A value long enough that memory.set writes chunks of it.
+LONG = " ".join(f"line {i} of the older head" for i in range(200))
 
 
 @pytest.fixture
 def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The copy: no live head of the key, a search row of the version's text, a shared copy
     promoted from the key holding it, and a suggestion bound to it."""
-    seen: dict[str, Any] = {"head": None, "rows": 1, "shared": (True, {"k-shared"})}
-    seen |= {"derived": [], "runs": [], "copies": [], "held": [], "dropped": []}
+    seen: dict[str, Any] = {"head": None, "rows": 1, "others": []}
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
+    seen |= {"derived": [], "runs": [], "read": [], "scrubbed": [], "held": [], "dropped": []}
 
     async def get_by_key(identity: Any, memory_key: str, **_: Any) -> Any:
         return seen["head"]
@@ -36,9 +46,22 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["runs"].append((scrubs, apply))
         return {"loom.memory_embeddings": seen["rows"], "loom.memory_chunks": 0}
 
-    async def copies(org: str, key: Any, sha: str, head: Any, *, apply: bool) -> Any:
-        seen["copies"].append((key, sha, head, apply))
-        return seen["shared"]
+    async def served(org: str, namespace: str, key: str, **_: Any) -> list[dict[str, Any]]:
+        return seen["others"]
+
+    async def chunk_count(*_: Any) -> int:
+        return 0
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        seen["read"].append(source)
+        return seen["copies"]
+
+    async def scrub_copies(org: str, namespace: str, source: str, copies: Any) -> None:
+        seen["scrubbed"].append([c.memory_key for c in copies])
+        seen["copies"] = [c._replace(value=REDACTED_VALUE) for c in seen["copies"]]
+
+    async def bump(*_: Any) -> None:
+        return None
 
     async def held(*args: Any) -> bool:
         seen["held"].append(args)
@@ -51,17 +74,17 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_inputs(org: str, head: Any) -> str:
         return ""
 
-    async def no_kept(*_: Any) -> None:
-        return None
-
     monkeypatch.setattr(repos, "require_registry_read", lambda: None)
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", scrubs)
     monkeypatch.setattr(memory_repo, "run_scrubs", run)
     monkeypatch.setattr(memory_repo, "next_version", lambda: 99)
-    monkeypatch.setattr(curation, "_scrub_shared_copies", copies)
+    monkeypatch.setattr(memory_repo, "served_key_rows", served)
+    monkeypatch.setattr(memory_repo, "set_chunk_count", chunk_count)
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(curation, "_live_link_inputs", no_inputs)
-    monkeypatch.setattr(curation, "_kept_set_chunks", no_kept)
     monkeypatch.setattr(link_suggestions, "redacted_held", held)
     monkeypatch.setattr(link_suggestions, "scrub_redacted", dropped)
     return seen
@@ -71,20 +94,62 @@ async def _scrub(apply: bool, **flags: bool) -> tuple[bool, set[str]]:
     return await curation.scrub_absent_version("acme", KEY, MID, SHA, apply=apply, **flags)
 
 
+def _head(value: Any, memory_type: str = "semantic") -> Any:
+    return SimpleNamespace(
+        value=value, memory_type=memory_type, content_sha256=sha256_value(value), redacted_at=None
+    )
+
+
 @pytest.mark.parametrize("apply", [False, True])
 async def test_the_key_and_text_select_the_rows_against_the_copy_s_head(
     seen: dict[str, Any], apply: bool
 ) -> None:
-    """With no live head every row of the key that holds text is stale, and the version's
-    hash names its own; a dry run counts each and writes nothing."""
+    """With no live head every row of the key that holds text is stale, no memory.set
+    chunk is a head's, and the version's hash names its own rows; a dry run counts each
+    and writes nothing."""
     assert await _scrub(apply) == (True, {"k-shared"})
     ((key, kwargs),) = seen["derived"]
     assert key == KEY and kwargs["redacted_sha"] == SHA and kwargs["through"] == 99
-    assert (kwargs["head_live"], kwargs["live_sha"]) == (False, "")
+    assert (kwargs["head_live"], kwargs["live_sha"], kwargs["set_chunks_kept"]) == (
+        False,
+        "",
+        [],
+    )
     assert seen["runs"] == [(["the key's scrubs"], apply)]
-    assert seen["copies"] == [(KEY, SHA, None, apply)]
+    assert seen["scrubbed"] == ([["k-shared"]] if apply else [])
     assert seen["held"] == [("acme", "shop", "k", MID, SHA)]
     assert seen["dropped"] == (seen["held"] if apply else [])
+
+
+async def test_a_memory_set_chunk_is_judged_by_the_copy_s_heads(seen: dict[str, Any]) -> None:
+    """The chunks the copy holds live may be a later write's, which the backup copied after
+    the memory tables: those kept are the ones the copy's heads write, its own head's and
+    those of the key's rows under the other identities."""
+    seen["head"] = _head(LONG)
+    other = " ".join(f"line {i} of another user's head" for i in range(200))
+    seen["others"] = [{"value": json.dumps(other), "memory_type": "semantic"}]
+    await _scrub(False)
+    kept = seen["derived"][0][1]["set_chunks_kept"]
+    written = set_chunk_identities(LONG, "semantic", "k") | set_chunk_identities(
+        other, "semantic", "k"
+    )
+    assert kept == sorted({sha for _, sha in written}) and kept
+
+
+async def test_a_second_apply_writes_no_copy_an_earlier_one_scrubbed(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's shared copies hold the redacted marker once an apply scrubbed them: they
+    are matched, their keys' caches checked, and not written again."""
+    assert await _scrub(True) == (True, {"k-shared"})
+    seen["rows"] = 0
+
+    async def none_held(*args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(link_suggestions, "redacted_held", none_held)
+    assert await _scrub(True) == (False, {"k-shared"})
+    assert seen["scrubbed"] == [["k-shared"]]
 
 
 async def test_a_head_holding_the_text_keeps_its_copies_and_suggestions(
@@ -92,21 +157,23 @@ async def test_a_head_holding_the_text_keeps_its_copies_and_suggestions(
 ) -> None:
     """The copy's head serves the version's text: its search rows are the head's, and the
     shared copies and suggestions of the text stay, as `memory.redact` leaves them."""
-    seen["head"] = SimpleNamespace(content_sha256=SHA, redacted_at=None)
-    seen["shared"], seen["rows"] = (False, set()), 0
+    seen["head"], seen["rows"] = _head(SECRET), 0
     assert await _scrub(True) == (False, set())
     ((_, kwargs),) = seen["derived"]
     assert (kwargs["head_live"], kwargs["live_sha"]) == (True, SHA)
-    assert seen["copies"][0][2] is seen["head"] and seen["held"] == []
+    assert seen["read"] == seen["scrubbed"] == seen["held"] == []
 
 
 async def test_a_scrubbed_head_is_no_live_head(seen: dict[str, Any]) -> None:
-    seen["head"] = SimpleNamespace(content_sha256=SHA, redacted_at="2000-01-01")
+    seen["head"] = _head(SECRET)
+    seen["head"].redacted_at = "2000-01-01"
     assert await _scrub(False) == (True, {"k-shared"})
     assert seen["derived"][0][1]["head_live"] is False and seen["held"]
 
 
 async def test_what_an_earlier_entry_took_is_not_read_again(seen: dict[str, Any]) -> None:
-    flags = {"derived": False, "shared": False, "suggestions": False}
-    assert await _scrub(True, **flags) == (False, set())
-    assert seen["derived"] == seen["runs"] == seen["copies"] == seen["held"] == []
+    """An earlier entry of the run scrubbed the key's derived rows: this one, of another
+    text, reads only the copies and suggestions of its own."""
+    assert await _scrub(True, derived=False) == (True, {"k-shared"})
+    assert seen["derived"] == seen["runs"] == []
+    assert seen["scrubbed"] == [["k-shared"]] and seen["dropped"]

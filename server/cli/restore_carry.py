@@ -2003,16 +2003,17 @@ async def apply_record(
 
 async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> int:
     """`apply_record` once nothing refuses it."""
-    if run.apply:
-        from server.code.app.index import repo_registry
+    from server.code.app.index import repo_registry
 
-        # An erasure checks the code registry, which only a server's boot reads otherwise.
-        if not await repo_registry.read_registry(run.ch):
-            print(
-                f"loom restore-carry: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}",
-                file=sys.stderr,
-            )
-            return 2
+    # An erasure checks the code registry, which only a server's boot reads otherwise, and
+    # so does the redaction of a version the copy lacks, in the dry run too: the key's live
+    # code links are judged by it (`scrub_absent_version`).
+    if not await repo_registry.read_registry(run.ch):
+        print(
+            f"loom restore-carry: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}",
+            file=sys.stderr,
+        )
+        return 2
     count, named = _uncarried_erasures(path, run)
     uncarried = count + await _unfinished_erasures(path, run, named)
     sessions_left = _uncarried_sessions(run)
