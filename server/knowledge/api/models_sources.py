@@ -611,12 +611,14 @@ class KnowledgeSourceSetRulesOutput(BaseModel):
 class KnowledgeSourceChannel(BaseModel):
     """One channel of a slack source."""
 
-    # The channel's id (C…).
+    # The channel's id (C…; C… or G… on a source that reads private channels).
     id: str
     # Its name without '#', as the last probe or sync pass read it; '' before the first.
     name: str = ""
     # ok, channel_private, channel_external, archived, not_in_channel or
-    # channel_not_found.
+    # channel_not_found; on a source that reads private channels, channel_public (the
+    # channel turned public) or not_a_channel (a group direct message) in place of
+    # channel_private.
     status: str = "ok"
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.

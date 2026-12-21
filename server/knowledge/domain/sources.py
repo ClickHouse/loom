@@ -134,7 +134,8 @@ ACCESS_LISTS_MIGRATION = 306
 ACCESS_SWITCH_MIGRATION = 311
 # The migration whose build first reads a Slack source of private channels: its
 # `private_channels` and `audience_attested` options and a `slack` row with
-# MIRRORED_ACCESS. An older build's sync would turn such a row as a folder mirror.
+# MIRRORED_ACCESS. An older build would rewrite such a row without its options, and its
+# sync would check the token against the public scope set.
 SLACK_PRIVATE_MIGRATION = 320
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract

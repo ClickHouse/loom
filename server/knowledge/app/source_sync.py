@@ -903,12 +903,18 @@ async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
     deployment's switch is on."""
     # With auth off there is no reader a mirror's lists could be checked against.
     mirrors_on = settings.auth_actually_required()
-    syncable = [s for s in found if served(s) or (_mirrored(s) and mirrors_on)]
-    if not settings.knowledge_slack_private_channels_enabled:
-        # The switch off stops every private channel's reading, whoever reads the copies.
-        syncable = [s for s in syncable if not private_slack(s)]
+    syncable = [
+        s for s in found if (served(s) or (_mirrored(s) and mirrors_on)) and _switched_on(s)
+    ]
     inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in syncable}))
     return [s for s in syncable if (s.org, s.namespace) not in inactive]
+
+
+def _switched_on(src: KnowledgeSource) -> bool:
+    """Whether the deployment lets `src` be read: a slack source of private channels
+    only while `knowledge_slack_private_channels_enabled` is on, whoever reads its
+    copies. A pass (`_usable`) and a prompt turn (`_prompt_start`) both ask."""
+    return settings.knowledge_slack_private_channels_enabled or not private_slack(src)
 
 
 async def _states(found: list[KnowledgeSource], *, maps: bool = False) -> dict[str, dict[str, str]]:
@@ -1059,7 +1065,8 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
-    is gone or not shown to every reader of its namespace, an inactive namespace, a
+    is gone, not shown to every reader of its namespace or one of private channels
+    while the deployment's switch is off (`_switched_on`), an inactive namespace, a
     state with no request, a last turn that did not end ok. A request, if there is
     one, then stays for the pass."""
     org, ns, name = src.org, src.namespace, src.name
@@ -1070,7 +1077,12 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
         raise NoPromptTurn(wait_s=gap_s)
     fresh = await store.get_source(org, ns, name)
     state: dict[str, str] = {}
-    if fresh is not None and served(fresh) and not await store.inactive_namespaces([(org, ns)]):
+    if (
+        fresh is not None
+        and served(fresh)
+        and _switched_on(fresh)
+        and not await store.inactive_namespaces([(org, ns)])
+    ):
         state = (await store.read_states(org, ns, {name: fresh.source_id}, maps=True)).get(
             name
         ) or {}
@@ -2941,13 +2953,14 @@ async def _write_state(
                 src.org, src.namespace, src.name
             )
         current = states.get(src.name) or {}
+        unfollowed = follow_item(fresh.items) is None
         if _mirrored(src):
-            await _write_mirrored_state(src, read, turn, current, mirror_row)
+            await _write_mirrored_state(src, read, turn, current, mirror_row, unfollowed=unfollowed)
             return
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
-        if follow_item(fresh.items) is None:
+        if unfollowed:
             slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
@@ -3059,6 +3072,8 @@ async def _write_mirrored_state(
     turn: TurnResult,
     current: dict[str, str],
     mirror_row: dict[str, str],
+    *,
+    unfollowed: bool = False,
 ) -> None:
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
@@ -3066,7 +3081,8 @@ async def _write_mirrored_state(
     last turn that returned recorded. The namespace row also keeps when a turn last
     read a resource early on a change notice (`HINTED_AT`), and since when a slack
     source's oldest channel waits for its notice (`PENDING_OLDEST`), each a time and
-    nothing else, until a turn records another."""
+    nothing else, until a turn records another. A source that holds no follow item as
+    registered now (`unfollowed`) keeps its follow keys cleared in both rows."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
     kept = ("requested_at", "full", HINTED_AT, PENDING_OLDEST)
@@ -3080,7 +3096,12 @@ async def _write_mirrored_state(
     # A channel waiting for its notice shows in the namespace row by its waiting time
     # alone, for the incident that names the source: never a private channel's id or name.
     since = shown.pop(PENDING_OLDEST, None)
-    if isinstance(since, dict) and isinstance(since.get("since"), str) and since["since"]:
+    if (
+        not unfollowed
+        and isinstance(since, dict)
+        and isinstance(since.get("since"), str)
+        and since["since"]
+    ):
         shown[PENDING_OLDEST] = {"since": since["since"]}
     if turn.complete and shown.get("requested_at") == asked:
         shown.pop("requested_at", None)
@@ -3088,6 +3109,8 @@ async def _write_mirrored_state(
     if turn.mirror:
         detail = json_object(mirror_row.get("detail", ""))
         _record_turn(detail, turn, now)
+        if unfollowed:
+            slack_follow.clear_follow_state(detail)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
         await store.write_state(

@@ -94,7 +94,7 @@ describe("private channels on a slack add", () => {
     expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: new RegExp(SLACK_PRIVATE_WORDS.guide) })).toHaveAttribute(
       "href",
-      expect.stringContaining("guides/tokens-and-grants"),
+      expect.stringContaining("guides/tokens-and-grants#restrict-a-namespace"),
     );
     expect(screen.queryByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read })).toBeNull();
     expect(getNamespace).toHaveBeenCalledWith(NS, expect.anything());

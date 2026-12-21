@@ -1,10 +1,12 @@
 """What list and inspect show of a `slack` source of private channels: its channels in
 full to a platform admin, cut to what confirming a waiting channel needs for a namespace
-admin, and none to anyone else; a public source's channels as before."""
+admin, and none to anyone else, whose follow block names no channel either; a public
+source's channels as before."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -15,7 +17,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import slack_sources, source_controls
 from server.knowledge.app import sources as app
-from tests.unit.test_knowledge_source_slack import _World
+from tests.unit.test_knowledge_source_slack import _stored, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -76,6 +78,43 @@ def test_anyone_else_sees_no_private_channel(
     _added(world, NAMESPACE)
     _viewer(monkeypatch, platform=False, admin=False)
     assert _channels() == ([], [])
+
+
+def _follows(name: str = "eng-slack") -> tuple[Any, Any]:
+    """The follow block of `name` as knowledge.source.list and inspect answer it."""
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    inspected = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+        )
+    )
+    return next(s for s in listed.sources if s.name == name).follow, inspected.follow
+
+
+def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_leaves(
+    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a viewer who is not an admin is told the names of a private source's
+    channels past the follow limit, or of those an older source reads, in its follow
+    block: they are private channels' names, as its channel entries are."""
+    follow = {"type": "follow", "include": ["secret-*"]}
+    _added(world, MEMBERS, items=[{"type": "channel", "id": SECRET}, follow])
+    src = _stored(world)
+    detail = {
+        "follow_skipped": ["secret-two"],
+        "follow_skipped_count": 1,
+        "slack_channels": {"G0123THRE": {"name": "secret-three", "follow": "overlap"}},
+    }
+    world.store.states[src.source_id] = {"state_value": "", "detail": json.dumps(detail)}
+    _viewer(monkeypatch, platform=False, admin=False)
+    for shown in _follows():
+        assert (shown.skipped, shown.overlap, shown.skipped_count) == ([], [], 1)
+    _viewer(monkeypatch, platform=False, admin=True)
+    listed, inspected = _follows()
+    assert (listed.skipped, listed.overlap) == ([], ["secret-three"])
+    assert (inspected.skipped, inspected.overlap) == (["secret-two"], ["secret-three"])
 
 
 def test_the_list_says_whether_private_channels_may_be_added(

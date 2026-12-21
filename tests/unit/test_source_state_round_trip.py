@@ -44,10 +44,15 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "source's mirror row, recorded on the row read",
     ("knowledge/app/source_sync.py", "_write_mined", 0): "the extraction state, set on the "
     "detail read under the lease",
+    ("knowledge/app/slack_sources.py", "_write_own", 0): "a member-access slack source's "
+    "mirror row, its update's or confirmation's keys merged into the detail read under the "
+    "lease",
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {
     ("knowledge/app/sources.py", "_add_shared", 0): "a new registration is a new spec",
+    ("knowledge/app/sources.py", "_add_shared", 1): "a new registration is a new spec; a "
+    "member-access slack source's namespace row starts empty, its channels under the mirror",
     ("knowledge/app/assigned_sources.py", "handle_knowledge_source_worker_assign", 0): "a new "
     "assignment is a new spec",
     ("knowledge/app/mcp_worker_setup_register.py", "_write", 0): "a new registration",

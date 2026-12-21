@@ -342,8 +342,8 @@ operation.
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential. A Slack source's private channels
   are chosen in the dashboard's **Private channels** section, shown where the deployment
-  allows them and the namespace is restricted, or with `loom knowledge source add
---private-channels members|namespace [--audience-attested]`
+  allows them and the namespace is restricted, or with
+  `loom knowledge source add --private-channels members|namespace [--audience-attested]`
   ([private channels](../guides/slack-channels.md#private-channels)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -3600,14 +3600,14 @@ The token is checked on every probe and every turn. It must hold `channels:histo
 `channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
 other scope, an app installed for a whole Enterprise org, a rotating token and a user
 token are refused (`CREDENTIAL_REFUSED`, with the reason and the scope in `detail`), so
-a stored token can never read a private channel or a direct message, or write. Without
-`users:read` or `users:read.email` the answer says so (`participants: "unavailable"`,
-`missing_scope`). A check answers each channel's name and status (`channels`): `ok`,
-`archived`, `not_in_channel`, `channel_private`, `channel_external` (shared with another
-organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
-every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
-`detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
-A source that reads private channels (`kind_options.private_channels`, on a restricted
+a public source's stored token can never read a private channel or a direct message, or
+write. Without `users:read` or `users:read.email` the answer says so
+(`participants: "unavailable"`, `missing_scope`). A check answers each channel's name and
+status (`channels`): `ok`, `archived`, `not_in_channel`, `channel_private`,
+`channel_external` (shared with another organisation) or `channel_not_found`. `add`, and
+an update that adds channels, refuse every channel that is not `ok` with
+`SOURCE_UNREACHABLE`, naming each in `detail.channels` with the app's `bot_name`, so the
+caller knows whom to invite. A source that reads private channels (`kind_options.private_channels`, on a restricted
 namespace where `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private
 scope set, answers `channel_public` for a channel that is public and `not_a_channel` for
 a group message, and keeps member access copies in the namespace's mirror, each readable

@@ -41,6 +41,7 @@ def _resolve(
     looked_up: dict[str, str] | None = None,
     confirmed: dict[str, sf.Confirmation] | None = None,
     now: str = NOW,
+    private_allowed: bool = False,
 ) -> sf.Resolution:
     return sf.resolve(
         candidates,
@@ -50,7 +51,7 @@ def _resolve(
         claimed=claimed,
         cap=cap,
         notice_sha256=notice,
-        private_allowed=False,
+        private_allowed=private_allowed,
         looked_up=looked_up or {},
         confirmed=confirmed or {},
         now=now,
@@ -245,6 +246,28 @@ def test_a_read_channel_the_follow_limit_left_out_takes_the_listing_s_status(
     # One left out before it was read holds no copies, so nothing of it is removed.
     unread = channel_entry(name="eng-api", follow="follow_capped", followed_since=NOW)
     assert _resolve(joined, {"C0000000A": unread}).entries["C0000000A"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "stopped_at"),
+    [("shared", "channel_external", LATER), ("archived", "archived", "")],
+)
+def test_a_private_source_s_channel_the_follow_limit_left_out_takes_its_check_s_status(
+    change: str, status: str, stopped_at: str
+) -> None:
+    """Fails when a private source's channel read before the follow limit left it out is
+    marked `channel_private` once the listing shows it archived or shared: an archived
+    channel's copies would be removed as for a change of audience, which a public
+    source's archived channel keeps."""
+    capped = channel_entry(_reading("secret-api"), follow="follow_capped")
+    joined = [_c("G0000000A", "secret-api", private=True, **{change: True})]
+    res = _resolve(joined, {"G0000000A": capped}, now=LATER, private_allowed=True)
+    entry = res.entries["G0000000A"]
+    assert (entry["follow"], entry["status"], entry["stopped_at"]) == (
+        "follow_capped",
+        status,
+        stopped_at,
+    )
 
 
 def test_a_channel_an_older_source_holds_is_left_to_it() -> None:

@@ -3,5 +3,5 @@
 -- server/knowledge/domain/sources.py): its `kind_options.private_channels` and
 -- `kind_options.audience_attested`, and a `slack` row with `access` mirrored.
 -- knowledge.source.add writes such a source only once every live process runs this
--- version (`machines.fleet_at`): an older build's sync would turn a mirrored `slack` row as
--- a folder mirror, and its rewrite of the row would drop the kind options.
+-- version (`machines.fleet_at`): an older build would rewrite the row without its kind
+-- options, and its sync would check the token against the public scope set.

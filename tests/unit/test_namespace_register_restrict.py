@@ -178,6 +178,28 @@ async def test_restricting_again_changes_nothing_and_a_later_write_keeps_it(
     assert not [c for c in world.journal if c.effect == "restrictive"]
 
 
+@pytest.mark.parametrize("stored", ["inherit", "open"])
+async def test_a_settings_write_to_a_row_restricted_before_keeps_its_join_policy(
+    world: _World, stored: str
+) -> None:
+    """Fails when a settings write to a row another writer restricted (a tracker
+    mapping, a repository's access) changes its join policy: only the write that
+    restricts the row closes it, and a later write carries the policy forward or takes
+    the one it sends, as for any row."""
+    world.row(classification="restricted", join_policy=stored)
+    nc._cache[ORG] = (1e12, frozenset({NS}))
+
+    await h.handle_namespace_register(
+        NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=ADMIN, description="notes")
+    )
+    await h.handle_namespace_register(
+        NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=ADMIN, join_policy="open")
+    )
+
+    assert [r["join_policy"] for r in world.client.rows()] == [stored, "open"]
+    assert world.classifications() == ["restricted", "restricted"]
+
+
 def test_standard_is_refused_by_the_model() -> None:
     with pytest.raises(ModelError):
         NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=ADMIN, classification="standard")  # type: ignore[arg-type]

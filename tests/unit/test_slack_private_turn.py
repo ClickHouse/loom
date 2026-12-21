@@ -10,28 +10,38 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core.hashing import sha256_text
 from server.knowledge.app import (
     private_sync,
     source_sync,
     source_sync_mirror,
     source_sync_slack,
 )
+from server.knowledge.app import sources as app
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.unit.slack_fake import TEAM, refused
-from tests.unit.test_knowledge_source_slack import TITLE, _stored, _turn, _World
+from tests.unit.test_knowledge_source_slack import (
+    TITLE,
+    _ran,
+    _record,
+    _stored,
+    _turn,
+    _update,
+    _World,
+)
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_source_slack_follow import _confirm
 from tests.unit.test_knowledge_source_sync_slack import DAY, _Docs, _thread
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_slack_private_options import MEMBERS, MIRROR, NAMESPACE, SECRET, _added
@@ -39,17 +49,28 @@ from tests.unit.test_slack_private_options import private as private
 
 ANN, BOT, GONE, UNCONFIRMED, APP = "U0000ANN1", "U0000BOT1", "U0000GON1", "U0000UNC1", "U0000APP1"
 CAT = "U0000CAT1"
+# A second private channel, after #secret-project in id order.
+OTHER = "G0123TWO1"
 
 
 class _Mirror:
-    """What a member-access turn does in the mirror: the lists it rewrites and the
-    listing rows it records."""
+    """What a member-access turn does in the mirror: the lists it rewrites, each copy's
+    list as stored (`held`, read back with the copies), the listing rows it records and
+    the start each carries. `owed` answers `publications_owed` in turn, '' once spent;
+    `hidden` copies are not among those read, as one ClickHouse does not have yet."""
 
     def __init__(self) -> None:
         self.lists: list[dict[str, access_list.AccessList]] = []
+        self.held: dict[str, str] = {}
         self.listings: list[tuple[str, str]] = []
+        self.started: list[Any] = []
         self.unwritten: set[str] = set()
-        self.owed = False
+        self.owed: list[str] = []
+        self.hidden: set[str] = set()
+
+    def hold(self, uri: str, *emails: str) -> None:
+        """A stored copy's list, as an earlier turn wrote it."""
+        self.held[uri] = access_list.to_json(access_list.AccessList(emails=emails))
 
 
 @pytest.fixture
@@ -67,18 +88,46 @@ def mirror(
     async def _write_lists(src: KnowledgeSource, lists: dict[str, Any]) -> set[str]:
         assert src.mirror == MIRROR
         m.lists.append(dict(lists))
+        if not m.unwritten:
+            m.held |= {uri: access_list.to_json(acl) for uri, acl in lists.items()}
         return set(m.unwritten)
 
-    async def _owed(org: str, namespace: str, suffix: str) -> bool:
-        return m.owed
+    async def _owed(org: str, namespace: str, suffix: str) -> str:
+        assert (namespace, suffix) == (MIRROR, domain.mirror_uri_suffix(src_id()))
+        return m.owed.pop(0) if m.owed else ""
+
+    async def _committed(org: str, namespace: str, uris: list[str]) -> dict[str, str]:
+        return {}
 
     async def _record(org: str, namespace: str, source_id: str, name: str, started: Any) -> None:
         m.listings.append((namespace, source_id))
+        m.started.append(started)
+
+    async def _every_copy(org: str, namespace: str, tag: str) -> list[dict[str, str]]:
+        copies = await docs.every_copy(org, namespace, tag)
+        return [
+            c | {"access_json": m.held.get(c["source_uri"], "")}
+            for c in copies
+            if c["source_uri"] not in m.hidden
+        ]
+
+    write_item = docs.write_item
+
+    async def _write_item(src: KnowledgeSource, f: Any, item: Any, **kw: Any) -> bool:
+        if "permissions" in kw:
+            m.held[item.meta.address] = access_list.to_json(kw["permissions"])
+        return await write_item(src, f, item, **kw)
+
+    def src_id() -> str:
+        return _stored(world).source_id
 
     monkeypatch.setattr(private_sync, "mirror_costs", _costs)
     monkeypatch.setattr(source_sync_mirror, "write_lists", _write_lists)
     monkeypatch.setattr(source_sync_slack.documents, "publications_owed", _owed)
-    monkeypatch.setattr(source_sync_slack.mirror_store, "record_listing", _record)
+    monkeypatch.setattr(source_sync_slack.documents, "committed_lists", _committed)
+    monkeypatch.setattr(source_sync_mirror.mirror_store, "record_listing", _record)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", _write_item)
+    world.store.every_copy = _every_copy  # type: ignore[attr-defined]
     people = {
         ANN: {"id": ANN, "is_email_confirmed": True, "profile": {"email": "ann@example.com"}},
         CAT: {"id": CAT, "is_email_confirmed": True, "profile": {"email": "cat@example.com"}},
@@ -120,6 +169,37 @@ def _own(world: _World, src: KnowledgeSource) -> dict[str, Any]:
     return json.loads(world.store.states[src.source_id]["detail"])
 
 
+def _put(docs: _Docs, mirror: _Mirror, src: KnowledgeSource, at: datetime, *emails: str) -> str:
+    """A thread of #secret-project an earlier turn stored, its list naming `emails`: its
+    address."""
+    ts = slack_domain.ts_of(at)
+    uri = domain.mirror_uri(slack_domain.thread_address(TEAM, SECRET, ts), src.source_id)
+    docs.put(uri, f"{SECRET}/{ts}")
+    mirror.hold(uri, *emails)
+    return uri
+
+
+def _spend_after_one_channel(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The member reads' phase spent once a turn read one channel's members, every
+    member's identity already known, so a channel's reads ask the phase once."""
+    for member in (ANN, CAT, BOT, GONE, UNCONFIRMED, APP):
+        email = f"{member[5:8].lower()}@example.com" if member in (ANN, CAT) else ""
+        who = slack_domain.MemberIdentity(email=email, human=bool(email))
+        source_sync_slack._IDENTITIES.put((TEAM, member), (who, time.monotonic()))
+    real = source_sync_slack.PassBudget.phase
+
+    class _Spent:
+        def exhausted(self) -> bool:
+            return bool(_requests(world, "conversations.members"))
+
+    def _phase(self: Any, share_left: float) -> Any:
+        if share_left == source_sync_slack.MEMBERS_SHARE_LEFT:
+            return _Spent()
+        return real(self, share_left)
+
+    monkeypatch.setattr(source_sync_slack.PassBudget, "phase", _phase)
+
+
 def test_a_channel_list_holds_its_human_members_confirmed_emails(
     world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,9 +216,10 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     assert docs.items[0][2]["permissions"] == want
     entry = _own(world, src)["slack_channels"][SECRET]
     assert (entry["acl_state"], entry["members_count"]) == ("ok", "6")
-    assert entry["acl_sha256"] == sha256_text(access_list.to_json(want))
-    # A complete turn that wrote every list records the listing row in the mirror.
+    # A turn that read every channel's members and wrote every list records the listing
+    # row in the mirror, from the turn's start.
     assert mirror.listings == [(MIRROR, src.source_id)]
+    assert mirror.started == [world.now[0]]
     # The state is under the mirror; the namespace row names no channel.
     assert SECRET not in world.store.states["eng-slack"]["detail"]
     # Members are read before the history.
@@ -151,34 +232,33 @@ def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(
 ) -> None:
     _added(world, MEMBERS)
     src = _stored(world)
-    ts = slack_domain.ts_of(DAY)
-    docs.put(
-        domain.mirror_uri(slack_domain.thread_address(TEAM, SECRET, ts), src.source_id),
-        f"{SECRET}/{ts}",
-    )
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
     world.slack.queue("conversations.members", refused("internal_error"))
     result = _turn(world, src, monkeypatch)
     assert result.status == "failed"
-    stored = next(iter(docs.rows))
     assert mirror.lists[-1] == {stored: access_list.UNREAD}
     assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "unread"
     assert mirror.listings == []
     assert _requests(world, "conversations.history") == []
 
 
-def test_a_channel_past_the_list_limit_reads_no_history(
+def test_a_channel_past_the_list_limit_reads_no_history_and_its_copies_admit_nobody(
     world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 3)
     _added(world, MEMBERS)
     src = _stored(world)
-    _thread(world, SECRET, DAY, [])
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
+    _thread(world, SECRET, DAY + timedelta(hours=1), [])
     result = _turn(world, src, monkeypatch)
     assert result.status == "failed"
     assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "members_over_limit"
     assert _requests(world, "conversations.history") == []
     assert _requests(world, "users.info") == []
-    assert mirror.listings == []
+    assert mirror.lists[-1] == {stored: access_list.UNREAD}
+    # A list that admits nobody is current: the listing still lands, so a channel that
+    # stays past the limit leaves the source's other channels readable.
+    assert mirror.listings == [(MIRROR, src.source_id)]
 
 
 def test_a_member_who_leaves_drops_from_every_copy_at_the_next_turn(
@@ -207,13 +287,109 @@ def test_a_member_who_leaves_drops_from_every_copy_at_the_next_turn(
     assert len(mirror.listings) == 4
 
 
-def test_an_owed_publication_writes_no_listing(
-    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("owed", [["owed"], ["", "parked"]])
+def test_a_publication_owed_at_the_read_or_the_end_writes_no_listing(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, owed: list[str]
 ) -> None:
     _added(world, MEMBERS)
-    mirror.owed = True
-    _turn(world, _stored(world), monkeypatch)
+    mirror.owed = owed
+    result = _turn(world, _stored(world), monkeypatch)
     assert mirror.listings == []
+    assert "publication:" in result.note
+    # The cycle stays where it was: the lists read count for nothing.
+    assert (result.kind_state["lists_cursor"], result.kind_state["lists_since"]) == ("", "")
+
+
+def test_a_copy_owed_when_the_copies_are_read_is_rewritten_once_it_lands(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that did not see a copy (its publication owed when the copies
+    were read) leaves it out of every later rewrite: a member who left keeps finding it
+    under a listing that vouches for every list."""
+    _added(world, MEMBERS)
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com", "cat@example.com")
+    _turn(world, src, monkeypatch)
+    assert len(mirror.listings) == 1
+    world.slack.members[SECRET] = [ANN]
+    mirror.hidden, mirror.owed = {stored}, ["owed", ""]
+    _turn(world, src, monkeypatch)
+    assert all(stored not in lists for lists in mirror.lists)
+    assert len(mirror.listings) == 1
+    mirror.hidden = set()
+    _turn(world, src, monkeypatch)
+    assert mirror.lists[-1] == {stored: access_list.AccessList(emails=("ann@example.com",))}
+    assert len(mirror.listings) == 2
+
+
+def test_an_unsearchable_copy_takes_its_channel_s_list(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy whose chunks are not live keeps the list of a member who left:
+    a fetch by address still reads it."""
+    _added(world, MEMBERS)
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com", "gone@example.com")
+    docs.rows[stored]["searchable"] = ""
+    _turn(world, src, monkeypatch)
+    want = access_list.AccessList(emails=("ann@example.com", "cat@example.com"))
+    assert {stored: want} in mirror.lists
+    assert mirror.listings == [(MIRROR, src.source_id)]
+
+
+def test_a_followed_channel_past_the_follow_limit_admits_nobody(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a followed channel a lower follow limit left out keeps its copies'
+    member list: its members are never read again, so a member who left would keep
+    finding them under a listing that vouches for every list."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [ANN, CAT]
+    _added(world, MEMBERS, items=[{"type": "follow", "include": ["secret-*"]}])
+    src = _stored(world)
+    _turn(world, src, monkeypatch)
+    world.advance(3600)
+    _confirm(world, monkeypatch, SECRET, OTHER)
+    _thread(world, OTHER, world.now[0], [world.now[0]])
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    [written] = docs.written()
+    assert slack_domain.parse_address(written).channel_id == OTHER
+    # The lower limit keeps #secret-project, first by name, and leaves #secret-two out.
+    monkeypatch.setattr(settings, "knowledge_source_follow_max_channels", 1)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert _own(world, src)["slack_channels"][OTHER]["follow"] == "follow_capped"
+    assert mirror.lists[-1] == {written: access_list.UNREAD}
+    assert _requests(world, "conversations.members")[-1] == SECRET
+    assert len(mirror.listings) == 3
+
+
+def test_member_reads_past_their_share_go_on_next_turn_and_the_cycle_vouches_from_its_start(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn reads every channel's members whatever its share, or when a
+    listing row vouches for lists a turn did not read: a channel the reads did not reach
+    keeps its copies' lists and gets no history, and the cycle's row carries the start
+    of the turn that began it."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    _thread(world, OTHER, DAY, [])
+    _spend_after_one_channel(world, monkeypatch)
+    started = world.now[0]
+    first = _turn(world, src, monkeypatch)
+    assert _requests(world, "conversations.members") == [SECRET]
+    assert OTHER not in _requests(world, "conversations.history")
+    assert first.kind_state["lists_cursor"] == OTHER
+    assert mirror.listings == []
+    world.slack.requests.clear()
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert _requests(world, "conversations.members") == [OTHER]
+    assert OTHER in _requests(world, "conversations.history")
+    assert mirror.started == [started]
 
 
 @pytest.mark.parametrize(
@@ -263,6 +439,35 @@ def test_with_no_channel_waiting_the_namespace_row_holds_no_waiting_time(
     _added(world, MEMBERS)
     _turn(world, _stored(world), monkeypatch)
     assert "follow_pending_oldest" not in json.loads(world.store.states["eng-slack"]["detail"])
+
+
+@pytest.mark.parametrize("removed", ["before the turn", "during the turn"])
+def test_removing_the_follow_item_clears_the_waiting_time_from_both_rows(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, removed: str
+) -> None:
+    """Fails when a member-access source's namespace row keeps the waiting time of a
+    follow item removed since: no later turn writes it, so the notice-waiting incident
+    and the gauge would name the source for good."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    follow = {"type": "follow", "include": ["secret-*"]}
+    _added(world, MEMBERS, items=[{"type": "channel", "id": SECRET}, follow])
+    src = _stored(world)
+    _turn(world, src, monkeypatch)
+    row = json.loads(world.store.states["eng-slack"]["detail"])
+    assert set(row["follow_pending_oldest"]) == {"since"}
+    world.advance(900)
+    remove = app.handle_knowledge_source_update(_update(remove_items=[{"type": "follow"}]))
+    read = dict(world.store.states["eng-slack"])
+    if removed == "before the turn":
+        asyncio.run(remove)
+        _turn(world, _stored(world), monkeypatch)
+    else:
+        result = _ran(world, src, monkeypatch)
+        asyncio.run(remove)
+        _record(world, src, read, result, monkeypatch)
+    assert "follow_pending_oldest" not in json.loads(world.store.states["eng-slack"]["detail"])
+    own = _own(world, src)
+    assert (own["follow_pending_count"], own["follow_pending_oldest"]) == (0, {})
 
 
 def test_a_namespace_access_source_writes_in_the_namespace_with_no_list(

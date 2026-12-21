@@ -253,9 +253,8 @@ def registry_row(
         if input.conversation_logging_enabled is not None
         else (bool(existing["conversation_logging_enabled"]) if existing else False)
     )
-    classification = input.classification or str(
-        (existing or {}).get("classification") or "standard"
-    )
+    stored_classification = str((existing or {}).get("classification") or "standard")
+    classification = input.classification or stored_classification
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -274,8 +273,11 @@ def registry_row(
         # settings write; widening is a separate, audited operator step.
         "classification": classification,
         # The join policy is carried forward unless the form set it; a settings-only write
-        # never resets how a namespace is joined. A restricted row's is closed or approval.
-        "join_policy": _join_policy(input, existing, restricted=classification == "restricted"),
+        # never resets how a namespace is joined. The write that restricts the row leaves
+        # it closed or approval.
+        "join_policy": _join_policy(
+            input, existing, restricts=classification != stored_classification
+        ),
         # The retrieval defaults are carried forward unless the form set them; `{}` (all
         # knobs unset) stores '' and clears them.
         "retrieval_defaults": (
@@ -526,16 +528,17 @@ def refuse_curator_mode(row: dict[str, Any]) -> None:
 
 
 def _join_policy(
-    input: NamespaceRegisterInput, existing: dict[str, Any] | None, *, restricted: bool
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, *, restricts: bool
 ) -> str:
-    """The join policy a write stores: the form's, else the stored one; a restricted row's
-    is `approval` unless that is `closed` or `approval`."""
+    """The join policy a write stores: the form's, else the stored one; the write that
+    restricts the row (`restricts`) stores `approval` unless that is `closed` or
+    `approval`."""
     policy = (
         input.join_policy
         if input.join_policy is not None
         else str((existing or {}).get("join_policy") or "inherit")
     )
-    return policy if not restricted or policy in ("closed", "approval") else "approval"
+    return policy if not restricts or policy in ("closed", "approval") else "approval"
 
 
 async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
@@ -571,16 +574,12 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             reason="restrict_tracker",
         )
     person = reviewers.person()
-    auth = current_auth()
     if person is None or not settings.auth_actually_required():
+        auth = current_auth()
         if settings.auth_actually_required() and auth is not None and auth.subject:
             raise AuthInsufficientError("Only a person can restrict a namespace.")
         raise ValidationError("Sign in to restrict a namespace.", reason="signed_out")
-    refused = (
-        await restricted_refusal(auth, Role.ADMIN, input.org, input.namespace)
-        if auth is not None
-        else PermissionError("no token")
-    )
+    refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
         raise AuthInsufficientError(
             f"restricting {quoted_name(input.namespace)} needs a token that names it and a "

@@ -94,9 +94,8 @@ TITLE_SEPARATOR = " · "
 # notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
 # notice's `notice_sha256`), and how many complete resolutions in a row missed it
 # (`absent_resolutions`, decimal). A private source's channel also holds when its members
-# were last read (`members_read_at`) and how many (`members_count`, decimal), its member
-# list state (`acl_state`, one of ACL_STATES) and the digest of the list last written to
-# its copies (`acl_sha256`).
+# were last read (`members_read_at`) and how many (`members_count`, decimal), and its member
+# list state (`acl_state`, one of ACL_STATES).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -120,7 +119,6 @@ ENTRY_DEFAULTS = {
     "members_read_at": "",
     "members_count": "",
     "acl_state": "",
-    "acl_sha256": "",
 }
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
@@ -142,7 +140,7 @@ _FOLLOW_KEYS = frozenset(
 _WALKLESS_KEYS = frozenset(
     {"name", "status", "removal", "follow", "followed_since", "pending_since", "absent_resolutions"}
 )
-_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state", "acl_sha256"})
+_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
@@ -470,15 +468,11 @@ class MemberIdentity:
     human: bool
 
 
-def member_access(
-    members: Sequence[str], ids: Mapping[str, MemberIdentity], *, limit: int
-) -> AccessList | None:
+def member_access(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> AccessList:
     """The access list of a private channel's copies: the confirmed emails of its human
-    members, None past `limit` members. A member whose identity was not read is left out,
-    which narrows the list and never widens it. The list holds no `checked_at`: the
-    source's listing row is the evidence it is current."""
-    if len(members) > limit:
-        return None
+    members. A member whose identity was not read is left out, which narrows the list
+    and never widens it. The list holds no `checked_at`: the source's listing row is the
+    evidence it is current."""
     emails = {
         who.email for m in members if (who := ids.get(m)) is not None and who.human and who.email
     }

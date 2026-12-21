@@ -21,7 +21,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import mirrors, slack_sources
+from server.knowledge.app import mirrors, slack_sources, source_sync
 from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds
 from server.knowledge.domain import sources as domain
@@ -73,6 +73,8 @@ def private(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(mirrors, "ensure_mirror", _mirror)
     monkeypatch.setattr(mirrors, "live_mirror", _mirror)
+    # A member-access source's own state is read under its mirror (`mirror_state`).
+    monkeypatch.setattr(source_sync, "store", world.store)
     return classified
 
 

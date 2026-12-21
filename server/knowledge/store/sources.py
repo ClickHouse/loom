@@ -1721,30 +1721,35 @@ async def sources_with_gap_above(
     ]
 
 
-# The sync states of the org's sources shown to every reader of their namespace
-# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The state
-# of a removed source stays, so the registry's active row is joined in; a mirrored or
-# worker source's and an inactive namespace's are left out. `pg_sources._served` repeats
-# these filters for the Postgres reads: a filter changed here changes there too.
-_SERVED_STATES = f"""
+def _served_states(*, mirrored_slack: bool = False) -> str:
+    """The sync states of the org's sources shown to every reader of their namespace
+    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
+    state of a removed source stays, so the registry's active row is joined in; a
+    mirrored or worker source's and an inactive namespace's are left out. With
+    `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
+    mirror, whose namespace row holds only codes and a waiting time, never a channel's id
+    or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
+    changed here changes there too."""
+    access = f"access = '{NAMESPACE_ACCESS}'"
+    if mirrored_slack:
+        access = f"({access} OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack'))"
+    return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
       WHERE org = {{org:String}} AND active
-        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+        AND {access} AND credential_mode = 'shared'
         AND NOT {WORKER_HISTORY}
   )
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
       WHERE org = {{org:String}} AND active = false
   )"""
-# The waiting read's: also a shared Slack source whose copies sit in the namespace's mirror,
-# whose namespace row holds only codes and a waiting time, never a channel's id or name.
-_WAITING_STATES = _SERVED_STATES.replace(
-    f"AND access = '{NAMESPACE_ACCESS}'",
-    f"AND (access = '{NAMESPACE_ACCESS}' OR (access = '{MIRRORED_ACCESS}' "
-    "AND source_kind = 'slack'))",
-)
+
+
+_SERVED_STATES = _served_states()
+# The notice-waiting read's.
+_WAITING_STATES = _served_states(mirrored_slack=True)
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many

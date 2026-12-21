@@ -12956,23 +12956,25 @@ in ClickHouse as before.
      `kind_options.private_channels` and `audience_attested`, and with
      `private_channels.access: "members"` as a mirrored row (`access: "mirrored"`) whose
      copies, state and listing rows live in the namespace's mirror, each copy's address
-     ending in `#<source_id>`. N-1 turns a mirrored row as a connected or crawl source,
-     and writes `options_json` without `kind_options` when it rewrites a row. So N adds
-     such a source only once `machines.fleet_at` says every live replica runs the
-     migration: until then a call that sends either option answers 503 `OVERLOADED`
+     ending in `#<source_id>`. N-1 writes `options_json` without `kind_options` when it
+     rewrites a row, which would turn a private source into a public one. So N adds such
+     a source only once `machines.fleet_at` says every live replica runs the migration:
+     until then a call that sends either option answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`) and writes nothing, and a dry run answers. The new
      channel statuses (`channel_public`, `not_a_channel`) and channel keys
-     (`members_read_at`, `members_count`, `acl_state`, `acl_sha256`) are read by N only,
-     and N-1 keeps channel keys it does not know. A public source's notice text is
-     unchanged, so a confirmed notice keeps matching its recorded hash.
-     `namespace.register`'s `classification: "restricted"` needs no gate: it writes an
-     existing column with an existing value, which N-1 reads, enforces and carries
-     forward through every settings write. An N-1 replica that receives the field names
-     it in `ignored_args` and stores nothing, and `loom namespace set` exits 1. Rolled
-     back to N-1 with private sources stored: N-1's sync turns a mirrored Slack row as a
-     mirrored source of another kind, which cannot open the bot token and ends
-     `credential_invalid`, writing and retiring nothing, and the copies' listing ages
-     past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody.
+     (`members_read_at`, `members_count`, `acl_state`) are read by N only, and N-1 keeps
+     channel keys it does not know. A public source's notice text is unchanged, so a
+     confirmed notice keeps matching its recorded hash. `namespace.register`'s
+     `classification: "restricted"` needs no gate: it writes an existing column with an
+     existing value, which N-1 reads, enforces and carries forward through every
+     settings write. An N-1 replica that receives the field names it in `ignored_args`
+     and stores nothing, and `loom namespace set` exits 1. Rolled back to N-1 with
+     private sources stored: N-1 never turns a member-access row (its `mirror_synced`
+     names no `slack` row and `served` needs namespace access), and a namespace-access
+     row's turn checks the token against the public scope set, which refuses the
+     private one (`scope_refused`) and ends `credential_invalid`, writing and retiring
+     nothing. The member-access copies' listing ages past
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody.
      `tests/unit/test_slack_private_options.py` checks the gate; the mixed-version gate
      does not check this rule.
 

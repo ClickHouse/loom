@@ -17,7 +17,8 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 
 A source on a restricted namespace can read private channels in place of public ones,
 when the operator allows it ([private channels](#private-channels)). A thread started
-before a channel's window is never read, even when people reply to it later. The window can be widened or narrowed later
+before a channel's window is never read, even when people reply to it later. The window
+can be widened or narrowed later
 ([change how far back a source reads](#change-how-far-back-a-source-reads)).
 
 ## 1. Create an internal app
@@ -450,7 +451,7 @@ when three things hold:
 
 1. The operator sets `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED=true`. Off, every
    private-channel option is refused with `private_channels_disabled`, and a private
-   source's sync turns stop.
+   source's sync turns stop, a requested sync's included.
 2. The namespace is restricted. A person with a direct admin grant there restricts it with
    `loom namespace set <namespace> classification=restricted --apply`, which cannot be
    undone ([restrict a namespace](tokens-and-grants.md#restrict-a-namespace)). Otherwise
@@ -504,23 +505,30 @@ namespace it shows the command that restricts it.
 The notice names who finds the copies, and nothing of a channel is read before it is
 confirmed, as for a public channel.
 
-- **Members access.** The copies live in the namespace's mirror. Each sync pass reads every
-  reading channel's members again and writes each copy's access list from them: bots, app
-  users, deactivated people and an unconfirmed email are left out, and a member who leaves
-  loses the copies at the next complete pass. A members read that fails marks the
-  channel's list unread and its copies admit nobody until a pass reads it; a channel with
-  more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not read
-  (`members_over_limit`). A pass that is not complete records no listing, and copies older
-  than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` since the last one admit nobody. Mining
-  is off for these copies.
+- **Members access.** The copies live in the namespace's mirror. Each sync pass reads the
+  reading channels' members again, before their history, and writes each copy's access
+  list from them: bots, app users, deactivated people and an unconfirmed email are left
+  out, and a member who leaves loses the copies at the next pass that reads the channel.
+  The member reads use at most a quarter of the source's time in a pass; a source with
+  more channels than that reads goes on from where it stopped in the next pass, and a
+  pass reads the history of the channels whose members it read. A members read that
+  fails marks the channel's list unread and its copies admit nobody until a pass reads
+  it; a channel with more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not
+  read (`members_over_limit`). The copies of a channel the source does not read, stopped,
+  past the follow limit or not readable in a pass, admit nobody. The source's listing is
+  recorded once every channel's members were read and every copy's list written, with
+  none of its writes still waiting to be published; copies older than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` since the last listing admit nobody. Mining is
+  off for these copies.
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
 - A channel that turns public, is shared with another organisation or is a group message
   is stopped and its copies are removed.
 - A platform admin sees each channel of a private source in full on `knowledge.source.list`
-  and `inspect`. A namespace admin sees each channel's id, name, status, follow state,
-  waiting and confirmation times and listing state, without a document count, so they can
-  confirm a waiting channel. Anyone else sees the source without its channels.
+  and `inspect`. A namespace admin sees each channel's id, name, status, follow state and
+  waiting and confirmation times, without a document count, so they can confirm a waiting
+  channel. Anyone else sees the source without its channels, and its follow item's counts
+  without the names of the channels past the follow limit or read by an older source.
 - The incident for a private channel waiting for its notice names the source and how long
   it has waited, never the channel. A confirmation clears it at the next sync pass, so the
   incident can outlast a confirmation by one pass.

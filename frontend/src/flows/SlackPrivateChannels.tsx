@@ -64,7 +64,7 @@ export function SlackPrivateChannels({
           <code className="font-mono break-all">{command}</code>
           <CopyButton text={command} label="Copy command" />
         </div>
-        <ExternalLink href={docsUrl("guides/tokens-and-grants.md")} size="sm">
+        <ExternalLink href={docsUrl("guides/tokens-and-grants.md", "restrict-a-namespace")} size="sm">
           {WORDS.guide}
         </ExternalLink>
       </div>

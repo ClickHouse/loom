@@ -146,7 +146,7 @@ async def turn(
     )
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
-    detail = await mirror_sync._own_state(source, known, asked)
+    detail = await mirror_sync.own_state(source, known, asked)
     result = sync.TurnResult(full=bool(detail.get("full")) or sync.full_due(detail))
     sync.start_waits(result, detail)
     observations: dict[str, items.Listing] = {}
@@ -182,7 +182,7 @@ async def turn(
             still_current=functools.partial(sync.require_current, source),
         )
         if mirror != known:
-            detail = await mirror_sync._own_state(source, "", asked)
+            detail = await mirror_sync.own_state(source, "", asked)
             result.full = bool(detail.get("full")) or sync.full_due(detail)
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)

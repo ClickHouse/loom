@@ -28,7 +28,9 @@ import asyncio
 import dataclasses
 import functools
 import time
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from operator import itemgetter
 from typing import Any, Literal
 
 from server.clients import gdrive
@@ -91,7 +93,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     under the mirror (`sync.mirror_state`)."""
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(src.org, src.namespace)
-    detail = await _own_state(src, known, asked)
+    detail = await own_state(src, known, asked)
     result = sync.TurnResult()
     # Every listing is a full one; `full` is the periodic full interval, which gives
     # each given-up file its one more try.
@@ -104,7 +106,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     current = functools.partial(sync.require_current, src)
     mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=current)
     if mirror != known:  # a new mirror: nothing the old state says is about it
-        detail = await _own_state(src, "", asked)
+        detail = await own_state(src, "", asked)
         result.full = bool(detail.get("full")) or sync.full_due(detail)
         sync.start_waits(result, detail)
     result.mirror = mirror
@@ -115,7 +117,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     return result
 
 
-async def _own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
+async def own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
     """The turn's state from under `mirror` ({} without one), with the namespace row's
     sync request."""
     own = json_object((await sync.mirror_state(src, mirror)).get("detail", "")) if mirror else {}
@@ -143,10 +145,10 @@ async def _in_mirror(
     owed = await documents.publications_owed(src.org, src.mirror, suffix)
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
-    cycle = _Cycle.of(detail)
+    cycle = ListsCycle.of(detail)
     try:
         all_written, stopped_at = await _refresh_lists(
-            src, token, cycle.rotated(copies), listed, whole, run, result
+            src, token, cycle.rotated(copies, itemgetter("source_uri")), listed, whole, run, result
         )
     except _Refused:
         return  # the store refused the account: nothing more is read or written
@@ -170,10 +172,24 @@ async def _in_mirror(
         gone = functools.partial(sync.file_gone, token, listing=listing, turn=result)
         by_id = {str(f["id"]): uri for uri, f in listed.items()}
         await sync.retire_absent(src, by_id, gone, run, result)
-    if not lists_good:
-        return
-    # Parked at the end outranks owed at the read (that head was not among the copies);
-    # either holds the row and the cycle back.
+    if lists_good:
+        await write_listing(src, cycle, result, owed=owed, vouched=vouched)
+
+
+async def write_listing(
+    src: KnowledgeSource,
+    cycle: ListsCycle,
+    result: sync.TurnResult,
+    *,
+    owed: str,
+    vouched: datetime | None,
+) -> None:
+    """Write the listing row with `vouched`, the start the turn's list reads vouch for,
+    unless a publication was owed when the copies were read (`owed`, from
+    `documents.publications_owed`) or is now: a copy whose head was owed was not among
+    those read and kept its list, so the row and the cycle stay as they were."""
+    # Parked at the end outranks owed at the read (that head was not among the copies).
+    suffix = mirror_uri_suffix(src.source_id)
     held_back = await documents.publications_owed(src.org, src.mirror, suffix) or owed
     if held_back:
         cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
@@ -192,24 +208,25 @@ async def _in_mirror(
 
 
 @dataclasses.dataclass(frozen=True)
-class _Cycle:
-    """Where the lists' reads stand across turns: a source with more files lacking a
-    list than one turn can read goes on from `cursor` (an address) in the next, and the
-    cycle's listing row carries `since`, the start of the turn that began it."""
+class ListsCycle:
+    """Where the lists' reads stand across turns: a source with more lists to read than
+    one turn can read goes on from `cursor` (a copy's address, or a chat channel's id)
+    in the next, and the cycle's listing row carries `since`, the start of the turn that
+    began it."""
 
     cursor: str
     since: str
 
     @classmethod
-    def of(cls, detail: dict[str, Any]) -> _Cycle:
+    def of(cls, detail: dict[str, Any]) -> ListsCycle:
         cursor, since = str(detail.get("lists_cursor") or ""), str(detail.get("lists_since") or "")
         return cls(cursor, since) if cursor and since else cls("", "")
 
-    def rotated(self, copies: list[dict[str, str]]) -> list[dict[str, str]]:
-        """The copies from the cursor on, then those before it (they are in address
+    def rotated[T](self, items: Sequence[T], key: Callable[[T], str]) -> list[T]:
+        """The items from the cursor on, then those before it (they are in `key`
         order)."""
-        return [c for c in copies if c["source_uri"] >= self.cursor] + [
-            c for c in copies if c["source_uri"] < self.cursor
+        return [i for i in items if key(i) >= self.cursor] + [
+            i for i in items if key(i) < self.cursor
         ]
 
     def advance(
@@ -220,11 +237,11 @@ class _Cycle:
         rest of the cycle's, else None."""
         start = started.isoformat()
         if stopped_at is None:
-            nxt, vouched = _Cycle("", ""), started
+            nxt, vouched = ListsCycle("", ""), started
         elif self.cursor and stopped_at < self.cursor:  # past the wrap: the cycle is done
-            nxt, vouched = _Cycle(stopped_at, start), datetime.fromisoformat(self.since)
+            nxt, vouched = ListsCycle(stopped_at, start), datetime.fromisoformat(self.since)
         else:
-            nxt, vouched = _Cycle(stopped_at, self.since or start), None
+            nxt, vouched = ListsCycle(stopped_at, self.since or start), None
         nxt.keep(result)
         return vouched
 
@@ -406,4 +423,12 @@ async def _rewrite_lists(
     )
 
 
-__all__ = ["PERMISSIONS_PACE_S", "turn", "unwritten_note", "write_lists"]
+__all__ = [
+    "PERMISSIONS_PACE_S",
+    "ListsCycle",
+    "own_state",
+    "turn",
+    "unwritten_note",
+    "write_listing",
+    "write_lists",
+]
