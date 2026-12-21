@@ -275,4 +275,4 @@ def of_nothing(resolved: Resolved) -> tuple[tuple[JsonValue, ...], ...]:
     row whose counts are 0 and whose other aggregates are null."""
     if resolved.groups:
         return ()
-    return (tuple(0 if r.out_type == "UInt64" else None for r in resolved.aggregates),)
+    return (tuple(0 if r.fn in _COUNTS else None for r in resolved.aggregates),)

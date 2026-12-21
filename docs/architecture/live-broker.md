@@ -257,7 +257,11 @@ count past it. A call to a reserved source name, which a router answers, refuses
 `reduce` as `param_invalid`. Groups cut to the reply are stored as their own handle,
 under the input's namespace, its total a lower bound when more groups exist past the
 plan's limit; an input stored across namespaces names no `next`. That handle lives as
-long as a call's input, and expires no later than a stored handle it reduced.
+long as a call's input, and expires no later than a stored handle it reduced. Its first
+page keeps the call that read the input, with the plan in place of the call's own, so its
+expiry names the call that makes the groups again. A stored handle whose call sends
+`reduce` holds either that call's rows or its groups, so the groups of a reduction of it
+keep no call.
 
 ## Shared calls
 
@@ -341,8 +345,9 @@ that name its registration and operation (`source_id`, `source_name`, `engine`,
 Each reduction leaves one `live.reduce` row per namespace its input was stored in, with
 the caller's writer actor, in fail-open inserts awaited through a shield, so a late
 cancel never drops one: `handle_id`, `op_address`, `plan_digest`, `receipt_digest`,
-`rows_in`, `groups` and `truncated`. Under private work
-it keeps the first three and `private: true`.
+`rows_in`, `groups` and `truncated`. Under private work it keeps the first three and
+`private: true`; an input stored across namespaces keeps the first three alone, since its
+counts mix rows a reader of one namespace may not read.
 
 A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
 the registration's. The row of a leg on another org's registration, which read
@@ -714,8 +719,9 @@ and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder,
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
 lease sets it to 0, since a gauge keeps exporting its last value.
-`loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the cut calls whose
-rows were not stored as a handle.
+`loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
+stored as a handle: a cut call's rows, and a reduce call's, which then answer
+`unavailable`.
 
 ## Rolling upgrades
 

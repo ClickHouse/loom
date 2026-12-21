@@ -1116,7 +1116,8 @@ async def _reduced(
                 "rewrite": {"text": outcomes.HANDLE_NOT_FOUND},
             }
         )
-    return _reduce_answer(d.at, d.base, got, m, plan, d.fmt)
+    # The call itself read the input: a handle of its groups stores it with its plan.
+    return _reduce_answer(d.at, d.base, got, m, plan, d.fmt, m.origin.call)
 
 
 def _hold(n: int) -> bool:
@@ -1162,12 +1163,15 @@ def _reduce_answer(
     m: HandleMeta,
     plan: reduce.Plan,
     fmt: Format,
+    reads_input: Mapping[str, Any] | None,
 ) -> _Done | LiveCallResult:
     """A reduction's answer: its groups as the call's rows, under the input's totals and
     handle, partial when the input is; groups past the plan's limit cut with a `next` that
     asks for more, in the same format, while more may be asked for. A stopped statement
     answers `cut_off`, and groups the process's bound refused `skipped: budget`, each with
-    the input's handle; a refused plan answers `param_invalid`."""
+    the input's handle; a refused plan answers `param_invalid`. `reads_input` is the call
+    that reads the input's rows again, which a handle of the groups stores with this plan
+    as its own; None when no one call does."""
     input_ref = _handle_ref(
         HandleRef(m.handle_id, m.expires_at, m.rows_total, m.total_exact, m.bytes)
     )
@@ -1211,7 +1215,7 @@ def _reduce_answer(
             rows=len(table.rows),
         ),
         namespace=m.scopes[0][0] if scoped else "",
-        origin=_groups_origin(m, plan_json, got.plan_digest) if scoped else None,
+        origin=_groups_origin(m, reads_input, plan_json, got.plan_digest) if scoped else None,
         held=len(table.rows),
         capped=got.truncated,
         widen=widen,
@@ -1220,13 +1224,19 @@ def _reduce_answer(
     )
 
 
-def _groups_origin(m: HandleMeta, plan_json: dict[str, Any], plan_digest: str) -> HandleOrigin:
+def _groups_origin(
+    m: HandleMeta,
+    reads_input: Mapping[str, Any] | None,
+    plan_json: dict[str, Any],
+    plan_digest: str,
+) -> HandleOrigin:
     """What the handle of a group table cut to the reply budget stores beside its rows: the
     input's source and the operation audience of its one namespace, rechecked on every page,
-    and the call that makes the input and its groups again, which reads the whole result."""
+    and the call that makes the input and its groups again: `reads_input` with this plan,
+    reading the whole result. None without `reads_input`."""
     call = None
-    if m.origin.call is not None:
-        whole = {k: v for k, v in m.origin.call.items() if k not in _WHOLE_ONLY}
+    if reads_input is not None:
+        whole = {k: v for k, v in reads_input.items() if k not in _WHOLE_ONLY}
         call = {**whole, "reduce": plan_json}
     return replace(m.origin, params_digest=plan_digest, audience=m.scopes[0][1], call=call)
 
@@ -1254,7 +1264,12 @@ async def _handle_reduce(
     base = LiveCallResult(
         id="reduce", op=m.origin.op_address, status="ok", operation_digest=m.origin.digest or None
     )
-    answer = _reduce_answer(0, base, got, m, plan, input.format)
+    # A stored call that sends `reduce` made either its handle's rows or their groups,
+    # which the handle does not tell apart: a handle of these groups stores no call, never
+    # one that answers other groups.
+    made_by = m.origin.call
+    reads_input = None if made_by is None or "reduce" in made_by else made_by
+    answer = _reduce_answer(0, base, got, m, plan, input.format, reads_input)
     if isinstance(answer, LiveCallResult):
         return LiveQueryOutput(
             request_id=request_id,

@@ -102,7 +102,8 @@ class HandleOrigin:
     params_digest: str = ""
     # The operation's audience, checked again on every page read; () for none.
     audience: tuple[str, ...] = ()
-    # The call that makes the result again: {op, params, fields?, max_rows?, format?}.
+    # The call that makes the result again: {op, params, fields?, max_rows?, format?,
+    # reduce?}.
     call: Mapping[str, Any] | None = field(default=None, repr=False)
 
 
@@ -421,7 +422,12 @@ async def _admitted(reach: LiveReach, namespace: str, audience: str) -> bool | N
     admitted = await reach.admits(namespace)
     if admitted is not True:
         return admitted
-    return await reach.audience_admits(namespace, json.loads(audience) if audience else ())
+    return await reach.audience_admits(namespace, _audience(audience))
+
+
+def _audience(stored: str) -> tuple[str, ...]:
+    """An operation audience as a page stores it: JSON, '' for none."""
+    return tuple(json.loads(stored)) if stored else ()
 
 
 def _window(
@@ -568,10 +574,6 @@ async def meta(
     )
 
 
-def _audience(stored: str) -> tuple[str, ...]:
-    return tuple(json.loads(stored)) if stored else ()
-
-
 async def reduce(
     org: str,
     m: HandleMeta,
@@ -647,7 +649,8 @@ async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer, rows_in: int) 
     """The reduction's `live.reduce` row in each namespace its pages are filed under: ids,
     digests and counts, `rows_in` the stored rows the statement reduced. Under private
     work only the fields that name what was reduced: the counts say what a person's own
-    account answered."""
+    account answered. Pages filed under several namespaces also leave only those, since
+    their counts mix rows a reader of one namespace may not read."""
     subject: dict[str, Any] = {
         "handle_id": m.handle_id,
         "op_address": m.origin.op_address,
@@ -655,7 +658,7 @@ async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer, rows_in: int) 
     }
     if codes_only():
         subject["private"] = True
-    else:
+    elif len(m.namespaces) == 1:
         subject.update(
             receipt_digest=answer.receipt_digest,
             rows_in=rows_in,

@@ -208,9 +208,11 @@ store over every row the call read:
 - `aggregates`: up to 16 of `count`, `sum`, `min`, `max`, `avg` and `uniq` (distinct
   values), each named in the answer `count` for a `count` with no column and
   `<fn>_<column>` otherwise. `count` with a column counts its non-null values. `sum` and
-  `avg` read integer, float and `Decimal` columns; `min` and `max` also read text, dates
-  and times; `count` and `uniq` read any column. A sum of integers adds in 128 bits, and
-  every aggregate leaves `null` values out.
+  `avg` read 8- to 64-bit integer, float and `Decimal` columns of up to 38 digits; `min`
+  and `max` also read text, enums, UUIDs, IP addresses, dates and times; `count` and `uniq`
+  read any column, and are the only functions over wider integers, booleans, wider
+  decimals, arrays, maps, tuples and JSON. A sum of integers adds in 128 bits, and every
+  aggregate leaves `null` values out.
 - `order`: up to 4 output columns, ascending unless `desc`. Groups come in that order,
   then by their group values, numbers as numbers.
 - `limit`: the groups answered, 1000 by default, at most 10,000.
@@ -235,12 +237,14 @@ The answer's `receipt` has `op: handle:<id>`, the plan with its defaults as `par
 groups than `limit` answer `truncated` with `cut.reason: limit`, and while `limit` is
 below 10,000 a `cut.next` that asks for them all, in the same `format`. Groups larger
 than the reply answer a preview, and `cut.next` pages a handle of the groups, which a
-reduction of a stored handle keeps no longer than that handle. When there are also more
-groups than `limit`, that handle's pages answer `rows_total_at_least`, and a reduction of
-the answer's `handle` with the receipt's `params` and a larger `limit` asks for more. A
-call that read no row answers the reduction of nothing, with no handle: no rows when it
-groups, or one row whose counts are 0 and whose other aggregates are `null`. Its receipt
-names the operation's address as `op`, and its `params` are
+reduction of a stored handle keeps no longer than that handle. Expired, that handle's
+`next` is the call that read the input, sending this plan; it has none when the input is
+a stored handle whose own call sent `reduce`, which may hold groups already. When there
+are also more groups than `limit`, that handle's pages answer `rows_total_at_least`, and a
+reduction of the answer's `handle` with the receipt's `params` and a larger `limit` asks
+for more. A call that read no row answers the reduction of nothing, with no handle: no
+rows when it groups, or one row whose counts are 0 and whose other aggregates are `null`.
+Its receipt names the operation's address as `op`, and its `params` are
 `{"params": <the call's parameters as bound>, "reduce": <the plan with its defaults>}`,
 whose digest is `params_digest`, so two calls with different parameters that read nothing
 have different receipts. A reduction that runs past the request's deadline or past
@@ -250,7 +254,9 @@ live rows answers `skipped: budget`. When Loom cannot store the call's rows, whi
 fleet is still upgrading or past the organization's handle bytes, the call answers
 `unavailable` with `reason: budget` and `retry_after_s`, and is not reduced. Each
 reduction writes a `live.reduce` audit row per namespace: the handle, the operation, the
-plan's digest, the receipt's digest and the rows read and answered, never a value.
+plan's digest, the receipt's digest and the rows read and answered, never a value. A
+handle stored across namespaces leaves only the handle, the operation and the plan's
+digest in each.
 
 ## Formats
 

@@ -597,7 +597,14 @@ async def test_a_handle_filed_under_two_namespaces_is_checked_and_audited_in_eac
     assert list(read["namespaces"]) == ["team", "ops"]
     assert {ns for ns, _ in alice.reads} == {"team", "ops"}
     assert sorted(row["namespace"] for row in audited) == ["ops", "team"]
-    assert [row["subjects"][0]["rows_in"] for row in audited] == [120, 120]
+    # The counts mix both namespaces' rows, so neither namespace's row holds them.
+    assert c.receipt is not None
+    named = {
+        "handle_id": handle_id,
+        "op_address": "team/events/daily",
+        "plan_digest": c.receipt.params_digest,
+    }
+    assert [row["subjects"] for row in audited] == [[named], [named]]
     # A group mixes the rows of both namespaces, so no one namespace may file the groups
     # as a handle: the cut names no next.
     assert c.truncated and c.cut is not None and c.cut.reason == "reply_budget"
@@ -722,3 +729,31 @@ async def test_a_group_handle_makes_its_groups_again_from_the_whole_result(
         "format": "table",
         "reduce": c.receipt.params,
     }
+
+
+async def test_the_groups_of_a_group_handle_name_no_call_to_make_them_again(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group handle's call sends the plan that made its groups. Reduced again, its groups
+    store no call: that call with the new plan would reduce the read rows, not the groups."""
+    handle_id = await _stored(_serve(monkeypatch, engine), ttl_s=120)
+    reducer.rows = [(f'"group-{i:04d}"', i) for i in range(400)]
+    grouped = _one(await _reduce(handle_id, {**_PLAN, "limit": 10_000}, chars=4_000))
+    assert grouped.cut is not None and grouped.cut.next is not None
+    group_id = grouped.cut.next.arguments["handle"]
+    [head] = [p for p in held.of(group_id) if p["page"] == 0]
+    assert "reduce" in json.loads(head["call"])
+    regrouped = _one(await _reduce(group_id, {**_PLAN, "limit": 10_000}, chars=4_000))
+    assert regrouped.handle is not None and regrouped.handle.id == group_id
+    assert regrouped.cut is not None and regrouped.cut.next is not None
+    again_id = regrouped.cut.next.arguments["handle"]
+    assert [p["call"] for p in held.of(again_id) if p["page"] == 0] == [""]
+    held.skew = timedelta(seconds=121)
+    with pytest.raises(ValidationError) as expired:
+        await _reduce(again_id)
+    assert expired.value.extra["reason"] == "handle_expired"
+    assert "next" not in expired.value.extra
+    # The group handle itself still names the call that makes its groups again.
+    with pytest.raises(ValidationError) as expired:
+        await _reduce(group_id)
+    assert expired.value.extra["next"]["arguments"]["calls"][0]["reduce"]["limit"] == 10_000
