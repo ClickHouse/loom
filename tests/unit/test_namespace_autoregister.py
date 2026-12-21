@@ -228,12 +228,15 @@ async def _first_write(
     monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, ch: _RecordingCH | None = None
 ) -> dict[str, Any]:
     """The row the transport hook registers for a `memory.set` by `auth` into a name with no
-    row (`ch` answers the reads; by default the name holds nothing)."""
+    row (`ch` answers the reads; by default the name holds nothing). A token is granted
+    nothing; a call without one, on a single-user server, is."""
     ch = ch or _RecordingCH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     op = OPERATIONS_BY_NAME["memory.set"]
     assert await ar.maybe_autoregister(op, org="o", namespace="team", auth=auth)
-    [(_, [row])] = ch.inserts
+    tables = [table for table, _ in ch.inserts]
+    assert ("loom.namespace_grants" in tables) == (auth is None)
+    [row] = next(rows for table, rows in ch.inserts if table == "loom.namespaces")
     return row
 
 
@@ -567,13 +570,40 @@ async def test_a_single_user_servers_first_write_without_a_token_registers(
 ) -> None:
     """Fails when a write without a token on a single-user server leaves its namespace out
     of the registry (and so out of every listing), names an owner other than the single
-    user on a server only this machine reaches, or names one where others reach it."""
+    user on a server only this machine reaches, or names one where others reach it, or
+    leaves the single user unable to manage the namespace (restore into it, change its
+    settings) for want of the admin grant `namespace.register` would have written."""
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "identity_provider", "single-user")
     monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: single_user)
-    row = await _first_write(monkeypatch, None)  # type: ignore[arg-type]
+    ch = _RecordingCH()
+    row = await _first_write(monkeypatch, None, ch)  # type: ignore[arg-type]
     assert row["owner_email"] == owner
     assert row["description"] == f"Auto-registered on first write (memory.set) by {writer}."
+    [grant] = next(rows for table, rows in ch.inserts if table == "loom.namespace_grants")
+    assert (grant["subject"], grant["role"], grant["namespace"]) == ("you", "admin", "team")
+    assert ar.ownerless_advisory("o", "team") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(("provider", "registers"), [("single-user", True), ("gateway", False)])
+async def test_the_gate_registers_a_call_without_a_token_on_a_single_user_server_only(
+    monkeypatch: pytest.MonkeyPatch, transport: str, provider: str, registers: bool
+) -> None:
+    """Fails when the post-gate step both transports run (`gates.admitted`) skips a call
+    without a token on a single-user server, or registers one with sign-in off under
+    another identity provider."""
+    from server.transport.gates import Target, admitted
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", provider)
+    monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: "you")
+    ch = _RecordingCH()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    target = Target(org="o", namespace="team", named_namespace="team", register_namespace="team")
+    await admitted(OPERATIONS_BY_NAME["memory.set"], None, target, transport=transport)
+    assert any(table == "loom.namespaces" for table, _ in ch.inserts) is registers
 
 
 @pytest.mark.asyncio

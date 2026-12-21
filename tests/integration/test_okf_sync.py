@@ -341,7 +341,7 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     control_plane_url: str, tmp_path: Path
 ) -> None:
     """With no token, as on Loom Lite: a first write registers its namespace, so the
-    export of every namespace lists it; `loom export` and `loom import` run in the org the
+    export of every namespace lists it, and makes the single user its admin; `loom export` and `loom import` run in the org the
     server acts in, and `--prune` removes the copy whose source was deleted, which the
     server stamped with no actor."""
     url = control_plane_url
@@ -356,6 +356,10 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
         _op(url, "", "", "memory.set", {**body, "memory_type": "semantic"})
     # The registry row the listing reads: namespace.get answers nulls for a name with none.
     assert _op(url, "", "", "namespace.get", {"namespace": src})["active"] is True
+    # And its single user manages it: a restore into a name that exists needs its admin.
+    snapshot = _op(url, "", "", "namespace.snapshot", {"namespace": src})
+    restore = {"target_namespace": src, "payload": snapshot, "overwrite": True}
+    _op(url, "", "", "namespace.restore", restore)
 
     def export_and_import(out: Path, *flags: str) -> str:
         _loom(url, "", "export", "--namespace", src, "--out", str(out), home=home)

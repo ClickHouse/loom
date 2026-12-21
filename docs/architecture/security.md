@@ -2487,7 +2487,8 @@ names it stays the default. A name that fits reads nothing more; a registered on
 once per process, and a refusal is kept for 30 seconds. A write without a token on a
 single-user server is registered and judged as a signed-in first write is, with the single
 user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
-server. A write without a token on a server with sign-in off and another identity provider,
+server, and the single user is granted admin, as `namespace.register` grants it for a name it
+creates: the gate already admits every call without a token there. A write without a token on a server with sign-in off and another identity provider,
 a write with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
 `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and is not judged.
 

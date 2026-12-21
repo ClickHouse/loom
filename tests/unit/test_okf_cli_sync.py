@@ -1210,12 +1210,13 @@ def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
     assert "nothing exported" in capsys.readouterr().out
 
 
-def test_an_export_of_every_namespace_checks_once_and_names_a_quoted_folder_when_empty(
+def test_an_export_of_every_namespace_checks_once_and_names_a_quoted_folder_without_a_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when an export of every namespace prints a check line per namespace, one on a
-    dry run or when no namespace was exported, or when an empty listing's way to export a
-    namespace by name splits apart at a space in the folder."""
+    dry run or when no namespace was exported, when a run without a token leaves out the
+    way to export an unlisted namespace by name or a run with one prints it beside a
+    listing, or when that way splits apart at a space in the folder."""
     empty_home(monkeypatch, tmp_path)
     deployment = _Deployment()
     for ns in ("local", "work"):
@@ -1229,6 +1230,10 @@ def test_an_export_of_every_namespace_checks_once_and_names_a_quoted_folder_when
         assert int(args.func(args)) == 0
         printed = capsys.readouterr().out
         assert printed.count("check with:") == checks and "nothing exported" not in printed
+        assert "is not listed" in printed
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(out)])
+    assert int(args.func(args)) == 0
+    assert "is not listed" not in capsys.readouterr().out
 
     refused = _Deployment()
     refused[".."].put("claude", "deploy")
@@ -1241,7 +1246,7 @@ def test_an_export_of_every_namespace_checks_once_and_names_a_quoted_folder_when
     args = parser.parse_args(["export", "--out", str(out)])
     assert int(args.func(args)) == 0
     printed = capsys.readouterr().out
-    named = printed.split("exports with ", 1)[1].rstrip(")\n")
+    named = printed.split("exports with ", 1)[1].rstrip("\n")
     assert shlex.split(named) == ["--namespace", "NS", "--out", str(out / "NS")]
 
 

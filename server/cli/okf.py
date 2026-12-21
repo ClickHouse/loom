@@ -951,12 +951,18 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             done = 1
         rc = max(rc, done)
         exported += done == 0
-    if not names:
+    if not names or not token:
+        # Rows from before a write registered their namespace, or under another identity
+        # provider, which registers none written without a token, are listed nowhere.
         alone = printed_command(["--namespace", "NS", "--out", str(out_dir / "NS")])
         print(
-            "no memory namespace is listed for this caller: nothing exported (a namespace it "
-            "reads but is not listed, under a `*` claim or one no write has registered, "
-            f"exports with {alone})"
+            (
+                "no memory namespace is listed for this caller: nothing exported; "
+                if not names
+                else ""
+            )
+            + "a namespace it reads that is not listed (under a `*` claim, or one no write has "
+            f"registered) exports with {alone}"
         )
     if exported and not args.dry_run:
         print("check with:", printed_command(["loom", "lint", str(out_dir)]))
