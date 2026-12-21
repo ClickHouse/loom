@@ -1,8 +1,8 @@
 """A world for judging model calls by the namespaces whose text they carry
 (`server.llm.endpoint_posture`): org `ORG`, a mirror's name, a directory that restricts
-the namespaces it is given, a model-client wire that keeps what reached it, the search
-hits of a namespace or a mirror, and memory.ask and native assistant answers whose model
-is reached keyless over plain HTTP.
+the namespaces it is given, a model-client wire that keeps what reached it, an operator
+reranker on it, the search hits and code units of a namespace or a mirror, and memory.ask
+and native assistant answers whose model is reached keyless over plain HTTP.
 
     from tests.unit.posture_world import sent as sent  # the fixture
 
@@ -30,6 +30,7 @@ from server.settings import settings
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
 ROOT = "http://emb.internal:8080/v1"
+EMBED_URL = ROOT + "/embeddings"
 LLM_URL = "http://llm.internal/v1/chat/completions"
 
 
@@ -64,6 +65,14 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
     directory_mod.use_directory(kept)
 
 
+@pytest.fixture
+def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    """A keyless operator reranker at a plain-HTTP host (`lab`), on the model client."""
+    monkeypatch.setattr(_http, "get_model_client", lambda: wire_client(sent))
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
+    return sent
+
+
 def wire_client(seen: list[httpx.Request]) -> httpx.AsyncClient:
     def wire(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -87,6 +96,15 @@ class WireLLM:
         async with wire_client(self.seen) as client:
             await client.post(LLM_URL, json={"system": system, "user": user})
         return SimpleNamespace(text=self.text, stop_reason="stop", model=self.model)
+
+
+def code_unit(name: str, namespace: str = "") -> object:
+    """A code unit `name`, of `namespace` when a search across namespaces names one."""
+    from server.code.domain.units import CodeUnit
+
+    return CodeUnit(
+        unit_id=name, path=f"{name}.py", symbol=name, body=f"def {name}(): ...", namespace=namespace
+    )
 
 
 def knowledge_hit(namespace: str, *, stored_in: str = "") -> object:

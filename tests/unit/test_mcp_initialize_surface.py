@@ -467,7 +467,7 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     ).model_dump(mode="json")
     assert "live" not in payload
     for arguments in ({"query": "question"}, {"query": "question", "live": False}):
-        answer = mcp_tools.search_answer(payload, arguments, "scope", caller_session(None, ""))
+        answer = mcp_tools.search_answer(payload, arguments, "scope")
         assert set(answer["structuredContent"]) == set(payload)
         assert "live" not in answer["structuredContent"]
 

@@ -16,6 +16,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 
@@ -55,6 +56,7 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 
 | Output field | Type | Meaning |

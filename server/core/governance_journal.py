@@ -249,6 +249,10 @@ _PATHS: dict[str, PathRule] = {
     # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
     # meeting moved in starts after its op answers.
     "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
+    # A namespace admin's purge of a held value: the document's versions below the
+    # rewrite that masks it, and the older versions of the value's row, which hold it
+    # sealed; recorded by the document's address hash and the item id.
+    "knowledge.source.held": _removal(_DOCUMENT_PURGE),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}

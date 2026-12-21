@@ -182,8 +182,9 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
         )
         for h in rest
     ]
-    # Judged by every namespace the candidates come from, not the request's alone.
-    with endpoint_posture.carrying(c.namespace for c in candidates):
+    # Judged by every namespace the candidates come from, in the searched org, not the
+    # request's alone: a search for a bound index may be another org's.
+    with endpoint_posture.carrying((input.org, c.namespace) for c in candidates):
         reranked = await rerank(
             endpoint=ctx.endpoint,
             prompt_template=ctx.prompt_template,

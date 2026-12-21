@@ -98,13 +98,21 @@ const previewed = (over: Record<string, unknown> = {}) => ({
 
 type Handler = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
-/** Answer each of the dialog's calls; a call with no handler fails the test. */
-function serve(handlers: { inspect?: Handler; preview?: Handler; assign?: Handler; update?: Handler }) {
+/** Answer each of the dialog's calls; a call with no handler fails the test. Every replica
+ *  stores access lists unless `lists` says otherwise. */
+function serve(handlers: {
+  inspect?: Handler;
+  preview?: Handler;
+  assign?: Handler;
+  update?: Handler;
+  lists?: "enforced" | "pending";
+}) {
   const byPath: Record<string, Handler | undefined> = {
     [INSPECT]: handlers.inspect ?? (() => DETAIL),
     [PREVIEW]: handlers.preview,
     [ASSIGN]: handlers.assign,
     [UPDATE]: handlers.update,
+    "/v1/ops.capabilities": () => ({ access_lists: handlers.lists ?? "enforced" }),
   };
   vi.mocked(post).mockImplementation(async (path, body, signal) => {
     const handler = byPath[path];
@@ -725,6 +733,129 @@ describe("AssignedSourceEditDialog", () => {
       expect(await screen.findByText("A rate of at least 0.01 and at most 10,000.")).toBeInTheDocument();
       expect(button("Save")).toBeDisabled();
       expect(await axeViolations(document.body)).toEqual([]);
+    });
+  });
+  describe("switching who reads the copies", () => {
+    const MIRRORED = "Only the people each document's list names";
+    const EVERYONE_RADIO = "Everyone in this namespace";
+    const MIRRORED_DETAIL: KnowledgeSourceDetail = {
+      ...DETAIL,
+      access: "mirrored",
+      access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
+      assignment: { ...DETAIL.assignment!, changed_since: false },
+    };
+    const MIRRORED_READ = { ...READ, changed_since: false, items: [{ id: "page-1" }, { id: "page-2" }] };
+    const widened = (over: Record<string, unknown> = {}) =>
+      previewed({ switch: "widen", copies: 12, access_stale: 0, readers: 3, preview_sha256: "c3".repeat(32), ...over });
+    const changed = () =>
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "what the change does has changed since its preview",
+        detail: { code: "PRECONDITION_FAILED", reason: "preview_changed" },
+      });
+
+    // Fails when an edit of a mirrored source that leaves the choice shows the bound's field
+    // or sends `access` or a bound, which would reset the source's own.
+    it("an edit of a mirrored source that keeps the choice sends neither access nor a bound", async () => {
+      serve({ inspect: () => MIRRORED_DETAIL, preview: () => previewed({ item_count: 3 }) });
+      open();
+      await documents();
+      expect(screen.getByRole("radio", { name: MIRRORED })).toBeChecked();
+      expect(screen.queryByRole("spinbutton", { name: "Trust each list for" })).toBeNull();
+      await review("page-1\npage-2\npage-3");
+      expect(sent(PREVIEW)).toEqual([
+        { ...MIRRORED_READ, items: [{ id: "page-1" }, { id: "page-2" }, { id: "page-3" }], max_documents: 500 },
+      ]);
+    });
+
+    // Fails when moving a namespace source to the lists does not send `access: "mirrored"`
+    // with its bound in seconds, keeps asking for changes alone, or reviews without the
+    // narrowing's sentence.
+    it("moving a namespace source to the lists sends its access and bound and says what narrows", async () => {
+      serve({ preview: () => previewed({ switch: "narrow", copies: 2 }) });
+      open();
+      await documents();
+      const radio = screen.getByRole("radio", { name: MIRRORED });
+      await waitFor(() => expect(radio).not.toHaveAttribute("aria-disabled", "true"));
+      fireEvent.click(radio);
+      const trust = await screen.findByRole("spinbutton", { name: "Trust each list for" });
+      fireEvent.change(trust, { target: { value: "2" } });
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(1));
+      expect(sent(PREVIEW)[0]).toEqual({
+        ...READ,
+        items: [{ id: "page-1" }, { id: "page-2" }],
+        max_documents: 500,
+        changed_since: false,
+        access: "mirrored",
+        permission_lag_bound_s: 7200,
+      });
+      expect(
+        await screen.findByText(
+          "Copies stop being shown to every reader now; each document is sent again with its list.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    // Fails when the lists are offered before every replica stores them.
+    it("a namespace source is offered no switch to the lists before every replica stores them", async () => {
+      serve({ lists: "pending" });
+      open();
+      await documents();
+      await waitFor(() => expect(sent("/v1/ops.capabilities")).toHaveLength(1));
+      expect(screen.getByRole("radio", { name: MIRRORED })).toHaveAttribute("aria-disabled", "true");
+    });
+
+    // Fails when a widening is saved without its review's hash, or a refusal for a review
+    // that no longer holds does not review again and wait for a new confirm.
+    it("a widening is confirmed with its review's hash, and reviewed again when that changed", async () => {
+      let reviews = 0;
+      let saves = 0;
+      serve({
+        inspect: () => MIRRORED_DETAIL,
+        preview: () => {
+          reviews += 1;
+          return widened({ readers: 2 + reviews, preview_sha256: String(reviews).repeat(64) });
+        },
+        assign: () => {
+          saves += 1;
+          if (saves === 1) throw changed();
+          return { name: "notes", source_id: "s", created: false, changed: true, switch: "widen" };
+        },
+      });
+      const { onOpenChange } = open();
+      await documents();
+      fireEvent.click(screen.getByRole("radio", { name: EVERYONE_RADIO }));
+      fireEvent.click(button("Review"));
+      expect(
+        await screen.findByText("12 copies become readable by every reader of this collection (3 grants)."),
+      ).toBeInTheDocument();
+      fireEvent.click(button("Confirm"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(2));
+      expect(sent(ASSIGN)[0]).toEqual({
+        ...MIRRORED_READ,
+        max_documents: 500,
+        access: "namespace",
+        preview_sha256: "1".repeat(64),
+      });
+      expect(
+        await screen.findByText(
+          "What the change does has changed since its review. Check this review, then confirm again.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("12 copies become readable by every reader of this collection (4 grants)."),
+      ).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      fireEvent.click(button("Confirm"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)[1]).toEqual({
+        ...MIRRORED_READ,
+        max_documents: 500,
+        access: "namespace",
+        preview_sha256: "2".repeat(64),
+      });
     });
   });
 });

@@ -10,10 +10,13 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import present
+from server.memory.app import read_receipts
 from server.observability import degradations, genai
+from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.lean_results import (
@@ -26,19 +29,21 @@ from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
-from server.transport.next_render import continuation_places, render_nexts
+from server.transport.next_render import continuation_places, render_next, render_nexts
+from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
+    from server.operations.reply_shape import ReplyShape
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
 
 
 def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
-    """Phase 8 of `_call_tool` (success path): span scope and retrieval-quality
-    metrics (the request tick is the ledger row's). Never raises — telemetry must
-    not break a tool call."""
+    """Phase 9 of `_call_tool` (success path), once the reply is fitted: span scope and
+    retrieval-quality metrics (the request tick is the ledger row's). Never raises —
+    telemetry must not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
     mcp_session_id, rl_ns, rl_org = call.mcp_session_id, call.rl_ns, call.rl_org
     # Retrieval quality, at parity with the HTTP transport: MCP calls `op.handler`
@@ -123,24 +128,112 @@ def found_nothing_usable(answer: Any) -> bool:
     return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
 
 
-def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
-    """The `loom_search` tool's result: a text summary and the lean sections,
-    rendered from the payload as the handler assembled it (its timestamps
-    unconverted), for the namespace the call addressed. The arguments it did not
-    read are named in `ignored_args` and a text line. An answer that found
-    nothing usable ends with the call's request id, as a text line and as a key."""
-    from server.memory.api.models_loom_search import SearchInput
-    from server.transport.mcp_tools import search_answer
+class _SentText:
+    """The text block of an MCP reply, rendered once per payload a fit measures: the reply
+    sent reuses the text its last measure rendered, which is the fitted payload's. `lead`
+    is the length of the text blocks the reply sends before it."""
 
+    def __init__(
+        self, render: Callable[[Any], str], payload: Any = None, text: str = "", *, lead: int = 0
+    ) -> None:
+        self._render, self._payload, self._text, self._lead = render, payload, text, lead
+
+    def text_of(self, payload: Any) -> str:
+        if payload is not self._payload:
+            self._payload, self._text = payload, self._render(payload)
+        return self._text
+
+    def measure(self, payload: Any) -> int:
+        """What the reply of `payload` sends: the longer of its text blocks and its
+        structured content as the client counts it (`reply_chars`)."""
+        return max(self._lead + len(self.text_of(payload)), reply_chars(payload))
+
+
+async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
+    """The `loom_search` tool's result: a text summary and the lean sections, rendered
+    from the payload as the handler assembled it (its timestamps unconverted) for the
+    namespace the call addressed, and fitted to the request's reply budget, both blocks
+    measured; a cut answer's text names the cut (`_kept_hits`). The arguments it did not
+    read are named in `ignored_args` and a text line. An answer that found nothing usable
+    ends with the call's request id, as a text line and as a key. A marked call's flag,
+    in the structured block and as a leading text block, is measured with the answer. The
+    reading rule is due or not once for every render of the fit, and only the answer sent
+    marks the session as having it."""
+    from server.memory.api.models_loom_search import SearchInput
+
+    full = result.model_dump()
     asked = call.input_obj
-    answer = search_answer(
-        result.model_dump(),
+    reviewed_only = isinstance(asked, SearchInput) and asked.reviewed_only
+    ignored = search_ignored_block(call.op, call.arguments)
+    if ignored:
+        _note(call.op, ignored["ignored_args"])
+    session = caller_session(call.auth, call.mcp_session_id)
+    rule_due = mcp_tools.reading_rule_due(session)
+    shape = call.op.reply_shape
+    # A marked call's flag leads the text as a block of its own.
+    marked = request_work.mirror_marked()
+    flag = [{"type": "text", "text": json.dumps({"mirrored": True})}] if marked else []
+
+    def rendered(
+        payload: dict[str, Any], cut: mcp_tools.SearchCut | None = None
+    ) -> tuple[str, dict[str, Any]]:
+        return _search_blocks(
+            call, payload, ignored, instructions=rule_due, reviewed_only=reviewed_only, cut=cut
+        )
+
+    shown = full  # what the text `sent` rendered last was rendered from
+
+    def text_of(payload: dict[str, Any]) -> str:
+        nonlocal shown
+        shown, cut = _kept_hits(full, payload, shape)
+        return rendered(shown, cut)[0]
+
+    text, structured = rendered(full)
+    structured = request_work.flag_response(structured)
+    sent = _SentText(text_of, structured, text, lead=sum(len(block["text"]) for block in flag))
+    fitted = await fit_answer(
+        call.op,
+        result,
+        structured,
+        input_obj=call.input_obj,
+        auth=call.auth,
+        measure=Measure(whole=sent.measure, ascii=True),
+        render=lambda next_call: render_next(next_call, call.listing()),
+    )
+    structured, text = fitted.payload, sent.text_of(fitted.payload)
+    if rule_due and mcp_tools.prints_reading_rule(shown["memory"]):
+        mcp_tools.reading_rule_sent(session)
+    await read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
+    answer: dict[str, Any] = {
+        "content": [*flag, {"type": "text", "text": text}],
+        "isError": False,
+        "structuredContent": structured,
+    }
+    return request_work.flag_response(answer)
+
+
+def _search_blocks(
+    call: _AdmittedCall,
+    payload: dict[str, Any],
+    ignored: dict[str, Any],
+    *,
+    instructions: bool,
+    reviewed_only: bool,
+    cut: mcp_tools.SearchCut | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """The text and the structured block of a `loom_search` answer for `payload`, with
+    nothing noted or marked: a fit renders them once per measure. `cut` is what the
+    reply budget cut from the answer, for the text."""
+    answer = mcp_tools.search_answer(
+        payload,
         call.arguments,
         call.rl_ns,
-        caller_session(call.auth, call.mcp_session_id),
-        reviewed_only=isinstance(asked, SearchInput) and asked.reviewed_only,
+        instructions=instructions,
+        reviewed_only=reviewed_only,
         reads_by_address=call.reads_by_address(),
+        cut=cut,
     )
+    text: str = answer["content"][0]["text"]
     structured = render_nexts(
         degradations.on_response(_coerce_bigints(answer["structuredContent"])),
         continuation_places(call.op.name),
@@ -148,23 +241,56 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     )
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
-        answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
-    if ignored := search_ignored_block(call.op, call.arguments):
-        _note(call.op, ignored["ignored_args"])
+        text += "\nDegraded: " + "; ".join(notes) + "."
+    if ignored:
         structured = attach(structured, ignored)
-        names = ", ".join(ignored["ignored_args"])
-        answer["content"][0]["text"] += f"\nIgnored arguments: {names}."
+        text += f"\nIgnored arguments: {', '.join(ignored['ignored_args'])}."
     if found_nothing_usable(structured):
         # Both channels: a client may be served the text or the structure alone.
-        answer["content"][0]["text"] += f"\nRequest id: {call.request_id}"
+        text += f"\nRequest id: {call.request_id}"
         structured = {**structured, "request_id": call.request_id}
-    answer["structuredContent"] = request_work.flag_response(structured)
-    if request_work.mirror_marked():
-        answer["content"] = [
-            {"type": "text", "text": json.dumps({"mirrored": True})},
-            *answer["content"],
+    return text, structured
+
+
+def _kept_hits(
+    full: dict[str, Any], fitted: dict[str, Any], shape: ReplyShape | None
+) -> tuple[dict[str, Any], mcp_tools.SearchCut | None]:
+    """`full`, the handler's payload, holding only the hits `fitted` (its lean answer)
+    kept at each of the shape's paths, with the text a cut clipped, and what the cut left
+    out: what the text summary of the answer sent is rendered from. The lean pass keeps
+    the hits of a section one for one, in order. A field rendered from a section the cut
+    shortened or clipped in (`ReplyShape.derived`: the memory section's reader block,
+    rendered from every memory hit whole) is left out, so the text prints the kept hits'
+    own lines and no excerpt of a hit the reply does not carry. An answer the fit did not
+    cut is `full` as it is."""
+    cut = fitted.get("cut")
+    if shape is None or not isinstance(cut, dict):
+        return full, None
+    kept: dict[str, list[Any]] = {}
+    left_out: dict[str, int] = {}
+    cut_paths: list[str] = []
+    for path, held in reply_budget.lists_at(full, shape.paths):
+        served = dict(reply_budget.lists_at(fitted, (path,))).get(path, [])
+        clips = [_clipped_text(lean) for lean in served[: len(held)]]
+        kept[path] = [
+            {**hit, **clip} if isinstance(hit, dict) else hit
+            for hit, clip in zip(held, clips, strict=False)
         ]
-    return request_work.flag_response(answer)
+        if len(served) < len(held):
+            left_out[path.split(".")[0]] = len(held) - len(served)
+        if len(served) < len(held) or any(clips):
+            cut_paths.append(path)
+    out = reply_budget.without(
+        reply_budget.with_lists(full, kept), reply_budget.derived_of(shape, cut_paths)
+    )
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+
+
+def _clipped_text(hit: Any) -> dict[str, Any]:
+    """The text fields of a lean hit a cut clipped."""
+    if not isinstance(hit, dict):
+        return {}
+    return {k: v for k, v in hit.items() if isinstance(v, str) and v.endswith(CLIP_MARKER)}
 
 
 async def _success_response(
@@ -174,7 +300,7 @@ async def _success_response(
     idem: tuple[Scope | None, str | None],
     mentor_hint: tuple[str, str] | None,
 ) -> dict[str, Any]:
-    """Phase 9 of `_call_tool` (success path): the wire-safe full result,
+    """Phase 8 of `_call_tool` (success path): the wire-safe full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -214,7 +340,7 @@ async def _success_response(
     )
 
     if op.name == "search.query":
-        return request_work.flag_response(_ok(req_id, _search_answer(call, result)))
+        return request_work.flag_response(_ok(req_id, await _search_answer(call, result)))
 
     # content[0].text is raw JSON — some clients parse it for display — except that
     # an answer about another time starts with its coverage sentence (`tool_text`).
@@ -243,12 +369,24 @@ async def _success_response(
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
     lean_dict = fit_for_assistant(op.name, lean_dict)
+    sent = _SentText(lambda p: tool_text(op.output_model, p))
+    fitted = await fit_answer(
+        op,
+        handled,
+        lean_dict,
+        input_obj=input_obj,
+        auth=auth,
+        measure=Measure(whole=sent.measure, ascii=True),
+        render=lambda next_call: render_next(next_call, call.listing()),
+    )
+    lean_dict = fitted.payload
+    await read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
     return request_work.flag_response(
         _ok(
             req_id,
             request_work.flag_response(
                 {
-                    "content": [{"type": "text", "text": tool_text(op.output_model, lean_dict)}],
+                    "content": [{"type": "text", "text": sent.text_of(lean_dict)}],
                     "isError": False,
                     "structuredContent": lean_dict,
                     # A handler that answered from what an earlier send of the key committed.
@@ -369,17 +507,10 @@ def _handler_failed(
 
 
 def _emit_success(
-    op: Any,
-    arguments: dict[str, Any],
-    elapsed_ms: int,
-    request_id: str,
-    result: Any,
-    mcp_session_id: str,
-    namer: Callable[[str], str],
-) -> tuple[str, str] | None:
-    """The success row of a tool call, with the mentor's hint computed first
-    so the row carries `out_hint_code`. Returns the hint for the result."""
-    hint = _mentor_hint(op.name, arguments, result, mcp_session_id, namer)
+    op: Any, arguments: dict[str, Any], elapsed_ms: int, request_id: str, result: Any
+) -> None:
+    """The success row of a tool call, written once its reply is fitted, so it carries the
+    cut (`request_work.note_reply`) beside the mentor's hint (`_mentor_hint`)."""
     _emit_mcp_event(
         op.name,
         arguments,
@@ -389,7 +520,6 @@ def _emit_success(
         request_id=request_id,
         result=result,
     )
-    return hint
 
 
 def _mentor_hint(

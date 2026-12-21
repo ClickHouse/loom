@@ -22,6 +22,7 @@ from server.memory.app import (
 )
 from server.memory.store import code_links, conflicts, curator, reminders, review_gate
 from tests.unit._registry_seams import Seams, install
+from tests.unit.clock_fake import ManualClock
 
 # review_gate.read is the real read here, not the suite's all-off stand-in.
 pytestmark = pytest.mark.review_gate
@@ -168,6 +169,33 @@ async def test_a_cached_read_that_heard_a_change_keeps_nothing(
     assert await read() != first
 
 
+@pytest.mark.parametrize("name", sorted(_CACHED))
+async def test_a_cached_read_across_a_register_in_this_process_keeps_nothing(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse-only no notice arrives: what `namespace.register` does to this
+    process's caches after its write (a drop, or the retrieval defaults' refresh) voids a
+    read begun before it."""
+    from server.identity.app.namespace import _forget_cached_settings
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    read, before, after = _CACHED[name]
+    seams.answers = {"loom.namespaces": [before]}
+
+    def register() -> None:  # lands after the first read saw `before`
+        seams.during_read = lambda: None
+        seams.answers = {"loom.namespaces": [after]}
+        namespace_retrieval_defaults.note_registered(ORG, "ns", after)
+        _forget_cached_settings(ORG, "ns")
+
+    seams.during_read = register
+    first = await read()
+    assert await read() != first
+    # The read after the register, where one is sent, may reach a replica its insert has
+    # not unless it is sequential.
+    assert all(seams.sequential[1:]), seams.sequential
+
+
 async def test_under_postgres_a_registration_leaves_the_defaults_to_the_head(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -185,13 +213,49 @@ def test_a_move_that_names_no_row_drops_only_its_orgs_entries(
 ) -> None:
     monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
     entries: NamedEntries[int] = NamedEntries(TtlCache(60.0, name="test.named_entries"))
-    entries.put((ORG, "a"), 1, entries.heard(ORG))
-    entries.put(("other", "a"), 2, entries.heard("other"))
+    entries.put((ORG, "a"), 1, entries.before_read(ORG))
+    entries.put(("other", "a"), 2, entries.before_read("other"))
     grant_cache._namespace_changed(ORG, None)
     assert entries.get((ORG, "a")) is None
     assert entries.get(("other", "a")) == 2
-    entries.put((ORG, "a"), 3, entries.heard(ORG))
+    entries.put((ORG, "a"), 3, entries.before_read(ORG))
     assert entries.get((ORG, "a")) == 3
+
+
+# Drops in the cache that are no notice of ORG: only the cache's drop count moves.
+_DROPS: dict[str, Callable[[NamedEntries[int]], None]] = {
+    "this process's": lambda entries: entries.pop((ORG, "a")),
+    "a notice naming another org's namespace": lambda _: grant_cache._namespace_changed(
+        "other", "x"
+    ),
+}
+
+
+@pytest.mark.parametrize("drop", sorted(_DROPS))
+def test_a_put_from_a_read_begun_before_a_drop_in_the_cache_keeps_nothing(
+    drop: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
+    entries: NamedEntries[int] = NamedEntries(TtlCache(60.0, name="test.named_entries"))
+    before = entries.before_read(ORG)
+    _DROPS[drop](entries)
+    entries.put((ORG, "a"), 1, before)
+    assert entries.get((ORG, "a")) is None
+    entries.put((ORG, "a"), 2, entries.before_read(ORG))
+    assert entries.get((ORG, "a")) == 2
+
+
+def test_an_entry_lives_its_ttl_from_its_reads_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr("server.core.ttl_cache.time.monotonic", clock.monotonic)
+    monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
+    entries: NamedEntries[int] = NamedEntries(TtlCache(60.0, name="test.named_entries"))
+    before = entries.before_read(ORG)
+    clock.advance(59.0)  # the read
+    entries.put((ORG, "a"), 1, before)
+    assert entries.get((ORG, "a")) == 1
+    clock.advance(1.0)
+    assert entries.get((ORG, "a")) is None
 
 
 def test_entries_a_nameless_move_voided_leave_without_counting_as_evictions(
@@ -203,9 +267,9 @@ def test_entries_a_nameless_move_voided_leave_without_counting_as_evictions(
     )
     entries: NamedEntries[int] = NamedEntries(cache)
     for i in range(4):
-        entries.put((ORG, f"n{i}"), i, entries.heard(ORG))
+        entries.put((ORG, f"n{i}"), i, entries.before_read(ORG))
     grant_cache._namespace_changed(ORG, None)
     for i in range(4):
-        entries.put(("other", f"n{i}"), i, entries.heard("other"))
+        entries.put(("other", f"n{i}"), i, entries.before_read("other"))
     assert cache.evicted == 0 and len(cache) == 4
     assert [entries.get(("other", f"n{i}")) for i in range(4)] == [0, 1, 2, 3]

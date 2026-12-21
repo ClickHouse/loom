@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
+    from server.memory.app.search_pages import ParkedPage
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,9 @@ class SearchPlan:
     live_deadline_s: float | None = None
     # `live_deadline_ms` as the clamp served it; None when it was served as sent.
     live_applied: Applied | None = None
+    # The page `page` names, as the handler read it to check it before the plan; the
+    # memory section serves it without reading it again. None on a first page.
+    parked: ParkedPage | None = None
 
 
 def filter_skip(

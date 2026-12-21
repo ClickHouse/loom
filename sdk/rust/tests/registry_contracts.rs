@@ -4515,6 +4515,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.search:applied"
     );
+    assert_eq!(
+        encoded["abstain_code"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:abstain_code"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -5658,6 +5663,11 @@ fn knowledge_source_worker_commit() {
         "knowledge.source.worker.commit:absent_held"
     );
     assert_eq!(
+        encoded["qualification"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.commit:qualification"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.commit:budget"
@@ -5832,7 +5842,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -5882,6 +5892,11 @@ fn knowledge_source_inspect() {
         encoded["mine_decisions"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:mine_decisions"
+    );
+    assert_eq!(
+        encoded["discover_org_wide"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:discover_org_wide"
     );
     assert_eq!(
         encoded["repo"],
@@ -6088,6 +6103,21 @@ fn knowledge_source_inspect() {
         encoded["archive_imports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:archive_imports"
+    );
+    assert_eq!(
+        encoded["access_missing"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:access_missing"
+    );
+    assert_eq!(
+        encoded["access_stale"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:access_stale"
+    );
+    assert_eq!(
+        encoded["withheld_n1"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:withheld_n1"
     );
 }
 #[test]
@@ -6498,6 +6528,11 @@ fn knowledge_source_worker_assign() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.worker_assign:changed"
     );
+    assert_eq!(
+        encoded["switch"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign:switch"
+    );
 }
 #[test]
 fn knowledge_source_worker_assign_preview() {
@@ -6526,6 +6561,31 @@ fn knowledge_source_worker_assign_preview() {
         encoded["permission_lag_bound_default_s"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.worker_assign_preview:permission_lag_bound_default_s"
+    );
+    assert_eq!(
+        encoded["switch"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:switch"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:copies"
+    );
+    assert_eq!(
+        encoded["access_stale"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:access_stale"
+    );
+    assert_eq!(
+        encoded["readers"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:readers"
+    );
+    assert_eq!(
+        encoded["preview_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:preview_sha256"
     );
 }
 #[test]
@@ -6782,6 +6842,47 @@ fn knowledge_legal_hold_get() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.legal_hold.get:next_cursor"
+    );
+}
+#[test]
+fn knowledge_source_held() {
+    let value: clickhouse_loom::KnowledgeSourceHeldInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceHeldOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.held:items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.held:next_cursor"
+    );
+    assert_eq!(
+        encoded["item_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.held:item_id"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.held:state"
+    );
+    assert_eq!(
+        encoded["rewritten"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.held:rewritten"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.held:revision"
     );
 }
 #[test]
@@ -12618,7 +12719,7 @@ fn profile_schema_set() {
 }
 #[test]
 fn profile_schema_get() {
-    let value: clickhouse_loom::ProfileSchemaInput =
+    let value: clickhouse_loom::ProfileSchemaGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());

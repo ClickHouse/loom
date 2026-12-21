@@ -36,6 +36,7 @@ import contextlib
 import logging
 from collections.abc import Iterable, Iterator, Mapping
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Literal
 
 import httpx
@@ -81,6 +82,26 @@ _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
     "loom_posture_carried", default=frozenset()
 )
 
+
+# The kinds of another namespace's records a request's answer may hold that its watcher
+# checks the answer for (`note_quoted`): a tracker's records, a code namespace's items and
+# pull requests.
+RecordKind = Literal["tracker", "code"]
+
+
+@dataclass
+class Quotes:
+    """What the answers of the requests made inside `watch_quotes` may hold beyond the
+    namespace each is addressed to: the (org, namespace) pairs of the text (`scopes`), and
+    the kinds of record whose namespace a request named as it put them in its answer
+    (`records`, from `note_quoted`)."""
+
+    scopes: set[tuple[str, str]] = field(default_factory=set)
+    records: set[RecordKind] = field(default_factory=set)
+
+
+_quoted: ContextVar[Quotes | None] = ContextVar("loom_posture_quoted", default=None)
+
 # An Authorization header that names its scheme and no credential carries no key.
 _BARE_SCHEMES = frozenset({"basic", "bearer"})
 
@@ -119,13 +140,50 @@ def carrying(scopes: Iterable[str | tuple[str, str]]) -> Iterator[None]:
     namespace of the call's own org or an (org, namespace) pair: a rerank's candidates or
     an answer's hits from a search across namespaces, a mirror or another org's bound
     index. Each call is judged by those as well as by the namespace it is for. A blank
-    name is the call's own."""
+    name is the call's own. The answer of a request watched (`watch_quotes`) may quote
+    that text too, so the watch notes them."""
     pairs = (scope if isinstance(scope, tuple) else ("", scope) for scope in scopes)
-    token = _carried.set(_carried.get() | {(org, ns) for org, ns in pairs if ns})
+    named = {(org, ns) for org, ns in pairs if ns}
+    _note_quoted(named)
+    token = _carried.set(_carried.get() | named)
     try:
         yield
     finally:
         _carried.reset(token)
+
+
+@contextlib.contextmanager
+def watch_quotes() -> Iterator[Quotes]:
+    """What the answers of the requests made inside may hold of other namespaces' stored
+    text: what their model calls carried (`carrying`) and the records they put in their
+    answers (`note_quoted`). For a caller that hands those answers to a model later, as an
+    assistant answer's turns do its tool results. A watch inside another keeps what is
+    made inside it from the outer one: for a call whose answer the request reads for
+    other parts only."""
+    seen = Quotes()
+    token = _quoted.set(seen)
+    try:
+        yield seen
+    finally:
+        _quoted.reset(token)
+
+
+def note_quoted(org: str, namespace: str, *, records: RecordKind | None) -> None:
+    """Note that this request's answer holds `records`, text `namespace` of `org` stores
+    (a tracker's records beside a code search's history items), for the caller watching
+    it (`watch_quotes`); nothing outside a watch. `None` for text of no kind the watcher
+    checks an answer for (a code read's lessons). A blank namespace is `UNNAMED`."""
+    _note_quoted([(org, namespace or UNNAMED)], records)
+
+
+def _note_quoted(scopes: Iterable[tuple[str, str]], records: RecordKind | None = None) -> None:
+    seen = _quoted.get()
+    if seen is None:
+        return
+    own = customer.attribution().org  # a blank org is the call's own, as `_held` reads it
+    seen.scopes.update((org or own, ns) for org, ns in scopes)
+    if records is not None:
+        seen.records.add(records)
 
 
 async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> tuple[str, str] | None:

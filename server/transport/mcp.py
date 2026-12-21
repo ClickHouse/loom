@@ -142,6 +142,12 @@ from server.transport.mcp_tools import (
     plugin_listing,
     tools_follow_loading_header,
 )
+from server.transport.reply_budget import (
+    CONNECTION_REFUSAL,
+    InvalidConnectionParam,
+    bind_connection,
+    connection_reply_chars,
+)
 
 log = logging.getLogger(__name__)
 
@@ -805,6 +811,20 @@ async def _with_startup_recall(
     return answer
 
 
+def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dict[str, Any] | None:
+    """Bind the connection's `?reply_chars=` for the request. A malformed value refuses a
+    tool call, whose reply it would bound, as invalid params; any other method runs with no
+    connection value."""
+    try:
+        chars = connection_reply_chars(request.query_params)
+    except InvalidConnectionParam:
+        if method == "tools/call":
+            return _err(req.get("id"), INVALID_PARAMS, CONNECTION_REFUSAL)
+        chars = None
+    bind_connection(chars)
+    return None
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -892,6 +912,8 @@ def attach(app: FastAPI) -> None:
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
+            if (refused := _bound_connection(request, req, method)) is not None:
+                return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
             set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":

@@ -138,17 +138,6 @@ _OLDEST_FILED = "created_at, report_id"
 _TAKEN_BATCH = 500  # not a setting: a bound on one statement
 
 
-class _Args:
-    """A statement's parameters, numbered as they are bound."""
-
-    def __init__(self, *first: Any) -> None:
-        self.values: list[Any] = list(first)
-
-    def __call__(self, value: Any) -> str:
-        self.values.append(value)
-        return f"${len(self.values)}"
-
-
 class _Walk(NamedTuple):
     """The index a page or a fold reads, in that index's order: its predicate past org
     and namespace with `{}` for each parameter, and the caller's filters the predicate
@@ -161,7 +150,7 @@ class _Walk(NamedTuple):
     holds: frozenset[str] = frozenset()
     kinds: tuple[str, ...] = ()
 
-    def reads(self, args: _Args, columns: str, limit: int) -> list[str]:
+    def reads(self, args: pg.Args, columns: str, limit: int) -> list[str]:
         """The walk's statements, each its index's first `limit` rows in its order."""
         where = self.where.format(*(args(v) for v in self.params))
         wheres = [f"target_kind = '{k}' AND {where}" for k in self.kinds] or [where]
@@ -285,7 +274,7 @@ def _fold_walk(f: Mapping[str, tuple[str, Any]], states: Sequence[str]) -> _Walk
     return _Walk(_TARGETED, (), _NEWEST_FILED)
 
 
-def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
+def _walked(walk: _Walk, args: pg.Args, columns: str, cap: int) -> str:
     """The walk as a subquery: its index's first `cap` rows in its order. A subquery with
     a LIMIT is not flattened, so the caller's filters apply over these rows alone."""
     reads = walk.reads(args, columns, cap)
@@ -296,7 +285,7 @@ def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
     return f"{union} ORDER BY {walk.order} LIMIT {args(cap)}"
 
 
-def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: _Args) -> list[str]:
+def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: pg.Args) -> list[str]:
     """The caller's filters the walk's predicate does not hold, bound in `args`."""
     return [sql.format(args(v)) for name, (sql, v) in f.items() if name not in walk.holds]
 
@@ -304,7 +293,7 @@ def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: _Args) -> list[st
 async def _capped(org: str, namespace: str, walk: _Walk, cap: int) -> bool:
     """Whether the walk's range holds more rows than `cap`: index-only reads of at most
     `cap` + 1 rows each."""
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     union = " UNION ALL ".join(f"({r})" for r in walk.reads(args, "1", cap + 1))
     sql = f"SELECT 1 FROM ({union}) w OFFSET {args(cap)} LIMIT 1"
     return await pg.fetchval(sql, *args.values) is not None
@@ -347,7 +336,7 @@ async def list_reports(
     order = _OLDEST_FILED if oldest_first else _NEWEST_CHANGE
     walk = _list_walk(f, states, order)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _LIST_COLUMNS, cap)
     rest = _rest(f, walk, args)
     where = f" WHERE {' AND '.join(rest)}" if rest else ""
@@ -394,7 +383,7 @@ async def fold_by_target(
         return ReportPage([])
     walk = _fold_walk(f, states)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _FOLD_COLUMNS, cap)
     where = " AND ".join([_TARGETED, *_rest(f, walk, args)])
     # `walked` counts the walk's rows before the filters drop any.
@@ -555,7 +544,7 @@ async def open_on_memory_claims(
     kept = [c for c in claims if not pg.unstorable(c)]
     if pg.unstorable((org, namespace, reporter)) or not kept:
         return []
-    args = _Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
+    args = pg.Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
     mine = "" if reporter is None else f" AND reporter = {args(reporter)}"
     each, total = args(int(per_claim)), args(int(per_claim) * len(kept))
     rows = await pg.fetch(

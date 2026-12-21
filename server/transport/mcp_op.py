@@ -409,6 +409,11 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "knowledge.source.held": person_decision(
+        "on the dashboard's Document sources page, where a source's Held link lists each "
+        "held value masked",
+        "`loom sources held` with the source's namespace and name (the SDK CLI)",
+    ),
     "knowledge.source.import_archive": person_decision(
         "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
         "import or cancels one",

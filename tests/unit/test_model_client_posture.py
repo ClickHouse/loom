@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from server.clients import _http
 from server.core import ttl_cache
 from server.core.errors import CLASS_BY_CODE, ModelCallRefused, ModelEndpointInsecure
 from server.llm import customer
@@ -21,23 +20,23 @@ from server.llm import endpoint_posture as ep
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.posture_world import (
+    EMBED_URL,
     MIRROR,
     ORG,
-    ROOT,
     WireLLM,
+    code_unit,
     knowledge_hit,
     memory_hit,
     wire_client,
 )
 from tests.unit.posture_world import ask as ask  # the fixture
 from tests.unit.posture_world import assistant as assistant  # the fixture
+from tests.unit.posture_world import reranker as reranker  # the fixture
 from tests.unit.posture_world import sent as sent  # the fixture
 from tests.unit.principals import acting_as, principal
 
-URL = ROOT + "/embeddings"
 
-
-async def _post(seen: list[httpx.Request], url: str = URL, **kwargs) -> httpx.Response:
+async def _post(seen: list[httpx.Request], url: str = EMBED_URL, **kwargs) -> httpx.Response:
     async with wire_client(seen) as client:
         return await client.post(url, json={"input": ["restricted text"]}, **kwargs)
 
@@ -161,14 +160,6 @@ async def test_a_hold_logs_the_carried_scope_that_held_it(sent, caplog) -> None:
     assert f"a call for {ORG}/open carrying text of {ORG}/secret " in caplog.text
 
 
-@pytest.fixture
-def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
-    """A keyless operator reranker at a plain-HTTP host, on the model client."""
-    monkeypatch.setattr(_http, "get_model_client", lambda: wire_client(sent))
-    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
-    return sent
-
-
 async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(reranker) -> None:
     """The mirror leg's hits are served under the home namespace and stored in the
     mirror: the call carries the mirror's text, so it is held and the fused order kept."""
@@ -225,7 +216,9 @@ async def test_a_memory_search_judge_is_judged_by_the_namespace_of_each_excerpt(
 
     def ctx(hits: list[object]) -> SimpleNamespace:
         return SimpleNamespace(
-            input=SimpleNamespace(recipe="quality", query="q", namespace="open", _pass_depth=0),
+            input=SimpleNamespace(
+                org=ORG, recipe="quality", query="q", namespace="open", _pass_depth=0
+            ),
             final_hits=hits,
             chronological_intent=None,
             llm_free=False,
@@ -243,27 +236,19 @@ async def test_a_memory_search_judge_is_judged_by_the_namespace_of_each_excerpt(
     assert len(sent) == 1
 
 
-def _unit(name: str, namespace: str = "") -> object:
-    from server.code.domain.units import CodeUnit
-
-    return CodeUnit(
-        unit_id=name, path=f"{name}.py", symbol=name, body=f"def {name}(): ...", namespace=namespace
-    )
-
-
 async def test_a_code_search_rerank_is_judged_by_the_namespace_of_each_unit(reranker) -> None:
     from server.code.app.search.rerank import _rerank_stage
 
     def result() -> SimpleNamespace:
         return SimpleNamespace(budget=None, pick_confidence="", score_explanation_extra="")
 
-    units = [_unit("a", "open"), _unit("b", "secret")]
+    units = [code_unit("a", "open"), code_unit("b", "secret")]
     with customer.for_org(ORG, namespace="open"):
         ranked, ordered = await _rerank_stage(
             ("lab", 50, 300, None), "q", units, {}, result(), org=ORG
         )
         assert (ranked, ordered) == (units, frozenset()) and reranker == []
-        mine = [_unit("a"), _unit("b")]
+        mine = [code_unit("a"), code_unit("b")]
         await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result(), org=ORG)
     assert len(reranker) == 1
 
@@ -276,16 +261,16 @@ async def test_a_code_search_pick_is_judged_by_the_namespace_of_each_unit_it_sen
     def result() -> SimpleNamespace:
         return SimpleNamespace(budget=None, pick_confidence="", score_explanation_extra="")
 
-    head = [_unit(f"u{i}") for i in range(rerank._PICK_POOL - 1)]
+    head = [code_unit(f"u{i}") for i in range(rerank._PICK_POOL - 1)]
     same_lines = head[0].model_copy(update={"unit_id": "u0-symbol"})
     plan = ("builtin:pick", rerank._PICK_POOL, 0, WireLLM(sent, '{"confidence": "low"}'))
     with customer.for_org(ORG, namespace="open"):
-        units = [*head, same_lines, _unit("last", "secret")]
+        units = [*head, same_lines, code_unit("last", "secret")]
         ranked, ordered = await rerank._rerank_stage(
             plan, "a crash report", units, {}, result(), org=ORG
         )
         assert (ranked, ordered, sent) == (units, frozenset(), [])  # held unsent: order kept
-        units = [*head, same_lines, _unit("last")]
+        units = [*head, same_lines, code_unit("last")]
         await rerank._rerank_stage(plan, "a crash report", units, {}, result(), org=ORG)
     assert len(sent) == 1
 
@@ -300,11 +285,11 @@ async def test_a_code_search_cause_is_judged_by_the_namespace_of_each_pick(sent)
         reranked = {u.unit_id for u in units}
         return SimpleNamespace(result=found, reranked=reranked, picker=WireLLM(sent), work={})
 
-    held = state([_unit("a", "secret")])
+    held = state([code_unit("a", "secret")])
     with customer.for_org(ORG, namespace="open"):
         await _cause_stage("a crash report", held.result.units, held)
         assert sent == [] and held.work == {"cause_failed": 1}  # the picks go on without it
-        mine = state([_unit("a")])
+        mine = state([code_unit("a")])
         await _cause_stage("a crash report", mine.result.units, mine)
     assert len(sent) == 1
 
@@ -323,20 +308,20 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
 
     async def answer(units: list[object]) -> object:
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
-        retrieval = SimpleNamespace(units=units)
+        retrieval = SimpleNamespace(units=units, history={}, history_as_caller=False)
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
     with customer.for_org("beta", namespace="open"):
         with pytest.raises(ModelEndpointInsecure):
-            await answer([_unit("a"), _unit("b", MIRROR)])
+            await answer([code_unit("a"), code_unit("b", MIRROR)])
         monkeypatch.setattr(answers, "_inject_memory_context", bound_memory)
         with pytest.raises(ModelEndpointInsecure):
-            await answer([_unit("a")])
+            await answer([code_unit("a")])
         assert sent == []
         monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
-        await answer([_unit("a"), _unit("b", "secret")])
+        await answer([code_unit("a"), code_unit("b", "secret")])
     assert len(sent) == 1
 
 
@@ -532,7 +517,7 @@ def test_a_retrieval_judge_sample_carries_the_namespace_storing_each_excerpt(
     monkeypatch.setattr(retrieval_judge, "enabled", lambda: True)
     monkeypatch.setattr(retrieval_judge, "_sampled", lambda trace_id: True)
     monkeypatch.setattr(retrieval_judge, "_q", SimpleNamespace(ensure=lambda: queue))
-    hits = [memory_hit("k0", "secret"), knowledge_hit("open", stored_in=MIRROR), _unit("a")]
+    hits = [memory_hit("k0", "secret"), knowledge_hit("open", stored_in=MIRROR), code_unit("a")]
     assert retrieval_judge.submit(trace_id="t", query="q", hits=hits, org=ORG, namespace="open")
     assert queue.get_nowait()["carried"] == sorted({"secret", MIRROR, ""})
 

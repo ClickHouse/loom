@@ -18634,7 +18634,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, a Zoom source's recording links turned on or off, and a Slack source's\nopt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, its held values listed, released or purged, a Zoom source's recording links\nturned on or off, and a Slack source's opt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources held --namespace eng --name wiki\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -20617,6 +20617,201 @@
            ]
           }
          ]
+        },
+        "held": {
+         "prog": "loom sources held",
+         "usage": null,
+         "description": "The values a source's documents hold aside under the `hold` secret policy\n(knowledge.source.held): each with its item id, kind, document and when it was held, and a\npreview that shows the value's placeholder and masks every other credential. --release ID\nputs the value back into its document's text, which is then embedded and searchable;\n--purge ID replaces it with a mask and deletes the document's earlier versions and the\nvalue for good. Without --confirm ID the command prints what it would act on, then asks\nat a terminal; elsewhere it prints the command that confirms and changes nothing. Needs a\nnamespace admin. Exit 0 when the list printed or the value was released or purged; 1 when\nthe server refused, the change was not confirmed, or the server did not answer; 2 for\nflags that do not go together.\n\n  loom sources held --namespace eng --name wiki\n  loom sources held --namespace eng --name wiki --release 0123456789abcdef01234567\n  loom sources held --namespace eng --name wiki --purge 0123456789abcdef01234567 \\\n      --confirm 0123456789abcdef01234567\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "name",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "release",
+            "purge",
+            "confirm"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "release",
+            "purge"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--name"
+           ],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the source's name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--release"
+           ],
+           "dest": "release",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "put this held value back into its text",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--purge"
+           ],
+           "dest": "purge",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "mask this held value and delete its document's earlier versions for good",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the item id again, to apply the change",
+           "metavar": "ID"
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -20624,7 +20819,8 @@
         "show": "loom sources show",
         "links": "loom sources links",
         "optout-reaction": "loom sources optout-reaction",
-        "rules": "loom sources rules"
+        "rules": "loom sources rules",
+        "held": "loom sources held"
        },
        "choices_help": [
         {
@@ -20651,6 +20847,11 @@
          "dest": "rules",
          "help": "one source's exclusion rules",
          "metavar": "rules"
+        },
+        {
+         "dest": "held",
+         "help": "list a source's held values; release or purge one",
+         "metavar": "held"
         }
        ]
       }
@@ -47031,6 +47232,7 @@
                 "paused",
                 "access",
                 "permission_lag_bound_s",
+                "preview_sha256",
                 "dry_run"
                ]
               }
@@ -47312,7 +47514,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound",
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace needs --preview-sha256",
                "metavar": null
               },
               {
@@ -47329,6 +47531,21 @@
                "required": false,
                "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Confirms a switch to --access namespace: the preview_sha256 its --dry-run printed. Without it the switch is refused, and its preview is printed with the command that confirms it",
+               "metavar": "HASH"
               },
               {
                "option_strings": [

@@ -928,7 +928,8 @@ def test_a_preview_of_a_change_says_what_would_change(
 def test_the_assignment_answer_is_unchanged(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when the assignment's answer gains one of the preview's fields."""
+    """Fails when the assignment's answer gains one of the preview's fields other than
+    `switch`, which says what the call did."""
     org = worker_source_org(unique_org("assigned-answer"))
     _agent_home(ch_client, org)
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
@@ -936,8 +937,9 @@ def test_the_assignment_answer_is_unchanged(
         made = _send(control_plane_url, host, ASSIGN, _assignment(org))
         assert made.status_code == 200, made.text[:300]
         answer = made.json()
-        assert set(answer) == {"name", "source_id", "created", "changed"}
+        assert set(answer) == {"name", "source_id", "created", "changed", "switch"}
         assert (answer["name"], answer["created"], answer["changed"]) == ("notes", created, created)
+        assert answer["switch"] == ""
 
 
 @dataclasses.dataclass

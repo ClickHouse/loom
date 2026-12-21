@@ -35,6 +35,7 @@ from server.knowledge.app import connected_sources, source_access, source_titles
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
 from server.knowledge.domain.sources import GDRIVE_FORMATS_MIGRATION, KnowledgeSource
 from server.knowledge.store import mirrors, source_push, source_retirements
+from server.knowledge.store import sources as source_store
 from server.operations.base import Role, grant_rank
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import (
@@ -357,6 +358,40 @@ async def test_a_connected_add_naming_a_new_drive_kind_waits_for_the_fleet(
     assert saved.config["include"] == ["pdf", "sheets"]
 
 
+@pytest.mark.parametrize("on", [True, False])
+async def test_an_administrators_connected_add_stores_discover_org_wide(
+    world, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """Fails when a connected add drops `discover_org_wide`, as the stored row reads back."""
+    state, bag = world
+
+    async def free(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True
+
+    for check in ("_require_source_namespace", "_require_no_erasure", "_require_free"):
+        monkeypatch.setattr(sources, check, free)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    state.roles["person"] = Role.ADMIN
+    state.source = None  # the name is free: the add registers it
+    add = KnowledgeSourceAddInput(
+        **_SCOPE,
+        kind="gdrive",
+        credential_mode="connected",
+        items=[{"type": "file", "id": _FILE}],
+        include=["pdf"],
+        discover_org_wide=on,
+    )
+    with request_work.bind(bag), acting_as(_auth(roles=(Role.ADMIN,))):
+        await sources.handle_knowledge_source_add(add)
+    [saved] = state.source_writes
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.discover_org_wide is on
+    assert (stored.credential_mode, stored.items) == ("connected", [{"type": "file", "id": _FILE}])
+
+
 async def test_namespace_admin_cannot_choose_new_items_for_another_owners_account(world) -> None:
     state, bag = world
     with (
@@ -520,6 +555,8 @@ _CHECKED = {
     "stores_copy": True,
     "later_matches": False,  # its one item names one file
     "limits": ["groups_not_expanded", "link_shares_not_read"],
+    "permission_lag_bound_s": None,
+    "capped": False,
 }
 
 

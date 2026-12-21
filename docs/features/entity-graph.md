@@ -431,20 +431,24 @@ strongest parent, so the result draws as a tree.
 One recursive query that expands everything and trims afterwards would materialise the whole neighbourhood; on a large
 namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per hop bounds the cost by the answer size.
 
-| Field                   | Default                                  | Effect                                                                                                         |
-| ----------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `max_hops`              | 2 (1–4)                                  | Walk depth.                                                                                                    |
-| `top_k_per_hop`         | 20 (up to 100)                           | Children kept per parent per hop.                                                                              |
-| `min_co_occur`          | 1                                        | Minimum observations per pair.                                                                                 |
-| `max_nodes`             | 400 (up to 5,000)                        | Hard bound; `truncated=true` when hit.                                                                         |
-| `as_of`                 | unset                                    | Keep observations valid at that instant.                                                                       |
-| `labeled` / `relations` | false / unset                            | Walk typed triples (all, or only these verbs); nodes carry `via_relation`, `via_direction`, `via_provenance`.  |
-| `hub_degree`            | 0 (off)                                  | A node with total degree at least this is a hub.                                                               |
-| `hub_share`             | `LOOM_FACTS_TRAVERSE_HUB_SHARE` (0.01)   | A node is a hub when the edge that reached it is at most this share of its degree.                             |
-| `rank_by`               | `LOOM_FACTS_TRAVERSE_RANK_BY` (`cosine`) | Per-hop trim: `co_occur`, `specificity` (`via_co_occur / degree`) or `cosine` (`via_co_occur / sqrt(degree)`). |
+| Field                   | Default                                  | Effect                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_hops`              | 2 (1–4)                                  | Walk depth.                                                                                                                                                                            |
+| `top_k_per_hop`         | 20 (up to 100)                           | Children kept per parent per hop.                                                                                                                                                      |
+| `min_co_occur`          | 1                                        | Minimum observations per pair.                                                                                                                                                         |
+| `max_nodes`             | 400 (up to 5,000)                        | Hard bound; `truncated=true` when hit.                                                                                                                                                 |
+| `as_of`                 | unset                                    | Keep observations valid at that instant.                                                                                                                                               |
+| `labeled` / `relations` | false / unset                            | Walk typed triples (all, or only these verbs); a blank verb is ignored, so a list of only blanks walks as no list does. Nodes carry `via_relation`, `via_direction`, `via_provenance`. |
+| `hub_degree`            | 0 (off)                                  | A node with total degree at least this is a hub.                                                                                                                                       |
+| `hub_share`             | `LOOM_FACTS_TRAVERSE_HUB_SHARE` (0.01)   | A node is a hub when the edge that reached it is at most this share of its degree.                                                                                                     |
+| `rank_by`               | `LOOM_FACTS_TRAVERSE_RANK_BY` (`cosine`) | Per-hop trim: `co_occur`, `specificity` (`via_co_occur / degree`) or `cosine` (`via_co_occur / sqrt(degree)`).                                                                         |
 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
-`valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
+`valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight. `valid_from` /
+`valid_to` span the intervals of the observations behind the edge that reached the node, and a bound is empty when any
+of those observations leaves it open. Like `via_co_occur`, the span counts every observation of the edge while a live
+row keeps it, including those of a deleted row and of a value a row has replaced: a deleted row's observation with no
+start still leaves `valid_from` empty, and after a revision narrows a row's interval the node reports the wider one.
 
 **What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair under
 [the rule above](#what-a-graph-read-serves): only while a live row names both of its entities in its current value.
@@ -485,11 +489,11 @@ tail before setting it.
 ### `facts.path`
 
 A bounded bidirectional breadth-first search over the same edges, meeting in the middle. `max_hops` (1–4, default 3)
-bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity. A path
-over pairs crosses a pair under the test a walk follows it by, now and with `as_of`. Every path reads with
-sequential consistency inside the replication window after the namespace's last graph write, as a walk does.
-`truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
-`max_hops`.
+bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity, spanned as
+a walk's node spans it (`null` for an open bound). A path over pairs crosses a pair under the test a walk follows it by,
+now and with `as_of`. Every path reads with sequential consistency inside the replication window after the namespace's
+last graph write, as a walk does. `truncated=true` means the answer may be incomplete. `found=false` with
+`truncated=false` means no connection within `max_hops`.
 
 ### One rule for every other reader
 

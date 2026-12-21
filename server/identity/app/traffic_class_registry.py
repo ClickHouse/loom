@@ -80,7 +80,7 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
     hit = cached_class(org, namespace)
     if hit is not None:
         return hit
-    heard = _cache.heard(org)
+    before = _cache.before_read(org)
     try:
         if pg.enabled():
             consent_before = capture_consent.before_read(org)
@@ -93,7 +93,7 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
                 ch = get_client()
             row = await ch.query_one(REGISTRY_CLASS_SQL, params={"org": org, "ns": namespace})
         cls = class_from_registry_row(row)
-        _cache.put((org, namespace), cls, heard)
+        _cache.put((org, namespace), cls, before)
         return cls
     except Exception as e:  # noqa: BLE001 — a class lookup never fails a request
         log.debug("traffic class registry read failed for %s/%s: %s", org, namespace, e)
@@ -101,16 +101,16 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
 
 
 def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
-    """A registration this process just wrote. Under ClickHouse-only cache its class, so the
-    next request does not re-read a row we have in hand. Under the Postgres authority drop
-    the entry instead: another write's notice may have arrived since, and an
+    """A registration this process just wrote. Drop the entry, which voids a read under way
+    (it may have begun before the write); under ClickHouse-only then cache the row's class,
+    so the next request does not re-read a row we have in hand. Under the Postgres authority
+    the drop alone: another write's notice may have arrived since, and an
     autoregistration's row may have lost to an explicit one."""
     if not org or not namespace:
         return
-    if pg.enabled():
-        _cache.pop((org, namespace))
-    else:
-        _cache.put((org, namespace), class_from_registry_row(row), _cache.heard(org))
+    _cache.pop((org, namespace))
+    if not pg.enabled():
+        _cache.put((org, namespace), class_from_registry_row(row), _cache.before_read(org))
 
 
 def namespace_prefix_hint(namespace: str | None) -> str:

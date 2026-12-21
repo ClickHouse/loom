@@ -759,7 +759,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   names the user on an entry added by the second the erasure completed in) on the
   restored copy, and every redaction ClickHouse records after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
-  scrubbed in place. What was written after the point is lost, as with any
+  scrubbed in place, and so is the plan item of the correction that published it, which
+  the copy may still hold. What was written after the point is lost, as with any
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite

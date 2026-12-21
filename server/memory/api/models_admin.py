@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.event_coverage import EventCoverage
 from server.memory.api.models_common import IdentityName, _Identity
+from server.operations.reply_shape import ReplyChars
 
 
 class MemoryConsolidateInput(_Identity):
@@ -191,7 +192,7 @@ class MemoryConsolidateApplyOutput(BaseModel):
 # ============================================================
 
 
-class ConsolidationsListInput(_Identity):
+class ConsolidationsListInput(_Identity, ReplyChars):
     """Namespace-scoped consolidation-run history. agent + user_id are
     optional — runs aggregate across them when omitted."""
 
@@ -230,7 +231,7 @@ class ConsolidationsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryAgentsListInput(_Identity):
+class MemoryAgentsListInput(_Identity, ReplyChars):
     """Distinct agent names that have ever written into (org, namespace).
     agent + user_id are forced sentinels — we aggregate ACROSS them to discover
     which agents exist."""
@@ -244,7 +245,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity):
+class MemoryHealthInput(_Identity, ReplyChars):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""

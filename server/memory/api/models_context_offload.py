@@ -18,6 +18,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from server.memory.api.models_common import _Identity
+from server.operations.reply_shape import ReplyChars
 
 MAX_CONTENT_CHARS = 8_000_000
 MAX_FETCH_CHARS = 64_000
@@ -58,7 +59,7 @@ class ContextOffloadOutput(BaseModel):
     pointer: str
 
 
-class ContextFetchInput(_Identity):
+class ContextFetchInput(_Identity, ReplyChars):
     # The key `context.offload` returned.
     blob_key: str = Field(min_length=1, max_length=200)
     # Character offset to start the slice at; with `pattern`, how many matches to skip.

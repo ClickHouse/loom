@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -96,6 +96,12 @@ class ReadPlan:
     # of the discovery scope: their copies are served to no one, and `count_stale`
     # counts them from one bounded read beside each discovery statement.
     stale_sources: dict[tuple[str, str], str] = field(default_factory=dict)
+    # The (mirror, source id) of each bound source that sets `discover_org_wide`, whose
+    # admitted copies search and listing show whatever their class (`discoverable`).
+    opted_in: frozenset[tuple[str, str]] = frozenset()
+    # The (mirror, source id) of each bound source whose writer classes its lists, a
+    # worker's: an `anyone` entry stored with no class is read as shared by link.
+    classified: frozenset[tuple[str, str]] = frozenset()
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -160,12 +166,32 @@ class ReadPlan:
             return False
         return self._admits(item, at=at)
 
-    def readable(self, item: Admitted) -> bool:
-        """Whether the item's access list admits the reader with no time bound: its
-        listing and its group reads taken as current however old. A copy `current`
-        refuses is counted withheld for a stale list (`acl_stale`) only when this
-        admits the reader, so a count discloses no copy the reader cannot read."""
-        return self._admits(AccessEvidence.from_admitted(item), at=None)
+    def discoverable(self, item: Admitted) -> bool:
+        """Whether search and listing may show `item`, a copy `check` admitted
+        (`access_list.discoverable`): unless its source opts in, an org-wide or link-shared
+        copy is shown only to a reader its list names by owner, email or group. A fetch by
+        address does not ask, so it serves the copy to every reader the list admits."""
+        return self._discoverable(AccessEvidence.from_admitted(item), at=now())
+
+    def _discoverable(self, item: AccessEvidence, *, at: datetime | None) -> bool:
+        """`discoverable` of a copy's evidence, counting the groups read within the bound
+        at `at`, or every group read with `at` None, as `_admits` does."""
+        key = (item.namespace, item.source_id)
+        return access_list.discoverable(
+            item.access,
+            opted_in=key in self.opted_in,
+            classified=key in self.classified,
+            admits=lambda named: self._admits(replace(item, access=named), at=at),
+        )
+
+    def stale_counted(self, item: Admitted) -> bool:
+        """Whether a copy `current` refuses is counted withheld for a stale list
+        (`acl_stale`): its list admits the reader with no time bound, its listing and its
+        group reads taken as current however old, and search and listing would show it
+        (`discoverable`), so a count discloses no copy the reader cannot read and none
+        that search leaves out."""
+        evidence = AccessEvidence.from_admitted(item)
+        return self._admits(evidence, at=None) and self._discoverable(evidence, at=None)
 
     def _admits(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether `item`'s access list admits the reader, counting the groups read
@@ -206,10 +232,11 @@ class ReadPlan:
     async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
         """The access sets whose list admits the plan's reader now: a set of a source the
         plan binds with a current listing, its list's owner as their canonical subject and
-        its groups read fresh for the reader, judged as `current_evidence` judges a copy.
-        Every copy a set stands for carries its one list, so admission to the set is
-        admission to each. A failed read fails the whole plan and admits nothing, as one of
-        `check` does."""
+        its groups read fresh for the reader, judged as `current_evidence` judges a copy,
+        and that search and listing would show the reader (`discoverable`), so no count
+        moves with a copy they leave out. Every copy a set stands for carries its one list
+        from its one source, so admission to the set, and its class, is each copy's. A
+        failed read fails the whole plan and admits nothing, as one of `check` does."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
@@ -240,14 +267,14 @@ class ReadPlan:
                 tuple(groups.get((ns, sid), {}).items()),
                 reader.emails if reader else frozenset(),
             )
-            if self.current_evidence(evidence):
+            if self.current_evidence(evidence) and self._discoverable(evidence, at=now()):
                 out.add((ns, sid, raw))
         return frozenset(out)
 
     async def count_stale(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> None:
         """Count as `acl_stale` the copies among a bounded batch, read from the mirrors of
-        `stale_sources`, whose access list admits the reader (`readable`). None is
-        served. A failed read invalidates the whole plan, as one of `check` does."""
+        `stale_sources`, that `stale_counted` counts. None is served. A failed read
+        invalidates the whole plan, as one of `check` does."""
         async with self._checking:
             if self.failed or self.unread or not self.stale_sources or not candidates:
                 return
@@ -260,7 +287,9 @@ class ReadPlan:
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
                 self.failed = True
                 return
-        coverage_tally.add_withheld("acl_stale", [_address(i) for i in items if self.readable(i)])
+        coverage_tally.add_withheld(
+            "acl_stale", [_address(i) for i in items if self.stale_counted(i)]
+        )
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:
@@ -295,6 +324,7 @@ class ReadPlan:
             for key, original in snapshot.stale_sources.items()
             if self.stale_sources.get(key) == original
         }
+        self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
         self.reader = snapshot.reader
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
@@ -303,7 +333,7 @@ class ReadPlan:
         for item in await self._items(candidates, self.sources, chunks=chunks):
             if self.current(item):
                 out.append(item)
-            elif self.keeps_stale and self.readable(item):
+            elif self.keeps_stale and self.stale_counted(item):
                 # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
         return out
@@ -312,7 +342,7 @@ class ReadPlan:
         self, candidates: list[dict[str, Any]], sources: dict[tuple[str, str], str], *, chunks: bool
     ) -> list[Admitted]:
         """The candidates of `sources` whose document still serves them, each with the
-        evidence `current` and `readable` judge: its access list, its owner, and the
+        evidence `current` and `stale_counted` judge: its access list, its owner, and the
         reader's groups that list names with when each was read."""
         if not sources:
             return []
@@ -398,7 +428,7 @@ class ReadPlan:
         found: dict[tuple[str, str], dict[str, datetime]] = {}
         requested, at = set(wanted), now()
         # A group read past the bound is kept with its time under `keeps_stale`:
-        # `current` leaves it out and `readable` counts it.
+        # `current` leaves it out and `stale_counted` counts it.
         for row in rows:
             if member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
                 key = (row["namespace"], row["source_id"])
@@ -482,6 +512,18 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
         and int(candidate["revision"]) == state.revision
         and int(candidate["doc_version"]) == state.chunks_version
     )
+
+
+def opts_in(row: dict[str, Any]) -> bool:
+    """Whether an `active_sources` row sets `discover_org_wide`: search and listing show
+    its admitted copies whatever their class."""
+    return bool(row.get("discover_org_wide"))
+
+
+def classifies(row: dict[str, Any]) -> bool:
+    """Whether an `active_sources` row's writer classes its lists, a source worker's: an
+    `anyone` entry it stored with no class was shared by link."""
+    return row.get("credential_mode") == "worker"
 
 
 def _worker_copies() -> bool:
@@ -745,11 +787,14 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     for mirror, original in mirrors.items():
         if is_mirror_name(mirror):
             by_original.setdefault(original, []).append(mirror)
-    pairs = {
-        (by_original[s["namespace"]][0], s["source_id"]): s["namespace"]
+    rows_of = {
+        (by_original[s["namespace"]][0], s["source_id"]): s
         for s in sources
         if len(by_original.get(s["namespace"], [])) == 1
     }
+    pairs = {pair: s["namespace"] for pair, s in rows_of.items()}
+    plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
+    plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))
     # An assigned source's copies carry their own list's time: no listing is read.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])

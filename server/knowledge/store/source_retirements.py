@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch import decision_reads
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client
@@ -34,6 +34,9 @@ REVOKED = "revoked"
 # Nobody verified an assigned source's connection within the copy age bound: the row
 # stays active, its copies go and its worker's next turn imports them again.
 EXPIRED = "expired"
+# An assigned source's `access` was switched: the row stays active, the copies at its
+# previous home go, and its next turn sends every document again to the new one.
+ACCESS_CHANGED = "access_changed"
 # Never queued: the reason a worker commit's observations (`gone`, `denied`, a whole
 # listing's `absent`) give the retirement of copies they name.
 REPORTED = "reported"
@@ -192,3 +195,39 @@ async def pending(item: Retirement, *, ch: _CHClient | None = None) -> bool:
             params={"org": item.org, "ns": item.home, "key": item.key},
         )
     return bool(row and row["state_value"] == "pending")
+
+
+async def switched_in(
+    org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """`(namespace, source id)` of each pending entry of `org` filed under one of
+    `namespaces` itself for a switch of who reads (`ACCESS_CHANGED`): the copies a switch
+    to `access: mirrored` left in the namespace, whatever the source's row says now.
+    `limit` at most, on the sorting key prefix `(org, namespace)`: a decision statement, as
+    `pending` is, one for the names one parameter carries and one more for each further
+    such list."""
+    if not namespaces:
+        return set()
+    if pg.enabled():
+        return await pg_source_retirements.switched_in(org, namespaces, limit=limit)
+    client = ch or _default_client()
+    found: set[tuple[str, str]] = set()
+    with decision_reads():
+        for names in ch_params.chunks(namespaces):
+            rows = await client.query_all(
+                f"SELECT namespace, state_key FROM {TABLE} FINAL WHERE org = {{org:String}} "
+                "AND namespace IN {names:Array(String)} AND startsWith(state_key, {prefix:String}) "
+                "AND state_value = 'pending' AND JSONExtractString(detail, 'reason') = "
+                "{reason:String} LIMIT {limit:UInt32}",
+                params={
+                    "org": org,
+                    "names": names,
+                    "prefix": PREFIX,
+                    "reason": ACCESS_CHANGED,
+                    "limit": limit - len(found),
+                },
+            )
+            found |= {(str(r["namespace"]), str(r["state_key"]).removeprefix(PREFIX)) for r in rows}
+            if len(found) >= limit:
+                break
+    return found

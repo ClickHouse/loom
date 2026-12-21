@@ -31,6 +31,7 @@ List the signed-in caller's own connected provider accounts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The caller's organization. |
 
 | Output field | Type | Meaning |

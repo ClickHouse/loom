@@ -833,6 +833,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.held": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.import_archive": (
         "sdk_method",
         "sdk_example",
@@ -882,6 +886,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.sync_now": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.update": (
@@ -889,8 +894,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "knowledge.source.worker.claim": ("sdk_method",),
-    "knowledge.source.worker.commit": ("sdk_method",),
+    "knowledge.source.worker.claim": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.source.worker.commit": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker.put": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": ("sdk_method",),

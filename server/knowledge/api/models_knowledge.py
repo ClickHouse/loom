@@ -7,6 +7,7 @@ window.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -101,6 +102,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
@@ -536,7 +538,7 @@ class _SearchHit(Evidence):
     _lowered_by: str | None = PrivateAttr(default=None)
 
 
-class KnowledgeSearchInput(BaseModel):
+class KnowledgeSearchInput(ReplyChars):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -585,6 +587,10 @@ class KnowledgeSearchInput(BaseModel):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
+    # The handle a cut reply's continuation names for the rest of its hits. One that is
+    # unknown or expired answers no hits with `abstain_code: "page_expired"`: run the
+    # search again. Empty (the default) runs the search.
+    page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
     # of letters or digits of three bytes or more), in every mode; a query of more than
     # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
@@ -819,6 +825,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Each request option served otherwise than sent, such as the factor a `lifecycle:
     # down_rank` used; absent when there is none.
     applied: list[Applied] = Field(default_factory=list)
+    # `page_expired` when the request's `page` is unknown or expired, with no hits;
+    # absent otherwise.
+    abstain_code: str | None = None
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -869,6 +878,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("glossary", None)
         if not self.applied:
             data.pop("applied", None)
+        if self.abstain_code is None:
+            data.pop("abstain_code", None)
         return data
 
 
@@ -1048,7 +1059,7 @@ class LineRange(BaseModel):
     end: int = Field(ge=1)
 
 
-class KnowledgeGetInput(BaseModel):
+class KnowledgeGetInput(ReplyChars):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1136,7 +1147,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(BaseModel):
+class KnowledgeOutlineInput(ReplyChars):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1514,7 +1525,7 @@ class KnowledgeGetOutput(BaseModel):
     hold_ids: list[str] | None = None
 
 
-class KnowledgeListInput(BaseModel):
+class KnowledgeListInput(ReplyChars):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -1792,6 +1803,9 @@ class KnowledgeListOutput(BaseModel):
     checked: list[CheckStateOut] = Field(default_factory=list)
     # With `mine`, when nothing listed is yours to act on: why; '' otherwise.
     mine_note: str = ""
+    # The cursor that resumes after row i, which a reply cut to its budget names in its
+    # continuation; None when the rows have none (the `stale_since` order, `delimiter`).
+    _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeDeleteInput(BaseModel):
@@ -2093,7 +2107,7 @@ class KnowledgeBulkDeleteOutput(BaseModel):
     total_chunks_tombstoned: int
 
 
-class KnowledgeReadsInput(BaseModel):
+class KnowledgeReadsInput(ReplyChars):
     """How often agents opened each document over the last `days` (`knowledge.get`
     ledger rows; dashboard, assistant and bench traffic left out). Opened, not
     found — what a search returned is not recorded for knowledge."""
@@ -2247,7 +2261,7 @@ class KnowledgeIngestOutput(BaseModel):
     namespace: str = ""
 
 
-class KnowledgeIngestStatusInput(BaseModel):
+class KnowledgeIngestStatusInput(ReplyChars):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2317,7 +2331,7 @@ class KnowledgeIngestCancelOutput(BaseModel):
     cancelled: bool = False
 
 
-class KnowledgeFormatsInput(BaseModel):
+class KnowledgeFormatsInput(ReplyChars):
     """The document formats this deployment reads, as `knowledge.ingest` sends
     them to its extractors, and the upload's limits."""
 
@@ -2430,7 +2444,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(BaseModel):
+class KnowledgeDatasetGetInput(ReplyChars):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""

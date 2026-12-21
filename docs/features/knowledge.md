@@ -325,6 +325,11 @@ operation.
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
+- `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
+  in the dashboard, the Document sources page, where a source's **Held (N)** link (or
+  **Held values…** in a mirrored source's row menu) lists each held value masked and
+  releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
+  namespace admin lets a credential back in ([held values](#held-values)).
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
@@ -1222,15 +1227,17 @@ nothing was written." and exits 2.
   the setting and its value. Inspect answers the bound reads apply as
   `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
   above the cap: reads apply the cap until it is raised. At runtime a platform admin
-  changes the cap, and the governance journal records each change. A source keeps the
-  access it was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
-  `changed_since` on a mirrored source, which lists every document each turn. Until every
+  changes the cap, and the governance journal records each change. `changed_since` on a
+  mirrored source answers `BAD_CONFIG` (422): it lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
   The source worker reads a list through its mapping's access paths and sends it only on
   a mirrored turn of a server that stores lists; a document that carries a list is not
   uploaded to any other server, and the turn counts it `withheld_n1`
   ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
+- Another `access` switches a held source
+  ([switching who reads a source](#switching-who-reads-a-source)); an assignment that
+  leaves `access` out keeps the source's access and bound.
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -1244,6 +1251,67 @@ nothing was written." and exits 2.
 - During a rolling upgrade it answers `OVERLOADED` (503, `retry_after_s` 30) until
   every process runs the build that stores it
   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
+
+### Switching who reads a source
+
+The subject that assigned a source switches who reads its copies by sending the
+assignment again with the other `access`. The answer's `switch` says which way. The
+copies at the previous home are retired, and the source's next turn, which starts once
+they are gone, is a full one that sends every document to the new home. A second switch
+while the first one's copies are being retired answers `SOURCE_RETIRING` (409). Until
+every process runs the build that switches sources, a switch answers `OVERLOADED` (503,
+`rollout_incomplete`).
+
+- **To `mirrored` (narrowing)** applies at once: the namespace copies are no longer
+  shown to every reader, on the replica that took the call at once and on every other
+  within 30 seconds, even if the source is removed before they are retired. A copy
+  the switch retired is not restored (`not_restorable`).
+- **To `namespace` (widening)** lets every reader of the namespace read the copies, so
+  it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
+  source holds, of those the `access_stale` ones, the live grants made on the namespace
+  itself (`readers`) whose holders then read them, and a `preview_sha256`. The
+  assignment sent with that hash confirms it. Without it, the call answers
+  `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
+  or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
+  `reason: preview_changed`): preview again. The counts are not part of the hash, so
+  ingestion between the preview and the confirm does not refuse it.
+
+```bash
+loom knowledge source assign --namespace docs --name notes --worker-subject sa:docs-sync \
+  --reader pages --ref notes-1 --generation 1 --profile-digest <64 hex digits> \
+  --selection selected --item page-1 --access namespace
+```
+
+```text
+This widens who reads the copies: every reader of docs reads them once you confirm.
+Copies now: 12.
+Live grants on the namespace: 3.
+Read by: every reader of the namespace.
+To confirm: loom knowledge source assign --namespace docs --name notes ... --preview-sha256 <hash>
+```
+
+Sent without `--preview-sha256`, the command prints the preview's JSON on stdout and these
+lines on stderr, writes nothing and exits 2. `--dry-run` prints the same lines and the
+hash. A hash the change no longer matches prints "what the change does has changed since
+its preview; run it again with --dry-run" and exits 2. In the dashboard, the source's
+Edit assignment offers the same choice under "Who reads". Its review states what the
+switch does, and a widening is saved with Confirm.
+
+### Access counts
+
+To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
+assigned source. Every other caller gets none of the three keys:
+
+- `access_stale`: copies whose access list is past the source's bound now, so no reader is
+  shown them (0 for a namespace source, left out when they could not be counted).
+- `access_missing`: documents the last turn could not store because their upload had no
+  usable list.
+- `withheld_n1`: documents the worker kept back because the server stored no lists.
+
+The source's row in the dashboard shows the non-zero counts, linking to the
+[`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
+are withheld. `loom knowledge source list` prints them on stderr as
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
@@ -2047,6 +2115,8 @@ it is read and how current it is. An agent reads it to choose where to search.
   items. Nothing of a source's configuration or credential is in it. A namespace admin's
   card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
   as the Library row shows it, except a connected source's; anyone else's holds null.
+  A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
+  any other reader.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
   copies' count and date range, and `content_state` (`behind` past the content bound). A
@@ -2398,6 +2468,39 @@ refusal a collection that does not exist gives, and a refused `add` answers no r
 `loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
 whole, and `loom knowledge source inspect --namespace <ns> --name <source>` reads one
 source.
+
+### Org-wide and link-shared copies in search
+
+A mirrored copy shared with a whole domain or with anyone who holds its link is read by
+every reader its list admits, and found in search and listing only by a reader the list
+names: its owner, a verified email it lists or a member of a group it lists. A copy
+shared so anyone may find it is found by every reader the list admits. `knowledge.get`
+of the copy's address serves it either way, so a shared link keeps working. A source
+worker states how each document is shared in the upload's `access.discoverability`
+(`owner`, `named`, `group`, `org`, `link` or `public`); a list without it is classed by
+its widest entry, `anyone` reading as `link` on a source a worker uploads and as
+`public` on one Loom reads itself
+([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
+
+A namespace admin shows a source's org-wide and link-shared copies in search and
+listing to every reader their lists admit with `discover_org_wide`:
+
+```bash
+loom call knowledge.source.update --namespace team-docs name=drive discover_org_wide:=true
+```
+
+`knowledge.source.add` and `knowledge.source.worker_assign` take it too, and
+`worker_assign` keeps the held value when a call leaves it out. An update sends it with
+no other change (`reason` `discovery_alone`), and a value the source holds writes
+nothing. A writer is refused 403 `AUTH_INSUFFICIENT` with "discover_org_wide is set by a
+namespace administrator", a crawl source changes only for an admin who also holds
+`org_admin` or `platform_admin`, as every change of one does (`CREDENTIAL_REFUSED`), a
+source assigned to a worker changes only for the subject that assigned it
+(`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
+`SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
+(`rollout_incomplete`) until every live server reads it; turning it off does not wait.
+`knowledge.source.list` and `knowledge.source.inspect` answer each source's
+`discover_org_wide`. The dashboard has no control for it yet.
 
 ### Whether a source's permissions are current
 
@@ -4652,7 +4755,9 @@ source worker's write, a draft's publish, and a new title or description from
 - marks HTML and Markdown comments and elements their markup hides (`hidden`,
   `aria-hidden="true"`, `display:none`, a zero font size or opacity) as
   [hidden text](#hidden-text), with the reasons `markup_comment` and
-  `invisible_markup`;
+  `invisible_markup`, and leaves the comment that opens a
+  [marker line](#code-anchors) (`<!-- loom:… -->` on a line of its own, outside
+  fenced code and the frontmatter) as it is;
 - counts bidirectional control characters, which `knowledge.get` answers in
   `bidi_controls` and the dashboard notes under the document.
 
@@ -4713,7 +4818,8 @@ names, its allow patterns included, and mask where that policy refuses: they mov
 text the deployment already stores. A recheck screens the text it extracts again before
 it compares it with the stored text. The metric `loom.knowledge.secrets` counts by
 `action` each value a stored revision masked or held, a source worker's included, each
-refusal and each detector error.
+refusal and each detector error, and each held value a namespace admin released or
+purged.
 
 Until every replica runs the build that added the screen, `hold` masks as `redact` does,
 a detector error refuses the write with 503 `OVERLOADED` (`reason: "screen_failed"`,
@@ -4721,6 +4827,66 @@ retried: a sync tries the item again on its next pass, and the write holds the t
 every replica can), and a policy change answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`). Held values are erased with their
 document, and `loom secrets reseal` reseals them and the hold key.
+
+#### Held values
+
+A namespace admin lists the values a source's documents hold, and releases or purges each
+one, with `knowledge.source.held`: on the dashboard's Document sources page, from a
+source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
+above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
+<source>`. Over HTTP only; MCP does not serve it.
+
+- `action: "list"` (the default) answers up to 200 `items` and a `next_cursor` for the
+  next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
+  `revision` and chunk that hold its placeholder, when it was held, and a `preview`:
+  about 300 characters around the placeholder, with every other credential-shaped value
+  masked. Only the values of each document's live revision are listed. One call reads at
+  most five pages of stored rows, so a source whose rows are mostly left out can answer
+  fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
+  no document.
+- `action: "release"` with `item_id` stores the decision, then rewrites the document's
+  head with the value where each placeholder stood. The new revision is cut and embedded
+  as any other, so a search finds its words, and a later copy of the same value in the
+  same document stays released.
+- `action: "purge"` with `item_id` stores the decision and empties the sealed value,
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
+  deletes every version of the document below that rewrite (its chunks, postings,
+  parses, turns and originals) and the older versions of the value's row. The purge is a
+  removal the governance journal records first. A later copy of the same value in the
+  same document is masked. A purge of a document a legal hold covers is refused before
+  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
+  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
+  not refused, since it deletes nothing.
+
+A decision outlives every purge of the document's older versions, a purge's own, an
+erasure's or an attribution opt-out's included: its row moves up to the oldest revision
+the purge keeps, without the sealed value or the preview.
+
+A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
+`CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
+the action; `loom sources held --release <id>` prints that, asks on a terminal, and
+otherwise prints the command that confirms. When another write took the document since
+the list, the answer has `rewritten: false` and the document's next write applies the
+decision, whichever writer stores it: a sync, a push or an upload.
+A repeated release or purge stores no new decision and finishes what an interrupted one
+left: the rewrite, and for a purge the deletion of older versions. A release of a purged
+value, or a purge of a released one, is refused (422, `reason` `held_item_purged` or
+`held_item_released`). An unknown id, and on
+a mirrored source a value of a document the admin may not read, answer 404 alike; a
+mirrored source's list leaves out such values with no count, and `held_now` is null for
+it. A value that cannot be opened, because the secret it was sealed under is not set,
+answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
+false` and no retry hint; nothing is written. Until every replica screens, the op answers
+503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
+every replica runs the build whose purge of older versions keeps a decision: an older
+build's purge deletes it.
+
+Each confirmed release and purge writes one `knowledge.source.held` audit row with the
+source, the action, the item id, the state and the revision once its decision is stored,
+also when the rewrite or the purge after it fails, with the revision it reached; a purge
+also writes a `knowledge.document.purged` row (`purge_cause` `held_purge`,
+`older_versions: true`). A list writes none. The audit row's actor is the only record of
+who decided: the held row stores no person.
 
 ## Browsing documents like files
 
@@ -5959,15 +6125,15 @@ are live again. `restored: true` comes with `chunks_restored`, the chunks search
 and `original`: `kept` (the stored original downloads again), `gone` (the sweep had
 removed it, so the restored document has none) or `none`. Otherwise `reason` says why:
 
-| `reason`            | Meaning                                                                                                                                               |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                    |
-| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                        |
-| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                         |
-| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.                                               |
-| `expired`           | The delete is more than 89 days old.                                                                                                                  |
-| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.                                            |
-| `moved`             | A move took it to another namespace, its one restore point: a restore here would leave it live in both. `moved_to` names it when the caller reads it. |
+| `reason`            | Meaning                                                                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                                                                                                                  |
+| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                                                                                                                      |
+| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                                                                                                                       |
+| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original or one still covers it, or it is a copy whose source now keeps its copies in the namespace's mirror ([switching who reads a source](#switching-who-reads-a-source)). |
+| `expired`           | The delete is more than 89 days old.                                                                                                                                                                                                                |
+| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.                                                                                                                                          |
+| `moved`             | A move took it to another namespace, its one restore point: a restore here would leave it live in both. `moved_to` names it when the caller reads it.                                                                                               |
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
