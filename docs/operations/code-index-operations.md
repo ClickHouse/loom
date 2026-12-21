@@ -1013,8 +1013,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, or any module
   below the source root a pattern target's entries lie in. A subpath import of a package
   with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
-  cannot follow as it is, so a package that config reaches through such a link counts as
-  it does without the rewrite. With the rewrite or without it, the compiler tries each
+  cannot follow as it is, and patches no project a config references unless it patches
+  that project's config too, so a package such a config or project reaches through such a
+  link counts as it does without the rewrite. With the rewrite or without it, the compiler tries each
   `moduleSuffixes` entry of the config that takes the package, or of a config its
   `references` reach, on each of those names and on the file an alias names,
   `src/index.native.ts` before `src/index.ts` under `.native`, so a file of such a name

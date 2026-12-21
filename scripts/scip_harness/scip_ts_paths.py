@@ -36,7 +36,7 @@ import re
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -373,16 +373,26 @@ class ExtendsNotFollowed(Exception):
     aliases this script cannot see."""
 
 
+class InEffect(NamedTuple):
+    """The options the rewrite reads in effect for a tsconfig (`effective_options`)."""
+
+    paths: dict[str, Any] | None
+    # the directory the `paths` entries resolve from without a `baseUrl`
+    paths_dir: Path
+    base_url: Path | None
+    # `compilerOptions.moduleSuffixes`, None where no config of the chain sets them
+    suffixes: list[str] | None
+
+
 def effective_options(
     cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, seen: frozenset[Path] = frozenset()
-) -> tuple[dict[str, Any] | None, Path, Path | None]:
-    """(`paths`, the directory its entries resolve from without a `baseUrl`,
-    the `baseUrl` directory) in effect for a tsconfig. Each option comes from
+) -> InEffect:
+    """The options in effect for a tsconfig (`InEffect`). Each option comes from
     the last config in the `extends` chain that sets it, whole. `seen` holds
     the configs being walked: one met again is skipped, as TypeScript's
     resolution stack does (TS18000). Raises `ExtendsNotFollowed`."""
     paths: dict[str, Any] | None = None
-    paths_dir, base_url = cfg_dir, None
+    paths_dir, base_url, suffixes = cfg_dir, None, None
     ext = cfg.get("extends")
     specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
     for spec in specs:
@@ -395,72 +405,58 @@ def effective_options(
             parent = None
         if target is None or parent is None:
             raise ExtendsNotFollowed(str(spec))
-        p, p_dir, b = effective_options(parent, target.parent, leaf_dir, seen | {target.resolve()})
-        if p is not None:
-            paths, paths_dir = p, p_dir
-        if b is not None:
-            base_url = b
+        inherited = effective_options(parent, target.parent, leaf_dir, seen | {target.resolve()})
+        if inherited.paths is not None:
+            paths, paths_dir = inherited.paths, inherited.paths_dir
+        base_url = inherited.base_url or base_url
+        suffixes = inherited.suffixes if inherited.suffixes is not None else suffixes
     co = cfg.get("compilerOptions")
     if isinstance(co, dict):
         if isinstance(co.get("paths"), dict):
             paths, paths_dir = co["paths"], cfg_dir
         if isinstance(co.get("baseUrl"), str):
             base_url = _from_config(co["baseUrl"], cfg_dir, leaf_dir)
-    return paths, paths_dir, base_url
+        if isinstance(co.get("moduleSuffixes"), list):
+            suffixes = [s for s in co["moduleSuffixes"] if isinstance(s, str)]
+    return InEffect(paths, paths_dir, base_url, suffixes)
+
+
+def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
+    """A tsconfig as the project wrote it (`_config_text`), and its options in effect
+    (`effective_options`). Raises `ExtendsNotFollowed`, and `ValueError` where it does not
+    parse."""
+    if (cfg := _parse_tsconfig(_config_text(tsconfig))) is None:
+        raise ValueError(f"{tsconfig} is not parseable")
+    return cfg, effective_options(
+        cfg, tsconfig.parent, tsconfig.parent, frozenset({tsconfig.resolve()})
+    )
 
 
 def follows(tsconfig: Path) -> bool:
     """Whether the rewrite reads the options in effect for `tsconfig`, so `_patch` writes
-    its entries there: the config parses, and so does each config its `extends` chain
-    names (`effective_options`). A config not written yet, such as the one the harness
+    its entries there (`_read`). A config not written yet, such as the one the harness
     generates for a member with none, reads as one it follows."""
     if not os.path.isfile(tsconfig):
         return True
     try:
-        if (cfg := _parse_tsconfig(_config_text(tsconfig))) is None:
-            return False
-        effective_options(cfg, tsconfig.parent, tsconfig.parent, frozenset({tsconfig.resolve()}))
+        _read(tsconfig)
     except (OSError, ValueError, ExtendsNotFollowed):
         return False
     return True
 
 
 def module_suffixes(config: Path) -> tuple[str, ...] | None:
-    """The `moduleSuffixes` in effect for the tsconfig `config`: those of the last config
-    in its `extends` chain that sets them, whole, or `("",)` where none does or they are
-    empty, as the compiler then tries each name as it is. A config that does not exist
-    sets none. None where `config`, or a config it extends, cannot be read, parsed or
-    followed (`ExtendsNotFollowed`): the suffixes are unknown."""
+    """The `moduleSuffixes` in effect for the tsconfig `config` (`effective_options`), or
+    `("",)` where no config of its chain sets them or they are empty, as the compiler then
+    tries each name as it is. A config that does not exist sets none. None where the
+    rewrite does not follow `config` (`follows`): the suffixes are unknown."""
     if not os.path.isfile(config):
         return ("",)
     try:
-        if (cfg := _parse_tsconfig(_config_text(config))) is None:
-            return None
-        found = _suffixes_set(cfg, config.parent, frozenset({config.resolve()}))
+        _cfg, options = _read(config)
     except (OSError, ValueError, ExtendsNotFollowed):
         return None
-    return tuple(found) if found else ("",)
-
-
-def _suffixes_set(cfg: dict[str, Any], cfg_dir: Path, seen: frozenset[Path]) -> list[str] | None:
-    """The `moduleSuffixes` the config `cfg`, or the last config of its `extends` chain that
-    sets them, sets; None where none does. A config met again is skipped, as in
-    `effective_options`. Raises `ExtendsNotFollowed`."""
-    co = cfg.get("compilerOptions")
-    if isinstance(co, dict) and isinstance(co.get("moduleSuffixes"), list):
-        return [s for s in co["moduleSuffixes"] if isinstance(s, str)]
-    ext = cfg.get("extends")
-    specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
-    for spec in reversed(specs):
-        target = _extends_target(spec, cfg_dir) if isinstance(spec, str) else None
-        if target is not None and target.resolve() in seen:
-            continue
-        parent = _parse_tsconfig(_config_text(target)) if target else None
-        if target is None or parent is None:
-            raise ExtendsNotFollowed(str(spec))
-        if (found := _suffixes_set(parent, target.parent, seen | {target.resolve()})) is not None:
-            return found
-    return None
+    return tuple(options.suffixes) if options.suffixes else ("",)
 
 
 def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, Any]:
@@ -524,16 +520,13 @@ def _patch(
 ) -> bool:
     """Write the workspace entries into one tsconfig; whether it changed."""
     cfg_dir = tsconfig.parent
-    cfg = _parse_tsconfig(_config_text(tsconfig))
-    if cfg is None:
-        print(f"skip {tsconfig}: not parseable", file=sys.stderr)
-        return False
     try:
-        existing, existing_dir, base_url = effective_options(
-            cfg, cfg_dir, cfg_dir, frozenset({tsconfig.resolve()})
-        )
+        cfg, (existing, existing_dir, base_url, _suffixes) = _read(tsconfig)
     except ExtendsNotFollowed as err:
         print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
+        return False
+    except ValueError:
+        print(f"skip {tsconfig}: not parseable", file=sys.stderr)
         return False
     paths = paths_for(cfg_dir, received(cfg_dir, packages), base_url)
     # a specifier an alias in effect matches keeps that alias

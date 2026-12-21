@@ -3895,3 +3895,54 @@ def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_read
         Path("lib/index.native.mjs"),
         Path("src/a.b.native"),
     ]
+
+
+def _suffixed_workspace(root: Path, lib: dict[str, Any], app: dict[str, dict[str, Any]]) -> None:
+    """`@x/lib`, whose manifest holds `lib`, with `src/import.ts`, `src/index.ts` and a link
+    `src/a.ts`, and `@x/app`, whose configs `app` names, linked to it through the
+    workspace's `node_modules/@x/lib`."""
+    _write(root, "packages/lib/package.json", json.dumps({"name": "@x/lib", **lib}))
+    for name in ("import.ts", "index.ts", "a.ts"):
+        _write(root, f"packages/lib/src/{name}", "export const b = 1;\n")
+    _write(root, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    for name, config in app.items():
+        _write(root, f"packages/app/{name}", json.dumps(config))
+    _write(root, ".gitignore", "node_modules/\n")
+    (root / "node_modules/@x").mkdir(parents=True)
+    (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
+
+
+_NATIVE = {"moduleResolution": "Node16", "module": "Node16", "moduleSuffixes": [".native", ""]}
+
+
+@pytest.mark.parametrize("case", ["referenced-unread", "referenced-condition", "relinked"])
+def test_sources_moved_under_the_rewrite_tries_the_suffixes_of_the_projects_it_leaves(
+    tmp_path: Path, case: str
+) -> None:
+    """Under the rewrite, `app`'s `tsconfig.json` references `tsconfig.app.json`, which the
+    rewrite does not patch, so that project resolves `@x/lib` itself, through the link:
+    adding `src/index.native.ts` moves its import where its `extends` reaches suffixes the
+    check cannot read, and where it sets `.native` and takes the `require` export
+    `./src/index.js` while the rewrite's alias names the `import` one. A window that
+    retargets the link `src/index.native.ts`, which the patched config tries before the
+    alias `src/index.ts`, moves the import too."""
+    referencing = {"files": [], "references": [{"path": "./tsconfig.app.json"}]}
+    conditions = {".": {"import": "./src/import.js", "require": "./src/index.js"}}
+    if case == "relinked":
+        app = {"tsconfig.json": {"compilerOptions": _NATIVE, "include": ["src"]}}
+        _suffixed_workspace(tmp_path, {"exports": {".": "./src/index.js"}}, app)
+        (tmp_path / "packages/lib/src/index.native.ts").symlink_to("a.ts")
+    else:
+        own = {"extends": "@x/config/native"} if case == "referenced-unread" else {}
+        project = {**own, "compilerOptions": {} if own else _NATIVE, "include": ["src"]}
+        app = {"tsconfig.json": referencing, "tsconfig.app.json": project}
+        _suffixed_workspace(tmp_path, {"exports": conditions}, app)
+    base = _commit(tmp_path, "base")
+    changed = ["packages/lib/src/index.native.ts"]
+    if case == "relinked":
+        (tmp_path / "packages/lib/src/index.native.ts").unlink()
+        (tmp_path / "packages/lib/src/index.native.ts").symlink_to("gone.ts")
+    else:
+        _write(tmp_path, changed[0], "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is True
