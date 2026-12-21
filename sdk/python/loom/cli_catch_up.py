@@ -180,20 +180,16 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     checkout = _checkout.find()
     in_checkout = checkout is not None and _checkout.reads_checkout(checkout, repo, args.namespace)
     kind: Kind = args.kind or guess_kind(scope, in_checkout=in_checkout)
-    if checkout is not None and in_checkout:
-        if kind != "symbol":
-            try:
+    try:
+        if checkout is not None and in_checkout:
+            if kind != "symbol":
                 scope = _in_repository(checkout, kind, scope)
-            except ValueError as e:
-                return _usage(str(e))
-        # the checkout's remote, its host and path, never a URL `--repo` named: it can
-        # hold a credential
-        repo = checkout.remote
-    else:
-        try:
-            repo = _checkout.repo_reference(repo)
-        except ValueError as e:
-            return _usage(str(e))
+            # what the checkout's origin sends, never the `--repo` that names it
+            repo = _checkout.checkout_sent(checkout)
+        else:
+            repo = _checkout.repo_sent(repo)
+    except ValueError as e:
+        return _usage(str(e))
     if not repo and not args.namespace:
         return _usage(_checkout.no_repository(checkout))
     remember = person_at_terminal() if args.remember is None else bool(args.remember)

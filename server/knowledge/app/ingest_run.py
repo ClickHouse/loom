@@ -3,6 +3,12 @@
 Stages, each recorded on the job row so `knowledge.ingest_status` shows where
 it is:
 
+0. **transcribe**, for an audio or video job: the transcribe worker
+   (`server/knowledge/workers/transcribe.py`) streams the upload to the transcriber its
+   format is routed to, within the deployment's slots, the namespace's daily audio quota
+   and spend share and the length and size bounds (`server/knowledge/app/media.py`),
+   checks the transcript it answers with, stores it, books the call and hands the job on
+   to the ingest queue, which runs the stages below over the stored transcript;
 1. **parse**: read the original and send its bytes to the extractor service its
    format is routed to (`server/knowledge/app/extractors.py`), which returns the
    artifact the server checks as untrusted input; store the artifact JSON as an
@@ -45,18 +51,20 @@ source the extractor refuses included, fails the job with a typed code.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
+import time
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import governance_journal, leases, org_quota, pg
 from server.core.ch import sequential_reads
-from server.core.document_formats import SERVER_FORMATS, format_of
+from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
@@ -74,6 +82,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
+from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
@@ -84,24 +93,30 @@ from server.knowledge.app import (
     document_effects,
     document_gate,
     document_rules,
+    extractors,
     hidden_reads,
     ingest_jobs,
     legal_holds,
+    private_sync,
     screening,
     source_claims,
     suppression,
     vector_reuse,
     window_settings,
 )
+from server.knowledge.app import media as app_media
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
     ExtractionFailed,
+    ExtractorBusy,
     ExtractorUnavailable,
     FormatUnavailable,
+    SourceReadFailed,
+    SourceSizeMismatch,
     extract,
 )
-from server.knowledge.domain import hidden_text, source_fields, transcript_upload
-from server.knowledge.domain.attribution_optout import relabel
+from server.knowledge.domain import hidden_text, media, source_fields, transcript_upload
+from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
     WindowSpec,
@@ -117,11 +132,12 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
-from server.knowledge.domain.extract.artifact import Artifact, Block
+from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
 from server.knowledge.domain.ingest_states import (
     OPEN_STATES,
     TURN_MAP_RETRYING,
+    JobFailed,
     published_waiting,
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -130,12 +146,15 @@ from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import discussion_turns, held_items, ingestions, pg_datasets, pg_jobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
+from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
 from server.observability import metrics
+from server.observability.otel import traced
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.knowledge.store.blobs import Stored
     from server.knowledge.store.chunks import ChunkInsertRow
 
 log = logging.getLogger(__name__)
@@ -175,14 +194,15 @@ _TRANSIENT = (
     PostgresUnavailableError,
     HoldsUnreadableError,
 )
-
-
-class JobFailed(Exception):
-    """The job cannot succeed as asked: `code` says why, for the status op."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
+# How long an erased or cancelled job's transcription runs on: its job is read again this
+# often while the call runs.
+WATCH_S = 15.0  # not a setting: a cut call frees its transcriber this soon
+# A save every HEARTBEAT_TICKS reads (a minute), half JOB_LEASE_S, so `ingestions.due` never
+# offers a running transcription as stale.
+HEARTBEAT_TICKS = 4  # not a setting: tied to JOB_LEASE_S
+WATCH_MISSES = 4  # not a setting: reads that may fail in a row before the call is cut
+# How often a job whose transcriber's capabilities cannot be read asks for them again.
+_ROUTE_WAIT = timedelta(seconds=60)  # not a setting: the capabilities' own cache
 
 
 class _InsertUncertain(Exception):
@@ -421,10 +441,11 @@ async def _finish_published(job: dict[str, Any], revision: int, *, counted: bool
 
 
 def _transcript_job(job: dict[str, Any]) -> bool:
-    """Whether the job converted a transcript: its row's `format`, which the run saves at
-    its embed stage before any document row, as the conversion found it (by the request's
-    format, else the file's name or media type; an older build's job names none)."""
-    return str(job.get("format") or "") == transcript_upload.FORMAT
+    """Whether the job converted a transcript, an uploaded one or an audio or video job's:
+    its row's `format`, which the run saves at its embed stage before any document row, as
+    the conversion found it (by the request's format, else the file's name or media type;
+    an older build's job names none)."""
+    return str(job.get("format") or "") in (transcript_upload.FORMAT, *MEDIA_FORMATS)
 
 
 def _spent(job: dict[str, Any], counted: bool) -> int:
@@ -434,12 +455,13 @@ def _spent(job: dict[str, Any], counted: bool) -> int:
 
 async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -> str | None:
     """Write the turn map of a published transcript revision that has none: converted
-    again from the original at the threshold set now and screened again, over the stored
-    text when the conversion reproduces it, else at `section` precision. None once the map
-    is in, the head has moved on (a later write owns the source), or the map is given up
-    (logged; the revision reads `section`); `pending` while a transient failure leaves
-    attempts (`_map_later`). Raises nothing but JobGone, LeaseLost and what is no
-    Exception."""
+    again from the original at the threshold set now, relabelled by the opt-out list and
+    screened again, over the stored text when the conversion reproduces it, else at
+    `section` precision. None once the map is in, the head has moved on (a later write
+    owns the source), or the map is given up (logged; the revision reads `section`);
+    `pending` while a transient failure leaves attempts, or while an audio or video job's
+    opt-out list is unread (`_map_later`). Raises nothing but JobGone, LeaseLost and what
+    is no Exception."""
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     try:
         # One block: a lagging replica that answered no map would have it written again at
@@ -453,11 +475,18 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
             return None
         c, title = await _convert_original(job)
         kept, _ = await _suppressed(job, c, title)
-        turn_map = await _stored_map(job, head.content, c, kept.result.item)
+        # Relabelled as the publish relabelled its text, from one read of the list: an
+        # audio or video job's people are in its map alone, which no text compare tests.
+        optout = await _optout(job)
+        item, _ = relabel(kept.result.item, optout)
+        c = _relabelled(job, c, title, optout)
+        turn_map = await _stored_map(job, head.content, c, item)
         await discussion_writes.record_turn_map(head, turn_map, strict=True)
         return None
     except (JobGone, LeaseLost):
         raise
+    except app_media.Waiting as w:
+        return await _map_later(job, revision, w.wait, counted=counted)
     except _TRANSIENT as e:
         if _spent(job, counted) < settings.knowledge_ingest_max_attempts:
             return await _map_later(job, revision, e, counted=counted)
@@ -490,21 +519,29 @@ async def _stored_map(
     )
 
 
-async def _map_later(job: dict[str, Any], revision: int, e: Exception, *, counted: bool) -> str:
-    """Put a published transcript's job back to wait for its map's next attempt, after the
-    delay `_retry_or_fail` takes, this attempt counted. The revision stays published and
-    served (no chunk is retired) and a cancel cannot take it back; the next run reaches
-    `_finish_published` with the revision saved here (`_own_publish`), which no merge of
-    a later write's document row hides."""
+async def _map_later(
+    job: dict[str, Any], revision: int, why: Exception | app_media.Wait, *, counted: bool
+) -> str:
+    """Put a published transcript's job back to wait for its map's next attempt: after a
+    transient failure (`why` the error), after the delay `_retry_or_fail` takes, this
+    attempt counted; after a wait (an audio or video job's opt-out list unread), until its
+    time with the attempt refunded. The revision stays published and served (no chunk is
+    retired) and a cancel cannot take it back; the next run reaches `_finish_published`
+    with the revision saved here (`_own_publish`), which no merge of a later write's
+    document row hides."""
     spent = _spent(job, counted)
+    if isinstance(why, app_media.Wait):  # no failure: the attempt is refunded
+        attempts, due, text = spent - 1, why.until, media.WAIT_TEXT[why.code]
+    else:  # caller_text: a store error's own text can name a statement
+        attempts, due, text = spent, _due_after(spent), caller_text(why)
     await _save(
         job,
         state="pending",
         revision=revision,
-        attempts=spent,
+        attempts=attempts,
         error_code=TURN_MAP_RETRYING,
-        error_message=caller_text(e),  # a store error's own text can name a statement
-        next_attempt_at=_due_after(spent),
+        error_message=text,
+        next_attempt_at=due,
     )
     return "pending"
 
@@ -571,24 +608,36 @@ def _text_mark(
 
 async def _original(job: dict[str, Any]) -> bytes:
     """The job's uploaded original; JobFailed `original_gone` once it is no longer stored."""
+    data = await _stored(job, job["sha256"])
+    if data is None:
+        raise JobFailed("original_gone", media.CODE_TEXT["original_gone"])
+    return data
+
+
+async def _stored(job: dict[str, Any], sha: str) -> bytes | None:
+    """The bytes the job's namespace stores under `sha`; None once they are no longer
+    stored."""
     from server.knowledge.store import blobs
 
-    org, ns, sha = job["org"], job["namespace"], job["sha256"]
-    # The upload's replica wrote the original's row, and a worker on any replica may take
-    # the job as soon as it is queued.
+    org, ns = job["org"], job["namespace"]
+    # The writer's replica wrote the row, and a worker on any replica may take the job as
+    # soon as it is queued.
     with sequential_reads():
         stored = await blobs.locate(org, ns, sha)
-        data = await blobs.read(org, ns, sha, stored=stored) if stored is not None else None
-    if data is None:
-        raise JobFailed("original_gone", "the uploaded original is no longer stored")
-    return data
+        return await blobs.read(org, ns, sha, stored=stored) if stored is not None else None
 
 
 async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     """The job's original sent to the extractor service its format is routed to: the
-    artifact it returned, checked, and the original's size in bytes."""
-    data = await _original(job)
+    artifact it returned, checked, and the original's size in bytes. An audio or video job
+    with no transcript, which a build that does not transcribe queued with no format of its
+    own, fails `unsupported_format` before its original is read: media goes only to the
+    transcribe worker."""
     opts = json.loads(job["options"] or "{}")
+    declared = str(opts.get("format") or "")
+    if read_format(job["filename"], job["content_type"], declared) in MEDIA_FORMATS:
+        raise JobFailed("unsupported_format", media.UNQUEUED_TEXT)
+    data = await _original(job)
     # Options go to the extractor only when set: one that does not take an
     # option refuses it, even an empty one.
     passed = {k: str(opts[k]) for k in ("encoding", "sql_dialect") if opts.get(k)}
@@ -597,7 +646,7 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
             data,
             name=job["filename"],
             media_type=job["content_type"],
-            declared_format=str(opts.get("format") or ""),
+            declared_format=declared,
             options=passed,
         )
     except ExtractionFailed as e:  # the source, not the service: retrying cannot help
@@ -608,14 +657,14 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
 
 
 def _server_converts(job: dict[str, Any]) -> bool:
-    """Whether the server converts the job's file itself (`SERVER_FORMATS`): by its
-    declared format, else its name, else its media type, so a job an older build queued
-    with no format converts by its name."""
+    """Whether the server converts the job's file itself: an audio or video job's stored
+    transcript, or a file of `SERVER_FORMATS` by its declared format, else its name, else
+    its media type, so a job an older build queued with no format converts by its name."""
+    if job.get("transcript_sha256"):
+        return True
     declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    try:
-        return format_of(job["filename"], job["content_type"], declared) in SERVER_FORMATS
-    except ValueError:  # refused by name where an extractor is asked (`unsupported_format`)
-        return False
+    # '' for a name refused where an extractor is asked (`unsupported_format`)
+    return read_format(job["filename"], job["content_type"], declared) in SERVER_FORMATS
 
 
 def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:
@@ -636,10 +685,64 @@ def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Conv
 
 
 async def _convert_original(job: dict[str, Any]) -> tuple[transcript_upload.Converted, str]:
-    """`_converted` of the job's original, off the event loop: a file of 50,000 turns is
-    seconds of work."""
+    """`_converted` of the job's original, or of an audio or video job's stored transcript
+    (`_media_converted`), off the event loop: a file of 50,000 turns is seconds of work."""
+    if job.get("transcript_sha256"):
+        t = await _media_converted(job)
+        return t.converted, t.title
     data = await _original(job)
     return await asyncio.to_thread(_converted, job, data)
+
+
+@dataclass(frozen=True)
+class _MediaTranscript:
+    """An audio or video job's stored transcript, laid out (`_media_converted`)."""
+
+    converted: transcript_upload.Converted
+    title: str
+    size: int  # the stored transcript's bytes
+    fmt: str
+    by: media.TranscribedBy
+    coverage: Coverage  # the decoded seconds, all extracted, and what the transcript lost
+
+    def artifact(self, c: transcript_upload.Converted) -> Artifact:
+        """The extraction record of `c`, this transcript as screened."""
+        return media.artifact_of(c, coverage=self.coverage, fmt=self.fmt, by=self.by)
+
+
+async def _media_converted(job: dict[str, Any]) -> _MediaTranscript:
+    """An audio or video job's stored transcript laid out with its turn map: the people,
+    start and link the uploader's options name (a transcriber names none), its title the
+    job's, else the file's name. JobFailed `transcript_gone` once it is no longer stored."""
+    data = await _stored(job, job["transcript_sha256"])
+    if data is None:
+        raise JobFailed("transcript_gone", media.CODE_TEXT["transcript_gone"])
+    record = app_media.media_job(job)
+    if record.transcribed_by is None:
+        raise ValueError("a transcribed job names its transcriber")
+    opts = media.parse_media_options(json.loads(job["options"] or "{}").get("transcription") or {})
+
+    def converted() -> transcript_upload.Converted:
+        upload = replace(
+            transcript_upload.parse_transcript_json(data),
+            participants=opts.participants,
+            started_at=opts.started_at,
+            recording_link=opts.recording_link,
+        )
+        return media.media_turn_map(upload, threshold=settings.knowledge_transcript_low_confidence)
+
+    try:
+        c = await asyncio.to_thread(converted)
+    except transcript_upload.TranscriptInvalid as e:
+        raise JobFailed("invalid_artifact", f"{media.CODE_TEXT['invalid_artifact']}: {e}") from e
+    return _MediaTranscript(
+        converted=c,
+        title=job["title"] or job["filename"],
+        size=len(data),
+        fmt=str(job["format"]),
+        by=record.transcribed_by,
+        coverage=media.coverage_of(record.seconds or 0.0, record.transcribed_by.lost),
+    )
 
 
 def _transcript_metadata(job: dict[str, Any], turn_map: TurnMap) -> str:
@@ -648,6 +751,12 @@ def _transcript_metadata(job: dict[str, Any], turn_map: TurnMap) -> str:
     none. Uploads belong to no source, so no source retention reads that date."""
     metadata = json_object(job["metadata"])
     metadata["ingested_format"] = transcript_upload.FORMAT
+    # Only a transcriber's transcript names one: an uploaded file's claim is dropped.
+    by = app_media.media_job(job).transcribed_by if job.get("transcript_sha256") else None
+    if by is None:
+        metadata.pop(media.TRANSCRIBED_BY_KEY, None)
+    else:
+        metadata[media.TRANSCRIBED_BY_KEY] = media.transcribed_by_json(by)
     if turn_map.item_time is not None and not metadata.get(source_fields.DATE_KEY):
         metadata[source_fields.DATE_KEY] = turn_map.item_time.isoformat()
     return json.dumps(metadata, sort_keys=True)
@@ -658,27 +767,35 @@ def _spec(
 ) -> WindowSpec:
     """How the job's `text` is windowed, in `embedder`'s tokens: by the shape of the
     document row it publishes (`window_settings.stored_shape`), with `title` and
-    `metadata`, the job's description, file name and media type."""
+    `metadata`, the job's description and the file name and media type it serves."""
+    _, content_type, filename = _served_original(job)
     row = {
         "source_uri": job["source_uri"],
         "title": title,
         "description": job["description"],
-        "blob_content_type": job["content_type"],
-        "original_filename": job["filename"],
+        "blob_content_type": content_type,
+        "original_filename": filename,
         "metadata": metadata,
     }
     return window_settings.window_spec(text, window_settings.stored_shape(row), embedder)
 
 
 async def _parse_transcript(job: dict[str, Any]) -> Parsed:
-    """A transcript upload converted by the server, never sent to an extractor: its text
-    laid out as a Zoom recording's, chunked as one (`chunk_document`, whose chunks record
-    where they start in the text) in windows snapped to its turns, with its turn map. Its
-    windows are planned in a worker thread: counting tokens must not hold the event loop."""
+    """A transcript upload, or an audio or video job's stored transcript, converted by the
+    server, never sent to an extractor: its text laid out as a Zoom recording's, chunked as
+    one (`chunk_document`, whose chunks record where they start in the text) in windows
+    snapped to its turns, with its turn map. Its windows are planned in a worker thread:
+    counting tokens must not hold the event loop."""
     from server.embedding import get_embedder
 
-    data = await _original(job)
-    c, title = await asyncio.to_thread(_converted, job, data)
+    artifact_of: Callable[[transcript_upload.Converted], Artifact]
+    if job.get("transcript_sha256"):
+        t = await _media_converted(job)
+        c, title, artifact_of, size = t.converted, t.title, t.artifact, t.size
+    else:
+        data = await _original(job)
+        c, title = await asyncio.to_thread(_converted, job, data)
+        artifact_of, size = transcript_upload.artifact, len(data)
     kept, suppress = await _suppressed(job, c, title)
     if kept.result.entries:
         item = kept.result.item
@@ -692,7 +809,7 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     screened = await _screened_transcript(job, c.text, title)
     c = replace(c, text=screened.content, turn_map=screened.edits.turn_map(c.turn_map))
     title = screened.title
-    artifact = transcript_upload.artifact(c)
+    artifact = artifact_of(c)
     rendered = replace(render_text(artifact), spans=screened.spans)
     assert rendered.content == c.text, "a converted transcript's artifact renders its text"
     admission = await _admitted({**job, "title": title}, c.text)
@@ -711,7 +828,7 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         artifact=artifact,
         rendered=rendered,
         chunks=chunks,
-        original_size=len(data),
+        original_size=size,
         admission=admission,
         title=title,
         description=job["description"],
@@ -759,22 +876,38 @@ async def _suppressed(
     return Suppressed(result, hold_ids, suppression.applied_ids(suppress)), suppress
 
 
-async def _opted_out(
-    job: dict[str, Any], c: transcript_upload.Converted, title: str
-) -> transcript_upload.Converted:
-    """`c`, after the speaker suppression, with each person on the job's namespace's
-    attribution opt-out list read as `Participant`, their name and email out of its
-    participants. BackendUnavailableError (retried) when the list cannot be read: an
-    upload is never stored naming a person the list may hold."""
+async def _optout(job: dict[str, Any]) -> OptOut:
+    """The job's namespace's attribution opt-out list. BackendUnavailableError (retried)
+    when it cannot be read: an upload is never stored naming a person the list may hold.
+    An audio or video job waits instead (`app_media.Waiting`), its attempt refunded: a
+    paid transcript is never failed for a list that is down."""
     try:
-        optout = await attribution_optout.read(job["org"], job["namespace"])
+        return await attribution_optout.read(job["org"], job["namespace"])
     except attribution_optout.OptOutUnreadable as e:
+        if job["format"] in MEDIA_FORMATS:
+            wait = app_media.Wait(media.Waits.OPTOUT_UNREADABLE, _now() + app_media.MIN_WAIT)
+            raise app_media.Waiting(wait) from e
         raise BackendUnavailableError(
             _OPTOUT_UNREAD, operation="knowledge.ingest", reason=e.reason
         ) from e
+
+
+def _relabelled(
+    job: dict[str, Any], c: transcript_upload.Converted, title: str, optout: OptOut
+) -> transcript_upload.Converted:
+    """`c` with each person on `optout` read as `Participant`, their name and email out of
+    its participants."""
     before = _item(job, c, title)
     item, _ = relabel(before, optout)
     return c if item is before else replace(c, text=item.text, turn_map=item.turn_map)
+
+
+async def _opted_out(
+    job: dict[str, Any], c: transcript_upload.Converted, title: str
+) -> transcript_upload.Converted:
+    """`c`, after the speaker suppression, relabelled by the job's namespace's attribution
+    opt-out list (`_optout`)."""
+    return _relabelled(job, c, title, await _optout(job))
 
 
 async def _refuse_kept_out(
@@ -1293,6 +1426,7 @@ def _document_row(
     spans of the passages the original hid, original and artifact, at `version` and
     `revision`."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
+    sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
         **_author(job),
         prior=prior,
@@ -1313,10 +1447,10 @@ def _document_row(
             {"blob_path": "", "blob_size": 0, "blob_content_type": "", "original_filename": ""}
             if parsed.screened is not None and parsed.screened.drop_original
             else {
-                "blob_path": job["sha256"],
+                "blob_path": sha,
                 "blob_size": parsed.original_size,
-                "blob_content_type": job["content_type"],
-                "original_filename": job["filename"],
+                "blob_content_type": content_type,
+                "original_filename": filename,
             }
         ),
         revision=revision,
@@ -1326,6 +1460,15 @@ def _document_row(
         coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
         ingestion_id=job["ingestion_id"],
     )
+
+
+def _served_original(job: dict[str, Any]) -> tuple[str, str, str]:
+    """The original the job's document serves, as its sha, media type and file name: the
+    upload, or for an audio or video job its stored transcript (`<stem>.transcript.json`),
+    so the media itself is not kept."""
+    if sha := job.get("transcript_sha256"):
+        return str(sha), "application/json", media.transcript_name(job["filename"])
+    return job["sha256"], job["content_type"], job["filename"]
 
 
 def _may_have_landed(e: Exception) -> bool:
@@ -1458,7 +1601,10 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     holds the job's `lease`, renewed; the publish refuses once it is lost.
     A job whose attempts are spent fails before any work: a run that never
     finished (a pass cancelled at its deadline, a process that died) did not
-    count its failure."""
+    count its failure. An audio or video job waiting for its transcript runs its
+    transcribe stage (`_transcribe`)."""
+    if media.in_transcribe_lane(job):
+        return await _transcribe(job)
     if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
         return await _end(
             job, "failed", "retries_exhausted", "earlier runs stopped before they finished"
@@ -1491,6 +1637,9 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         vectors, reused = await _vectors(job, inputs, parsed.embedder, live=live)
         vectors = with_held(vectors, len(parsed.chunks), held)
         job, revision = await _publish(job, parsed, vectors, lease)
+    except app_media.Waiting as w:
+        await _retire_unpublished(job)
+        return await _wait(job, w.wait)
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
     state = "ready" if parsed.artifact.coverage.complete else "partial"
@@ -1514,6 +1663,278 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         reused,
     )
     return state
+
+
+# ---- The transcribe stage of an audio or video job ----
+
+
+async def _wait(job: dict[str, Any], w: app_media.Wait) -> str:
+    """Back to pending until `w.until`, the attempt refunded: a wait is no failure."""
+    await _save(
+        job,
+        state="pending",
+        error_code=w.code.value,
+        error_message=media.WAIT_TEXT[w.code],
+        next_attempt_at=w.until,
+        attempts=int(job["attempts"]) - 1,
+    )
+    return "pending"
+
+
+async def _watched[T](job: dict[str, Any], call: Awaitable[T]) -> tuple[T, dict[str, Any]]:
+    """`call`'s result and the job as last saved. Every WATCH_S the job is read again
+    (JobGone once erased, LeaseLost once another run took it) and its cancel checked
+    (JobFailed `cancelled`); every HEARTBEAT_TICKS reads the run's own copy is saved again,
+    never a fresh read, so a lagging replica's older version is not written back. On any
+    of these, or WATCH_MISSES failed reads in a row, the call is cancelled, which closes
+    its request stream: the transcriber then stops the job and frees its slot."""
+    task = asyncio.ensure_future(call)
+    tick = misses = 0
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=WATCH_S)
+            if done:
+                return task.result(), job
+            tick += 1
+            try:
+                with sequential_reads():
+                    await _current(job)
+                if await _cancelled(job):
+                    raise JobFailed("cancelled", "cancelled while it was transcribed")
+                if tick % HEARTBEAT_TICKS == 0:
+                    job = await _save(job)
+                misses = 0
+            except app_media.STORE_ERRORS:
+                misses += 1
+                if misses >= WATCH_MISSES:
+                    raise
+    finally:
+        if not task.done():
+            task.cancel()
+            # The cut call's own end is not the job's; a cancel of this run while it ends
+            # is, and gather raises it.
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def _bounded(job: dict[str, Any], bound: int | None) -> dict[str, Any]:
+    """The job with `bound`, the bound its too_long or too_large end met (`JobFailed.bound`),
+    in its media record, which `media.resubmits` reads; with None, the job as it is."""
+    if bound is None:
+        return job
+    return {**job, "media": replace(app_media.media_job(job), bound=bound).to_json()}
+
+
+async def _media_call(
+    job: dict[str, Any],
+    route: media.MediaCapabilities,
+    max_s: int,
+    stored: Stored,
+    started: float,
+) -> tuple[transcript_upload.TranscriptUpload, media.TranscribedBy, float, dict[str, Any]]:
+    """One call of the job's `stored` media to `route` under the watch (`_watched`), its
+    transcript checked off the event loop (media of hours is many turns), and the call
+    booked (`app_media.ledger_row`) before a transcript with no speech or one that fails
+    the check ends the job: the route was paid whatever it answered. An answer the
+    extraction client refuses unread (`ExtractionFailed.answered`) is booked at `max_s`,
+    the most the route may have charged. Answers the transcript, what made it, the
+    media's length, and the job as last saved."""
+    fmt = str(job["format"])
+    factor = settings.knowledge_stt_timeout_factor
+    opts = media.parse_media_options(json.loads(job["options"]).get("transcription") or {})
+    options, _ = media.request_options(opts, route, max_seconds=max_s, factor=factor)
+    # The call's span names the route, the media's length and the outcome, never the file.
+    with traced("knowledge.transcribe", backend=route.backend, model=route.model) as span:
+        try:
+            async with app_media.open_stream(job, stored) as stream:
+                call = extract(
+                    stream.chunks,
+                    size=stream.size,
+                    name=job["filename"] or f"media.{fmt}",
+                    media_type=job["content_type"],
+                    declared_format=fmt,
+                    options=options,
+                    timeout_s=media.call_deadline_s(max_s, factor),
+                )
+                artifact, job = await _watched(job, call)
+        except asyncio.CancelledError:
+            # The run itself was cancelled: its worker stops, or its pass was cut.
+            if span is not None:
+                span.set_attribute("outcome", "stopped")
+            raise
+        except Exception as e:
+            if span is not None:
+                span.set_attribute("outcome", _call_outcome(e))
+            if isinstance(e, ExtractionFailed) and e.answered:
+                await app_media.ledger_row(job, route, float(max_s), started, outcome=e.code)
+            raise
+        seconds = float(artifact.coverage.total)
+        if span is not None:
+            span.set_attribute("seconds", seconds)
+            span.set_attribute("outcome", "answered")
+    metrics.record_stt_seconds(seconds=seconds, backend=route.backend)
+    diarize = options.get("diarize", str(route.speakers).lower()) == "true"
+    try:
+        upload, by = await asyncio.to_thread(
+            media.checked_transcript, artifact, route, video=fmt == "video", diarize=diarize
+        )
+    except media.MediaArtifactInvalid as e:
+        await app_media.ledger_row(job, route, seconds, started, outcome="invalid_artifact")
+        raise JobFailed("invalid_artifact", f"{media.CODE_TEXT['invalid_artifact']}: {e}") from e
+    outcome = "transcribed" if upload.turns else "no_speech"
+    await app_media.ledger_row(job, route, seconds, started, outcome=outcome)
+    if not upload.turns:
+        raise JobFailed("no_speech", media.CODE_TEXT["no_speech"])
+    return upload, by, seconds, job
+
+
+async def _hand_on(
+    job: dict[str, Any],
+    upload: transcript_upload.TranscriptUpload,
+    by: media.TranscribedBy,
+    seconds: float,
+) -> str:
+    """The booked call's transcript stored, then the job handed to the ingest queue with
+    its attempts reset."""
+    from server.knowledge.store import blobs
+
+    data = await asyncio.to_thread(transcript_upload.dumps, upload)
+    await _current(job)  # an erased job stores no transcript
+    sha = await blobs.put(job["org"], job["namespace"], data, uploader=str(job["user_id"]))
+    record = replace(app_media.media_job(job), seconds=seconds, transcribed_by=by)
+    await _save(
+        job,
+        state="pending",
+        stage=ingestions.PARSE,
+        transcript_sha256=sha,
+        media=record.to_json(),
+        attempts=0,
+        next_attempt_at=_now(),
+        error_code="",
+        error_message="",
+    )
+    log.info("knowledge_transcribe: job %s handed on (%.0f s)", job["ingestion_id"], seconds)
+    return "pending"
+
+
+# The transcribe stage's ends as `loom.knowledge.stt.jobs` counts them, by the state a
+# failure left the job in (`_after_failure`, `_retry_or_fail`): back to pending runs again;
+# a cancel cut the call.
+_STT_FAILED = {"pending": "retried", "cancelled": "cut"}
+
+
+def _call_outcome(e: Exception) -> str:
+    """How a transcription call that raised `e` ended, as its span names it: the contract's
+    code of a refusal; `cut` by an erasure that deleted its job or by the job's cancel;
+    `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
+    `unavailable`, any other outage; `source_read`, the store's read of the media;
+    `lease_lost`, another run took the job; a failure's own code; else `error`. A call whose
+    own run was cancelled raises no Exception, and `_media_call` names it `stopped`."""
+    if isinstance(e, ExtractionFailed):
+        return e.code
+    if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
+        return "cut"
+    if isinstance(e, ExtractorBusy):
+        return "busy"
+    if isinstance(e, FormatUnavailable):
+        return "no_extractor"
+    if isinstance(e, ExtractorUnavailable):
+        return "unavailable"
+    if isinstance(e, (SourceReadFailed, SourceSizeMismatch)):
+        return "source_read"
+    if isinstance(e, LeaseLost):
+        return "lease_lost"
+    return e.code if isinstance(e, JobFailed) else "error"
+
+
+@dataclass
+class _SttRun:
+    """The backend of the route a transcribe-stage run read, which its end is counted under:
+    `none` before one was read."""
+
+    backend: str = "none"
+
+
+async def _transcribe(job: dict[str, Any]) -> str:
+    """The transcribe stage of an audio or video job (`_transcribe_once`), each run's end
+    counted once in loom.knowledge.stt.jobs: transcribed, waiting, retried, failed, or cut
+    by a cancel or by an erasure that deleted the job while it ran (`JobGone`). A run that
+    lost its lease is another run's, and counts nothing."""
+    run = _SttRun()
+    try:
+        state, end = await _transcribe_once(job, run)
+    except JobGone:
+        metrics.record_stt_job(state="cut", backend=run.backend)
+        raise
+    metrics.record_stt_job(state=end, backend=run.backend)
+    return state
+
+
+def _failure_end(state: str) -> tuple[str, str]:
+    """The state a failure left the job in, and the end it counts as (`_STT_FAILED`)."""
+    return state, _STT_FAILED.get(state, state)
+
+
+async def _transcribe_once(job: dict[str, Any], run: _SttRun) -> tuple[str, str]:
+    """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
+    route and the call booked (`_media_call`), the transcript stored before the hand-off
+    (`_hand_on`). A wait goes back to pending, the attempt refunded; a transient failure is
+    retried (`_retry_or_fail`); anything else ends it. Answers the job's state and the end
+    `_transcribe` counts."""
+    if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
+        ended = await _end(
+            job, "failed", "retries_exhausted", "earlier runs stopped before they finished"
+        )
+        return ended, "failed"
+    job = await _save(
+        job,
+        state="processing",
+        stage=ingestions.TRANSCRIBE,
+        attempts=int(job["attempts"]) + 1,
+        error_code="",
+        error_message="",
+    )
+    started = time.monotonic()
+    route: media.MediaCapabilities | None = None
+    max_s: int | None = None
+    # Read once: the bound the call is held to is the one a too_long end names.
+    setting_s = settings.knowledge_stt_max_media_seconds
+    try:
+        await _refuse_early(job)  # the review and the org's room, before any spend
+        try:
+            route = await extractors.media_route(str(job["format"]), job["content_type"])
+        except ExtractorUnavailable:
+            wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT)
+            return await _wait(job, wait), "waiting"
+        if route is None:
+            raise JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
+        run.backend = route.backend
+        stored = await app_media.stored_upload(job)
+        w = await app_media.admit(job, route, size=stored.size, lease_s=JOB_LEASE_S)
+        if w is not None:
+            return await _wait(job, w), "waiting"
+        max_s = media.effective_max_seconds(setting_s, route)
+        upload, by, seconds, job = await _media_call(job, route, max_s, stored, started)
+        return await _hand_on(job, upload, by, seconds), "transcribed"
+    except ExtractorBusy as e:  # the transcriber's slots are taken: no failure of the call
+        wait_until = _now() + timedelta(seconds=e.retry_after_s)
+        return await _wait(job, app_media.Wait(media.Waits.EXTRACTOR_BUSY, wait_until)), "waiting"
+    except FormatUnavailable:  # the route stopped declaring the format since it was read
+        failed = JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
+        return _failure_end(await _after_failure(job, failed))
+    except ExtractionFailed as e:  # too_long, no_speech, corrupt, format_mismatch, ...
+        if e.code == "too_long" and max_s is not None and route is not None:
+            text = media.too_long_text(max_s, setting_s, route)
+            failed = JobFailed(e.code, text, bound=max_s)
+        else:  # Loom's text of a code it names, else the transcriber's own bounded message;
+            # a too_large here met the transcriber's own byte bound, which stores no bound
+            failed = JobFailed(e.code, media.CODE_TEXT.get(e.code) or str(e))
+        return _failure_end(await _after_failure(_bounded(job, failed.bound), failed))
+    except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` read, ...
+        return _failure_end(await _after_failure(_bounded(job, e.bound), e))
+    except (SourceReadFailed, SourceSizeMismatch) as e:  # the store's read, not the media
+        return _failure_end(await _retry_or_fail(job, e))
+    except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
+        return _failure_end(await _after_failure(job, e))
 
 
 # ---- Hidden-text recheck (`knowledge.ingest recheck_hidden`) ----
@@ -1874,12 +2295,20 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
     return chunks, rechunked
 
 
-async def take_and_run(job: dict[str, Any]) -> str | None:
+async def take_and_run(job: dict[str, Any], *, lane: Lane = Lane.INGEST) -> str | None:
     """Run `job` under its lease, renewed, after reading it again under the
-    lease: None when another worker holds it, it is no longer open, it waits behind
-    an earlier open job of its source (`_take`), an erasure deleted it while it ran,
-    or the lease was lost (the job is another worker's then, and this run writes
-    nothing more)."""
+    lease: None when another worker holds it, it is no longer open, it is not of the
+    caller's `lane` (a worker never runs the other lane's job, so a lagging replica's row
+    sends no media through the ingest queue), it waits behind an earlier open job of its
+    source (`_take`), an erasure deleted it while it ran, or the lease was lost (the job
+    is another worker's then, and this run writes nothing more). A job in a mirror runs
+    whole, its lease included, inside the private scope (`private_sync.scope`)."""
+    private = is_mirror_name(str(job["namespace"]))
+    with private_sync.scope() if private else contextlib.nullcontext():
+        return await _take_and_run(job, lane)
+
+
+async def _take_and_run(job: dict[str, Any], lane: Lane) -> str | None:
     taken = await _take(job)
     if taken is None:
         return None
@@ -1889,6 +2318,8 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
         async with lease.renewed():
             current = row if row is not None else await _read(job)
             if current is None or current["state"] not in OPEN_STATES:
+                return None
+            if media.in_transcribe_lane(current) != (lane is Lane.TRANSCRIBE):
                 return None
             # A due row read from a lagging replica can name a job that has since been put
             # back to wait out a retry delay: it is not due yet. Only a due time moved past

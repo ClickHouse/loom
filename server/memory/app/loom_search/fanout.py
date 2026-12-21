@@ -520,7 +520,7 @@ def _exact_text(plan: SearchPlan) -> bool:
 
 
 def _memory_input(plan: SearchPlan) -> MemorySearchInput:
-    out = MemorySearchInput(
+    asked = MemorySearchInput(
         org=plan.org,
         namespace=plan.namespace,
         # Cross-agent: a search spans what every tool wrote; one agent's would miss most hits.
@@ -548,8 +548,9 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         until=plan.input.until,
     )
     # Each decision hit of the first page says where its outcome quote was said.
-    out._serve_quotes = True
-    return out
+    asked._serve_quotes = True
+    asked._parked = plan.parked
+    return asked
 
 
 def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:

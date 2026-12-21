@@ -10,13 +10,15 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import quoted_name
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+    from server.core.read_envelope import BoundBy
 
 
 class LoomServerError(Exception):
@@ -73,7 +75,12 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
+    `relation_unreadable`, with the `field` at fault for a relation field;
+    `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
+    `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
+    `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
+    `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
     written. The assistant answers it with `reason` `question_too_long` for a question
     over 20,000 characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
@@ -87,7 +94,8 @@ class ValidationError(LoomServerError):
     with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
-    sends) `rate_budget`.
+    sends) `rate_budget`; `discover_org_wide` sent beside another change answers
+    `discovery_alone`.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -105,6 +113,9 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `live.query` answers it with `reason` `limit_exceeded`, `setting`
+    `live_query_max_calls` and `limit` for a request with more calls than that setting
+    allows; nothing was run.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -120,7 +131,14 @@ class ValidationError(LoomServerError):
     no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
     and `check_failed` with `checks` for an operation whose golden parameters do not
     return its declared columns; both with `engine_unavailable` for an engine that serves
-    no spec. Nothing was stored."""
+    no spec. Nothing was stored. `knowledge.source.held` answers it with `reason`
+    `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
+    release of a purged item and `held_item_released` for a purge of a released one;
+    nothing was written.
+    Every read op, and `erasure.speaker_preview`, answers it with `reason`
+    `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
+    reply budget with one item kept, clipped where it can be, or one character of its
+    text, or an answer that is never cut does not fit whole."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -265,6 +283,60 @@ class OrderRecentNeedsAWordError(ValidationError):
     status_code = 422
 
 
+class ReplyBudgetTooSmallError(ValidationError):
+    """422 `VALIDATION_FAILED`, `reason` `reply_budget_too_small` — the reply does not fit
+    its budget with one item kept, clipped where it can be, or one character of its text,
+    or, for an answer that is never cut (a person preview, a memory chain), whole.
+    `min_reply_chars` is the least budget that serves it, `bound_by` what set the budget
+    (`call`, `connection` or `transport_ceiling`), `narrow` the input fields that make the
+    reply smaller and `next_step` the action: a retry at `min_reply_chars` only when the
+    call's own `reply_chars` set the budget, since a larger one is clamped back to the
+    connection's value or the ceiling."""
+
+    def __init__(
+        self,
+        *,
+        min_reply_chars: int,
+        bound_by: BoundBy,
+        chars: int,
+        narrow: Sequence[str],
+        hints: Mapping[str, str] | None = None,
+    ) -> None:
+        options = " or ".join((hints or {}).get(name, name) for name in narrow)
+        fact, step = _REPLY_BUDGET_WORDS[bound_by]
+        next_step = step.format(min=min_reply_chars, narrow=f" with {options}" if options else "")
+        super().__init__(
+            f"{fact.format(chars=chars, min=min_reply_chars)} {next_step}",
+            reason="reply_budget_too_small",
+            min_reply_chars=min_reply_chars,
+            bound_by=bound_by,
+            narrow=list(narrow),
+            next_step=next_step,
+        )
+
+
+# Per bound: the fact, then the step, whose `{narrow}` is " with <the fields>" or nothing.
+# Only the call's own value is worth raising: a larger `reply_chars` is clamped back to the
+# connection's value or the transport ceiling.
+_REPLY_BUDGET_WORDS: Final[dict[str, tuple[str, str]]] = {
+    "call": (
+        "reply_chars {chars} is below the {min} characters this reply needs.",
+        "Retry with reply_chars of at least {min}, or narrow the call{narrow}.",
+    ),
+    "connection": (
+        "The connection's reply_chars {chars} is below the {min} characters this reply needs.",
+        "Narrow the call{narrow}; the connection's reply_chars caps this call, so a larger "
+        "reply_chars cannot help.",
+    ),
+    "transport_ceiling": (
+        "The transport ceiling mcp_reply_max_chars ({chars}) is below the {min} characters "
+        "this reply needs.",
+        "Narrow the call{narrow}; the transport ceiling caps this call, so a larger "
+        "reply_chars cannot help.",
+    ),
+}
+
+
 class GlossaryNeedsLexicalError(ValidationError):
     """422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send
     `"hybrid"` or `"lexical"`, or leave `glossary` out."""
@@ -384,8 +456,9 @@ class SessionProtectionRequiredError(LoomServerError):
 
 class IdentityIncompleteError(LoomServerError):
     """A scoped token was presented without org+namespace in the request
-    body. NOT a permissions failure — the token may be perfectly
-    authorized; the request just didn't say for which namespace. Distinct
+    body, or a call without a token named a namespace but no org on a server
+    that is not single-user. NOT a permissions failure — the caller may be
+    authorized; the request did not say where. Distinct
     from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
     the real fix is 'put org/namespace in the body'."""
 
@@ -657,6 +730,10 @@ class PreconditionFailedError(LoomServerError):
     for a value that waits for every live process to run the release that applies it
     (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
     `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
+    `namespace`) answers it with `reason: "preview_required"` when sent without the
+    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
+    no longer matches what the change does now: show the new dry run and confirm its hash.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1194,9 +1271,10 @@ class NamespaceHoldsAssignedSourceError(LoomServerError):
 
 
 class SourceRetiringError(LoomServerError):
-    """409 — the retirement of a removed source assigned to a worker subject is still
-    pending, so no source takes its name yet. The name is free once the retirement is
-    cleared; retry then, or use another name."""
+    """409 — the copies of a source assigned to a worker subject are still being retired.
+    Until the retirement is cleared, no source takes the name of a removed one, and a
+    switched one, whose copies at its previous home are going, takes no other switch;
+    retry then, or use another name."""
 
     code = "SOURCE_RETIRING"
     status_code = 409
@@ -1246,8 +1324,9 @@ class ErasureRunningError(LoomServerError):
 class LegalHoldError(LoomServerError):
     """423 — a legal hold preserves a document the call would delete, move or strip of its
     source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
-    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, and a
-    knowledge.move whose copy would replace a deleted document at its destination).
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, a
+    knowledge.move whose copy would replace a deleted document at its destination, and a
+    knowledge.source.held purge, which deletes the document's earlier versions).
     Nothing was written, for any document of the call, unless a move met a hold placed
     while it ran, under one document's claims: that document stays, and every other
     document the call moved stays moved (`moved` names them). It names every held
@@ -1373,9 +1452,17 @@ class OverloadedError(LoomServerError):
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
-    `knowledge.source.update` with `secret_policy` or `secret_allow_patterns` while a live
-    replica runs a build that does not screen documents (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written); a
+    `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
+    `knowledge.source.held` list, while a live replica runs a build that does not screen
+    documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
+    or purge while a live replica runs a build whose purge of a document's older versions
+    deletes the decision (the same reason, retry and text; nothing was written); a
+    `knowledge.source.held` call on a mirrored source whose readers could not be checked
+    (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
+    `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
+    a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+    nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -1389,7 +1476,8 @@ class OverloadedError(LoomServerError):
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field,
-    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    an archive import (`knowledge.source.import_archive`), a `knowledge.ingest` of an
+    audio or video upload, and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
@@ -1537,6 +1625,12 @@ class BackendUnavailableError(LoomServerError):
     build that would still serve the org: resend once the rollout ends.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     while its process has not read the approved live source hosts: nothing was checked.
+    `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
+    membership or a directory row that decides its answer could not be read: resend the call.
+    `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
+    false` and no retry hint when a held value cannot be opened, because the secret it
+    was sealed under is not set on this server: an operator fixes the deployment's
+    settings, and nothing was written.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

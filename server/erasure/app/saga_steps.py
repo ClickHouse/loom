@@ -15,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import namespace_rows
+from server.auth import alias_rows, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -63,8 +63,8 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
-from server.knowledge.app import source_claims
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
@@ -575,6 +575,15 @@ async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> i
     return retired + await pg_steps.retire_pg_sources_by_namespace(org, names)
 
 
+async def _step_count_media_jobs_by_ns(org: str, namespace: _NS) -> int:
+    """The scope's audio and video jobs that wait for or run their transcription, in the
+    store that holds the jobs: the calls the step that deletes the jobs cuts or keeps from
+    starting (`JOB_DELETE_STEPS`), as a running call's watch reads its job gone. After the
+    sources' retirement, so no turn queues another. It changes nothing, so a resumed saga
+    that skips it loses only the count."""
+    return await ingest_jobs.open_transcriptions(org, namespaces_of(namespace))
+
+
 async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int:
     """Before the step that deletes the namespace's worker account rows, the only record
     of where a person's upstream token is: each account's worker deletes the token, and
@@ -693,6 +702,35 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     return await _forget_owner(
         org, user_id, created, principal_steps.forget_collection_owner_by_user
     )
+
+
+async def _alias_names(org: str, user_id: str) -> tuple[list[str], list[str]]:
+    """The user's spellings, which find the aliases whose person they are, and of them the
+    addresses the claim check counts as the user's (`alias_rows.addresses_of`), which find
+    the aliases at an address of theirs."""
+    spellings = await folded_spellings(org, user_id)
+    return spellings, await alias_rows.addresses_of(org, spellings, _default_client())
+
+
+async def _step_delete_pg_person_aliases_by_user(org: str, user_id: str) -> int:
+    """The user's email aliases out of the Postgres head, and the user's name off the
+    aliases they entered for others, under the org's alias lease, so no claim or proof that
+    read a row before the change writes it back."""
+    spellings, addresses = await _alias_names(org, user_id)
+    async with alias_rows.claim_lease(org):
+        return await pg_steps.delete_pg_person_aliases_by_user(org, spellings, addresses)
+
+
+async def _step_delete_person_aliases_by_user(org: str, user_id: str) -> int:
+    """The user's email aliases in ClickHouse, and the user's name off the aliases they
+    entered for others, under ClickHouse-only under the org's alias lease. Under Postgres
+    the head's step ran first, and this one changes the rows the head's copy left in
+    ClickHouse, which no writer touches."""
+    spellings, addresses = await _alias_names(org, user_id)
+    if pg.enabled():
+        return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
+    async with alias_rows.claim_lease(org):
+        return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
 
 
 async def _step_forget_pg_collection_owner_by_user(org: str, user_id: str) -> int:
@@ -1332,6 +1370,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_collections.forget_owner",
         "pg_reports.delete",
         "pg_corrections.delete",
+        "pg_person_aliases.delete",
     }
 )
 
@@ -1345,6 +1384,12 @@ PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered", "worker_crede
 # The steps only a ClickHouse-authority saga runs: the removal from a `loom authority
 # migrate` pre-copy, which under the Postgres authority is the authority itself.
 CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
+
+# The namespace step that counts the transcriptions an erasure cuts, and the steps that
+# delete the jobs it counts. Run after one of those, the count reads none: a saga resumed
+# past one (started by a build without the count) records no count, not a false 0.
+MEDIA_JOBS_CUT = "media_jobs.cut"
+JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", "documents.tombstone"})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
@@ -1465,6 +1510,11 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
+    # The user's email aliases, found by the spellings the directory ties to them while it
+    # still does, and their name on the aliases they entered for others: the head's rows
+    # under Postgres, then the ClickHouse rows.
+    ("pg_person_aliases.delete", _step_delete_pg_person_aliases_by_user),
+    ("person_aliases.delete", _step_delete_person_aliases_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, an invitation, a group or
     # the tree still says about them. Under Postgres the grants, the groups, the directory
     # and the tree are heads and the invitations a Postgres table, each with its step ahead
@@ -1522,6 +1572,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # ClickHouse; the push setup likewise.
     ("pg_knowledge_sources.retire", _step_retire_pg_knowledge_sources_by_ns),
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
+    # Before the first step that deletes jobs in either store (`JOB_DELETE_STEPS`).
+    (MEDIA_JOBS_CUT, _step_count_media_jobs_by_ns),
     # After the sources' retirement, so no further turn writes a job row.
     ("archive_imports.delete", _step_delete_archive_imports_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),

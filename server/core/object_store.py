@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import functools
 import importlib.util
 import logging
@@ -372,7 +373,8 @@ class Lease:
 
 
 def _submit[T](fn: Callable[[], T], lease: Lease) -> Future[T]:
-    job = _EXECUTOR.submit(fn)
+    # The caller's context, as asyncio.to_thread passes it: botocore runs the egress check here.
+    job = _EXECUTOR.submit(contextvars.copy_context().run, fn)
     lease.hold(job)
     return job
 

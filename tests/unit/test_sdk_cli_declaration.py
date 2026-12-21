@@ -339,6 +339,7 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_ontology._using": "chooses the stream of a line that is not an answer",
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
         "with cli_output.ignored_line"
@@ -347,6 +348,7 @@ _NO_NOTES = {
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
     "cli_review._would_send": "prints the body a review would send, before any request",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
+    "cli_source_held._refused": "prints a refusal, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
     "cli_worklist._call": "reads `--json` to skip the join-requests read and prints nothing",
 }

@@ -555,7 +555,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end
@@ -1305,7 +1305,7 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
-    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the copies of a source assigned to a worker subject are still being retired.
     class SourceRetiring < Error
       CODE = "SOURCE_RETIRING"
     end

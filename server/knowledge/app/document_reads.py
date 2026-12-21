@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
@@ -20,6 +19,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
+from server.code.domain import units
 from server.core import invisible_chars
 from server.core.cursors import (
     decode_bound_cursor,
@@ -32,13 +32,17 @@ from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
     PastTimeUnsupportedError,
+    ReplyBudgetTooSmallError,
     ValidationError,
 )
+from server.core.evidence import TextRange
+from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
+    GET_NARROW,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -46,7 +50,6 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
-    LineRange,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
@@ -76,6 +79,7 @@ from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import (
     doc_lines,
     document_review,
+    fetch_page,
     hidden_text,
     list_filters,
     list_order,
@@ -137,6 +141,13 @@ _LIST_WHEN_SET: Mapping[str, object] = {
 }
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
+# The refusals of a `chars` read.
+CHARS_WITH_LINES = "send chars or lines, not both"
+BAD_CHARS = "chars.end must be at least chars.start"
+BAD_RESUME = (
+    "knowledge.get reads on by reply_offset and reply_set alone; send the cut.next it "
+    "returned, unchanged"
+)
 Key = tuple[str, str]  # (namespace, source_uri)
 
 
@@ -627,13 +638,26 @@ def _list_output(
             page[-1], input.org, list(request.namespaces), input.order, request.repo_id
         )
     keys = [list_living.stored_at(r) for r in page]
-    return KnowledgeListOutput(
+    output = KnowledgeListOutput(
         rows=list_entries(page, input, facts, living),
         next_cursor=next_cursor,
         checked=living.checked(keys) if living is not None else [],
         mine_note=living.selection.mine_note if living is not None else "",
         drafts=list(facts.drafts),
     )
+    if input.order != list_living.STALE_SINCE:
+        output._row_cursor = lambda i: _list_cursor(
+            page[i], input.org, list(request.namespaces), input.order, request.repo_id
+        )
+    return output
+
+
+def list_resume(args: Mapping[str, Any], out: KnowledgeListOutput, kept: int) -> NextCall | None:
+    """The `knowledge.list` call that reads the rows after the first `kept` of `out`, for a
+    reply cut to its budget; None when the rows have no cursor or none was kept."""
+    if out._row_cursor is None or kept < 1:
+        return None
+    return NextCall(op="knowledge.list", arguments={**args, "cursor": out._row_cursor(kept - 1)})
 
 
 def list_entries(
@@ -987,9 +1011,10 @@ def _outline_output(
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
-    `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
-    recorded then (`past_time.get_past`). A meeting or chat document answers its
-    `discussion`, with a page of turns when `include_turns`."""
+    `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
+    `known_as_of` or `revision`, the namespace's own document as recorded then
+    (`past_time.get_past`). A meeting or chat document answers its `discussion`, with a
+    page of turns when `include_turns`."""
     from server.knowledge.app import past_time, source_access
 
     if input.include_hidden:  # before any read
@@ -997,6 +1022,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     past = input.known_as_of is not None or input.revision is not None
     _check_turns(input, past=past)
     _check_lines(input, past=past)
+    _check_chars(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
     key = (input.namespace, input.source_uri)
@@ -1042,6 +1068,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        # Last, so the page is measured with every other field the answer carries.
+        _fit_page(output, input)
         return output
     finally:
         _drop(marks_task)
@@ -1063,9 +1091,7 @@ async def _fetched(
             note_document(
                 input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
             )
-        output = _get_output(
-            row, input.source_uri, lines=input.lines, include_hidden=input.include_hidden
-        )
+        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
@@ -1076,8 +1102,9 @@ async def _fetched(
         row,
         input.source_uri,
         mirrored=True,
-        lines=input.lines,
+        namespace=checked.admitted.namespace,
         include_hidden=input.include_hidden,
+        paged=True,
     )
     output._source_copy = ReceiptedDocument(
         row.namespace, row.source_uri, row.revision, source_id(row.source_uri, row.tags)
@@ -1152,13 +1179,28 @@ def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
     if input.lines is None:
         return
     if past:
-        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     doc_lines.check_range(input.lines.start, input.lines.end)
 
 
+def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `chars` with `lines`, at a past time and ending before it starts, and a
+    continuation into a cut item, which a read of one document never names."""
+    if input.reply_item_offset:
+        raise ValidationError(BAD_RESUME, reason="bad_resume")
+    if input.chars is None:
+        return
+    if input.lines is not None:
+        raise ValidationError(CHARS_WITH_LINES, reason="chars_with_lines")
+    if past:
+        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
+    if input.chars.end is not None and input.chars.end < input.chars.start:
+        raise ValidationError(BAD_CHARS, reason="bad_chars")
+
+
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse a request for turns the read cannot serve: at a past time, with `lines`
-    (turn ranges count the whole text) and a cursor without `include_turns`."""
+    """Refuse a request for turns the read cannot serve: at a past time, with `lines` or
+    `chars` (turn ranges count the whole text) and a cursor without `include_turns`."""
     if not input.include_turns and input.turns_cursor is None:
         return
     if past:
@@ -1166,6 +1208,10 @@ def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
     if input.lines is not None:
         raise ValidationError(
             discussion_hits.INCLUDE_TURNS_WITH_LINES, reason="include_turns_with_lines"
+        )
+    if input.chars is not None and input.include_turns:
+        raise ValidationError(
+            discussion_hits.INCLUDE_TURNS_WITH_CHARS, reason="include_turns_with_chars"
         )
     if not input.include_turns:
         raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
@@ -1360,34 +1406,34 @@ def _get_output(
     source_uri: str,
     *,
     mirrored: bool = False,
-    lines: LineRange | None = None,
+    namespace: str = "",
     include_hidden: bool = False,
+    paged: bool = False,
 ) -> KnowledgeGetOutput:
-    """The answer of a read of `row`: the one place a row's text is served, without the
-    passages the original hid unless `include_hidden` (a person's read); `lines` cut
-    and counted on that text."""
+    """The answer of a read of `row`, held in `namespace` (a mirrored copy's, which is
+    the reader's; '' for the row's own): the one place a row's text is served, without the
+    passages the original hid unless `include_hidden` (a person's read). The text is
+    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
+    and counts the controls of that page alone."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
         row.content, row.hidden_json, row.hidden_visible, op="knowledge.get", include=include_hidden
     )
-    content = s.text
-    passages = list(s.passages)
-    line_count: int | None = None
-    if lines is not None:
-        content, line_count = doc_lines.select_lines(s.text, lines.start, lines.end)
-        passages = _in_lines(s.text, passages, lines.start, lines.end)
     metadata = json_object(row.metadata)
     link, date = source_fields.served(
         metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
     )
+    extraction = json.loads(row.coverage) if row.coverage else None
     output = KnowledgeGetOutput(
         found=True,
         source_uri=source_uri,
+        namespace=namespace or row.namespace,
+        body_total=len(s.text),
+        line_count=doc_lines.line_count(s.text),
         title=row.title,
         description=row.description,
-        content=content,
-        line_count=line_count,
+        content=s.text,
         properties=None if mirrored else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
@@ -1397,61 +1443,185 @@ def _get_output(
         revision=row.revision,
         format=row.format or None,
         parser=row.parser or None,
-        coverage=json.loads(row.coverage) if row.coverage else None,
+        coverage=extraction,
+        extraction=extraction,
         content_sha256=row.content_sha256 or None,
         source_link=link,
         source_modified_at=date,
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
-        bidi_controls=len(invisible_chars.BIDI.findall(content)),
-        hidden_passages=[
-            HiddenPassageOut(
-                passage_sha256=p.passage_sha256,
-                reason=p.reason,
-                label=p.label,
-                place=p.place,
-                start=p.start,
-                end=p.end,
-                excluded=p.excluded,
-            )
-            for p in passages
-        ],
+        bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
+        hidden_passages=[] if paged else _passages_out(s.passages),
     )
     output._hidden_cuts = s.cuts
+    output._served = s
     return output
 
 
-def _in_lines(
-    text: str, passages: Sequence[hidden_text.ServedPassage], start: int, end: int
+def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:
+    return [
+        HiddenPassageOut(
+            passage_sha256=p.passage_sha256,
+            reason=p.reason,
+            label=p.label,
+            place=p.place,
+            start=p.start,
+            end=p.end,
+            excluded=p.excluded,
+        )
+        for p in passages
+    ]
+
+
+def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
+    """Serve in `output` the page of the span the read asks for (`chars`, `lines`, else
+    the whole text) from `reply_offset`, cut to what the reply budget leaves once every
+    other field is filled: its text, its passages, the `range` it covers, whether the
+    pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
+    budget the page is the rest of the span. An answer with no text is left as it is.
+    Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
+    served = output._served
+    if served is None:
+        return
+    text, total = served.text, len(served.text)
+    req = _page_request(input, text)
+    if input.reply_set is not None and input.reply_set != fetch_page.version_digest(
+        output.doc_id or "", text
+    ):
+        output.set_changed = True
+    budget = current_budget()
+    page = _planned(text, req, budget, output, input)
+    output.content = page.content
+    output.hidden_passages = _passages_out(_in_span(served.passages, page))
+    output.bidi_controls = len(invisible_chars.BIDI.findall(page.content))
+    output.range = _served_range(text, page)
+    output.complete = req.start == 0 and page.end == total and not output.set_changed
+    output.evidence = "complete" if output.complete else "partial"
+    if page.end < req.end:
+        # A chain keeps naming the text its first page read, so every later page of a
+        # changed document says so.
+        first = input.reply_set or fetch_page.version_digest(output.doc_id or "", text)
+        output.truncated = True
+        output.cut = Cut(
+            reason=budget.cut_reason,
+            remaining=req.end - page.end,
+            next=_next_call(input, page.end - req.start, first),
+        )
+
+
+def _planned(
+    text: str,
+    req: fetch_page.PageRequest,
+    budget: ReplyBudget,
+    output: KnowledgeGetOutput,
+    input: KnowledgeGetInput,
+) -> fetch_page.Page:
+    """The page of `req` in `text` that `budget` leaves room for once every other field of
+    `output` is measured; with no budget, the rest of the span."""
+    if budget.chars is None:
+        return fetch_page.plan_page(text, req, None)
+    assert budget.bound_by is not None  # a budget that holds chars names what set it
+    room = budget.chars - _without_text(output, input, req) - fetch_page.PAGE_MARGIN_CHARS
+    try:
+        return fetch_page.plan_page(text, req, room)
+    except fetch_page.PageTooSmall:
+        raise ReplyBudgetTooSmallError(
+            min_reply_chars=budget.chars - room + fetch_page.PAGE_MIN_CHARS,
+            bound_by=budget.bound_by,
+            chars=budget.chars,
+            narrow=GET_NARROW,
+        ) from None
+
+
+def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest:
+    """The span the read asks for of `text`, each end stopped at the text's end, and how
+    far earlier pages read it. Only a `lines` read finds the text's line feeds."""
+    offset, total = input.reply_offset or 0, len(text)
+    if input.chars is not None:
+        end = total if input.chars.end is None else min(input.chars.end, total)
+        return fetch_page.PageRequest(min(input.chars.start, total), end, offset=offset)
+    if input.lines is not None:
+        feeds = doc_lines.line_feeds(text)
+        start, end = doc_lines.line_span(feeds, total, input.lines.start, input.lines.end)
+        return fetch_page.PageRequest(start, end, by_lines=True, offset=offset)
+    return fetch_page.PageRequest(0, total, offset=offset)
+
+
+def _served_range(text: str, page: fetch_page.Page) -> TextRange:
+    """Where the page lies in `text`, its first and last lines numbered by
+    `doc_lines.line_at`; no lines for a page of no text."""
+    if page.end <= page.start:
+        return TextRange(char_start=page.start, char_end=page.end)
+    first = doc_lines.line_at(text, page.start)
+    return TextRange(
+        char_start=page.start,
+        char_end=page.end,
+        line_start=first,
+        line_end=doc_lines.line_at(text, page.end - 1, page.start, first),
+    )
+
+
+def _without_text(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
+) -> int:
+    """What the answer takes without its text, as `units.reply_chars` measures a reply:
+    with every passage of the span at its offset in the text, and the longest `range`,
+    count of controls and `cut` the read can name."""
+    total = output.body_total or 0
+    lines = max(output.line_count or 0, 1)
+    served = output._served
+    passages = served.passages if served is not None else ()
+    skeleton = output.model_copy(
+        update={
+            "content": "",
+            "hidden_passages": _passages_out(
+                [p for p in passages if p.end > req.start and p.start < req.end]
+            ),
+            "range": TextRange(char_start=total, char_end=total, line_start=lines, line_end=lines),
+            "bidi_controls": total,
+            "complete": False,
+            "evidence": "partial",
+            "truncated": True,
+            "set_changed": True,
+            "cut": Cut(
+                reason="transport_ceiling",
+                remaining=total,
+                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS),
+            ),
+        }
+    )
+    return units.reply_chars(skeleton.model_dump(mode="json"))
+
+
+def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
+    """The call that reads the span on from `offset` characters into it: the same address,
+    the fields that select the same text and span, the call's own `reply_chars`, and the
+    digest of the text this page read."""
+    arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
+    if input.include_superseded:
+        arguments["include_superseded"] = True
+    if input.include_hidden:
+        arguments["include_hidden"] = True
+    if input.reply_chars is not None:
+        arguments["reply_chars"] = input.reply_chars
+    if input.chars is not None:
+        arguments["chars"] = input.chars.model_dump()
+    if input.lines is not None:
+        arguments["lines"] = input.lines.model_dump()
+    arguments.update(reply_offset=offset, reply_set=digest)
+    return NextCall(op="knowledge.get", arguments=arguments)
+
+
+def _in_span(
+    passages: Sequence[hidden_text.ServedPassage], page: fetch_page.Page
 ) -> list[hidden_text.ServedPassage]:
-    """The passages of `text` that lie in its lines `start`..`end`, cut to them, offsets
-    into those lines as `doc_lines.select_lines` joins them."""
-    if not passages:
-        return []
-    lines = doc_lines.split_lines(text)
-    first, last = start - 1, min(end, len(lines)) - 1
-    if first > last:
-        return []
-    starts = [0]  # each line's offset in `text`, up to `last`: a line ends in '\n' or '\r\n'
-    for line in lines[:last]:
-        at = starts[-1] + len(line)
-        starts.append(at + 1 + (text[at] == "\r"))
-    base = {}
-    at = 0
-    for k in range(first, last + 1):
-        base[k] = at
-        at += len(lines[k]) + 1
-
-    def joined(p: int) -> int:
-        k = min(max(bisect_right(starts, p) - 1, first), last)
-        return base[k] + min(max(p - starts[k], 0), len(lines[k]))
-
-    lo, hi = starts[first], starts[last] + len(lines[last])
+    """The passages that lie in the page's part of the text, cut to it, at their offsets
+    in its content."""
     out = []
     for p in passages:
-        if p.end <= lo or p.start >= hi:
+        if p.end <= page.start or p.start >= page.end:
             continue
-        a, b = joined(max(p.start, lo)), joined(min(p.end, hi))
+        a, b = page.at(max(p.start, page.start)), page.at(min(p.end, page.end))
         if a < b:
             out.append(dataclasses.replace(p, start=a, end=b))
     return out

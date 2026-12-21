@@ -345,7 +345,7 @@ async def _purge(org: str, target: str, below: dict[str, int], run_id: str, *, a
         actor=actor,
     ):
         await speaker_documents.purge_older_versions(
-            org, target, below, erasure_id=run_id, actor=actor, cause=CAUSE
+            org, target, below, pass_id=run_id, actor=actor, cause=CAUSE
         )
 
 

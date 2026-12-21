@@ -467,13 +467,14 @@ def test_an_error_that_quotes_the_policy_quotes_no_key() -> None:
         assert spelling.lower() not in error.lower(), spelling
 
 
-def test_policy_spellings_reads_the_key_out_of_a_filter_escaped_or_not() -> None:
+def test_a_key_literal_is_cut_out_of_a_policy_escaped_or_not() -> None:
+    # Health and the refusal check cut the key out of ClickHouse's error text, which can
+    # quote a policy with its quotes escaped.
     plain = boundary.policy_filter(NAMES, KEY)
-    escaped = plain.replace("'", "\\'")
-    for text in (plain, escaped):
-        assert boundary.policy_spellings(text) == boundary.key_spellings(KEY)
-    with pytest.raises(ValueError):
-        boundary.policy_spellings("org = 'acme'")
+    for text in (plain, plain.replace("'", "\\'")):
+        cut = boundary.KEY_LITERAL.sub("unhex(…)", text).lower()
+        for spelling in boundary.key_spellings(KEY):
+            assert spelling.lower() not in cut, spelling
 
 
 def test_policy_reads_every_setting_as_a_string() -> None:

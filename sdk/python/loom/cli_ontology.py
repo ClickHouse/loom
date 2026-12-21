@@ -1,0 +1,606 @@
+"""`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity
+type, a relation or an attribute, each with its description, usage notes, aliases, code
+refs and, for a relation, whether it is transitive.
+
+  loom ontology list --namespace billing
+  loom ontology show customer --namespace billing
+  loom ontology set customer --usage-notes "Excludes test accounts (is_test)." \\
+      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
+  loom ontology retire customer --namespace billing --apply
+  loom ontology restore customer --namespace billing --apply
+
+`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
+pending, retired, or rejected for a retired term that was never accepted) and REFS, the
+code refs you can read with the others counted as hidden. Without --status it lists
+every status.
+
+A term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and
+plurals folded, so `show Customers` finds `customer`. Where
+several terms of one kind answer, the one whose name is written exactly as given is
+taken, else the accepted one, else the latest; the others are named on standard error.
+Without --kind, a name of one kind takes that kind, and `set` of a name no term has adds
+an entity type.
+
+A code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a
+remote, an id or a code namespace; left out when the namespace has one repository), the
+path from the repository root, and the symbol, left out for a whole file. The server
+checks each new ref against the code index of a repository you can read.
+
+`set`, `retire` and `restore` print what they would change and send nothing without
+--apply. `set` re-sends the stored description, cardinality and status, so editing a
+pending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...
+and --remove-... change the stored one, and --no-code-refs and --no-aliases clear it
+(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,
+and `restore` brings a rejected term back as pending and any other retired term back as
+accepted.
+
+`--json` prints the operation's answer: the term as listed for `show`, and for a run
+without --apply `{"register_ontology": <the body --apply sends>}`, with `preview` and
+`new` for `set`.
+
+Exit 0 when the command did what it printed, a run without --apply included; 1 when the
+server refused or did not apply the call, or no term has the name; 2 for a usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import difflib
+import json
+import re
+import sys
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from typing import Any
+
+from loom import cli_output
+from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.cli_curator import _line, _session, _session_options
+from loom.errors import ValidationError
+
+LIST_OP = "namespace.list_ontology"
+REGISTER_OP = "namespace.register_ontology"
+KINDS = ("entity_type", "relation_verb", "attribute")
+# A kind as a person reads it, with its article.
+KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
+_ARTICLE = {"entity_type": "an", "relation_verb": "a", "attribute": "an"}
+# The status words the command takes and prints, and the wire's.
+_WIRE_STATUS = {"accepted": "accepted", "pending": "pending", "retired": "tombstoned"}
+# The characters of a description the extraction prompt shows.
+_DESCRIPTION_SHOWN = 160
+_HEADER = ("KIND", "NAME", "STATUS", "REFS")
+_REFS_UNREAD = (
+    "the server could not read every code ref the term stores; --add-code-ref and "
+    "--remove-code-ref send the stored ones back, so try again when it can"
+)
+_OLDER_SERVER_ALIASES = (
+    "this server cannot store an entity type's aliases yet; try again after the upgrade"
+)
+
+
+class _Stop(Exception):
+    """A command that ends with `why` on standard error and the exit `code`: 2 for a
+    command line the parser took that cannot run, 1 for a term that is not there or a
+    refusal the command words itself, 0 for nothing to do."""
+
+    def __init__(self, code: int, why: str) -> None:
+        super().__init__(why)
+        self.code, self.why = code, why
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "ontology",
+        help="list, read and edit a namespace's team vocabulary terms",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    actions = p.add_subparsers(dest="action", required=True)
+    listing = _action(actions, "list", "one line per term")
+    listing.add_argument("--kind", choices=KINDS, metavar="KIND", help=_KIND_HELP)
+    statuses = listing.add_mutually_exclusive_group()
+    statuses.add_argument(
+        "--status", choices=tuple(_WIRE_STATUS), help=_STATUS_HELP + " (default: every status)"
+    )
+    statuses.add_argument(
+        "--retired",
+        dest="status",
+        action="store_const",
+        const="retired",
+        help="only retired and rejected terms: --status retired",
+    )
+    show = _action(actions, "show", "every field of one term")
+    _name_arguments(show, "the term, or KIND/NAME")
+    setting = _action(actions, "set", "add a term or change its fields; a dry run without --apply")
+    _name_arguments(setting, "the term; a name no term has adds one")
+    _set_arguments(setting)
+    add_apply_flags(setting, sends="register the term")
+    for verb, help, sends in (
+        ("retire", "retire a term, or reject a pending one", "retire the term"),
+        ("restore", "bring a retired or rejected term back", "restore the term"),
+    ):
+        action = _action(actions, verb, f"{help}; a dry run without --apply")
+        _name_arguments(action, "the term")
+        add_apply_flags(action, sends=sends)
+
+
+_KIND_HELP = "the term's kind as KIND prints it: entity_type, relation_verb or attribute"
+_STATUS_HELP = (
+    "accepted, pending or retired (retired: retired and rejected terms, which the wire "
+    "calls tombstoned)"
+)
+
+
+def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
+    p: argparse.ArgumentParser = actions.add_parser(
+        name, help=help, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument("--namespace", metavar="NS", help="the namespace (default: the session's)")
+    p.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(p)
+    return p
+
+
+def _name_arguments(p: argparse.ArgumentParser, help: str) -> None:
+    p.add_argument("name", metavar="NAME", help=help)
+    p.add_argument("--kind", choices=KINDS, metavar="KIND", help=_KIND_HELP)
+
+
+def _set_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--description",
+        metavar="TEXT",
+        help="what the name means; the extraction prompt shows its first 160 characters",
+    )
+    p.add_argument(
+        "--usage-notes",
+        metavar="TEXT",
+        help='operational facts about the term, at most 300 characters; "" clears them',
+    )
+    refs = p.add_argument_group("code refs, each <repo>:<path>#<Symbol>")
+    refs.add_argument("--code-ref", action="append", metavar="REF", help="replace the refs")
+    refs.add_argument("--add-code-ref", action="append", metavar="REF", help="add a ref")
+    refs.add_argument("--remove-code-ref", action="append", metavar="REF", help="remove a ref")
+    refs.add_argument("--no-code-refs", action="store_true", help="clear the refs you can read")
+    aliases = p.add_argument_group("aliases: other names of the term")
+    aliases.add_argument("--alias", action="append", metavar="ALIAS", help="replace the aliases")
+    aliases.add_argument("--add-alias", action="append", metavar="ALIAS", help="add an alias")
+    aliases.add_argument(
+        "--remove-alias", action="append", metavar="ALIAS", help="remove a stored alias"
+    )
+    aliases.add_argument("--no-aliases", action="store_true", help="clear the aliases")
+    flag = p.add_mutually_exclusive_group()
+    flag.add_argument(
+        "--transitive",
+        dest="transitive",
+        action="store_const",
+        const=True,
+        help="a relation only: A r B and B r C imply A r C",
+    )
+    flag.add_argument(
+        "--no-transitive",
+        dest="transitive",
+        action="store_const",
+        const=False,
+        help="not transitive",
+    )
+    p.add_argument(
+        "--status",
+        choices=tuple(_WIRE_STATUS),
+        help=_STATUS_HELP + " (default: the stored status; accepted for a new term)",
+    )
+
+
+def status_word(entry: Mapping[str, Any]) -> str:
+    """The status a person reads: a tombstoned term is retired, or rejected when it was
+    never accepted."""
+    status = str(entry.get("status") or "")
+    if status != "tombstoned":
+        return status
+    return "rejected" if entry.get("rejected") else "retired"
+
+
+def _kind_word(kind: object) -> str:
+    return KIND_WORD.get(str(kind), str(kind))
+
+
+def _refs_cell(entry: Mapping[str, Any]) -> str:
+    shown, hidden = len(entry.get("code_refs") or ()), int(entry.get("code_refs_hidden") or 0)
+    if not shown and not hidden:
+        return "-"
+    return f"{shown} (+{hidden} hidden)" if hidden else str(shown)
+
+
+def render_list(answer: Mapping[str, Any]) -> str:
+    entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
+    if not entries:
+        return f"No term in {_line(answer.get('namespace'))}."
+    cells = [_HEADER] + [
+        (_line(e.get("kind")), _line(e.get("name")), status_word(e), _refs_cell(e)) for e in entries
+    ]
+    widths = [max(len(row[i]) for row in cells) for i in range(len(_HEADER))]
+    return "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in cells
+    )
+
+
+def render_show(entry: Mapping[str, Any]) -> str:
+    """Every field of a term that holds a value, one per line under its heading line."""
+    lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
+
+    def field(label: str, value: object) -> None:
+        if value not in (None, "", [], False):
+            lines.append(f"  {label}: {_line(value)}")
+
+    field("description", entry.get("description"))
+    field("usage notes", entry.get("usage_notes"))
+    field("aliases", ", ".join(entry.get("aliases") or ()))
+    refs = ", ".join(entry.get("code_refs") or ())
+    if hidden := int(entry.get("code_refs_hidden") or 0):
+        refs = f"{refs} (+{hidden} in repositories you cannot read)".lstrip()
+    field("code refs", refs)
+    field("cardinality", entry.get("cardinality"))
+    if entry.get("kind") == "relation_verb":
+        field("transitive", "yes" if entry.get("transitive") else "")
+        field("inverse", entry.get("inverse"))
+        field("direction", entry.get("direction"))
+        field("authority class", entry.get("authority_class"))
+        field("from types", ", ".join(entry.get("from_types") or ()))
+        field("to types", ", ".join(entry.get("to_types") or ()))
+        attributes = [a.get("name") for a in entry.get("attributes") or () if isinstance(a, dict)]
+        field("attributes", ", ".join(map(str, attributes)))
+    if entry.get("origin") == "seed":
+        lines.append("  origin: Loom's seed vocabulary, not registered in this namespace")
+    else:
+        field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
+    return "\n".join(lines)
+
+
+def _dump(value: object) -> str:
+    return json.dumps(value, indent=2, default=str)
+
+
+def _quoted(text: object) -> str:
+    return _line(json.dumps(str(text), ensure_ascii=False))
+
+
+def _words(name: str) -> str:
+    """`name` lower-cased with its separators as spaces: close enough to the server's fold
+    to find a typo, which the `names` filter, comparing folded names, does not."""
+    return " ".join(re.findall(r"[^\W_]+", name.lower()))
+
+
+async def _listing(agent: Any, name: str, kind: str | None) -> dict[str, Any]:
+    """The listing of every term, of any status, that `name` names, of `kind` when given."""
+    body: dict[str, Any] = {"names": [name], "status": None}
+    if kind:
+        body["kind"] = kind
+    answer: dict[str, Any] = await agent.call(LIST_OP, body)
+    return answer
+
+
+def _kind_of(name: str, given: str | None, terms: Sequence[Mapping[str, Any]]) -> str | None:
+    """The kind the command acts on: the one given, else the one kind the terms have;
+    None when they have none. Several kinds: a usage error."""
+    if given:
+        return given
+    kinds = list(dict.fromkeys(str(t.get("kind")) for t in terms))
+    if len(kinds) > 1:
+        named = " and ".join(f"{_ARTICLE.get(k, 'a')} {_kind_word(k)}" for k in kinds)
+        raise _Stop(2, f"{_line(name)} is {named}; add --kind")
+    return kinds[0] if kinds else None
+
+
+def _chosen(name: str, terms: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The term `name` reaches among `terms` of one kind: the one stored under `name` as
+    written, else the accepted one, else the one changed last. The others are named on
+    standard error."""
+    if not terms:
+        return None
+    exact = [t for t in terms if t.get("name") == name]
+    accepted = [t for t in terms if t.get("status") == "accepted"]
+    latest = max(terms, key=lambda t: str(t.get("updated_at") or ""))
+    chosen = (exact or accepted or [latest])[0]
+    for t in terms:
+        if t is not chosen:
+            print(f"also matches: {_line(t.get('name'))} ({status_word(t)})", file=sys.stderr)
+    return chosen
+
+
+async def _resolved(
+    agent: Any, name: str, kind: str | None
+) -> tuple[str | None, Mapping[str, Any] | None, Mapping[str, Any]]:
+    """(kind, term) that `name` reaches, the term None when none has the name, and the
+    listing's answer."""
+    answer = await _listing(agent, name, kind)
+    terms = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
+    kind = _kind_of(name, kind, terms)
+    return kind, _chosen(name, [t for t in terms if t.get("kind") == kind]), answer
+
+
+async def _existing(agent: Any, args: argparse.Namespace) -> tuple[str, Mapping[str, Any]]:
+    """The kind and term `args.name` reaches, said first when the name differs; a stop
+    when no term has it."""
+    kind, term, _answer = await _resolved(agent, args.name, args.kind)
+    if kind is None or term is None:
+        raise _Stop(1, f"no term {_line(args.name)} in {_line(agent.namespace)}")
+    _using(args, term)
+    return kind, term
+
+
+def _using(args: argparse.Namespace, term: Mapping[str, Any]) -> None:
+    """Which term the command reached, when the name given is not the stored one, before
+    anything else it prints: on standard error under --json."""
+    if term.get("name") == args.name:
+        return
+    said = f"{_line(args.name)}: using {_kind_word(term.get('kind'))} "
+    said += f"{_line(term.get('name'))} ({status_word(term)})."
+    print(said, file=sys.stderr if args.json else sys.stdout)
+
+
+async def _list(args: argparse.Namespace, agent: Any) -> int:
+    body: dict[str, Any] = {"status": _WIRE_STATUS[args.status] if args.status else None}
+    if args.kind:
+        body["kind"] = args.kind
+    answer = await agent.call(LIST_OP, body)
+    print(_dump(answer) if args.json else render_list(answer))
+    cli_output.print_notes(answer)
+    return 0
+
+
+async def _show(args: argparse.Namespace, agent: Any) -> int:
+    name, kind = args.name, args.kind
+    prefix, slash, rest = name.partition("/")
+    if not kind and slash and prefix in KINDS:
+        name, kind = rest, prefix
+    _kind, term, answer = await _resolved(agent, name, kind)
+    if term is None:
+        raise _Stop(1, f"no term {_line(name)} in {_line(agent.namespace)}")
+    print(_dump(term) if args.json else render_show(term))
+    cli_output.print_notes(answer)
+    return 0
+
+
+def _edited(
+    args: argparse.Namespace,
+    field: str,
+    clear: str,
+    stored: Sequence[str],
+    sent_as: Mapping[str, str],
+) -> list[str] | None:
+    """The list `set` sends for `field` (`code_ref` or `alias`, whose flag `clear`
+    clears it), None when no flag of it was given. `stored` is the stored list in the
+    form it is sent back; `sent_as` maps another form a person may type of a stored item
+    (a ref's display form) to that one."""
+    flag, clear_flag = field.replace("_", "-"), clear.replace("_", "-")
+    replace, add, remove = (getattr(args, f"{p}{field}") for p in ("", "add_", "remove_"))
+    cleared = getattr(args, clear)
+    if replace is not None and cleared:
+        raise _Stop(2, f"--{flag} and --{clear_flag} do not combine")
+    if (replace is not None or cleared) and (add or remove):
+        why = f"--add-{flag} and --remove-{flag} change the stored list"
+        raise _Stop(2, f"{why}: not with --{flag} or --{clear_flag}")
+    if cleared:
+        return []
+    if replace is not None:
+        return list(dict.fromkeys(sent_as.get(item, item) for item in replace))
+    if not add and not remove:
+        return None
+    removed = {sent_as.get(item, item) for item in remove or ()}
+    if missing := [item for item in remove or () if sent_as.get(item, item) not in stored]:
+        raise _Stop(2, f"--remove-{flag} {_line(missing[0])}: the term does not store it")
+    added = (sent_as.get(item, item) for item in add or ())
+    return list(dict.fromkeys([*(item for item in stored if item not in removed), *added]))
+
+
+def _set_body(
+    args: argparse.Namespace, kind: str, term: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """The `namespace.register_ontology` body of `set`. A stored term's description,
+    cardinality and status are sent back unless a flag changes them: the register replaces
+    the first two with what is sent and reads an omitted status as accepted."""
+    stored = term or {}
+    declared = [str(r) for r in stored.get("code_refs_declared") or ()]
+    shown = [str(r) for r in stored.get("code_refs") or ()]
+    body: dict[str, Any] = {"kind": kind, "name": str(stored.get("name") or args.name)}
+    description = stored.get("description") if args.description is None else args.description
+    if description is not None:
+        body["description"] = description
+    if stored.get("cardinality"):
+        body["cardinality"] = stored["cardinality"]
+    status = _WIRE_STATUS[args.status] if args.status else stored.get("status")
+    if status:
+        body["status"] = status
+    if args.usage_notes is not None:
+        body["usage_notes"] = args.usage_notes
+    # A kept ref goes back in its id form, so two repositories of one owner/name never
+    # make the server resolve it again.
+    refs = _edited(
+        args, "code_ref", "no_code_refs", declared, dict(zip(shown, declared, strict=False))
+    )
+    if refs is not None:
+        body["code_refs"] = refs
+    aliases = _edited(
+        args, "alias", "no_aliases", [str(a) for a in stored.get("aliases") or ()], {}
+    )
+    if aliases is not None:
+        body["aliases"] = aliases
+    if args.transitive is not None:
+        body["transitive"] = args.transitive
+    return body
+
+
+def _list_changes(label: str, before: Sequence[str], after: Sequence[str]) -> list[str]:
+    added = [f"{label}: + {_line(item)}" for item in after if item not in before]
+    return added + [f"{label}: - {_line(item)}" for item in before if item not in after]
+
+
+def _changes(term: Mapping[str, Any] | None, body: Mapping[str, Any]) -> list[str]:
+    """One line per field `body` changes, in display form."""
+    stored = term or {}
+    lines = [
+        f"{label}: {_quoted(stored.get(key) or '')} -> {_quoted(body[key])}"
+        for label, key in (("description", "description"), ("usage notes", "usage_notes"))
+        if key in body and body[key] != (stored.get(key) or "")
+    ]
+    if "aliases" in body:
+        lines += _list_changes("aliases", stored.get("aliases") or [], body["aliases"])
+    if "code_refs" in body:
+        shown = stored.get("code_refs") or []
+        display = dict(zip(stored.get("code_refs_declared") or (), shown, strict=False))
+        after = [display.get(ref, ref) for ref in body["code_refs"]]
+        lines += _list_changes("code refs", shown, after)
+    if "transitive" in body and body["transitive"] != bool(stored.get("transitive")):
+        lines.append("transitive: no -> yes" if body["transitive"] else "transitive: yes -> no")
+    if term and body.get("status") != term.get("status"):
+        lines.append(f"status: {status_word(term)} -> {status_word(body)}")
+    return lines
+
+
+async def _new_term_lines(args: argparse.Namespace, agent: Any, kind: str) -> list[str]:
+    """What a dry run of `set` says first for a name no term has: what --apply adds, and
+    up to three stored names close to it."""
+    status = status_word({"status": _WIRE_STATUS[args.status] if args.status else "accepted"})
+    name = _line(args.name)
+    line = f"{name} is not registered: --apply adds a new {_kind_word(kind)} {name} ({status})"
+    hints = [] if args.kind else ["--kind for another kind"]
+    hints += [] if args.status else ["--status pending to hold it"]
+    lines = [line + (f"; pass {', or '.join(hints)}." if hints else ".")]
+    answer = await agent.call(LIST_OP, {"status": None})
+    spellings: dict[str, str] = {}
+    for entry in answer.get("entries") or ():
+        for spelling in (entry.get("name"), *(entry.get("aliases") or ())):
+            spellings.setdefault(_words(str(spelling)), str(entry.get("name")))
+    close = difflib.get_close_matches(_words(args.name), list(spellings), n=3, cutoff=0.8)
+    if close:
+        names = dict.fromkeys(_line(spellings[c]) for c in close)
+        lines.append(f"did you mean {', '.join(names)}?")
+    return lines
+
+
+async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+    """The register's answer. An older server refuses an entity type's aliases as it does
+    a relation's fields on another kind: said as what it is. A refused code ref is named
+    as sent: its position counts the stored refs too, and a long ref is not quoted."""
+    try:
+        answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
+    except ValidationError as e:
+        detail = e.detail or {}
+        reason, index = str(detail.get("reason") or ""), detail.get("index")
+        refs = body.get("code_refs") or []
+        if reason == "relation_fields_on_kind":
+            if body.get("kind") == "entity_type" and "aliases" in body:
+                raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
+            e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
+        raise
+    return answer
+
+
+async def _set(args: argparse.Namespace, agent: Any) -> int:
+    kind, term, listing = await _resolved(agent, args.name, args.kind)
+    kind = kind or "entity_type"
+    if term is not None:
+        _using(args, term)
+    edits_refs = args.add_code_ref or args.remove_code_ref
+    if term is not None and listing.get("degraded") and edits_refs:
+        # The edited list goes back whole: a ref the listing could not read would be dropped.
+        cli_output.print_notes(listing)
+        raise _Stop(1, _REFS_UNREAD)
+    body = _set_body(args, kind, term)
+    if args.dry_run:
+        if args.json:
+            print(_dump({"register_ontology": body, "preview": None, "new": term is None}))
+            cli_output.print_notes(listing)
+            return 0
+        lines = await _new_term_lines(args, agent, kind) if term is None else []
+        lines += _changes(term, body) or ["no change"]
+        description = body.get("description") or ""
+        stored = (term or {}).get("description") or ""
+        if len(description) > _DESCRIPTION_SHOWN and description != stored:
+            lines.append(
+                f"agents read its first {_DESCRIPTION_SHOWN} characters; "
+                "put operational detail in --usage-notes"
+            )
+        print("\n".join([*lines, APPLY_HINT]))
+        cli_output.print_notes(listing)
+        return 0
+    answer = await _registered(agent, body)
+    if args.json:
+        print(_dump({"new": term is None, **answer}))
+    else:
+        entry = answer.get("entry") or answer
+        verb = "Added" if term is None else "Registered"
+        line = f"{verb} {_kind_word(kind)} {_line(body['name'])} ({status_word(entry)})."
+        if refs := entry.get("code_refs"):
+            line += f" Code: {', '.join(map(_line, refs))}"
+        print(line)
+    cli_output.print_notes(listing, answer)
+    return 0
+
+
+async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
+    """`retire` or `restore`: a register of the stored term with only its status changed.
+    The description and cardinality are sent back, as the register replaces them; the
+    vocabulary fields are left out, which keeps them."""
+    kind, term = await _existing(agent, args)
+    name, restore = str(term["name"]), args.action == "restore"
+    if (term.get("status") == "tombstoned") != restore:
+        raise _Stop(0, f"{_line(name)} is {status_word(term)}; nothing to {args.action}")
+    # A term never accepted comes back pending, so extraction does not read it unreviewed.
+    status = ("pending" if term.get("rejected") else "accepted") if restore else "tombstoned"
+    body: dict[str, Any] = {
+        "kind": kind,
+        "name": name,
+        "description": term.get("description") or "",
+        "status": status,
+    }
+    if term.get("cardinality"):
+        body["cardinality"] = term["cardinality"]
+    if args.dry_run:
+        said = f"status: {status_word(term)} -> {status_word(body)}\n{APPLY_HINT}"
+        print(_dump({"register_ontology": body}) if args.json else said)
+        return 0
+    answer = await _registered(agent, body)
+    if args.json:
+        print(_dump(answer))
+    elif not restore:
+        rejected = (answer.get("entry") or {}).get("rejected")
+        then = " (it was pending; restore brings it back as pending)" if rejected else ""
+        print(f"{'Rejected' if rejected else 'Retired'} {_line(name)}{then}.")
+    elif status == "pending":
+        accept = ["loom", "ontology", "set", name, "--kind", kind, "--status", "accepted"]
+        accept += ["--namespace", agent.namespace, "--apply"]
+        command = cli_output.printed_command(accept, cli_output.session_words(args))
+        print(f"Restored {_line(name)} as pending; accept it with `{command}`.")
+    else:
+        print(f"Restored {_line(name)}.")
+    cli_output.print_notes(answer)
+    return 0
+
+
+_RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]]] = {
+    "list": _list,
+    "show": _show,
+    "set": _set,
+    "retire": _retire_or_restore,
+    "restore": _retire_or_restore,
+}
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom ontology <action>`. A stop of the command's own prints its line and exits
+    with its code; a request that fails raises, as every command's does."""
+
+    async def go() -> int:
+        async with _session(args, base_url, defaults_namespace=True) as agent:
+            return await _RUNNERS[args.action](args, agent)
+
+    try:
+        return asyncio.run(go())
+    except _Stop as stop:
+        # After anything printed, and on standard error.
+        sys.stdout.flush()
+        print(f"loom ontology {args.action}: {stop.why}", file=sys.stderr)
+        return stop.code

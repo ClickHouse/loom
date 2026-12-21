@@ -77,6 +77,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # its handler, so a scoped token is admitted by its best role too.
     # The caller's own memberships and invitations name no
     # namespace either — list_mine refused every scoped token over MCP.
+    # list_accessible names no namespace: it lists only what the gate admits the token
+    # to, and a scoped token only from its own namespace claim.
     # The org's tracker reads (the contract, the source list
     # and a source's check) name no namespace; the writes stay unscoped-only.
     # The static agent guide (mentor.guide) and the shipped docs (help.*) name no
@@ -114,6 +116,7 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "namespace.cancel_request",
         "namespace.join",
         "namespace.leave",
+        "namespace.list_accessible",
         "namespace.list_mine",
         "namespace.mark_seen",
         "namespace.register",

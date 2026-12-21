@@ -253,6 +253,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("config_json", "worker_assignment", "paused"),
         default=False,
     ),
+    # On, search and listing show the source's org-wide and link-shared copies to every
+    # reader their list admits (`sources.discovers_org_wide`).
+    ("loom.knowledge_sources", "discover_org_wide"): FieldRule(
+        "flag_off_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "discover_org_wide"),
+        default=False,
+    ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
     ("loom.principal_groups", "deleted"): FieldRule(
@@ -603,9 +612,13 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
+        "source options; the discovery switch inside it is governed on its own",
+        "options_json",
+    ),
+    **_ordinary(
+        "loom.knowledge_sources",
         _CRAWL,
         "items_json",
-        "options_json",
         "crawl_generation",
         "crawl_customer_id",
         "crawl_credential_hash",

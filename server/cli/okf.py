@@ -5,11 +5,11 @@
   loom export --out ./memory                         # every namespace, ./memory/<ns>/
   loom import ./memory                               # each folder into its namespace
 
-Both talk to a running Loom over HTTP with the caller's JWT, so they work
-against any deployment and go through the same authz, conflict detection
-and audit as every other write. The mapping lives in
-`server/memory/domain/okf_bundle.py` (pure, unit-tested); this module is the
-transport and the file system.
+Both talk to a running Loom over HTTP with the caller's JWT, or with none on a
+single-user server (Loom Lite's default), so they work against any deployment
+and go through the same authz, conflict detection and audit as every other write.
+The mapping lives in `server/memory/domain/okf_bundle.py` (pure, unit-tested); this
+module is the transport and the file system.
 
 Export writes nothing to Loom: `memory.list` pages every live row of the namespace
 (all agents), `memory.bulk_get` fetches full values in batches, and the
@@ -34,8 +34,9 @@ scheduled sync stays a no-op until the source changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
 re-attested through `memory.verify` AS THE IMPORTING CALLER — the server
-decides the actor from the token; the bundle's actor is recorded in the
-memory's tags for provenance, never forged.
+decides the actor from the token (without one, the single user of a server only this
+machine reaches, such as Loom Lite); the bundle's actor is recorded in the memory's
+tags for provenance, never forged.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from server.cli._client import (
     error_line,
     jwt_claims,
     not_signed_in,
+    printed_command,
     refused_for_agent,
     renewed,
     run_notes,
@@ -119,21 +121,21 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
-    """The token `connect` resolved, with `args.server_url` set to its server; exit 2
-    without one, and exit 1 for a server `address_refusal` refuses, before a session's
-    token is read."""
+    """The token `connect` resolved, '' for none (a single-user server, as Loom Lite runs
+    by default, takes calls without one), with `args.server_url` set to its server; exit
+    2 for an agent without one, and exit 1 for a server `address_refusal` refuses, before
+    a session's token is read."""
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
-        sys.exit(2)
-    if not token:
-        print(f"{not_signed_in(args)}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
 
 def _resolve_org(args: argparse.Namespace, token: str) -> str:
+    """`--org`, else the token's; '' without a token, which a single-user server fills
+    with its own org (`gates.with_single_user_identity`)."""
     org = args.org or str(jwt_claims(token).get("org") or "")
-    if not org:
+    if not org and token:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         sys.exit(2)
     return org
@@ -170,16 +172,21 @@ def _suite_refusal(e: RuntimeError) -> str:
 
 
 class _Client:
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(self, args: argparse.Namespace, token: str) -> None:
         import httpx
 
         # Kept beside the client: `renewed` is asked with the token a call was sent with
         # and the URL as it was given, which httpx rewrites (host case, a default port).
-        self._base, self._token = base_url.rstrip("/"), token
+        self._base, self._token = args.server_url.rstrip("/"), token
+        # What a 401 to a call sent without a token adds to its line.
+        self._signed_out = "" if token else not_signed_in(args)
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            headers=headers,
             event_hooks={"response": [drop_location]},
         )
 
@@ -210,6 +217,8 @@ class _Client:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e
         if r.status_code != 200:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
+            if r.status_code == 401 and self._signed_out:
+                line += f"; {self._signed_out}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()
@@ -714,7 +723,7 @@ async def _export_namespace(
     edges: list[dict[str, Any]] = []
     held_evidence = 0
     all_digests = True
-    async with _Client(args.server_url, token) as client:
+    async with _Client(args, token) as client:
         entries, unreadable, why, capped = await _fetch_namespace(
             client,
             org,
@@ -814,19 +823,21 @@ async def _export_namespace(
     if orphans:
         print(
             f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
-            f"other (`okf validate --strict` will list them as orphans): "
+            f"other (`loom lint` lists them as orphans): "
             + ", ".join(orphans[:5])
             + (" …" if len(orphans) > 5 else "")
         )
-    print("  validate with: okf validate", out_dir, "--drift")
+    if args.namespace and not args.dry_run:  # an export of every namespace prints one
+        print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
 
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
-    """The memory namespaces the token reads, in name order: the org's every one for an
-    org admin (namespace.list), else the caller's own (namespace.list_mine)."""
+    """The memory namespaces the caller reads (without a token, a single-user server's),
+    in name order: the org's every one for an org admin (namespace.list), else the
+    caller's own (namespace.list_mine)."""
     names: set[str] = set()
-    async with _Client(args.server_url, token) as client:
+    async with _Client(args, token) as client:
         try:
             cursor = None
             while True:
@@ -908,20 +919,18 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     if args.namespace:
-        return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+        try:
+            return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+        except RuntimeError as e:
+            print(f"could not export {args.namespace}: {e}", file=sys.stderr)
+            return 1
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
     try:
         names = asyncio.run(_memory_namespaces(args, token, org))
     except RuntimeError as e:
         print(f"could not list the namespaces to export: {e}", file=sys.stderr)
         return 1
-    if not names:
-        print(
-            "no memory namespace is listed for this token: nothing exported (a namespace "
-            "it reads but is not listed, under a `*` claim or written without a token, "
-            f"exports with --namespace NS --out {out_dir / 'NS'})"
-        )
-    rc = 0
+    rc, exported = 0, 0
     for namespace in names:
         print(f"{namespace}:")
         if not fits_rule(namespace):
@@ -941,6 +950,23 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             print(f"  ✗ {namespace}: {e}", file=sys.stderr)
             done = 1
         rc = max(rc, done)
+        exported += done == 0
+    if not names or not token:
+        # Unlisted without a token: rows written before their namespace was registered, and,
+        # on a server with another identity provider, a namespace written only without a
+        # token, since such a write registers nothing.
+        alone = printed_command(["--namespace", "NS", "--out", str(out_dir / "NS")])
+        print(
+            (
+                "no memory namespace is listed for this caller: nothing exported; "
+                if not names
+                else ""
+            )
+            + "a namespace it reads that is not listed (under a `*` claim, or one no write has "
+            f"registered) exports with {alone}"
+        )
+    if exported and not args.dry_run:
+        print("check with:", printed_command(["loom", "lint", str(out_dir)]))
     return rc
 
 
@@ -1096,7 +1122,8 @@ def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
 
 def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict[str, Any]:
     """The memory.set body for one concept, identity included."""
-    payload = okf.concept_to_memory(c, target_org=org, target_namespace=args.namespace)
+    # A blank org (no token) is the one the server fills: unknown here, not a name.
+    payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
@@ -1511,10 +1538,10 @@ async def _prune(
     actor: str,
 ) -> Counter[str]:
     """Delete each row an earlier import wrote whose key has left the bundle. Only rows
-    under the import's identity that this token wrote and nobody locked, still at the
-    version the listing saw with the import's source_trace, qualify. memory.delete_version
-    removes exactly that version: a row rewritten since is kept, and an older server,
-    which does not know the op, deletes nothing."""
+    under the import's identity that this token (or a run without one) wrote and nobody
+    locked, still at the version the listing saw with the import's source_trace,
+    qualify. memory.delete_version removes exactly that version: a row rewritten since is
+    kept, and an older server, which does not know the op, deletes nothing."""
     gone = sorted(
         k
         for k, r in live.items()
@@ -1635,7 +1662,7 @@ def _print_import_summary(
         notes = []
         if n["prune_kept"]:
             notes.append(
-                f"{n['prune_kept']} kept: written by another token under this --agent, "
+                f"{n['prune_kept']} kept: written by another writer under this --agent, "
                 "locked, or changed during the run"
             )
         if n["prune_failed"]:
@@ -1749,7 +1776,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         links, unresolved = okf.resolve_relates_to(concepts)
         n: Counter[str] = Counter()
         waiting: list[str] = []
-        async with _Client(args.server_url, token) as client:
+        async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
                 live = await _live_rows(client, org, args, keep)
@@ -1764,8 +1791,13 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 # its stale row, which prune then deletes.
                 claims = jwt_claims(token)
                 # The writer the server stamped on our rows; the agent name is the client's.
-                actor = actor_for(
-                    str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
+                # A server without sign-in stamps none on a call sent without a token.
+                actor = (
+                    actor_for(
+                        str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
+                    )
+                    if token
+                    else ""
                 )
                 n.update(await _prune(client, org, args, live, keep, actor))
             n.update(await _import_concepts(client, org, args, planned, live, waiting))
@@ -1832,13 +1864,19 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 
 def _common(p: argparse.ArgumentParser) -> None:
     add_client_options(p)
-    p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
+    p.add_argument(
+        "--org",
+        default=None,
+        help="Org (default: the token's `org` claim; without a token, a single-user "
+        "server's own; needed without a token on another server without sign-in)",
+    )
     p.add_argument(
         "--namespace",
         default=None,
         help="Namespace to export, or to import into. Without it, export writes every "
-        "memory namespace the token holds a role on (an org admin: the org's) into a folder "
-        "of its name, and import reads each such folder into the namespace it names",
+        "memory namespace the token holds a role on (an org admin: the org's; without a "
+        "token, a single-user server's) into a folder of its name, and "
+        "import reads each such folder into the namespace it names",
     )
 
 
@@ -1965,10 +2003,11 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--prune",
         action="store_true",
-        help="Delete the rows an earlier import wrote (this --agent and token, an okf: "
-        "source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but "
-        "not a namespace's folder imported through the folder that holds it) or one that does not "
-        "match its loom.corpus_digest; a bundle its export did not mark "
+        help="Delete the rows an earlier import wrote (this --agent, an okf: source_trace, "
+        "and the token this run sends, or none when it sends none) whose key is no longer "
+        "in the bundle. Refuses an empty bundle (but not a namespace's folder imported "
+        "through the folder that holds it) or one that does not match its "
+        "loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "
         "delete.",
     )

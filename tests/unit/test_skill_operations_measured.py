@@ -173,6 +173,10 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-setup": Text(
         operation=_names("code.repo.set_documents loom_code_search"),
     ),
+    "integrations/claude-code-plugin/skills/loom-source-spec": Text(
+        # A file the skill writes, and the worker's Python package in its digest snippet.
+        not_an_operation=_names("profile.json loom_source_worker"),
+    ),
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
     ),
@@ -308,6 +312,7 @@ MIRRORS: dict[str, str] = {
             "loom-runs",
             "loom-session",
             "loom-setup",
+            "loom-source-spec",
             "loom-status",
             "loom-switch",
         )

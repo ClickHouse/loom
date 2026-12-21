@@ -30,7 +30,11 @@ loom import ./memory                                  # each folder back into it
 token's `org` claim). The server and the token come from the flags, the environment, the
 session `loom login` stored or a saved token, in the
 [client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of
-them. Every flag is in the [CLI reference](../../reference/cli.md).
+them. A single-user server (sign-in off and no other identity provider set, as Loom Lite
+runs by default) takes both commands without a token, in its own org; on another server
+without sign-in, a run without a token needs `--org`. An import without a token reads a
+concept's `loom.org` as the target's, so a concept from another org whose namespace matches
+carries no `origin:` tags. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
@@ -140,8 +144,8 @@ unless `--force-import` (`--no-lint` skips the gate). It then writes each concep
 (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that names
 no agent). With `--agent`, every row is written under that agent, and under `--user-id`
 and `--session-id`, or each concept's own session with `--keep-sessions`; those three
-flags need `--agent`. The actor is always the token's subject. Afterwards it re-creates
-`relates_to` edges with `memory.link` (`--no-links` skips this).
+flags need `--agent`. The actor is the token's subject, or none without a token.
+Afterwards it re-creates `relates_to` edges with `memory.link` (`--no-links` skips this).
 
 A folder whose own `index.md`, if any, declares no `okf_version`, but whose folders have
 an `index.md` that does, is read as one bundle per folder: `loom import DIR` writes each
@@ -206,19 +210,21 @@ PIN), or a chunk that holds part of one cut at a chunk boundary, is written with
 vector and is not searchable
 ([sensitivity](../../architecture/security.md#sensitivity)).
 
-| Flag              | Effect                                                                                                                                                                                  |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                              |
-| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                            |
-| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write                                                                                                |
-| `--prune`         | delete the rows an earlier import with this `--agent` and token wrote (an `okf:` `source_trace`) whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
+| Flag              | Effect                                                                                                                                                                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                    |
+| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                  |
+| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write                                                                                                                                                      |
+| `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
-deletes the rows of that agent with an `okf:` trace, written by its token, that the bundle
-lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
-imported through the folder that holds it) and one whose concept files do not hash
-to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A
-bundle whose root index does not carry `loom.complete: true` is written but not pruned.
+deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with the
+token this run sends (or without one, when it sends none). `--prune` refuses a bundle with
+no concepts (unless it is a namespace's folder imported through the folder that holds it)
+and one whose concept files do not hash to the root index's `loom.corpus_digest`, so a
+hand-edited bundle never drives
+deletes. A bundle whose root index does not carry `loom.complete: true` is written but not
+pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
@@ -230,8 +236,10 @@ without removing its files no longer matches its digest; a complete export remov
 them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
-`--verify` never forges an attestation. The server decides the actor from the token; the
-bundle's original verifier is recorded in the memory's tags for provenance.
+`--verify` never forges an attestation. The server decides the actor from the token
+(without one, the single user of a server only this machine reaches, such as Loom Lite;
+elsewhere the re-attest fails); the bundle's original verifier is recorded in the memory's
+tags for provenance.
 
 ## Test agent memory portability
 
@@ -284,12 +292,25 @@ $ loom export --namespace local --out memory-bundle
 A concept file has YAML frontmatter (`type`, `loom.memory_key`) and the fact as the
 body. Edit or delete files in the branch, then import. A dry run writes nothing.
 `--no-evidence` skips raw chunks and session digests. With one file of such a bundle
-edited, the import writes that row back under its writer and leaves the rest:
+edited, the import lints the bundle first (the edit and the digest it changed are
+warnings), lists the row it would write, and writes that row back under its writer:
 
 ```console
 $ loom import memory-bundle --namespace local --dry-run --no-evidence
+lint — root=memory-bundle concepts=8 evidence=0
+WARNINGS (2):
+  [edited_since_export] fact/deploy-rule-3.md: body hashes to neither loom.content_sha256 nor loom.body_sha256 (edited after export)
+  [drift] index.md: loom.corpus_digest 46521923250a… ≠ tree 43d5771e7f51… (8 concept files, root index says 8)
+INFO (1):
+  [orphans] : 8 concept(s) link to nothing and are linked from nothing: fact/deploy-rule-1.md, fact/deploy-rule-2.md, fact/deploy-rule-3.md, fact/deploy-rule-4.md, fact/deploy-rule-5.md …
+ok — warnings only
+  fact/deploy-rule-3.md → fact:deploy-rule-3 tags=['okf:type:Fact', 'okf:status:draft']
 dry run: 1 of 8 rows (7 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
-$ loom import memory-bundle --namespace local --no-evidence
+```
+
+The import without `--dry-run` prints the same lint report, then:
+
+```text
 8 rows from the bundle into namespace local: 1 written, 7 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
 ```
 
@@ -314,23 +335,28 @@ people can read than the namespace's grants.
 
 ## Keep memory in a git repository
 
-`loom export` without `--namespace` writes every memory namespace the token lists into a
-folder of its name under `--out`: for an org admin, every namespace of the org but a
+`loom export` without `--namespace` writes every memory namespace listed for the caller
+into a folder of its name under `--out`: for an org admin, every namespace of the org but a
 restricted one it holds no grant on; else the namespaces the caller holds an active role
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
 exports its granted namespaces). For an org admin that includes every member's private
-namespaces, so check who can read the repository first. An org admin's listing reads the
-namespace registry, and a write made without a token (auth off, as on Loom Lite by
-default) does not register its namespace: export such a namespace with
+namespaces, so check who can read the repository first. Without a token, on a single-user
+server such as Loom Lite, the listing is every memory namespace registered in the
+server's org.
+The listing reads the namespace
+registry, where a namespace's first write registers it, a write without a token included
+on a single-user server. A namespace not listed (under a `*` claim, one whose rows were
+written before a write registered it, or one written without a token on a server with
+sign-in off and another identity provider, which registers none) exports with
 `loom export --namespace NS --out DIR/NS`, which writes the folder the import of `DIR`
-reads. A listing that says it left namespaces out (a restricted namespace whose gate could not be
-read, a token's inherited namespaces) ends the export with exit 1 before any folder is
-written. Only namespaces of kind `memory` are exported; code-index, collection, tracker
-and benchmark namespaces are left out. The export refuses a folder that holds a single
-namespace's export (a root `index.md`), the export of one namespace refuses a folder of
+reads; a run without a token prints that line. A listing that says it left namespaces out
+(a restricted namespace whose gate could not be read, a token's inherited namespaces) ends
+the export with exit 1 before any folder is written. Only namespaces of kind `memory` are
+exported; code-index, collection, tracker and benchmark namespaces are left out. The
+export refuses a folder that holds a single namespace's export (a root `index.md`), the export of one namespace refuses a folder of
 namespace folders, and the import refuses a folder that holds both, so start from an
-empty directory. A private git repository can then hold a whole Loom's
-memory:
+empty directory. A private git repository can then hold the memory of every listed
+namespace:
 
 ```bash
 loom export --out ~/loom-memory
@@ -338,7 +364,8 @@ git -C ~/loom-memory add -A
 git -C ~/loom-memory commit -m "Export memory" && git -C ~/loom-memory push
 ```
 
-On a new machine, with Loom running and signed in, clone the repository and import it.
+On a new machine, with Loom running (and signed in, if it asks for sign-in), clone the
+repository and import it.
 Each namespace folder lands in the namespace it is named for, and each row under the
 agent, user and session it was exported with:
 

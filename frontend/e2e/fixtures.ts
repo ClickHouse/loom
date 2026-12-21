@@ -476,6 +476,8 @@ export interface RecordedCalls {
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
+  /** Every `knowledge.access.explain` body — a source's Explain access sends one per press. */
+  explain: Record<string, unknown>[];
   other: string[];
 }
 
@@ -1569,6 +1571,9 @@ export interface InstallOptions {
   ignoring?: Partial<Record<string, string[]>>;
   /** Ops a server a release behind does not serve: answered 404 `UNKNOWN_OP`. */
   absentOps?: string[];
+  /** Answer `knowledge.access.explain` with this (default: the answer for an item the
+   *  namespace does not hold). */
+  accessExplain?: { reads: boolean; codes: string[] };
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -1616,6 +1621,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     knowledge: [],
     audit: [],
     browse: [],
+    explain: [],
     other: [],
   };
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
@@ -1980,6 +1986,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.access.explain":
+        calls.explain.push(body);
+        return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
       case "/v1/knowledge.source.worker_accounts":
         // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
         return json({ status: "unavailable", profiles: [] });

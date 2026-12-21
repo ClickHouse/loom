@@ -27,6 +27,13 @@ runs it, on a host with the AppArmor profile loaded. On the others, the released
 included, index a repository through `LOOM_CODE_REPOS_JSON`
 ([quickstart](../../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)).
 
+An entry added here over a path on the server is still fetched and indexed without the
+sandbox, unless `LOOM_CODE_SANDBOX_REQUIRED` is set: it is a branch of a repository an
+operator entry reads at that path, and its clone and fetches read the path and run as
+plain processes. It keeps the fast tier and the Go, Python and TypeScript compiler
+tiers, whose dependency installs and module downloads then run outside the egress
+proxy, and gets no C/C++ or JVM tier, which run the repository's build.
+
 A deployment that cannot run the sandbox can instead index the repositories its
 platform admins add. `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED=true` lifts the refusal and
 runs the clone and the fetches of a repository added here as plain processes, which
@@ -35,6 +42,9 @@ connect to its remote with nothing vetting the address. It loads only together w
 a principal: with auth on and MCP not in `open` mode. Such a repository gets the fast
 tier and no compiler tier
 ([without the sandbox](../../operations/code-index-operations.md#repository-job-sandbox)).
+The setting also lifts the refusal of `code.repo.add_branch` on an entry whose remote is
+a path on the server. That branch's git jobs connect to no host, and it is indexed as
+the paragraph above says with the setting on or off.
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
@@ -63,9 +73,14 @@ assumption. The namespace is `code-<name>` for the default branch,
 `code-<name>-<branch-slug>` otherwise.
 
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
-`var/code_repos/self`, one per Git repository, shared by its branches). It builds the
-first index `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass with a cursor, so a
-restart resumes. `code.repos` reports progress in `stage` and `stage_detail`:
+`var/code_repos/self`): one per org and Git repository, shared by the repository's
+branches in that org. Two entries index one repository when their remotes name one host,
+port and path, however the remote is written (letter case, a trailing `.git`, a URL or
+`login@host:path`). So an entry fetched from a port other than 22, 80 and 443, on a host
+other than GitHub, GitLab and Bitbucket, has a mirror of its own, and each org that
+indexes a repository keeps its own mirror of it. The worker builds the first index
+`LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass with a cursor, so a restart
+resumes. `code.repos` reports progress in `stage` and `stage_detail`:
 
 ```mermaid
 flowchart LR
@@ -78,16 +93,16 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                             |
-| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings        |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                             |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                            |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                              |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                  |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents)) |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                        |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                   |
+| Op                          | Role   | Does                                                                                                                                                                                     |
+| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                           |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -115,6 +130,42 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- An operator entry's remote can be a path on the server: a mirror or a checkout on its
+  disk. `code.repo.add_branch` on such an entry reads the repository at that path and
+  registers the branch over the same path, as the entry writes it; a branch of that
+  branch is added the same way. `code.repo.add` and `code.repo.remote_branches` refuse
+  a path, so no op lists the branches at one. The dashboard's **Add branch** takes the
+  branch name as typed and calls `code.repo.add_branch` with the entry's namespace, for
+  an entry over a path as for any other. The process that answers the op reads the
+  path, a relative one against its own working directory, so where only the workers
+  hold the path the op answers the sentence of a failed read
+  ([how the read is confined](../../architecture/security.md#the-gate)). A read that
+  git ends with an error answers `REMOTE_REFUSED` in a sentence that names the
+  repository, not the path, and says to ask the operator; git's own words are in the
+  server log. A read that runs out of time answers `REMOTE_REFUSED` with
+  `git remote did not answer in time; try again`.
+- The answer of such a branch gives the path as `remote`, and every viewer of the
+  branch's namespace reads it, as viewers of the entry's namespace read it for the
+  entry ([where it is shown](../../architecture/security.md#the-gate)). As `provider`
+  the answer gives the one `code.index_status` gives for the entry. It is `github`
+  where the path reads as a GitHub `owner/name`: after surrounding white space and
+  trailing `/` are dropped, two parts around one `/`, each of letters, digits, `_`, `.`
+  and `-`, with no `..` in the path and neither part `.` or `.git`, as
+  `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
+  is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
+  answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
+  `repo` that reading refuses answers `git`.
+- A branch's row copies the entry's remote, so an entry takes a branch only over a
+  remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
+  that `code.repo.add` takes and that holds no credential. Over any other the call
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
+  ask the operator and shows nothing of the remote. User info that can be a credential
+  has a sentence of its own: a user name under `https`, a password under `https` or
+  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
+  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
+  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
+  host, `localhost` included: a repository job mounts the text after `file://` as the
+  path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller
@@ -926,7 +977,25 @@ a `host:port/path` written with none, and of a value with no scheme whose text b
 the `@` holds a `:`. In `login@host:path` the digits after the `:`
 are a part of the path, so `git@host:1234/name.git` names `host/1234/name`, as its URL
 does; a remote written `host:1234/name` with no login is read with a port, so write it
-with its login or as a URL. The host part is read after its last `@`, since a host
+with its login or as a URL. A scheme is a name of letters, digits, `+`, `.` and `-`
+before `://` that starts with a letter, a digit or a `+`, and no part of the reduction:
+`x-proto://host/owner/name.git` names `host/owner/name`. A `:` ends the host only before
+the first `/` that follows the host,
+and only the first `:` there does. One after that `/` stays in the owner or the name it
+stands in, so `https://host/acme:team/api.git` names `host/acme:team/api`,
+`https://host:8443/acme/api:v2` names `host/acme/api:v2`, and the `host/owner/name` of
+such a repository reads as itself. A URL that ends with its port (`https://host:8443`)
+names its host alone, so no owner and name; with no scheme and no `/`, `host:1234` is a
+host and a path, as git reads it. A reference with nothing before the `:` that ends its
+host part has no identity where the first part of its reduction then holds a `:`
+outside a host in brackets that it starts with (`https://:host:8443/owner/name`,
+`https://:8443/acme:team/api`): no host stands before that `:`, and the part read
+again would be a host and a port, or a host and a path. So no `:` of the
+`host/owner/name` a reference names ends a host when it is read again. An `owner/name`
+written alone whose owner holds a `:`
+(`acme:team/api`) has no host before that `:`, so it reads as a host and a path, or as
+a host and a port: name such a repository by its `host/owner/name`, its `repo:<id>` or
+its code namespace. The host part is read after its last `@`, since a host
 holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
@@ -970,13 +1039,16 @@ two) leaves the run with no
 repository; and a run's stored name that holds an `@`, a `?`, a `#` or a `\` is answered
 as an empty text. The refusal of `code.draft_doc`, `code.draft_targets`, a namespace's
 `document_repo` or a source's `repo`
-for a repository this server does not know, or the caller cannot read, and that of a
-legal hold whose repository target names none, names a value
+for a repository this server does not know, or the caller cannot read, that of a
+legal hold whose repository target names none, and that of
+`loom decisions extract --repo` for a repository that is not configured, that the
+caller cannot read or that has no remote, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
-much of that as the value holds. Of the others it names no reference for one with no
-identity, a `file` URL and an `@` in a part past the three shown included; and it names
+much of that as the value holds. It names no reference for a value with no identity, a
+path on the machine and an `@` in a part past the three shown included; and it names
 no reference that holds a `?` or a `#`, or any of the three percent-encoded, wherever
 in the value it stands.
+
 A reference of more than 1,024 characters is refused, and so is one that may still hold
 user info as read, with a scheme at its start or without one. The second refusal reads
 `a repository reference holds user info only right after the scheme of a URL, such as ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace`,
@@ -990,17 +1062,31 @@ one rule. One that names a `host/owner/name` is sent and printed as its host and
 alone: the `host/owner/name` and every part of the path after it, lowercased, with no
 scheme, user info, port or `.git`. Every part is sent since the server derives the id
 from the first three and matches a name by the last two, so a repository whose path has
-more than two parts is found by either. `loom why`, `loom catch-up` and `loom runs`
-name the origin of a checkout as they name a `--repo`, by its host and every part of
-its path. `loom why` and `loom catch-up` name it so for a `--repo` they read as the
+more than two parts is found by either. The server resolves the repository from the
+text it is sent alone, so a command sends that host and path only where the server
+reads it as it reads the value. A value whose host and path holds a `:` after its host
+(as for `git.example:acme/api:team`), or that the server would read as another
+repository (a name that ends in `.git` twice, as for `git.example/acme/api.git.git`)
+or as none (a host and path whose name is `.git` alone, as for
+`git.example/acme/.git.git`), is sent and printed as read, without the user info of its
+URL, and the server resolves the repository it reads in that value. One that would
+be sent as read and holds an `@` (`git@git.example:acme/api:team`) is sent nowhere, as
+a value that names no repository is. `loom skill save`, whose `--source-repo` the
+server stores as a label and resolves nothing from, sends the host and path of every
+value. `loom why`, `loom catch-up` and `loom runs`
+name the origin of a checkout as they name a `--repo`, by this rule. `loom why` and
+`loom catch-up` name it so for a `--repo` they read as the
 checkout they run in too: one that gives the origin's host and every part of its path,
 or, given as an `owner/name`, the last two parts of that path. They read any other
 value as outside the checkout: it is sent as any `--repo` is, with the path as given.
 A `loom docs` command that looks
 the repository up before it acts (`check`, `enable`, a path named with `--repo`, a file
-of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of
-the reference, the last two parts of its reduction, and matches the host the reference
-states itself. Any other is sent and printed as given, and only when it holds none of
+of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the host and path of
+a reference that states a host, and by the `owner/name` of one that states none, the
+last two parts of its reduction, and matches the host the reference
+states itself. Where the server lists no entry or several for a reference that states a
+host, `check`, `enable` and a path named with `--repo` name the repository by that host
+and path. Any other is sent and printed as given, and only when it holds none of
 `://`, `@`, `?`, `#` and `\` and is no path on the machine. One that names no
 `host/owner/name` and holds one of them or is such a path
 (`https://host/name`, `git@host:name.git`, `https://host/owner/name@v2`,
@@ -1008,20 +1094,20 @@ states itself. Any other is sent and printed as given, and only when it holds no
 sent nowhere and printed nowhere: a `--repo` or
 a `--source-repo` exits 2 with a line that holds none of the value and names the forms
 that work, and `loom why`, `loom catch-up` and `loom runs` read a checkout whose origin
-is such a value as one with no origin that names a repository. Name the repository by
+is such a value as one with no origin that names a repository. Name the
+repository by
 `--repo repo:<id>` or `--repo` with its code namespace, or by its host and path or its
 `owner/name` when they hold no `@`, `?`, `#` or `\`: a repository whose path has one part has
-no id, and `--repo host/name` names it. `loom why` and
+no id, and `--repo host/name` names it. In a checkout whose
+origin would be sent as read and holds an `@`, the three exit 2 with a line that holds
+none of the origin and names `--repo` with a `repo:<id>` or a code namespace. `loom why` and
 `loom catch-up` take the code namespace as `--namespace` too; `--namespace` of
 `loom runs` names the namespaces whose runs are listed, and no repository.
 The repository options of `loom holds` (`--repository`, `--add-repository`,
 `--remove-repository`, `--if-removed-repository`) are read by the same rule: a value
-that names a `host/owner/name` is sent and printed as its host and path alone, and a
-`repo:<id>` or an id as given. A hold's repository id is derived from the value sent
-alone, so a value whose host and path the server would read as another repository (a
-`:` left in a part, as for `git.example:acme/api:v2`) or as none (a host and
-path whose name is `.git` alone, as for `git.example/acme/.git.git`) is sent and
-printed as read, without the user info of its URL. A value that names no
+that names a `host/owner/name` is sent and printed as its host and path alone, or as
+read where the server would read that host and path otherwise than the value, and a
+`repo:<id>` or an id as given. A value that names no
 `host/owner/name` and holds `://`, an `@`, a `?`, a `#` or a `\`, or is a path on the
 machine, or that would be sent as read and holds an `@`, is sent nowhere and printed
 nowhere: the command exits 2 before any request, with a line
@@ -1031,7 +1117,8 @@ owner and a name with none of them after the host). The legal hold operations re
 any other value that names no repository, an `owner/name` included, with their own
 texts ([what a hold covers](../../architecture/legal-holds.md#what-a-hold-covers)).
 `loom pr decisions` sends the `host/owner/name` of the value, of gh's default repository
-or of the checkout's remote.
+or of the checkout's remote, for every value: it compares that text with the URL of
+the pull request.
 Its `--repo` takes a `host/owner/name`, or a URL that names one, and no other name, so
 the command cannot name a repository whose entry names no `host/owner/name`: it exits
 2, with a line that holds none of the value, for a `--repo` that names none and holds
@@ -1041,7 +1128,9 @@ In a checkout whose origin is such a value,
 `loom docs check`, `covering`, `from-code` and `confirm --commit` exit 2 with the line
 of a `--repo`; a file of the checkout is read as a `source_uri` of the token's
 namespace; and `loom docs stale` lists the token's namespace and compares no section
-with the checkout. `--repo` with the host and path of the repository, when they hold
+with the checkout. In a checkout whose origin would be sent as read and holds an `@`,
+`covering`, `from-code` and `confirm --commit` exit 2 with that line too.
+`--repo` with the host and path of the repository, when they hold
 no `@`, `?`, `#` or `\`, with its `repo:<id>` or with its code namespace names the repository
 for them, as that line says, and so does `--namespace` where the command takes one.
 `loom ingest-transcript` and
@@ -1066,12 +1155,33 @@ the reduction of each, the repository's being that of its `repo`, so a repositor
 by its `host/name`. A value with no `:` before its first `/` is a path, as git reads
 it, and holds no login: an `@` in its first part is a character of the owner, so the
 `owner/name` a repository is listed under names it (`acme@corp/api` for
-`https://git.example/acme@corp/api`). A key that holds a `:` outside a host in brackets,
-or ends in `.git`, does not name its repository: read again, that `:` separates two
-parts and the `.git` is dropped,
-so the key `acme/api:v2` of `git@git.example:acme/api:v2` reads as `api/v2`. The key of
-a value that ends in `.git` twice is such a key too. `code.repos` finds such a repository by the value its `repo` holds, and an
-operation that resolves a repository takes its `repo:<id>` or its code namespace.
+`https://git.example/acme@corp/api`). A `:` in the name stays in the key, which names
+its repository: `acme/api:v2` for `git@git.example:acme/api:v2`. A key whose owner
+holds a `:` outside a host in brackets, or that ends in `.git`, does not name its
+repository: read again, what stands before that `:` is a host and the `.git` is
+dropped, so the key `acme:team/api` of `https://git.example/acme:team/api.git` reads
+as `team/api`. The key of a value that ends in `.git` twice is such a key too. So a
+repository whose owner holds a `:` is not found by its `owner/name`: a lookup by that
+text (`code.repos` from the coding-agent plugins and `loom doctor`) is answered the
+entry that holds the key the text reads as, where there is one, and no entry where
+there is none. A `loom docs` command asks by the host and path of a reference that
+states a host, which is keyed as an entry whose `repo` states that host, and keeps, of
+the rows it is answered, those whose id or key is that of the reference. So it finds
+such a repository by a `--repo` of its `host/owner/name` or of its remote, and in a
+checkout of it, where the entry's `repo` states the host, as that of an entry
+`code.repo.add` stores for a remote that is not on github.com does
+(`git.example/acme:team/api`); where the entry's `repo` is that `owner/name` alone,
+the command takes its `repo:<id>` or its code namespace. Asked by an `owner/name`
+whose name holds a `:`, the command keeps the rows whose `repo` reads as that
+`owner/name`, so it names that repository or none. `code.repos` finds a
+repository
+whose key does not name it by the value its `repo` holds, and an operation that
+resolves a repository takes its `repo:<id>` or its code namespace, and the
+`host/owner/name` of one whose owner holds a `:`. The code ref of a vocabulary term is
+the exception: its repository part holds no `:` after its first `/`, not counting the
+`//` of a scheme, so a repository whose owner or name holds a `:` is named there by its
+`repo:<id>` or its code namespace, not by its `host/owner/name`
+([code refs](../team-vocabulary.md#code-refs)).
 The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
 remote whose path has one part, or `repo:<id>`. They read the `repo` of a row they are
 answered by its last two parts split at `:` and `/`, so where the `repo` of a repository

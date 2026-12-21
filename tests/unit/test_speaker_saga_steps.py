@@ -20,6 +20,7 @@ import pytest
 
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
+from server.core.listed_names import quoted_name
 from server.erasure.app import saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
@@ -201,8 +202,9 @@ async def test_suppress_writes_one_entry_per_namespace_once_then_waits_for_turns
 
 async def test_a_namespace_at_its_cap_refuses_the_entry(world: World) -> None:
     world.active_counts[NS] = speaker_saga.settings.erasure_keep_out_max_entries
-    with pytest.raises(speaker_saga.SuppressionsFull, match="10,000"):
+    with pytest.raises(speaker_saga.SuppressionsFull, match="10,000") as e:
         await speaker_saga.step_suppress(_run(world))
+    assert str(e.value).startswith(quoted_name(NS) + " already keeps")
     assert world.entries == {}
 
 
@@ -817,6 +819,22 @@ async def test_strong_matches_past_the_selection_are_paged_and_each_recorded_fir
     await speaker_saga.step_purge_versions(run)
     assert run.counts["found_after_preview"] == 7
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_more_owed_documents_than_one_read_lists_name_the_namespace_as_a_quoted_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the text of `SpeakerDeliveriesOwed` holds the namespace's name outside
+    `quoted_name`."""
+    name = "team' corp"
+
+    async def too_many(org: str, ns: str) -> list[Any]:
+        raise speaker_saga.OwedHeadsTooMany(ns)
+
+    monkeypatch.setattr(speaker_saga.speaker_documents, "owed_heads", too_many)
+    with pytest.raises(speaker_saga.SpeakerDeliveriesOwed) as e:
+        await speaker_saga._owed(_run(world), name)
+    assert f"documents of {quoted_name(name)} wait" in str(e.value)
 
 
 async def test_recorded_decisions_are_purged_a_batch_at_a_time(

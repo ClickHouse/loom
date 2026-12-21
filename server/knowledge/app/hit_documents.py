@@ -21,8 +21,7 @@ from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import copy_freshness, synced_from
 from server.knowledge.app.synced_from import Hit
-from server.knowledge.domain import source_fields
-from server.knowledge.domain.assigned_source import is_copy_address
+from server.knowledge.domain import media, source_fields
 from server.knowledge.domain.discussion import discussion_kind, link_source_of
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents
@@ -38,17 +37,10 @@ def stored_at(hit: _SearchHit) -> tuple[str, str]:
     return hit._stored_at or (hit.namespace, hit.source_uri)
 
 
-async def _withheld(org: str, keys: Sequence[tuple[str, str]]) -> copy_freshness.Withheld:
-    """The sources past the withhold bound among the copies at the stored addresses `keys`."""
-    return await copy_freshness.withheld(
-        org, sorted({ns for ns, uri in keys if is_copy_address(uri)})
-    )
-
-
 async def page_rows(org: str, keys: Sequence[tuple[str, str]]) -> list[PageDocument]:
     """The live rows at the stored addresses `keys` that a reader may be served: a copy
     whose source passed the withhold bound is not read."""
-    held = await _withheld(org, keys)
+    held = await copy_freshness.withheld_at(org, keys)
     return await documents.page_documents(org, [k for k in keys if not held.hides(*k)])
 
 
@@ -57,8 +49,9 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
     from its live document, the item's author as its `locator`'s (which
     `discussion_hits.attach_discussion` replaces with the authors of the passages a hit
     cites), then `synced_from` from the same rows, and whether it is a meeting or a chat
-    (`_discussion_kind`, '' for a hit with no row) and the recording source that gates
-    its recording link (`_link_source`). The stored link and date are served through
+    (`_discussion_kind`, '' for a hit with no row), the recording source that gates
+    its recording link (`_link_source`) and a machine transcript's transcriber
+    (`_transcribed_by`). The stored link and date are served through
     `source_fields.served`: a link that is not https, or a text that is no time, is None;
     a creation time before 1971 is None too (`clean_iso`). Each row's metadata is parsed
     once for the page. A hit of a copy whose source passed the withhold bound is removed
@@ -68,7 +61,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
         return {}
     # The legs left out the sources past the bound; a hit whose source passed it since
     # they ranked the page is taken off it.
-    held = await _withheld(org, [stored_at(h) for h in hits])
+    held = await copy_freshness.withheld_at(org, [stored_at(h) for h in hits])
     hits[:] = [h for h in hits if not held.hides(*stored_at(h))]
     rows = await documents.page_documents(org, [stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
@@ -82,6 +75,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
         meta = metas[key]
         hit._discussion_kind = discussion_kind(meta)
         hit._link_source = link_source_of(row["namespace"], meta)
+        hit._transcribed_by = media.transcribed_by_of(row["format"], meta)
         hit.title = row["title"]
         hit.source_link, hit.source_modified_at = source_fields.served(
             row["source_link"], row["source_modified_at"]

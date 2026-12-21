@@ -442,6 +442,35 @@ before the turn that reads it again. `sources_capped` warns while the cap is bel
 floor. During the rollout a replica of the previous build reads its own default until it
 is replaced.
 
+## Org-wide and link-shared copies leave search
+
+From the release with migration 309, search and `knowledge.list` show a mirrored copy
+shared with a whole domain or by link only to a reader its access list names by owner,
+email or group ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
+This changes what existing sources show from the deploy on, without waiting for the
+rollout: a Drive source read with a connected account or a crawl keeps a domain share
+only when the file is discoverable in its domain, and such a copy is now left out of
+search and listing for a reader the domain alone admits. A link-shared copy a source
+worker uploads is left out the same way. `knowledge.get` of a copy's address is
+unchanged. An administrator of the namespace who wants a source's earlier behaviour
+turns it back on once every replica runs the release:
+
+```bash
+loom call knowledge.source.update --namespace <ns> name=<source> discover_org_wide:=true
+```
+
+Until every live replica runs migration 309 that call answers 503 `rollout_incomplete`
+with `retry_after_s: 30`, and a source worker's list is stored without its class, which
+the claim does not name in `server_features` until then. A replica of the previous build
+names the switch in `ignored_args` and finds no change in the call: it answers 422
+(`BAD_CONFIG` for most sources), or registers a crawl source again as it stands. Either
+way the switch stays off, so send the call again once every replica runs the release.
+
+Before a rollback below migration 309, turn the switch off on each crawl source that
+holds it, which `knowledge.source.list` answers as `discover_org_wide: true`: the older
+build reads that source's selectors as unavailable, and its crawl stops. A row the older
+build rewrites loses the switch, which hides the copies again.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -667,13 +696,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    new build out and start again once the holder has ended: `helm rollback` on the
    chart, or on the pair
    `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
-   did not swap and the new colour's containers restart and retry until stopped. The
-   four `waited too long for a lock` lines before that error are retries: a boot whose
-   wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot waits until
-   Postgres has ended the stopped boot's session (its dead-client checks,
-   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
-   and builds it again. The old pods keep serving meanwhile.
+   did not swap and the new colour's containers restart and retry until stopped. The four
+   `canceling statement due to lock timeout; trying again` lines before that error are
+   retries: a boot whose wait clears on a later try is a normal boot. A concurrent build
+   waits without a limit and logs nothing until the startup probe stops the pod; the next
+   boot waits until Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left and
+   builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
@@ -1263,15 +1292,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue, the conversation threads, the messages' saved state and the knowledge
-   reports among them; a boot would do both under the startup probe's budget, and refuses
-   to copy more than 1,000,000 conversation thread rows or saved messages, naming
-   `loom migrate`. No sync state is read before their copy ends (rules 322, 370 and 561 of
-   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states, the learnings queue and the knowledge reports). The copy of the
-   working-memory blocks and the conflict allowlist pairs takes about five minutes for a
-   million live rows, and that of the similarity calibrations seconds; count the blocks and
-   pairs on ClickHouse with
+   learnings queue, the conversation threads, the messages' saved state, the knowledge
+   reports and the corrections among them; a boot would do both under the startup probe's
+   budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
+   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
+   give the queries that size the sync states, the learnings queue, the knowledge reports
+   and the corrections). The copy of the working-memory blocks and the conflict allowlist
+   pairs takes about five minutes for a million live rows, and that of the similarity
+   calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
    the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an

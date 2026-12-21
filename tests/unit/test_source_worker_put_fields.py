@@ -1,7 +1,8 @@
-"""`knowledge.source.worker.put`'s `tags` and `modified_at`: a reader's tags are stored
-after the three tags that mark a copy as its source's and can forge none of them, and a
-source date outside the range a document stores is left out while the copy is written.
-The registry, the lease table and the documents are in memory."""
+"""`knowledge.source.worker.put`'s `tags`, `modified_at`, `created_at` and
+`source_author`: a reader's tags are stored after the three tags that mark a copy as its
+source's and can forge none of them, a source date outside the range a document stores
+is left out while the copy is written, and a creation time and an author are stored
+apart from it. The registry, the lease table and the documents are in memory."""
 
 from __future__ import annotations
 
@@ -120,10 +121,82 @@ def test_a_date_outside_the_range_is_not_stored_and_the_document_is(
         assert stored(f"dated-{n}", sent)["source_modified_at"] == kept, sent
 
 
-def test_the_put_has_no_author_field() -> None:
-    """Fails when the put's input gains a field for a document's author: an author is
-    part of the document's text."""
-    assert not [name for name in KnowledgeSourceWorkerPutInput.model_fields if "author" in name]
+def _metadata(library: ops._Library, src: Any, document_id: str) -> dict[str, Any]:
+    metadata: dict[str, Any] = json.loads(
+        library.docs[assigned_uri(src.source_id, document_id)]["metadata"]
+    )
+    return metadata
+
+
+def test_a_creation_time_and_an_author_are_stored_apart_from_the_source_date(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a put's `created_at` or `source_author` is not stored under its own
+    key, one fills the source date, or a put with neither stores anything but what a put
+    stored before both existed."""
+    src = world.assign()
+    claim = ops._claim().claim
+    sent = ops._upload(
+        modified_at="2026-03-02T09:30:00Z",
+        created_at="2025-01-10T08:00:00+01:00",
+        source_author="Ana  Example",
+    )
+    assert ops._put(claim, sent).status == "stored"
+    metadata = _metadata(library, src, "page-1")
+    assert metadata["source_modified_at"] == "2026-03-02T09:30:00+00:00"
+    assert metadata["source_created_at"] == "2025-01-10T07:00:00+00:00"
+    assert metadata["source_author"] == "Ana Example"
+
+    assert ops._put(claim, ops._upload("page-2")).status == "stored"
+    assert _metadata(library, src, "page-2") == {
+        "source_kind": src.kind,
+        "source_reader": "pages",
+        "source_name": "notes",
+        "source_revision": "r1",
+        "source_document_id": "page-2",
+        "source_link": "",
+        "source_worker_subject": ops.WORKER,
+        "ingested_from": "page-2",
+        "ingested_format": "markdown",
+    }
+
+
+def test_a_creation_time_without_an_offset_is_refused_with_a_fixed_text(
+    world: ops._World, library: ops._Library
+) -> None:
+    world.assign()
+    claim = ops._claim().claim
+    writes = library.writes
+    for bad in ("2025-01-10T08:00:00", "quay-ledger"):
+        refused = ops._refused(
+            lambda bad=bad: ops._put(claim, ops._upload(created_at=bad)), "VALIDATION_FAILED"
+        )
+        assert refused.status_code == 422
+        assert refused.message == "created_at: '' or an ISO 8601 time with an offset"
+    assert library.writes == writes
+    with pytest.raises(pydantic.ValidationError) as invalid:
+        ops._put(claim, ops._upload(created_at="2025-01-10T08:00:00+01:00".ljust(41, "0")))
+    assert "created_at" in str(invalid.value)
+    assert library.writes == writes
+
+
+def test_an_epoch_creation_time_and_an_email_author_are_not_stored(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when the epoch an upstream sends for no creation time, or an author that
+    holds an email address, is stored, when either costs the document, or when a long
+    author is not cut to 256 characters."""
+    src = world.assign()
+    claim = ops._claim().claim
+    for n, created in enumerate(("1970-01-01T00:00:00Z", "1970-01-01T01:00:00+01:00")):
+        sent = ops._upload(f"epoch-{n}", created_at=created, source_author="a@b.example")
+        assert ops._put(claim, sent).status == "stored"
+        metadata = _metadata(library, src, f"epoch-{n}")
+        assert "source_created_at" not in metadata and "source_author" not in metadata
+    assert ops._put(claim, ops._upload("long", source_author="A" * 300)).status == "stored"
+    assert _metadata(library, src, "long")["source_author"] == "A" * 256
+    with pytest.raises(pydantic.ValidationError):
+        ops._put(claim, ops._upload("longer", source_author="A" * 513))
 
 
 def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(

@@ -15,6 +15,16 @@ kept stamp is never newer than the stored one: the cache can withhold that long 
 verification on another replica and never serves past the bound. The cache is this
 process's alone and can be lost: a miss reads the store.
 
+A process that changes a namespace's sources or stamps drops the stamps it keeps of the
+namespace (`forget`) and reads them next with sequential consistency, so the change
+applies there at once, and on every other process within `STAMP_CACHE_SECONDS`.
+
+A source switched to `access: mirrored` keeps its copies in the namespace's mirror, each
+judged by its own list, and has no stamp. The copies it left in the namespace are read as
+past every bound (`SWITCHED_STAMP`) while the retirement its switch queued there waits,
+whatever the source's row says since (removed, or its name taken by a newer source), so
+no reader of the namespace is served one after the switch.
+
 Fail closed: stamps that cannot be read withhold every copy address of the namespaces
 asked, for that request, and nothing is kept.
 
@@ -28,14 +38,16 @@ statement unchanged.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import set_query_tag
+from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -52,6 +64,7 @@ from server.knowledge.domain.assigned_source import (
     withheld_sql,
 )
 from server.knowledge.domain.sources import json_object
+from server.knowledge.store import source_retirements as retirements
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -66,7 +79,8 @@ STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
 
 class SourceStamp(NamedTuple):
-    """An active assigned source and when its connection was last verified."""
+    """An active assigned source and when its connection was last verified, or a source
+    whose copies a switch left in the namespace, with `SWITCHED_STAMP`."""
 
     source_id: str
     stamp: datetime
@@ -112,29 +126,62 @@ def times(stamp: datetime) -> CopyTimes:
     )
 
 
+# The stamp of a source's copies a switch to `access: mirrored` left in the namespace: past
+# every bound, so they are withheld and counted as due for deletion, never as coming back.
+SWITCHED_STAMP = datetime.min.replace(tzinfo=UTC)
+
 _Stamps = dict[str, tuple[SourceStamp, ...]]
 # Each namespace's stamps, kept STAMP_CACHE_SECONDS from the start of their read.
 _cache: TtlCache[tuple[str, str], tuple[SourceStamp, ...]] = TtlCache(
     STAMP_CACHE_SECONDS, name="knowledge.copy_stamps", maxsize=10_000
 )
 _reads = NamespaceReads(_cache, name="knowledge.copy_stamps")
+# The namespaces this process changed since their last read (`forget`), read next with
+# sequential consistency, for STAMP_CACHE_SECONDS: by then every other process reads the
+# change too, so a namespace nobody reads here holds no entry past it.
+_changed: TtlCache[tuple[str, str], bool] = TtlCache(
+    STAMP_CACHE_SECONDS, name="knowledge.copy_stamps_changed", maxsize=10_000
+)
 
 
 def forget(org: str, namespace: str) -> None:
     """Drop the namespace's stamps, and keep nothing of a read of them under way: the
-    next request reads the store."""
+    next request reads the store, with sequential consistency, so it finds the change
+    this process just made though this replica has not received it yet."""
+    _changed.put((org, namespace), True)
     _reads.forget(org, namespace)
 
 
 def reset() -> None:
     """Tests only."""
     _reads.clear()
+    _changed.clear()
 
 
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
+    """The stamps of `namespaces`, read with sequential consistency when this process
+    changed one of them since its last read (`forget`). A namespace changed while the read
+    runs, or whose read fails, is read so again by the next read."""
     set_query_tag("knowledge.copy_stamps")
-    rows = await store.assigned_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch)
-    if len(rows) > STAMP_READ_ROWS:
+    changed = [key for namespace in namespaces if _changed.pop(key := (org, namespace))]
+    try:
+        with sequential_reads() if changed else contextlib.nullcontext():
+            return await _read_stamps(org, namespaces, ch)
+    except BaseException:
+        for key in changed:
+            _changed.put(key, True)
+        raise
+
+
+async def _read_stamps(org: str, namespaces: list[str], ch: Any) -> _Stamps:
+    # The switches are read whatever the source's row says now: one removed since its
+    # switch, or whose name a newer source took, leaves its copies withheld until they
+    # are retired.
+    rows, moved = await asyncio.gather(
+        store.assigned_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
+        retirements.switched_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
+    )
+    if len(rows) > STAMP_READ_ROWS or len(moved) > STAMP_READ_ROWS:
         raise StampsUnread("assigned sources over the read's bound")
     states = (
         await store.read_states_of(
@@ -148,13 +195,16 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
         detail = json_object(states.get((row.namespace, row.name), {}).get("detail", ""))
         stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=row.created_at)
         found[row.namespace].append(SourceStamp(row.source_id, stamp))
+    for namespace, source_id in sorted(moved):
+        found[namespace].append(SourceStamp(source_id, SWITCHED_STAMP))
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
 
 
 async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Stamps:
-    """For each namespace, its active assigned sources and their stamps. A reserved name
-    is answered `()` with no read: the gate admits no token to it and no source is
-    assigned there. The others are answered from this process's cache; the namespaces
+    """For each namespace, its active assigned sources and their stamps, and the sources
+    whose copies a switch left there (`SWITCHED_STAMP`). A reserved name is answered `()`
+    with no read: the gate admits no token to it and no source is assigned there. The
+    others are answered from this process's cache; the namespaces
     that miss are read together, and requests that miss one namespace at the same
     moment share one read (`NamespaceReads`). A read that fails, or finds more than
     `STAMP_READ_ROWS` sources, raises and keeps nothing."""
@@ -298,6 +348,23 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
         pairs=frozenset(past),
         stale=frozenset(pair for pair, age in past.items() if age > max_age),
     )
+
+
+async def withheld_at(
+    org: str, pairs: Iterable[tuple[str, str]], *, refuse_unread: bool = False, ch: Any = None
+) -> Withheld:
+    """`withheld` for the namespaces that store a copy address among `pairs`, each the
+    (namespace, address) a read checks, in one call; `pairs` with no copy address read
+    nothing. With `refuse_unread`, stamps that cannot be read raise `StampsUnread`: for a
+    reader that would take an unread stamp for a missing document or an unverified
+    source."""
+    namespaces = sorted({namespace for namespace, uri in pairs if is_copy_address(uri)})
+    if not namespaces:
+        return Withheld()
+    held = await withheld(org, namespaces, ch=ch)
+    if refuse_unread and held.unread:
+        raise StampsUnread("the namespace's copy stamps were not read")
+    return held
 
 
 async def waiting_counts(

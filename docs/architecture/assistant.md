@@ -49,7 +49,7 @@ holds a grant. An ask is admitted where its answer can read, and refused before 
 model spend elsewhere. A request that presents a token keeps the delegated path. In
 open mode MCP serves a request whose bearer fails verification as one with no token,
 but it refuses an answer token or one delegated from one: served with no token, a tool
-call would reach what the single user reaches.
+call would read any namespace it names.
 
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
@@ -440,16 +440,17 @@ changes it. It keeps the secrets out of what is logged instead:
   every table by design. So the key's two padded forms, the only places the key enters
   the HMAC, are written in the policy as `decrypt(encrypt(pad, key), key)` (AES-256-ECB),
   which ClickHouse evaluates to the pad and prints as `decrypt('aes-256-ecb', '[HIDDEN]')`
-  in an error message and in `SHOW CREATE ROW POLICY`. The HMAC is the same, so a
-  build N-1, which wrote the pads in clear, signs statements these policies accept.
+  in an error message, in `SHOW CREATE ROW POLICY` and, from ClickHouse 26.12, in
+  `system.row_policies`. The HMAC is the same, so a build N-1, which wrote the pads in
+  clear, signs statements these policies accept.
 
 The key is in ClickHouse's own access storage (on disk, or in Keeper when access is
 replicated), in a backup of the access entities, in the distributed DDL queue of a
-cluster that writes access `ON CLUSTER`, in `system.row_policies`, which shows the
-policy's arguments in full, and in any server log line other than the statement line
-the cut shortens. All of these are read only by whoever administers the ClickHouse host,
-who can read every row anyway, and by Loom's own user where it has `SHOW ROW POLICIES`;
-that user can already open the sealed row.
+cluster that writes access `ON CLUSTER`, in `system.row_policies` up to ClickHouse 26.11,
+which shows the policy's arguments in full there, and in any server log line other than
+the statement line the cut shortens. All of these are read only by whoever administers
+the ClickHouse host, who can read every row anyway, and by Loom's own user where it has
+`SHOW ROW POLICIES`; that user can already open the sealed row.
 
 **Why the model receives no ClickHouse credentials.** A ClickHouse login in the agent would
 read every org, skip the request ledger and the exposure records, and keep no link to
@@ -629,10 +630,14 @@ After that check, a stored entity version newer than this build's skips the rema
 catalog and grant checks: the newer build checks its own entities. A current, older or
 absent version continues with these checks:
 
-- a signed read of each allowlisted table in that reserved scope must count no rows: no
-  extra policy widens what the analyst reads (under the server default a table with no
-  analyst policy counts rows too, which a write repairs; a write is never made over a
-  permissive policy Loom did not write, which is named instead);
+- a signed read of each allowlisted table in the probe's empty scope (the empty org and
+  a namespace one character longer than any call may name, so no row sits in it and the
+  read takes a granule or so however large the table) must count no rows: no extra
+  policy widens what the analyst reads (under the server default a table with no analyst
+  policy counts rows too, which a write repairs; a write is never made over a permissive
+  policy Loom did not write, which is named instead). The canary's scope would not do:
+  the deployment's own [outbound host](security.md#outbound-hosts) refusal rows sit in
+  it, and a count there would read every one;
 - a `system` table, and a column outside the allowlist (`memory.value`), must be refused;
 - an unsigned read of each allowlisted table and of the canary must fail for want of
   the scope settings (the table has a policy that reads them), and the analyst's own
@@ -640,7 +645,7 @@ absent version continues with these checks:
 
 A failed check answers `ANALYSIS_UNAVAILABLE`, which no client resends, and is a
 `loom doctor` problem. Every ClickHouse answer that is not a clean probe is a finding, a
-statement's own cap included (a count in the reserved scope that hits one was not
+statement's own cap included (a count in the probe's empty scope that hits one was not
 narrowed to nothing by a policy), and a repair that fails keeps the finding it was for:
 a replica whose problem no write could fix answers `ANALYSIS_UNAVAILABLE` with the
 problem in `loom doctor`. A probe that got no answer at all (a dropped connection, a
@@ -664,9 +669,9 @@ passed since the row's stored time, as `loom doctor` does, since a server still 
 a rotation looks the same), a grant outside the allowlist. A policy Loom did not write,
 which a write cannot remove, is left to an admin: `loom doctor` reports it, and the
 server log names it where Loom's user can list policies, or the table that admits rows
-in the reserved scope where it cannot. The canary shows only that its own policy has the
-key; a single table's policy under another key, which only a hand edit leaves, shows as
-empty answers from that table.
+in the probe's empty scope where it cannot. The canary shows only that its own policy has
+the key; a single table's policy under another key, which only a hand edit leaves, shows
+as empty answers from that table.
 
 On a server whose `LOOM_CH_USER` cannot manage access entities, a finding a write
 repairs adds that the server never writes the analyst user, and its fix names an admin's

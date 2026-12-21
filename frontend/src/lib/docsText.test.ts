@@ -358,6 +358,13 @@ describe("DOCS_TEXT", () => {
       expect(template.trim()).not.toBe("");
     }
   });
+
+  // The team vocabulary names what it lists a term, never by the storage word.
+  it("calls a vocabulary item a term in every Structure string", () => {
+    const words = Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.structure."));
+    expect(words.length).toBeGreaterThan(0);
+    for (const [key, template] of words) expect(template, key).not.toMatch(/\bentr(y|ies)\b/i);
+  });
 });
 
 describe("docsText", () => {

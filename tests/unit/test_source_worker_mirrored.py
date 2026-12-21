@@ -102,7 +102,12 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
     assert answer.source.access == MIRRORED_ACCESS
     assert answer.source.permission_lag_bound_s == 7200
     assert answer.source.full is True
-    assert answer.server_features == ["budget_reservations", "access_lists"]
+    assert answer.server_features == [
+        "budget_reservations",
+        "contract_v2",
+        "put_dates",
+        "access_lists",
+    ]
 
 
 def test_an_upload_without_a_usable_list_stores_nothing(
@@ -125,6 +130,28 @@ def test_an_upload_without_a_usable_list_stores_nothing(
     ahead = ops._put(claim, ops._upload(access=_list(age=-timedelta(minutes=10))))
     assert (ahead.status, ahead.reason) == ("access_missing", "checked_at")
     assert library.writes == writes and mirror.made == 0
+
+
+def test_a_whole_upload_with_a_list_past_the_bound_is_counted_and_a_refused_one_is_not(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload sent with a list already past the source's bound is stored
+    without being counted `acl_stale`, or when one its payload check refuses is counted."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_access_withheld", lambda reason, n: counted.append((reason, n))
+    )
+    _mirrored(world, bound=7200)
+    claim = ops._claim().claim
+    stale = ops._upload(access=_list(age=timedelta(hours=3)))
+    ops._refused(lambda: ops._put(claim, {**stale, "text_sha256": "0" * 64}), "VALIDATION_FAILED")
+    assert counted == []
+    assert ops._put(claim, stale).status == "stored"
+    assert counted == [("acl_stale", 1)]
 
 
 def test_a_list_sent_to_a_namespace_source_is_refused(
@@ -189,6 +216,40 @@ def test_an_unchanged_upload_rewrites_only_a_changed_or_aging_list(
     assert access_list.from_json(library.docs[uri]["access_json"]).checked_at == (
         world.now.isoformat()
     )
+
+
+def test_a_lists_class_is_stored_once_every_process_reads_it(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
+) -> None:
+    """Fails when a class reaches a stored list before every live process reads one, so an
+    older build reads the copy's list as unread, or is not stored after: the next upload
+    of the same document rewrites the list alone. The claim names `discoverability` only
+    then."""
+    from server.core import ttl_cache
+
+    src = _mirrored(world)
+    first = ops._claim()
+    claim = first.claim
+    assert "discoverability" not in first.server_features
+    uri = assigned_uri(src.source_id, "page-1") + mirror_uri_suffix(src.source_id)
+    classed = _list(discoverability="link")
+    assert ops._put(claim, ops._upload(access=classed)).status == "stored"
+    assert access_list.from_json(library.docs[uri]["access_json"]).discoverability == ""
+    writes = library.writes
+    world.fleet.add(access_list.DISCOVERABILITY_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    # The claim tells a worker the class is read: an older build refuses the key.
+    assert ops._claim().server_features == [
+        "budget_reservations",
+        "contract_v2",
+        "put_dates",
+        "access_lists",
+        "discoverability",
+    ]
+    assert ops._put(claim, ops._upload(access=classed)).status == "unchanged"
+    assert library.writes == writes + 1
+    stored = access_list.from_json(library.docs[uri]["access_json"])
+    assert (stored.discoverability, stored.emails) == ("link", ("ann@example.com",))
 
 
 def test_stored_lists_the_mirror_copies_with_each_lists_time(

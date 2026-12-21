@@ -650,6 +650,25 @@ def test_a_paused_assignment_restricts_and_names_the_assignment_key() -> None:
     assert not classify("loom.knowledge_sources", _source({}), running).widening
 
 
+def test_discovery_turned_on_widens_and_turned_off_restricts() -> None:
+    """Fails when a namespace administrator's `discover_org_wide`, which shows org-wide and
+    link-shared copies to every reader their list admits, changes with no record."""
+    from server.knowledge.domain.sources import DISCOVER_ORG_WIDE
+
+    rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", DISCOVER_ORG_WIDE)]
+    assert rule.json_path == ("options_json", DISCOVER_ORG_WIDE)
+    off = {**_source({}), "options_json": json.dumps({"repo": "acme/docs"})}
+    on = {**off, "options_json": json.dumps({"repo": "acme/docs", DISCOVER_ORG_WIDE: True})}
+    widened = classify("loom.knowledge_sources", off, on)
+    assert widened.widening == {DISCOVER_ORG_WIDE: {"new": True}} and not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", on, off)
+    assert narrowed.restrictive == {DISCOVER_ORG_WIDE: {"new": False}}
+    assert not narrowed.widening
+    # A new source records the switch only when it is added on.
+    assert set(classify("loom.knowledge_sources", None, on).widening) == {DISCOVER_ORG_WIDE}
+    assert not classify("loom.knowledge_sources", None, off).widening
+
+
 def _invite(**kw: Any) -> dict[str, Any]:
     return {
         "org": "acme",

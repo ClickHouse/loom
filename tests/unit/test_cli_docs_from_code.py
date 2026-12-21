@@ -11,8 +11,14 @@ import pytest
 from loom import cli
 
 from tests.unit.docs_cli import ScriptedServer, Wire, checkout, holds_user_info, wiring
+from tests.unit.test_checkout import SENT, reads_alike
 
 DRAFT_ID = "7f3a9c1e-0000-4000-8000-000000000001"
+NOT_NAMED_LINE = (
+    "loom docs from-code: --repo, or without it the origin of this checkout, names no "
+    "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+    "its repo:<id> or its code namespace\n"
+)
 RESUME = "c-91e2"
 
 
@@ -291,6 +297,42 @@ def test_a_repository_with_a_login_is_sent_and_printed_as_its_host_owner_and_nam
         "git.example/acme/api --resume c-91e2\n"
     )
     assert not holds_user_info(server, out, err)
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_a_repository_is_sent_and_printed_as_a_text_both_builds_read_as_the_one_given(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    typed: str,
+    sent: str | None,
+    named: str,
+) -> None:
+    """Fails when a `--repo` or an origin written `host:path` whose path holds a `:` is
+    sent as `repo` of `code.draft_doc` as its host and path, a text the two builds that
+    serve during an upgrade read as two repositories, so a draft is written under the
+    repository each reads in the value; or when the command printed to continue a tree
+    names the repository otherwise than as it was sent. Such a value goes as read, and
+    one that holds an `@` is sent nowhere and ends the command with the line that names
+    what `--repo` takes."""
+    answer = _answer([_row("code-doc:services/auth", "unchanged")], next_cursor=RESUME, remaining=3)
+    server = wired(ScriptedServer(code_draft_doc=[answer]))
+    if named == "origin":
+        checkout(tmp_path / "api", typed, {"services/a.py": "x = 1\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    given = ("--repo", typed) if named == "--repo" else ()
+    code, out, err = docs(capsys, "from-code", "services", "--tree", *given)
+    if sent is None:
+        assert (code, out, err) == (2, "", NOT_NAMED_LINE) and server.bodies == {}
+        return
+    assert (code, err) == (0, "")
+    assert [body["repo"] for body in server.sent("code.draft_doc")] == [sent]
+    assert reads_alike(typed, sent)
+    assert out.endswith(
+        f"3 modules left: loom docs from-code services --tree --repo {sent} --resume c-91e2\n"
+    )
 
 
 @pytest.mark.parametrize("named", ["origin", "--repo"])

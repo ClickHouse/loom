@@ -1,7 +1,8 @@
 """The tool texts an agent reads before it serves a meeting or chat decision say to present
 an unconfirmed one as a lead and name where the person confirms it: the decision itself
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
-the default window need not hold it."""
+the default window need not hold it. `namespace.register_ontology` names the vocabulary
+fields an entry takes."""
 
 from __future__ import annotations
 
@@ -62,3 +63,11 @@ def test_loom_search_says_an_empty_result_is_not_absence() -> None:
     assert "not evidence of absence" in EMPTY_RESULT_RULE
     assert "coverage.summary" in EMPTY_RESULT_RULE
     assert EMPTY_RESULT_RULE in _search_text()
+
+
+def test_register_ontology_names_the_vocabulary_fields_and_promises_no_delivery() -> None:
+    # Agents are not told an entry's usage notes, so the text says nothing of delivery.
+    assert TOOL_DESCRIPTIONS["namespace.register_ontology"] == (
+        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
+        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    )

@@ -292,6 +292,8 @@ async def test_python_access_keys_equal_the_materialized_column() -> None:
         AccessList(
             unread=False, emails=("ana@example.com",), checked_at="2030-01-02T03:04:05+00:00"
         ),
+        # The class changes who finds the copy, never its keys.
+        AccessList(unread=False, domains=("example.com",), discoverability="public"),
     ]
     rows = [
         {

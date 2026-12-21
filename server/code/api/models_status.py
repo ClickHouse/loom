@@ -8,13 +8,14 @@ from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.event_coverage import EventCoverage
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.index_status
 # ============================================================
 
 
-class CodeIndexStatusInput(_CodeIdentity):
+class CodeIndexStatusInput(_CodeIdentity, ReplyChars):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
     # watermark have reached it. A reviewer polls this before analysing a merged PR.
@@ -270,7 +271,7 @@ class CodeIndexStatusOutput(BaseModel):
 # ============================================================
 
 
-class CodeCoverageInput(_CodeIdentity):
+class CodeCoverageInput(_CodeIdentity, ReplyChars):
     pass
 
 
@@ -375,7 +376,7 @@ class CodeCoverageOutput(BaseModel):
 # ============================================================
 
 
-class CodeIndexErrorsInput(_CodeIdentity):
+class CodeIndexErrorsInput(_CodeIdentity, ReplyChars):
     # At most this many files, newest first (1..1000).
     limit: int = Field(default=100, ge=1, le=1000)
 
@@ -400,7 +401,7 @@ class CodeIndexErrorsOutput(BaseModel):
 # ============================================================
 
 
-class CodeRecentCommitsInput(_CodeIdentity):
+class CodeRecentCommitsInput(_CodeIdentity, ReplyChars):
     # At most this many commits, newest ingest first (1..100).
     limit: int = Field(default=20, ge=1, le=100)
 
