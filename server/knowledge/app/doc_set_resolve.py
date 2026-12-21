@@ -58,6 +58,7 @@ from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetRow
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import KnowledgeSource
@@ -113,7 +114,8 @@ class Resolved:
     """A request's sets and what its coverage reports of their reads."""
 
     sets: dict[str, Collected]
-    # The sources of the namespace with their sync states, or `SourcesUnread`.
+    # The sources of the namespace with their sync states, those the sets select when
+    # every set filters by source, or `SourcesUnread`.
     sources: Sources
     # The copies the reads left out for their state, by reason (`coverage_tally`).
     withheld: dict[WithheldReason, int]
@@ -161,8 +163,8 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
     read in `namespace` (`errors.unknown_source`); and a `query` with no letter or digit,
     which a search ordered by date reads as no query, so the set would hold every
     document. The namespace's sources, with the mirror a mirrored one keeps its copies in
-    (`source_filter.active_sources`), are read once, for every set that names any."""
-    active: list[KnowledgeSource] | None = None
+    (`source_filter.selectable`), are read once, for every set that names any."""
+    found: tuple[KnowledgeSource, ...] | None = None
     checked: dict[str, Checked] = {}
     for name, spec in specs.items():
         try:
@@ -182,10 +184,10 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
             chosen = None
             if spec.sources or spec.kinds:
                 # top_k 0: a set names no page size of its own.
-                source_filter.check_limits(top_k=0, sources=spec.sources, kinds=spec.kinds)
-                if active is None:
-                    active = await source_filter.active_sources(org, [namespace])
-                chosen = source_filter.select(active, sources=spec.sources, kinds=spec.kinds)
+                check_search_limits(top_k=0, sources=spec.sources, kinds=spec.kinds)
+                if found is None:
+                    found = await source_filter.selectable(org, [namespace])
+                chosen = source_filter.select(found, sources=spec.sources, kinds=spec.kinds)
         except ValidationError as e:
             e.extra["name"] = name
             raise
@@ -207,7 +209,8 @@ async def resolve(
     and `byte_cap` bytes as `encode` sends them. A set still reading after `timeout_s` is
     cancelled and keeps what it holds, `cut_off`; a set that raised fails the call with
     its error, and the others are cancelled. The namespace's source states are read
-    beside the sets."""
+    beside the sets: when every set filters by source, those of the sources they select
+    alone, as a search filtered by source lists them."""
     plan = await source_access.prepare(org, [namespace], keeps_stale=True)
     sets = {name: Collected() for name in checked}
     reads = {
@@ -221,8 +224,20 @@ async def resolve(
             org,
             [namespace],
             mirrors=plan.searched_sources,
+            selection=_selected(checked),
         )
     return Resolved(sets, sources, tally.counts(), plan.failed or plan.unread)
+
+
+def _selected(checked: Mapping[str, Checked]) -> SourceSelection | None:
+    """The sources the sets select, whose states alone judge them when every set filters
+    by source; None when one does not."""
+    chosen: list[KnowledgeSource] = []
+    for fields in checked.values():
+        if fields.chosen is None:
+            return None
+        chosen.extend(fields.chosen.sources)
+    return SourceSelection.of(chosen)
 
 
 async def _read_all(

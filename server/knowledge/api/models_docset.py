@@ -81,7 +81,7 @@ class DocSetSpec(ClosedModel):
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep documents of sources of these kinds; with `sources`, both must hold.
-    kinds: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep documents dated at or after this time, ISO 8601 with an offset, by `date`.
     since: AwareDatetime | None = None
     # Keep documents dated at or before this time, by `date`; one earlier than `since` is

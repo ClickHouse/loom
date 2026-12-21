@@ -34,6 +34,7 @@ from server.insights.domain import doc_sets as domain
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import doc_set_resolve as resolver
 from server.knowledge.app.coverage_sources import SourcesUnread
+from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.docset import DocSetRow
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
 from server.observability import problems
@@ -290,7 +291,7 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
     )
     reads: list[list[str]] = []
 
-    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+    async def selectable_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
         reads.append(namespaces)
         return [wiki, drive]
 
@@ -298,8 +299,10 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
         reads.append(namespaces)
         return {"ns": "mirror-1"}
 
-    monkeypatch.setattr(resolver.source_filter.store, "active_sources_in", active_sources_in)
-    monkeypatch.setattr(resolver.source_filter, "live_mirrors", live_mirrors)
+    monkeypatch.setattr(
+        resolver.source_filter.store, "selectable_sources_in", selectable_sources_in
+    )
+    monkeypatch.setattr(resolver.source_filter.mirrors, "live_mirrors", live_mirrors)
     specs = {
         "a": DocSetSpec(sources=["wiki"]),
         "b": DocSetSpec(kinds=["wiki"]),
@@ -708,6 +711,37 @@ def _resolve(specs: dict[str, str], timeout_s: float = 5.0) -> resolver.Resolved
             timeout_s=timeout_s,
         )
     )
+
+
+def test_the_coverage_lists_the_sources_the_sets_select_when_every_set_filters_by_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the source states judge sets that each filter by source by a source none
+    selects, or judge a set that reads every source by the selected ones alone."""
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="wiki", source_id="w")
+    drive = dataclasses.replace(wiki, name="drive", kind="drive", source_id="d")
+    plan = SimpleNamespace(searched_sources={}, failed=False, unread=False, marked=False)
+    monkeypatch.setattr(resolver.source_access, "prepare", _returns(plan))
+    monkeypatch.setattr(resolver, "_reads", lambda *_: None)
+    judged: list[Any] = []
+
+    async def beside(work: Any, org: str, namespaces: Any, **kw: Any) -> Any:
+        judged.append(kw["selection"])
+        return await work, []
+
+    monkeypatch.setattr(resolver.coverage_sources, "beside", beside)
+
+    def resolve(*chosen: SourceSelection | None) -> None:
+        checked = {f"s{i}": _checked(chosen=c) for i, c in enumerate(chosen)}
+        asyncio.run(
+            resolver.resolve(
+                "acme", "ns", checked, cap=1, byte_cap=1, encode=lambda r: (1, r), timeout_s=1
+            )
+        )
+
+    resolve(SourceSelection.of([wiki]), SourceSelection.of([drive]))
+    resolve(SourceSelection.of([wiki]), None)
+    assert judged[0].sources == (wiki, drive) and judged[1] is None
 
 
 def test_a_set_past_the_deadline_keeps_what_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:

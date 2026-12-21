@@ -96,13 +96,19 @@ async def _refuse_unknown(
             raise unknown_source("sources", index, nearest)
 
 
+async def selectable(org: str, readable: Sequence[str]) -> tuple[KnowledgeSource, ...]:
+    """Every active source of `readable`, each mirrored one homed in its namespace's live
+    mirror (`mirrors.homed_all`), for a caller that selects from them for several filters
+    (`select`) and reads them once."""
+    return await mirrors.homed_all(org, await store.selectable_sources_in(org, readable))
+
+
 def select(
     found: Sequence[KnowledgeSource], *, sources: Sequence[str], kinds: Sequence[str]
 ) -> SourceSelection:
-    """The sources of `found`, every readable active one, homed (`mirrors.homed_all`),
-    that `sources` and `kinds` name, as `resolve` selects them, for a caller that reads
-    them once for several filters. The first name of `sources` that none of `found` has
-    is refused, with the names close to it."""
+    """The sources of `found` (`selectable`) that `sources` and `kinds` name, as `resolve`
+    selects them. The first name of `sources` that none of `found` has is refused, with
+    the names close to it."""
     known = {s.name for s in found}
     for index, name in enumerate(sources):
         if name not in known:
@@ -114,4 +120,4 @@ def select(
     )
 
 
-__all__ = ["SourceSelection", "resolve", "select"]
+__all__ = ["SourceSelection", "resolve", "select", "selectable"]

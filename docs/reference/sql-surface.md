@@ -213,7 +213,8 @@ with the filters of a `knowledge.search` ordered by date (`query`, `match`, `con
 Loom resolves each set as the caller before the statement runs. A set holds the
 documents of the namespace, and the mirrored copies the caller may read, that a
 `knowledge.search` with the same filters and `order: "recent"` would list, newest first,
-each document once. It holds no text, only what names each document:
+each document once; a call that sends `include_per_item` `false` or `"own"` holds no
+mirrored copy in any set. It holds no text, only what names each document:
 
 | Column        | Type                 | Holds                                                      |
 | ------------- | -------------------- | ---------------------------------------------------------- |
