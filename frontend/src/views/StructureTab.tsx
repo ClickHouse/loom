@@ -31,7 +31,9 @@ import {
   registerOntologyTerm,
   registerRecordSchema,
   setProfileSchema,
+  STALE_STATES,
   type Category,
+  type ConfirmAnswer,
   type OntologyEntry,
   type OntologyStatus,
   type ProfileSchema,
@@ -42,6 +44,7 @@ import {
   type TypedRecord,
 } from "../api/structure";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
@@ -69,11 +72,12 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { RowMenu } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
 import { TermDialog, kindLabel, statusWord, termKey } from "../flows/TermDialog";
-import { docsCount, docsText, type DocsTextKey } from "../lib/docsText";
+import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
+import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
 
 /**
  * Settings → Structure: what a namespace declares about the shape of its memory. The
@@ -93,7 +97,10 @@ export function StructureTab() {
     <div className="max-w-4xl space-y-6">
       <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
       <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
-      <Vocabulary registerReason={why("namespace.register_ontology")} />
+      <Vocabulary
+        registerReason={why("namespace.register_ontology")}
+        confirmReason={why("namespace.confirm_ontology")}
+      />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -638,13 +645,25 @@ function ProfileSchemaPanel({ setReason, clearReason }: { setReason: Reason; cle
 
 // ─── Team vocabulary ───────────────────────────────────────────────────
 
-type Filter = "live" | "retired";
-const FILTERS: ChoiceOption<Filter>[] = [
+type Filter = "live" | "stale" | "retired";
+/** The filters, Possibly stale with its count. */
+const filters = (stale: number): ChoiceOption<Filter>[] => [
   { value: "live", label: docsText("ui.structure.filter.live") },
+  { value: "stale", label: docsText("ui.trust.possibly_stale", { n: fmtInt(stale) }) },
   { value: "retired", label: docsText("ui.structure.filter.retired") },
 ];
-/** The filter the address names (`?filter=retired`), else the default. */
-const filterOf = (value: string | null): Filter => (value === "retired" ? "retired" : "live");
+/** The filter the address names (`?filter=stale`, `?filter=retired`), else the default. */
+const filterOf = (value: string | null): Filter => (value === "stale" || value === "retired" ? value : "live");
+/** An accepted term a ref of which was renamed, changed or removed since it was confirmed. */
+const isStale = (e: OntologyEntry) => e.status === "accepted" && e.possibly_stale === true;
+
+/** The term confirmed last: its row keeps the sentence, and the commits it covers, until the
+ *  person's next action in the page reads the list again. */
+interface Settled {
+  key: string;
+  sentence: string;
+  commits: string[];
+}
 
 /** Find's comparison: case, `-`, `_` and spaces folded. */
 const findable = (text: string) => text.toLowerCase().replace(/[-_\s]+/g, "");
@@ -699,16 +718,21 @@ function DraftFromCode() {
 }
 
 /**
- * The team vocabulary: every term of every kind, the accepted and pending ones by default
- * and the retired and rejected ones under their own filter, which the address keeps. Find
- * narrows the rows by name and alias. The rows are one tab stop, drawn a step at a time;
- * a row's name opens TermDialog, and its button and menu change its status at once, a
- * retire or a reject with an Undo. When a row leaves the list under the focus, the focus
- * goes to the row after it, else the one before, else the heading.
+ * The team vocabulary: every term of every kind, the accepted and pending ones by default,
+ * the possibly stale and the retired and rejected ones under their own filters, which the
+ * address keeps. Find narrows the rows by name and alias. The rows are one tab stop, drawn a
+ * step at a time; a row's name opens TermDialog, and its button and menu change its status
+ * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
+ * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
+ * said in the list's status line and in the row, and the list is read again only at the
+ * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row, with the
+ * focus on it, and the address then drops the term. When a row leaves the list under the
+ * focus, the focus goes to the row after it, else the one before, else the heading (the
+ * filter, under Possibly stale).
  */
-function Vocabulary({ registerReason }: { registerReason: Reason }) {
+function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason; confirmReason: Reason }) {
   const identity = useIdentity();
-  const { data, error, refresh } = useSection<OntologyEntry[]>((signal) => listOntology(identity, { signal }));
+  const { data, setData, error, refresh } = useSection<OntologyEntry[]>((signal) => listOntology(identity, { signal }));
   const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
   const [find, setFind] = useState("");
   const query = findable(useDeferredValue(find).trim());
@@ -719,16 +743,29 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
   // The rows whose status write runs: a row takes one write at a time, the others stay free.
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const busy = useRef(new Set<string>());
+  // "What changed" opened or closed by hand, by term: open under Possibly stale otherwise.
+  const [disclosed, setDisclosed] = useState<Readonly<Record<string, boolean>>>({});
+  // The status line's sentence (a confirmation, a link to a term no longer flagged), kept
+  // until the next status replaces it: a re-read of the list does not.
+  const [notice, setNotice] = useState("");
+  const [settled, setSettled] = useState<Settled | null>(null);
+  // The term a worklist link opens at, until its row has the focus.
+  const linked = useUrlParam("term");
+  const landing = useRef<string | null>(null);
   const headingId = useId();
+  const filterBox = useRef<HTMLDivElement>(null);
   const entries = data ?? NO_TERMS;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
+  const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const rows = useMemo(() => {
     const listed =
       filter === "retired"
         ? entries.filter((e) => e.status === "tombstoned")
-        : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
+        : filter === "stale"
+          ? entries.filter((e) => isStale(e) || termKey(e) === settled?.key)
+          : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
     return query ? listed.filter((e) => found(e, query)) : listed;
-  }, [entries, filter, query]);
+  }, [entries, filter, query, settled]);
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
   const { shown, list, moreLabel, showMore } = useShowMore<OntologyEntry>(
@@ -747,9 +784,24 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
     latest.current = entries;
   }, [entries]);
 
+  // After a confirmation the list is read again at the person's next action in the page (a
+  // filter, Find, a row's button, Show more), never by a timer, so neither the sentence nor
+  // the focus is taken before it is read.
+  const settle = () => {
+    if (!settled) return;
+    setSettled(null);
+    refresh();
+  };
   const changeFilter = (next: Filter) => {
+    settle();
+    setNotice("");
     setFilter(next);
     setViewParam("filter", next === "live" ? null : next);
+  };
+  const changeFind = (text: string) => {
+    settle();
+    setNotice("");
+    setFind(text);
   };
 
   // The row the focus was last in, and its place: when a re-read takes it out from under
@@ -773,13 +825,80 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
     lastRow.current = null;
     if (document.activeElement && document.activeElement !== document.body) return;
     const open = TERM_ROWS.rows(list.current);
-    (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? heading())?.focus();
+    const filterChoice =
+      filter === "stale" ? filterBox.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') : null;
+    (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? filterChoice ?? heading())?.focus();
   }, [shown]);
+
+  // A worklist link: its filter, its row drawn past Show more with "What changed" open, and
+  // the focus on its open button (below); a term no longer under the filter is said so.
+  useEffect(() => {
+    if (!linked || data === null) return;
+    const next = filterOf(urlParam("filter"));
+    setFilter(next);
+    setFind("");
+    const target = data.find((e) => termKey(e) === linked && (next !== "stale" || isStale(e)));
+    if (!target) {
+      setNotice(docsText("ui.structure.no_longer_stale", { name: linked.slice(linked.indexOf("/") + 1) }));
+      setViewParam("term", null);
+      return;
+    }
+    landing.current = linked;
+    setReveal(linked);
+    setDisclosed((d) => ({ ...d, [linked]: true }));
+  }, [linked, data]);
+  // Once drawn, the linked row takes the focus, which makes it the list's current row, and
+  // the address drops the term, so a reload keeps the filter and moves the focus nowhere.
+  useLayoutEffect(() => {
+    const key = landing.current;
+    const open = key ? list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : null;
+    if (!open) return;
+    landing.current = null;
+    open.closest(".list-row")?.scrollIntoView?.({ block: "nearest" });
+    open.focus({ preventScroll: true });
+    setViewParam("term", null);
+  });
+
+  // The confirmed row's sentence takes the focus from the panel it replaces.
+  useLayoutEffect(() => {
+    if (settled) list.current?.querySelector<HTMLElement>("[data-settled]")?.focus();
+  }, [settled]);
+  const confirmed = (e: OntologyEntry, answer: ConfirmAnswer) => {
+    const key = termKey(e);
+    const sentence = docsText(answer.cleared === 1 ? "ui.structure.confirmed_one" : "ui.structure.confirmed", {
+      name: e.name,
+      n: fmtInt(answer.cleared),
+    });
+    // The count and the row's badge follow the answer at once; the row stays until the re-read.
+    setData(
+      (all) =>
+        all?.map((x) =>
+          termKey(x) === key
+            ? { ...x, refs: answer.refs, possibly_stale: answer.refs.some((r) => STALE_STATES.has(r.state)) }
+            : x,
+        ) ?? all,
+    );
+    setNotice(sentence);
+    setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
+  };
+  const changed = (status?: string) => {
+    if (status) setNotice(status);
+    refresh();
+  };
+  const toggle = (key: string) => {
+    settle();
+    setDisclosed((d) => ({ ...d, [key]: !(d[key] ?? filter === "stale") }));
+  };
+  const edit = (e: OntologyEntry) => {
+    settle();
+    setEditing(e);
+  };
 
   const act = useCallback(
     async (e: OntologyEntry, action: RowAction) => {
       const key = termKey(e);
       if (busy.current.has(key)) return;
+      settle();
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
@@ -815,7 +934,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh],
+    [identity, refresh, settle],
   );
 
   // "Open {other}" in the dialog's name check: an accepted or pending term opens in the
@@ -830,7 +949,25 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
     setReveal(termKey(other));
     setEditing(undefined);
   };
+  // A save that leaves the term possibly stale opens its "What changed", and the focus goes
+  // to its Still accurate when the dialog closes.
+  const toStill = useRef<string | null>(null);
+  const saved = (entry?: OntologyEntry | null) => {
+    refresh();
+    if (!entry?.possibly_stale) return;
+    const key = termKey(entry);
+    toStill.current = key;
+    setDisclosed((d) => ({ ...d, [key]: true }));
+  };
   const afterDialog = (ev: Event) => {
+    const still = toStill.current;
+    toStill.current = null;
+    const stillButton = still && list.current?.querySelector<HTMLElement>(`[data-still="${CSS.escape(still)}"]`);
+    if (stillButton) {
+      ev.preventDefault();
+      stillButton.focus();
+      return;
+    }
     const other = opened.current;
     opened.current = null;
     if (!other) return;
@@ -847,7 +984,9 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
       ? docsText("ui.structure.find_none", { text: find.trim() })
       : filter === "retired"
         ? docsText("ui.structure.empty_retired")
-        : docsText(registerReason ? "ui.structure.empty_viewer" : "ui.structure.empty");
+        : filter === "stale"
+          ? docsText("ui.structure.empty_stale")
+          : docsText(registerReason ? "ui.structure.empty_viewer" : "ui.structure.empty");
   return (
     <Panel>
       <SectionHeading
@@ -860,15 +999,17 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
       <p className="m-0 text-xs text-text-muted">{docsText("ui.structure.help")}</p>
       <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
         <div className="w-56">
-          <TextField id="structure-find" label={docsText("ui.structure.find")} value={find} onChange={setFind} />
+          <TextField id="structure-find" label={docsText("ui.structure.find")} value={find} onChange={changeFind} />
         </div>
-        <ChoiceGroup
-          inline
-          label={docsText("ui.structure.filter")}
-          value={filter}
-          onChange={changeFilter}
-          options={FILTERS}
-        />
+        <div ref={filterBox}>
+          <ChoiceGroup
+            inline
+            label={docsText("ui.structure.filter")}
+            value={filter}
+            onChange={changeFilter}
+            options={filters(staleCount)}
+          />
+        </div>
         <Unavailable reason={registerReason}>
           <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing(null)}>
             {docsText("ui.structure.add")}
@@ -877,8 +1018,12 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
         <DraftFromCode />
       </div>
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
+      {/* Until the list is drawn, the arrival of a worklist link waits for the term's row. */}
+      {linked && <span hidden data-focus-pending={`term:${linked}`} />}
+      {/* Each sentence its own node, so a list emptied under a kept sentence says only that. */}
       <p role="status" className="m-0 mt-2 text-sm text-text-muted">
-        {data !== null && rows.length === 0 ? empty : ""}
+        {notice && <span>{notice} </span>}
+        {data !== null && rows.length === 0 && <span>{empty}</span>}
       </p>
       {rows.length > 0 && (
         <p className="m-0 text-xs text-text-muted">
@@ -892,18 +1037,33 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
           {shown.map((e) => (
             <TermRow
               key={termKey(e)}
+              scope={identity}
               entry={e}
               namesakes={namesakes}
               registerReason={registerReason}
+              confirmReason={confirmReason}
               busy={busyKeys.has(termKey(e))}
-              onEdit={setEditing}
+              expanded={disclosed[termKey(e)] ?? filter === "stale"}
+              settled={settled?.key === termKey(e) ? settled : null}
+              onEdit={edit}
               onAct={act}
+              onToggle={toggle}
+              onConfirmed={confirmed}
+              onChanged={changed}
             />
           ))}
         </ul>
       </div>
       {moreLabel && (
-        <Button type="secondary" htmlType="button" className="mt-3" onClick={showMore}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          className="mt-3"
+          onClick={() => {
+            settle();
+            showMore();
+          }}
+        >
           {moreLabel}
         </Button>
       )}
@@ -913,7 +1073,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
           entry={editing}
           entries={entries}
           onClose={() => setEditing(undefined)}
-          onSaved={refresh}
+          onSaved={saved}
           onOpenOther={openOther}
           onCloseAutoFocus={afterDialog}
         />
@@ -922,27 +1082,48 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
   );
 }
 
-/** One term's row: its kind, name (the open button, which edits it), status and a
- *  relation's origin, inverse and last change; its description, usage notes, aliases and
- *  code refs in full; and the status changes its status allows: one inline, and a pending
- *  term's Reject in the row's menu, as every row list keeps one action beside its open
- *  button. */
+/** One term's row: its kind, name (the open button, which edits it), status, whether it is
+ *  possibly stale, and a relation's origin, inverse and last change; its description, usage
+ *  notes, aliases, last confirmation and code refs (each with its state) in full; a possibly
+ *  stale term's "What changed" panel, or the sentence of the confirmation that settled it;
+ *  and the status changes its status allows: one inline, and a pending term's Reject in the
+ *  row's menu, as every row list keeps one action beside its open button. */
 const TermRow = memo(function TermRow({
+  scope,
   entry: e,
   namesakes,
   registerReason,
+  confirmReason,
   busy,
+  expanded,
+  settled,
   onEdit,
   onAct,
+  onToggle,
+  onConfirmed,
+  onChanged,
 }: {
+  scope: { org: string; namespace: string };
   entry: OntologyEntry;
   namesakes: ReadonlySet<string>;
   registerReason: Reason;
+  confirmReason: Reason;
   busy: boolean;
+  /** "What changed" is open. */
+  expanded: boolean;
+  /** The confirmation of this term the page has not read the list again after. */
+  settled: Settled | null;
   onEdit: (e: OntologyEntry) => void;
   onAct: (e: OntologyEntry, action: RowAction) => void;
+  onToggle: (key: string) => void;
+  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer) => void;
+  onChanged: (status?: string) => void;
 }) {
   const name = e.name;
+  const key = termKey(e);
+  const panelId = useId();
+  const states = new Map((e.refs ?? []).map((r) => [r.declared, r]));
+  const confirmation = lastConfirmation(e.refs);
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
   const [action, label, named]: [RowAction, DocsTextKey, DocsTextKey] =
@@ -992,7 +1173,9 @@ const TermRow = memo(function TermRow({
             <button
               type="button"
               data-row-open=""
-              data-key={termKey(e)}
+              data-key={key}
+              // A worklist link's arrival focuses it, and Back returns to it.
+              data-focus-key={`term:${key}`}
               aria-label={docsText("ui.structure.edit", { name })}
               className="list-row-open min-w-0 break-all font-mono text-sm text-text"
               onClick={() => onEdit(e)}
@@ -1010,6 +1193,7 @@ const TermRow = memo(function TermRow({
           {e.status !== "accepted" && (
             <Badge text={statusWord(e)} state={e.status === "pending" ? "warning" : "neutral"} size="sm" />
           )}
+          {isStale(e) && <Badge text={docsText("ui.label.possibly_stale")} state="warning" size="sm" />}
           {relation && e.inverse && (
             <span className="font-mono text-xs text-text-muted">
               {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
@@ -1039,6 +1223,8 @@ const TermRow = memo(function TermRow({
             {docsText("ui.structure.row_aliases", { aliases: e.aliases.join(", ") })}
           </p>
         )}
+        {/* Kept when the term is flagged again, so its reviewer reads why it was last kept. */}
+        {confirmation && <p className="m-0 mt-1 break-words text-xs text-text-muted">{confirmedLine(confirmation)}</p>}
         {(e.code_refs.length > 0 || e.code_refs_hidden > 0) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {e.code_refs.length > 0 && (
@@ -1050,6 +1236,7 @@ const TermRow = memo(function TermRow({
                       shown={shown}
                       declared={e.code_refs_declared[i] ?? ""}
                       namesake={namesakes.has(refParts(shown).repo)}
+                      state={states.get(e.code_refs_declared[i] ?? "")}
                     />
                   </li>
                 ))}
@@ -1061,6 +1248,46 @@ const TermRow = memo(function TermRow({
               </span>
             )}
           </div>
+        )}
+        {settled ? (
+          // In place of the panel until the list is read again: the sentence takes the focus,
+          // and the commits, which a screen reader would spell out, sit outside it.
+          <div className="list-row-control mt-2">
+            <p data-settled="" tabIndex={-1} className="m-0 text-sm">
+              {settled.sentence}
+            </p>
+            {settled.commits.length > 0 && (
+              <p className="m-0 text-xs text-text-muted">
+                {docsText("ui.structure.commits_read", { commits: settled.commits.join(", ") })}
+              </p>
+            )}
+          </div>
+        ) : (
+          isStale(e) && (
+            <div className="list-row-control mt-2">
+              <Button
+                type="secondary"
+                htmlType="button"
+                iconLeft={expanded ? "chevron-down" : "chevron-right"}
+                aria-expanded={expanded}
+                aria-controls={expanded ? panelId : undefined}
+                aria-label={docsText("ui.structure.what_changed_named", { name })}
+                onClick={() => onToggle(key)}
+              >
+                {docsText("ui.structure.what_changed")}
+              </Button>
+              {expanded && (
+                <StaleTermPanel
+                  id={panelId}
+                  scope={scope}
+                  entry={e}
+                  roleReason={confirmReason}
+                  onConfirmed={onConfirmed}
+                  onChanged={onChanged}
+                />
+              )}
+            </div>
+          )
         )}
       </ListRow>
     </li>

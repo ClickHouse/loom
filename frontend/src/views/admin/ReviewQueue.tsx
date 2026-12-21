@@ -240,6 +240,7 @@ export const OTHER_KINDS = [
   "user_contradicted",
   "evidence_changed",
   "stale_section",
+  "stale_term",
   "stale_verification",
   "review",
   "suite_draft",

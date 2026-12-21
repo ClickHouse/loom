@@ -3,6 +3,7 @@
 import { post } from "../api";
 import type { Coverage, Identity, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
+import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
 
 type Scope = Pick<Identity, "org" | "namespace">;
@@ -211,6 +212,37 @@ export const SEED_RELATIONS: readonly string[] = [
 
 export type OntologyStatus = "accepted" | "pending" | "tombstoned";
 
+/** A code ref's state as the last check read it; `unresolved` is served to an admin only. */
+export type RefState = "pending" | "current" | "renamed" | "changed" | "missing" | "unresolved";
+
+/** The states that make a term possibly stale. */
+export const STALE_STATES: ReadonlySet<RefState> = new Set(["renamed", "changed", "missing"]);
+
+/** One code ref of an accepted term, in a repository the caller can read, with its state
+ *  (`server/identity/api/models_namespace_catalog.py::_OntologyRef`). */
+export interface OntologyRef {
+  /** `<owner/name>:<path>[#<Symbol>]`. */
+  ref: string;
+  /** The same ref in id form, as `code_refs_declared` holds it. */
+  declared: string;
+  state: RefState;
+  /** Where the code is now when it moved or was renamed, in the form of `ref`; "" otherwise. */
+  now: string;
+  /** A changed ref's kind of change; "" in any other state. */
+  change: "" | "signature" | "members" | "columns";
+  /** A stale ref's newest change commit, in full; "" otherwise. */
+  commit: string;
+  signature_before: string;
+  signature_now: string;
+  /** A members or columns change: the line of each direct member or column, before and now. */
+  members_before: string[];
+  members_now: string[];
+  /** The ref's last confirmation; "" and null when it was never confirmed. */
+  confirmed_by: string;
+  confirmed_at: string | null;
+  confirmed_note: string;
+}
+
 export interface OntologyEntry extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
@@ -241,6 +273,15 @@ export interface OntologyEntry extends Partial<RelationFields> {
   transitive: boolean;
   /** Tombstoned and never accepted: restored as pending, not accepted. */
   rejected: boolean;
+  /** An accepted term's readable refs with their states, in the order of `code_refs`. Unset,
+   *  as the two flags below, from a server that does not follow refs. */
+  refs?: OntologyRef[];
+  /** A ref is renamed, changed or missing since the term was accepted or last confirmed,
+   *  a ref the caller cannot read included. */
+  possibly_stale?: boolean;
+  /** One of those refs is in a repository the caller cannot read: a confirm by them is
+   *  refused. */
+  stale_hidden?: boolean;
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -338,6 +379,51 @@ export async function registerOntologyTerm(
     { ...scope(id), kind: term.kind, name: term.name, description, cardinality, status, ...fields },
   );
   return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
+}
+
+/** What a confirmation answers: whether anything was flagged, the change commits it covers
+ *  (in full), how many refs it cleared and the term's refs as they now stand. */
+export interface ConfirmAnswer {
+  confirmed: boolean;
+  commits: string[];
+  cleared: number;
+  refs: OntologyRef[];
+}
+
+/** A confirmation's 503 while a check of a repository the term refers to holds it. */
+export const isRepositoryBusy = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === 503 && e.detail.reason === "repository_busy";
+
+/** How many seconds a busy answer asks to wait. */
+export const busyWaitS = (e: ApiError) => Number(e.detail.retry_after_s) || e.retryAfter || 10;
+
+/** POST /v1/namespace.confirm_ontology: records that a possibly stale term still matches its
+ *  code, at `seenCommits`, the change commits the person read. A check holds a repository for
+ *  one short slice at a time, so a busy answer is sent once more after the wait it names,
+ *  `onBusy` told first; a second busy answer throws. */
+export async function confirmOntology(
+  id: Scope,
+  term: Pick<OntologyEntry, "kind" | "name">,
+  seenCommits: string[],
+  note: string,
+  onBusy: (e: ApiError) => void = () => {},
+): Promise<ConfirmAnswer> {
+  const send = () =>
+    post<ConfirmAnswer>("/v1/namespace.confirm_ontology", {
+      ...scope(id),
+      kind: term.kind,
+      name: term.name,
+      seen_commits: seenCommits,
+      note,
+    });
+  try {
+    return await send();
+  } catch (e) {
+    if (!isRepositoryBusy(e)) throw e;
+    onBusy(e);
+    await new Promise((resolve) => setTimeout(resolve, busyWaitS(e) * 1000));
+    return send();
+  }
 }
 
 // ===== Code ref suggestions =====

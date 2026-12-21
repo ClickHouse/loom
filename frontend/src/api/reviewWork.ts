@@ -16,6 +16,7 @@ export const REVIEW_KINDS = [
   "evidence_changed",
   "upstream_changed",
   "stale_section",
+  "stale_term",
   "report",
   "stale_verification",
   "review",

@@ -327,10 +327,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
-        "namespace.confirm_ontology": (
-            f"{NOT_YET_IN_DASHBOARD}: Settings → Structure, Still accurate on a possibly stale "
-            "term; `loom ontology confirm` calls it meanwhile"
-        ),
         "knowledge.catalog": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
             "lists sources through knowledge.source.list"
