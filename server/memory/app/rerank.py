@@ -471,11 +471,8 @@ async def _rerank_with_builtin_local(
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     timeout = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     deadline = called + (timeout if left_s is None else min(timeout, left_s))
-    # A head cut short goes to `budget_cut` when `left_s`, the request's own deadline, set
-    # the inference's end (`local_rerank.inference_end`), before the timeout and the
-    # caller's fixed cut less CUT_RESERVE_S: that end alone is the request's budget at
-    # work. A search whose checks took the time names the timeout when it set the end,
-    # else the caller's cut.
+    # a search whose checks spent its time names the end they ran into: the timeout's, else
+    # the caller's cut
     end = local_rerank.inference_end(deadline)
     budget = budget_cut if left_s is not None and left_s < timeout and end == deadline else None
     spent = (

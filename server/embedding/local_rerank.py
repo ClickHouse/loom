@@ -126,9 +126,10 @@ def inference_end(deadline: float) -> float:
     """The loop time an inference that must end by `deadline` is fitted, judged and stopped
     by: `deadline`, or the caller's fixed cut (`cut_deadline.fixed_at`) less CUT_RESERVE_S
     when that is sooner. The reserve is the slot wait's own: the steps after the rerank
-    still run before the cut. HANDOFF_S is then kept before this end as before any other.
-    A moving cut (`search.query`'s sections) bounds only the wait: the caller's own
-    provider waits meanwhile can move it out (`BudgetDeadline`)."""
+    still run before the cut. The head is fitted, and the run stopped, HANDOFF_S before this
+    end (`_Turns.fits`, `LocalReranker.scores`). A moving cut (`search.query`'s sections)
+    bounds only the wait: the caller's own provider waits meanwhile can move it out
+    (`BudgetDeadline`)."""
     return min(deadline, cut_deadline.fixed_at() - CUT_RESERVE_S)
 
 
