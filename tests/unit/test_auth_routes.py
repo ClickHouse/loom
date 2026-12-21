@@ -163,7 +163,52 @@ _WHOAMI_KEYS = {
     "iat",
     "effective_subject",
     "impersonated_by",
+    "bot_flags",
 }
+
+
+def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami echoes the token's claim as `bot_flags`, which is always the
+    fleet's state, or lists a bot token's flags in another shape than `bots.list`."""
+    from server.auth import bot_flags
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
+    assert body["bot_flags"] == "pending" and "flags" not in body
+    claim = {"grants_only": True, "grants_only_max_role": "writer"}
+    for flags in (None, claim):
+        token = mint_token(
+            subject="sa:triage", org="o", namespaces=["n"], roles=["admin"], bot_flags=flags
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        body = _client().get("/v1/whoami", headers=headers).json()
+        assert body["bot_flags"] == "pending"
+        assert body["flags"] == bot_flags.flags_out(bot_flags.from_claim(flags), row=False)
+        assert "delegation" not in body["flags"]
+    assert body["flags"]["grants_only"] is True
+    assert body["flags"]["grants_only_max_role"] == "writer"
+    assert set(body) == _WHOAMI_KEYS | {"flags"}
+
+
+@pytest.mark.parametrize(
+    "claim", [{"read_only": True}, {"acting_for": "strict"}, {"require_audience": True}]
+)
+def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
+    monkeypatch: pytest.MonkeyPatch, claim: dict[str, object]
+) -> None:
+    """Fails when a bot token carrying a flag this build cannot enforce is answered as a
+    good token, or refused in a way the client would drop it for."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="sa:triage", org="o", namespaces=["n"], roles=["viewer"], bot_flags=claim
+    )
+    r = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
 
 
 class _Counter:

@@ -11587,6 +11587,11 @@ fn ops_capabilities() {
         serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
         "ops.capabilities:access_lists"
     );
+    assert_eq!(
+        encoded["bot_flags"],
+        serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
+        "ops.capabilities:bot_flags"
+    );
 }
 #[test]
 fn ops_health() {

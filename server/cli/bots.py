@@ -194,7 +194,7 @@ def _drop(key_file: str | None) -> None:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    from server.auth import machines
+    from server.auth import bot_flags, machines
 
     async def _run(ch: Any) -> int:
         for r in await machines.listed():
@@ -205,7 +205,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            shown = " + ".join(proofs) + limit
+            flags = bot_flags.label(bot_flags.from_row(r))
+            shown = " + ".join(proofs) + limit + f"  {flags}" * bool(flags)
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

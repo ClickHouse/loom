@@ -60,6 +60,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
+- N reports `bot_flags: pending`; a bot N-1 registers is listed by N with every flag at
+  its default and an empty label, and N replaces it, as N refuses a replace only over a
+  row that carries a flag (the bot part noted, not judged, beside a base build that
+  registers no such bot);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -585,7 +589,11 @@ class StoreRows:
         sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
 
 
-def mint(org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version") -> str:
+def mint(
+    org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version", person: bool = False
+) -> str:
+    """A token every build verifies; `person`: a person's, which the admin routes that
+    make lasting credentials require."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -598,6 +606,7 @@ def mint(org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-versio
         roles=[role],
         ttl_seconds=3600,
         secret=JWT_SECRET,
+        is_service_account=not person,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -666,6 +675,7 @@ class Scenario:
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
+        self.bot_rows_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1631,6 +1641,40 @@ class Scenario:
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
+
+    def bot_rows_across(self) -> None:
+        """A bot N-1 registers reads on N as an unflagged bot, and N replaces it, as it
+        refuses to replace only a bot whose row carries a flag; N reports bot flags
+        `pending`, since it enforces only `grants_only`. A base build that registers no
+        such bot is noted, not judged."""
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        name = f"gate-bot-{uuid.uuid4().hex[:8]}"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{self.ident['namespace']}=viewer"],
+            "generate_key": True,
+        }
+        try:
+            self.call("N-1", "admin/bots.create", bot, operator)
+        except AssertionError as refusal:
+            print(f"  note  N-1 registers no such bot ({str(refusal).partition(chr(10))[0][:200]})")
+            return
+        listed = self.call("N", "admin/bots.list", {}, operator)
+        row = next((b for b in listed.get("bots", []) if b.get("name") == name), {})
+        flags = row.get("flags") or {}
+        unflagged = (
+            not any(flags.get(f) for f in ("read_only", "grants_only", "require_audience"))
+            and flags.get("acting_for") == "attribution"
+            and flags.get("unknown") == []
+            and row.get("label") == ""
+        )
+        self.check(bool(row) and unflagged, "N reads N-1's bot as unflagged")
+        replaced = self.call("N", "admin/bots.create", {**bot, "replace": True}, operator)
+        self.check(bool(replaced), "N replaces N-1's unflagged bot")
+        self.call("N", "admin/bots.disable", {"name": name}, operator)
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

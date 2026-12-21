@@ -1190,6 +1190,9 @@ def _init_assistant_instruments(meter: Any) -> None:
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
+# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
+# missing namespace (server/auth/bot_flags.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1198,6 +1201,9 @@ AUTH_REFUSAL_REASONS = (
     "invalid",
     "unavailable",
     "authorized_party",
+    "bot_flags_pending",
+    "grants_only",
+    "grants_only_read",
 )
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.

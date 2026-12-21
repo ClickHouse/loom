@@ -30,6 +30,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
 | `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted host is logged and sent), `pending` (enforce is set but a live process runs a release without the check) or `enforced` (such a call is refused… |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
+| `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; registering a read-only, grants-only or strict bot waits for `enforced`. |
 
 ## `ops.health`
 

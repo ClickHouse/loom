@@ -1278,6 +1278,24 @@ subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
 `sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
 not reach. The listing shows no grant and nothing the namespace holds.
 
+A bot's row also holds its flags (`server/auth/bot_flags.py`), each "no flag" by default.
+The narrowing flags (`read_only`, `grants_only` with its `grants_only_max_role`,
+`acting_for: strict`, `require_audience`) are copied into the bot's tokens as the
+`bot_flags` claim, and only when one is set, so an unflagged bot's token carries no new
+claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
+`redirect_uris`, `reads_as`, `audience_groups`) never enter a token: a build that does not
+know a claim key refuses the token, so a claim names only what every serving build reads.
+A build serves a flag only where it enforces it, so a replica never serves a bot wider
+than its flags. This one enforces `grants_only`: before anything is read or provisioned
+for the call, a grants-only bot's content read is refused in the words of a namespace that
+does not exist, with no reason, join hint or next step that would tell the two apart, and
+any other op, and any route outside the op endpoint, 403 `grants_only`. It refuses every
+other flag, and a claim key or value it cannot read, when the token is authenticated: 503
+`AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which
+a replica that enforces the flag serves. No input sets a flag yet, so `ops.capabilities`
+and `/v1/whoami` report `bot_flags: pending`, and a replace of a bot whose row carries one
+is refused rather than writing it unflagged.
+
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
 approved readers need no second token. A soft-deleted one is named only where the grant is

@@ -18831,6 +18831,7 @@ export interface OpsCapabilitiesOutput {
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
   access_lists?: "pending" | "enforced";
+  bot_flags?: "pending" | "enforced";
 }
 
 export interface OpsHealthInput {

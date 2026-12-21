@@ -11410,6 +11410,15 @@ pub enum OpsCapabilitiesOutputAccessLists {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputBotFlags {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -11429,6 +11438,8 @@ pub struct OpsCapabilitiesOutput {
     pub egress: OpsCapabilitiesOutputEgress,
     #[serde(default = "default_ops_capabilities_output_access_lists")]
     pub access_lists: OpsCapabilitiesOutputAccessLists,
+    #[serde(default = "default_ops_capabilities_output_bot_flags")]
+    pub bot_flags: OpsCapabilitiesOutputBotFlags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114790,6 +114801,9 @@ fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_ops_capabilities_output_access_lists() -> OpsCapabilitiesOutputAccessLists {
+    serde_json::from_str("\"pending\"").expect("schema default")
+}
+fn default_ops_capabilities_output_bot_flags() -> OpsCapabilitiesOutputBotFlags {
     serde_json::from_str("\"pending\"").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {

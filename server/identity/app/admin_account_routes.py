@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, machines, oauth, revocation, subject_revocation
+from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
@@ -341,7 +341,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/bots.list")
 async def bots_list(info: Admin) -> dict[str, Any]:
     """The registered bots of the orgs the caller may read: each bot's namespaces and
-    roles, key or issuer, and limits.
+    roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect
+    URIs.
 
     An org in which the subject the token acts for is refused lists no bot, as if it
     held none; a decision that cannot be read in one org answers 503. A listed bot is
@@ -371,9 +372,12 @@ async def bots_list(info: Admin) -> dict[str, Any]:
                 "max_agents": int(r["max_agents"]),
                 "max_access_token_s": int(r["max_access_token_s"]),
                 "platform_admin": bool(r.get("platform_admin", 0)),
+                "flags": bot_flags.flags_out(flags, row=True),
+                "label": bot_flags.label(flags),
+                "redirect_uris": list(flags.redirect_uris),
                 "updated_by": r["updated_by"],
             }
-            for r in rows
+            for r, flags in ((r, bot_flags.from_row(r)) for r in rows)
         ]
     }
 

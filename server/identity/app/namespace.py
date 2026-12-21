@@ -53,7 +53,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, PUBLIC
 from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
     NamespaceBrowseInput,
@@ -871,6 +871,15 @@ async def _write_registered(
     )
 
 
+def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
+    """No account takes the reserved name `public` as its owner. One that holds it
+    already, from before it was reserved, keeps it while its stored owner is sent back."""
+    if owner.strip().lower() == PUBLIC and owner != str((existing or {}).get("owner_email") or ""):
+        raise ValidationError(
+            "'public' is a reserved name: pick a different owner", reason="public_reserved"
+        )
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -914,6 +923,7 @@ async def handle_namespace_register(
                 )
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
+        _refuse_public_owner(input.owner_email, existing)
 
         # A previewed change (the attribution opt-out list) is planned before anything is
         # judged or written: its dry run, or a call sent without the dry run's value,

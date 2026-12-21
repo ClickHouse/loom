@@ -18,6 +18,17 @@ log = logging.getLogger(__name__)
 
 # The upgrade's one-time step that fills the table (`machines.copy_step`).
 STEP = "table_copied:machine_identities"
+# The bot's flags and attributes (server/auth/bot_flags.py): booleans, words and lists.
+_FLAG_BOOLS = ("read_only", "grants_only", "require_audience", "public_client")
+_FLAG_LISTS = ("redirect_uris", "reads_as", "audience_groups")
+FLAG_COLUMNS = (
+    *_FLAG_BOOLS,
+    "grants_only_max_role",
+    "acting_for",
+    "delegation",
+    "client_id_url",
+    *_FLAG_LISTS,
+)
 COLUMNS = (
     "org",
     "name",
@@ -35,6 +46,7 @@ COLUMNS = (
     "max_agents",
     "platform_admin",
     "max_access_token_s",
+    *FLAG_COLUMNS,
 )
 _SELECT = f"SELECT {', '.join(COLUMNS)} FROM loom.machine_identities"
 
@@ -93,7 +105,8 @@ async def listed() -> list[dict[str, Any]]:
     rows = await pg.fetch(
         "SELECT name, org, ns_roles, public_keys <> '' AS has_key, issuer, audience, claims, "
         "agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, platform_admin, "
-        "active, updated_by, updated_at FROM loom.machine_identities ORDER BY name"
+        f"{', '.join(FLAG_COLUMNS)}, active, updated_by, updated_at "
+        "FROM loom.machine_identities ORDER BY name"
     )
     return [dict(r) for r in rows]
 
@@ -128,6 +141,9 @@ def _columns(row: dict[str, Any]) -> dict[str, Any]:
         "max_agents": int(row["max_agents"]),
         "platform_admin": bool(row["platform_admin"]),
         "max_access_token_s": int(row["max_access_token_s"]),
+        # A ClickHouse row holds UInt8 flags, which a Postgres boolean takes as bool.
+        **{c: bool(row[c]) for c in _FLAG_BOOLS},
+        **{c: [str(v) for v in row[c]] for c in _FLAG_LISTS},
     }
 
 

@@ -374,10 +374,12 @@ async def forbidden_result(
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
     unknown name) has no op to name: the gate's words alone."""
-    from server.auth import authz
+    from server.auth import authz, bot_flags
 
-    # A refused subject names its reason on every tool, as on HTTP.
-    subject = {"reason": err.reason} if isinstance(err, authz.ActedForRefused) else {}
+    # A refused subject, and a grants-only bot's op, name their reason on every tool, as
+    # on HTTP.
+    reason = err.reason if isinstance(err, authz.ActedForRefused) else bot_flags.said_reason(err)
+    subject = {"reason": reason} if reason else {}
     if op is None:
         said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE, **subject}
         return {
@@ -385,8 +387,8 @@ async def forbidden_result(
             "isError": True,
             "structuredContent": said,
         }
-    # A refused subject is no index's refusal, as on HTTP.
-    if ar.is_plane_op(op.name) and ns and not isinstance(err, authz.ActedForRefused):
+    # Neither is an index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not reason:
         # One answer whether or not the check ran, as the namespace screen gives. Above
         # viewer the gate's note is told where the caller reads the index, as on HTTP.
         refused = err if isinstance(err, PermissionError) else None

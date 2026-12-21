@@ -12805,7 +12805,6 @@ in ClickHouse as before.
      reconcile pass repairs what N-1 changed meanwhile.
      `tests/unit/test_ontology_refs_reconcile.py` checks the gate and the repair; the
      mixed-version gate does not check this rule.
-
 589. **A worker field profile** (`fields` in a read mapping, a resource profile's `read`
      and a table profile; the counts `fields_dropped`, `redactions_domain`,
      `redactions_mask`, `redactions_drop`, `profile_refused` and `over_cap_moved` and
@@ -12860,6 +12859,32 @@ in ClickHouse as before.
      it moved to, and `source_worker/tests/test_mcp_client.py` and
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
+
+590. **A bot's flags are stored, copied into its tokens and refused where they are not
+     enforced** (`318_bot_flags.sql` and `pg_migrations/139_bot_flags.sql`): the
+     migrations add the flag columns of `loom.machine_identities` in ClickHouse and
+     Postgres, each defaulting to "no flag", so a row N-1 writes reads as an unflagged
+     bot, its state before flags existed. N carries the columns on every write of a bot
+     row and refuses to replace a bot whose row carries one, which no input of N sets.
+     N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
+     when one is set, so an unflagged bot's token is the same on both builds and either
+     serves the other's. N serves a grants-only token (`grants_only`) by refusing its
+     content reads as missing namespaces and every other call, and refuses a token with
+     any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
+     (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
+     `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
+     columns: under the Postgres authority its save updates only the columns it knows,
+     so a flag survives it, and its move of a bot to another org writes the defaults,
+     which is safe because no build sets a flag before every replica enforces it. A
+     build without these columns must never serve while a flagged bot exists, so a
+     rollback past N waits until no bot row carries a flag. N also reserves the grant
+     subject `public` for writes: it writes no grant under it, refuses it as a token's or
+     an acted-for subject, and gives no new account that handle. N-1 may still store a
+     grant under `public` during the rollout; both builds read such a row as its
+     account's own grant through the directory tie, so the gate, a revoke and erasure
+     agree on it whichever build serves. `tests/unit/test_bot_flags.py` and
+     `tests/integration/test_bot_flags.py` check the refusals; the mixed-version gate
+     checks that the base's bot rows read unflagged.
 
 ## What checks them
 

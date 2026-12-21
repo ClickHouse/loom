@@ -612,7 +612,34 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
+        # No input sets a flag yet (server/auth/bot_flags.py).
+        "read_only": False,
+        "grants_only": False,
+        "grants_only_max_role": "",
+        "acting_for": "",
+        "require_audience": False,
+        "delegation": "",
+        "public_client": False,
+        "client_id_url": "",
+        "redirect_uris": [],
+        "reads_as": [],
+        "audience_groups": [],
     }
+
+
+def _refuse_dropping_flags(existing: machines.Machine) -> None:
+    """Refuse to replace a bot whose row carries a flag or an attribute: this build
+    cannot set one, so the replace would drop it and serve the bot wider."""
+    from server.auth import bot_flags
+
+    flags = bot_flags.from_row(existing)
+    if flags.any_set():
+        named = sorted(flags.attributes() | set(flags.unknown))
+        held = ", ".join(filter(None, [bot_flags.label(flags), *named]))
+        raise ValueError(
+            f"bot {existing['name']!r} carries flags or attributes this build cannot set "
+            f"({held}); replace it from a build that sets them, or disable it"
+        )
 
 
 def _wanted_claims(claims: list[str]) -> dict[str, str]:
@@ -764,6 +791,8 @@ async def _save_checked(
             existing = live or await machines.get(name, active_only=False)
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
+            if existing is not None:
+                _refuse_dropping_flags(existing)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:

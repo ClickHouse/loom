@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse
 
 from server.auth import authz, org_scim_tokens, scim
 from server.auth.bearer import bearer_token
+from server.auth.bot_flags import NOT_ON_ROUTE, BotFlagRefusal
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
@@ -109,6 +110,10 @@ async def _caller(request: Request) -> _Caller:
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
+    if auth.bot_flags.grants_only:  # its grants change through the grant ops alone
+        flagged = BotFlagRefusal(NOT_ON_ROUTE, reason="grants_only")
+        record_auth_refusal(flagged, transport="scim")
+        raise ScimError(403, NOT_ON_ROUTE)
     # Groups decide who holds a group's grants: only an org admin's token its principal
     # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
     if not authz.org_reach(auth, auth.org) or is_end_user(auth):

@@ -1323,7 +1323,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "branch, keyed by org + code namespace; no memory row, no user axis."
     ),
     "loom.revoked_tokens": "auth plane: revoked JWT ids.",
-    "loom.machine_identities": "auth plane: registered bots and their public keys; no memory.",
+    "loom.machine_identities": (
+        "auth plane: registered bots, their public keys, flags, redirect URIs and identity "
+        "and group labels; no memory."
+    ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (

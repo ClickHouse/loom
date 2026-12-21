@@ -200,6 +200,18 @@ def test_a_token_that_is_not_one_org_s_admin_signed_in_itself_is_refused(
     assert c.get("/scim/v2/Groups").status_code == 403
 
 
+def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
+    """Fails when a grants-only bot, an org admin by its claim, changes who holds a group's
+    grants outside the grant ops."""
+    c = _client()
+    claim = {"grants_only": True, "grants_only_max_role": "viewer"}
+    token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, bot_flags=claim)
+    c.headers["Authorization"] = "Bearer " + token
+    refused = c.get("/scim/v2/Groups")
+    assert refused.status_code == 403
+    assert "grants-only bot" in refused.text
+
+
 def test_the_group_routes_served() -> None:
     from fastapi.routing import APIRoute
 

@@ -88,6 +88,19 @@ class Machine(TypedDict):
     # Its tokens carry the platform_admin role, which spans every org; such a
     # bot names no namespace and tells no agents apart (`account_admin.bot_from`).
     platform_admin: bool
+    # Its flags and attributes (server/auth/bot_flags.py), each "no flag" by default: the
+    # narrowing flags its tokens carry, and the attributes only its row holds.
+    read_only: bool
+    grants_only: bool
+    grants_only_max_role: str  # '' reads as viewer
+    acting_for: str  # '' reads as attribution
+    require_audience: bool
+    delegation: str
+    public_client: bool
+    client_id_url: str
+    redirect_uris: list[str]
+    reads_as: list[str]
+    audience_groups: list[str]
 
 
 async def platform_admin_tokens_ready(ch: Any) -> bool:
@@ -206,6 +219,18 @@ def _machine(row: dict[str, Any]) -> Machine:
         "max_agents": int(row["max_agents"]),
         "max_access_token_s": int(row["max_access_token_s"]),
         "platform_admin": bool(row.get("platform_admin", 0)),  # a row of a build before it
+        # Read from a ClickHouse row (UInt8, arrays) or a Postgres one (boolean, text[]).
+        "read_only": bool(row.get("read_only", 0)),
+        "grants_only": bool(row.get("grants_only", 0)),
+        "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
+        "acting_for": str(row.get("acting_for") or ""),
+        "require_audience": bool(row.get("require_audience", 0)),
+        "delegation": str(row.get("delegation") or ""),
+        "public_client": bool(row.get("public_client", 0)),
+        "client_id_url": str(row.get("client_id_url") or ""),
+        "redirect_uris": [str(u) for u in row.get("redirect_uris") or ()],
+        "reads_as": [str(label) for label in row.get("reads_as") or ()],
+        "audience_groups": [str(g) for g in row.get("audience_groups") or ()],
     }
 
 
@@ -312,8 +337,8 @@ async def listed() -> list[dict[str, Any]]:
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
             f"agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, "
-            f"platform_admin, active, updated_by, updated_at FROM {TABLE} FINAL "
-            "ORDER BY name"
+            f"platform_admin, {', '.join(pg_machines.FLAG_COLUMNS)}, active, updated_by, "
+            f"updated_at FROM {TABLE} FINAL ORDER BY name"
         )
 
 

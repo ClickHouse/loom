@@ -200,6 +200,20 @@ def _private_status(result: Any) -> str:
     return status if isinstance(status, str) and status in PRIVATE_STATUSES else ""
 
 
+def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict[str, str]:
+    """A failed call's error, bounded: its class, its message where kept, and a refusal's
+    label of its own (a grants-only bot's, `bot_flags`)."""
+    from server.observability.event_args import bounded_error
+
+    cls, message = bounded_error(error)
+    out = {"error_class": cls}
+    if message and keep_error_message:
+        out["error"] = message
+    if refusal := getattr(error, "ledger_refusal", None):
+        out["refusal"] = str(refusal)
+    return out
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -268,7 +282,7 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import bounded_error, project_args, project_result
+    from server.observability.event_args import project_args, project_result
     from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
@@ -320,10 +334,7 @@ def emit_agent_event(
     if private_status:
         args["out_status"] = private_status
     if not success and error is not None and not private:
-        _cls, _msg = bounded_error(error)
-        args["error_class"] = _cls
-        if _msg and keep_error_message:
-            args["error"] = _msg
+        args.update(_error_args(error, keep_error_message=keep_error_message))
     trace_id = current_trace_id()
     attribution = _attribution_fields(raw_args, consumer, traffic_class)
     if subject is None:

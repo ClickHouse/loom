@@ -166,3 +166,52 @@ def test_bot_list_shows_a_shorter_maximum_apart_from_the_proofs(monkeypatch, cap
     hourly, brief = capsys.readouterr().out.splitlines()
     assert hourly.endswith(" key") and "max access token" not in hourly
     assert brief.endswith(" key  max access token 600 s")
+
+
+def test_bot_list_words_a_bots_flags_after_its_proofs(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "writer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "plain"}, row | {"name": "granter", "grants_only": 1}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    plain, granter = capsys.readouterr().out.splitlines()
+    assert plain.endswith(" key")
+    assert granter.endswith(" key  grants only (max viewer)")
+
+
+def test_a_replace_over_a_flagged_bot_saves_nothing(monkeypatch, tmp_path, capsys) -> None:
+    """Fails when this build replaces a bot whose row carries a flag it cannot set: the
+    replace would write it unflagged and serve it wider."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import machines, revocation
+    from server.identity.store import namespaces
+
+    flagged: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "viewer")]}
+    flagged |= {"grants_only": True, "reads_as": ["support"], "public_keys": "", "active": True}
+    saved: dict[str, Any] = {"triage": flagged}
+    writes: list[Any] = []
+
+    async def get(name: str, *, active_only: bool = True) -> Any:
+        return saved.get(name)
+
+    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        writes.append(m)
+
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", save)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    key = tmp_path / "bot.pem"
+    args = _args(key)
+    args.replace = True
+    assert bots._cmd_create(args) == 2
+    assert writes == [] and not key.exists()
+    said = capsys.readouterr().err
+    assert "carries flags or attributes this build cannot set" in said
+    assert "grants only (max viewer), reads_as" in said

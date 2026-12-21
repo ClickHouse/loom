@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from server.auth import org_host, sharing
 from server.auth.directory import ClassificationUnavailable, directory
@@ -364,14 +364,16 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     for email in {s.lower() for s in spellings if "@" in s}:
         if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
-    if bot and await _remembered(("bot", bot), _bot_ended):
-        raise ActedForRefused(_ACTED_FOR_NO_BOT)
+    if bot:
+        if await remembered(("bot", bot), _bot_ended):
+            raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
 
-# (kind, key) -> ended, kept grant_cache_ttl_seconds from its read's start: a SCIM
-# deactivation, or a bot created or disabled, by another process reaches this one within
-# that, and one written here drops its entry (`forget_ended`).
-_ENDED: TtlCache[tuple[Hashable, ...], bool] = TtlCache(
+# (kind, key) -> its answer (whether it ended, or a bot's flags), kept
+# grant_cache_ttl_seconds from its read's start: a SCIM deactivation, or a bot created,
+# changed or disabled, by another process reaches this one within that, and one written
+# here drops its entry (`forget_ended`). A kind has one read, so its key holds one type.
+_ENDED: TtlCache[tuple[Hashable, ...], object] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.ended", maxsize=10_000
 )
 # Forgets so far, so a read one overtook is not kept: per org for the org's person
@@ -382,7 +384,7 @@ _epoch = 0
 # key -> (the read in flight, the forgets when it began), which a check of the key joins
 # until a forget: checks side by side send one read. A key has one read function, so a
 # check that joins gets the answer or the error its own read would.
-_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[bool], int | None]] = {}
+_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[Any], int | None]] = {}
 
 
 def _person_decision(key: tuple[Hashable, ...]) -> bool:
@@ -400,12 +402,13 @@ def _forgets_of(key: tuple[Hashable, ...]) -> int:
 
 def forget_ended(kind: str, key: str) -> None:
     """Drop the memo of a SCIM user ("scim", org, email), in every org, or bot ("bot", name)
-    this process just wrote, so its own write takes effect here at once. Every org's person
-    decisions go too: a deactivated email or a disabled bot can refuse a person in any
-    org."""
+    this process just wrote, so its own write takes effect here at once; a bot's flags
+    ("bot_flags", name) go with it. Every org's person decisions go too: a deactivated
+    email or a disabled bot can refuse a person in any org."""
     global _epoch
     folded = key.lower()
-    _ENDED.pop_where(lambda k, _: k[0] == kind and k[-1] == folded)
+    kinds = (kind, "bot_flags") if kind == "bot" else (kind,)
+    _ENDED.pop_where(lambda k, _: k[0] in kinds and k[-1] == folded)
     _ENDED.pop_where(lambda k, _: _person_decision(k))
     _epoch += 1
 
@@ -433,28 +436,30 @@ def identity_write(*orgs: str) -> Iterator[None]:
         _forget_orgs(orgs)
 
 
-async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
+async def remembered[V](key: tuple[Hashable, ...], read: Callable[[str], Awaitable[V]]) -> V:
+    """`read(key[-1])`, kept under `key` in `_ENDED`; checks side by side join one read.
+    `read` answers a value that is never None."""
     from server.core.grant_cache import shared_load
 
     hit = _ENDED.get(key)
     if hit is not None:
-        return hit
+        return cast(V, hit)
     forgets = _forgets_of(key)
-    ended: bool = await shared_load(
+    answer: V = await shared_load(
         _READING, key, forgets, lambda: _read_and_keep(key, read, forgets)
     )
-    return ended
+    return answer
 
 
-async def _read_and_keep(
-    key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]], forgets: int
-) -> bool:
+async def _read_and_keep[V](
+    key: tuple[Hashable, ...], read: Callable[[str], Awaitable[V]], forgets: int
+) -> V:
     started = time.monotonic()
-    ended = await read(str(key[-1]))
+    answer = await read(str(key[-1]))
     if _forgets_of(key) != forgets:
-        return ended  # a write here overtook the read: the next check reads afresh
-    _ENDED.put(key, ended, started=started)
-    return ended
+        return answer  # a write here overtook the read: the next check reads afresh
+    _ENDED.put(key, answer, started=started)
+    return answer
 
 
 async def _scim_deactivated(email: str, org: str) -> bool:

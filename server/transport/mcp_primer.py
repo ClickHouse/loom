@@ -19,6 +19,7 @@ import uuid
 from typing import Any
 
 from server.auth.fanout import knowledge_search_reads_collections
+from server.auth.jwt import AuthorizationClaims
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
 from server.core.listed_names import quoted_name
@@ -339,8 +340,11 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     profile.render at conversation start" nudge does not fire reliably. The render runs
     as the caller, under the token's read scope: a token pinned to one user gets that
     user's sections and the namespace's own, and one whose scope needs a user or a
-    session the handshake cannot name gets none."""
+    session the handshake cannot name gets none. A grants-only bot reads no memory, so
+    it gets none either."""
     if not (defaults and defaults["namespace"]):
+        return ""
+    if isinstance(auth, AuthorizationClaims) and auth.bot_flags.grants_only:
         return ""
     try:
         from server.auth.context import current_auth_var

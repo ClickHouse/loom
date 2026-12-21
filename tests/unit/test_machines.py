@@ -5,6 +5,7 @@ the `expires_in` asked up to the bot's maximum), once, and nothing else does."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 import uuid
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server.auth import agents, attempts, issuer_keys, machines, oauth, revocation
+from server.auth import agents, attempts, issuer_keys, machines, oauth, pg_machines, revocation
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
@@ -364,17 +365,8 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
 
     monkeypatch.setattr(machines, "get_client", lambda: _CH())
     bot: machines.Machine = {
-        "name": "triage",
-        "org": "acme",
+        **_FLAGGED,
         "ns_roles": [] if platform_admin else [("triage", "writer")],
-        "public_keys": "",
-        "issuer": "",
-        "audience": "",
-        "claims": {},
-        "agent_claim": "",
-        "jwks_uri": "",
-        "max_token_s": 3600,
-        "max_agents": 1000,
         "max_access_token_s": 86400,
         "platform_admin": platform_admin,
     }
@@ -386,6 +378,141 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
     assert all(r["max_access_token_s"] == 86400 for r in rows)
     assert machines._machine(rows[-1])["platform_admin"] is platform_admin
     assert machines._machine(rows[-1])["max_access_token_s"] == 86400
+    # Every flag column is written as the bot holds it.
+    assert {c: rows[-1][c] for c in pg_machines.FLAG_COLUMNS} == {
+        c: _FLAGGED[c]  # type: ignore[literal-required]
+        for c in pg_machines.FLAG_COLUMNS
+    }
+
+
+# A bot with every flag and attribute set, as `_machine` reads one.
+_FLAGGED: machines.Machine = {
+    "name": "triage",
+    "org": "acme",
+    "ns_roles": [("triage", "writer")],
+    "public_keys": "",
+    "issuer": "",
+    "audience": "",
+    "claims": {},
+    "agent_claim": "",
+    "jwks_uri": "",
+    "max_token_s": 3600,
+    "max_agents": 1000,
+    "max_access_token_s": 3600,
+    "platform_admin": False,
+    "read_only": True,
+    "grants_only": True,
+    "grants_only_max_role": "writer",
+    "acting_for": "strict",
+    "require_audience": True,
+    "delegation": "consented",
+    "public_client": True,
+    "client_id_url": "https://bot.example.com/client.json",
+    "redirect_uris": ["https://bot.example.com/back"],
+    "reads_as": ["support"],
+    "audience_groups": ["group:ops"],
+}
+
+
+def _ch_row(m: machines.Machine) -> dict[str, Any]:
+    """`m` as ClickHouse stores it: UInt8 flags, arrays as tuples, and its bookkeeping."""
+    row: dict[str, Any] = {**m, "active": 1, "updated_by": "admin:ops", "version": 1}
+    row |= {c: int(m[c]) for c in ("read_only", "grants_only", "require_audience")}  # type: ignore[literal-required]
+    row |= {"public_client": int(m["public_client"]), "platform_admin": 0}
+    return row | {c: tuple(m[c]) for c in ("redirect_uris", "reads_as", "audience_groups")}  # type: ignore[literal-required]
+
+
+def test_a_row_without_the_flag_columns_reads_as_an_unflagged_bot() -> None:
+    """A row an older build wrote, or one from before the columns, is a bot with no flag."""
+    old = {k: v for k, v in _ch_row(_FLAGGED).items() if k not in pg_machines.FLAG_COLUMNS}
+    m = machines._machine(old)
+    assert {c: m[c] for c in pg_machines.FLAG_COLUMNS} == {  # type: ignore[literal-required]
+        "read_only": False,
+        "grants_only": False,
+        "require_audience": False,
+        "public_client": False,
+        "grants_only_max_role": "",
+        "acting_for": "",
+        "delegation": "",
+        "client_id_url": "",
+        "redirect_uris": [],
+        "reads_as": [],
+        "audience_groups": [],
+    }
+
+
+def test_one_flagged_bot_reads_the_same_from_either_store() -> None:
+    """Fails when a flag read from one store's types (ClickHouse UInt8 and arrays, Postgres
+    boolean and text[]) differs from the other's, which would serve the bot wider."""
+    from_ch = machines._machine(_ch_row(_FLAGGED))
+    stored = pg_machines._columns({**_ch_row(_FLAGGED), "updated_at": "2026-01-01"})
+    assert all(type(stored[c]) is bool for c in pg_machines._FLAG_BOOLS)
+    assert all(
+        type(stored[c]) is list and all(type(v) is str for v in stored[c])
+        for c in pg_machines._FLAG_LISTS
+    )
+    from_pg = machines._machine({**stored, "ns_roles": [tuple(r) for r in stored["ns_roles"]]})
+    assert from_ch == from_pg == _FLAGGED
+
+
+def test_both_stores_list_and_write_every_flag_column() -> None:
+    """The listings `loom bot list` and `bots.list` read, and the Postgres writes and the
+    upgrade's copy, name each flag column."""
+    from tests.unit.schema_ddl import column_names
+
+    flags = set(pg_machines.FLAG_COLUMNS)
+    assert len(flags) == 11 and flags <= set(column_names("machine_identities"))
+    assert flags <= set(pg_machines.COLUMNS)
+    for listing in (machines.listed, pg_machines.listed):
+        sql = inspect.getsource(listing)
+        assert "FLAG_COLUMNS" in sql, listing.__module__
+
+
+def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:
+    """Fails when a writer that reads the bot before it saves it drops a flag: a
+    release of one of its namespaces, and a disable."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import grant_claims
+    from server.identity.app import account_admin
+
+    saved: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"name": "triage"}]
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            if "SELECT *" in sql:  # the bot's row
+                return {**_ch_row(_FLAGGED), "ns_roles": [("triage", "writer"), ("docs", "viewer")]}
+            return {"v": len(saved) + 2}  # `next_version`'s read
+
+        async def insert(self, table: str, batch: list[dict[str, Any]]) -> None:
+            saved.extend(batch)
+
+    @asynccontextmanager
+    async def held(name: str) -> Any:
+        yield
+
+    async def ended(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    monkeypatch.setattr(grant_claims, "bot_change", held)
+    monkeypatch.setattr(account_admin, "bot_change", held)
+    monkeypatch.setattr(account_admin, "end_tokens", ended)
+    monkeypatch.setattr(revocation, "wait_out", ended)
+    assert asyncio.run(machines.forget_namespace("acme", "docs", ch=_CH())) == ["triage"]
+    assert asyncio.run(account_admin.disable_bot("triage", by="ops"))
+    assert [(r["ns_roles"], r["active"]) for r in saved] == [
+        ([("triage", "writer")], 1),
+        ([("triage", "writer"), ("docs", "viewer")], 0),
+    ]
+    for row in saved:
+        assert {c: row[c] for c in pg_machines.FLAG_COLUMNS} == {
+            c: _FLAGGED[c]  # type: ignore[literal-required]
+            for c in pg_machines.FLAG_COLUMNS
+        }
 
 
 async def test_a_save_is_given_the_bots_state(monkeypatch) -> None:
