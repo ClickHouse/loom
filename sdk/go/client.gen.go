@@ -35,6 +35,24 @@ type AgentsConnectedOutput = wire.AgentsConnectedOutput
 // AggregateRow is a model used by Loom operations.
 type AggregateRow = wire.AggregateRow
 
+// AliasAddInput is a model used by Loom operations.
+type AliasAddInput = wire.AliasAddInput
+
+// AliasAddOutput is a model used by Loom operations.
+type AliasAddOutput = wire.AliasAddOutput
+
+// AliasConfirmInput is a model used by Loom operations.
+type AliasConfirmInput = wire.AliasConfirmInput
+
+// AliasConfirmOutput is a model used by Loom operations.
+type AliasConfirmOutput = wire.AliasConfirmOutput
+
+// AliasRemoveInput is a model used by Loom operations.
+type AliasRemoveInput = wire.AliasRemoveInput
+
+// AliasRemoveOutput is a model used by Loom operations.
+type AliasRemoveOutput = wire.AliasRemoveOutput
+
 // AllowlistRow is a model used by Loom operations.
 type AllowlistRow = wire.AllowlistRow
 
@@ -4430,6 +4448,27 @@ type PendingChange = wire.PendingChange
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
 
+// PersonAlias is a model used by Loom operations.
+type PersonAlias = wire.PersonAlias
+
+// PersonAliasAddInput is the request to person.alias_add.
+type PersonAliasAddInput = wire.PersonAliasAddInput
+
+// PersonAliasAddOutput is the response from person.alias_add.
+type PersonAliasAddOutput = wire.PersonAliasAddOutput
+
+// PersonAliasConfirmInput is the request to person.alias_confirm.
+type PersonAliasConfirmInput = wire.PersonAliasConfirmInput
+
+// PersonAliasConfirmOutput is the response from person.alias_confirm.
+type PersonAliasConfirmOutput = wire.PersonAliasConfirmOutput
+
+// PersonAliasRemoveInput is the request to person.alias_remove.
+type PersonAliasRemoveInput = wire.PersonAliasRemoveInput
+
+// PersonAliasRemoveOutput is the response from person.alias_remove.
+type PersonAliasRemoveOutput = wire.PersonAliasRemoveOutput
+
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef = wire.PersonDecisionRef
 
@@ -6208,6 +6247,7 @@ type Client struct {
 	Observe          ObserveService
 	Ops              OpsService
 	Org              OrgService
+	Person           PersonService
 	Policy           PolicyService
 	Procedure        ProcedureService
 	Profile          ProfileService
@@ -6267,6 +6307,7 @@ func (c *Client) initServices() {
 	c.Observe = ObserveService{client: c.clientTransport}
 	c.Ops = OpsService{client: c.clientTransport}
 	c.Org = OrgService{client: c.clientTransport}
+	c.Person = PersonService{client: c.clientTransport}
 	c.Policy = PolicyService{client: c.clientTransport}
 	c.Procedure = ProcedureService{client: c.clientTransport}
 	c.Profile = ProfileService{client: c.clientTransport}
@@ -6398,6 +6439,9 @@ type OpsService struct{ client *clientTransport }
 
 // OrgService provides the operations on Client.Org.
 type OrgService struct{ client *clientTransport }
+
+// PersonService provides the operations on Client.Person.
+type PersonService struct{ client *clientTransport }
 
 // PolicyService provides the operations on Client.Policy.
 type PolicyService struct{ client *clientTransport }
@@ -12523,6 +12567,33 @@ func (s OrgService) Update(ctx context.Context, in OrgUpdateInput) (*OrgUpdateOu
 	return callOperation[OrgUpdateOutput](s.client, ctx, "org.update", in)
 }
 
+// AliasAdd calls person.alias_add.
+func (s PersonService) AliasAdd(ctx context.Context, in PersonAliasAddInput) (*PersonAliasAddOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonAliasAddOutput](s.client, ctx, "person.alias_add", in)
+}
+
+// AliasConfirm calls person.alias_confirm.
+// Use WithInput to supply additional request fields.
+func (s PersonService) AliasConfirm(ctx context.Context, aliasID string, opts ...Option[PersonAliasConfirmInput]) (*PersonAliasConfirmOutput, error) {
+	in := applyOptions(opts)
+	in.AliasID = aliasID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonAliasConfirmOutput](s.client, ctx, "person.alias_confirm", in)
+}
+
+// AliasRemove calls person.alias_remove.
+func (s PersonService) AliasRemove(ctx context.Context, in PersonAliasRemoveInput) (*PersonAliasRemoveOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonAliasRemoveOutput](s.client, ctx, "person.alias_remove", in)
+}
+
 // Check calls policy.check.
 // Use WithInput to supply additional request fields.
 func (s PolicyService) Check(ctx context.Context, operation string, opts ...Option[PolicyCheckInput]) (*PolicyCheckOutput, error) {
@@ -14512,6 +14583,9 @@ var operationPolicies = map[string]operationPolicy{
 	"org.sso.get":                            {idempotent: true, readOnly: false, replays: true},
 	"org.sso.set":                            {idempotent: true, readOnly: false, replays: false},
 	"org.update":                             {idempotent: true, readOnly: false, replays: false},
+	"person.alias_add":                       {idempotent: true, readOnly: false, replays: true},
+	"person.alias_confirm":                   {idempotent: true, readOnly: false, replays: false},
+	"person.alias_remove":                    {idempotent: true, readOnly: false, replays: true},
 	"policy.check":                           {idempotent: true, readOnly: true, replays: true},
 	"policy.decisions":                       {idempotent: true, readOnly: true, replays: true},
 	"policy.delete":                          {idempotent: true, readOnly: false, replays: true},

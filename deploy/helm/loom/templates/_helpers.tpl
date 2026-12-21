@@ -1023,23 +1023,30 @@ its own (`workers.claim.existingClaim`). */}}
 {{- add (int $s.readyDelaySeconds) (int $s.gracefulSeconds) (int $s.drainSeconds) }}
 {{- end }}
 
+{{- /* The startup probe's budget in seconds: each try takes the longer of the period and the
+timeout, since the kubelet waits for a request to end before it sends the next. */ -}}
+{{- define "loom.startupSeconds" -}}
+{{- $s := .Values.probes.startup -}}
+{{- mul (max (int $s.periodSeconds) (int ($s.timeoutSeconds | default 3))) (int $s.failureThreshold) }}
+{{- end }}
+
 {{- define "loom.probes" -}}
 {{- $scheme := ternary ", scheme: HTTPS" "" (not (empty (include "loom.tls" . | fromYaml).secretName)) -}}
 startupProbe:
   httpGet: { path: /v1/health/ready, port: http{{ $scheme }} }
   periodSeconds: {{ .Values.probes.startup.periodSeconds }}
   failureThreshold: {{ .Values.probes.startup.failureThreshold }}
-  timeoutSeconds: 3
+  timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds | default 3 }}
 livenessProbe:
   httpGet: { path: /v1/health/live, port: http{{ $scheme }} }
   periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
   failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
-  timeoutSeconds: 3
+  timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds | default 3 }}
 readinessProbe:
   httpGet: { path: /v1/health/ready, port: http{{ $scheme }} }
   periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
   failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
-  timeoutSeconds: 3
+  timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds | default 3 }}
 {{- end }}
 
 {{/* The container's resources, with an ephemeral-storage request for the

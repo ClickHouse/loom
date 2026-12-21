@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+from typing import Any
 
 import httpx
 
@@ -49,6 +51,20 @@ def https_origin(value: str) -> bool:
     return _origin(value, "https") is not None
 
 
+def link_origin(value: str) -> str | None:
+    """The origin of a document link, `https://host[:port]`; None for a link that is not
+    https, names no host or carries a user name."""
+    if not visible_ascii(value, MAX_METADATA_BYTES):
+        return None
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return None
+    if url.scheme != "https" or not url.host or url.userinfo:
+        return None
+    return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
+
+
 def loopback_http_origin(value: str) -> bool:
     """Whether value is written exactly as an `http://address[:port]` origin whose
     address is a loopback literal: plain text that never leaves this machine."""
@@ -57,3 +73,10 @@ def loopback_http_origin(value: str) -> bool:
         return url is not None and ipaddress.ip_address(url.host).is_loopback
     except ValueError:
         return False
+
+
+def canonical(value: Any) -> bytes:
+    """The one JSON spelling of a value: sorted keys, no spaces, UTF-8."""
+    return json.dumps(
+        value, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()

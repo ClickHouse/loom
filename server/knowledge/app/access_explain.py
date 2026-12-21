@@ -10,9 +10,11 @@ namespace through a grant, their personal namespace, or the org admin or platfor
 role a sign-in of theirs carries. Each copy is judged with the rule a read admits it by
 (`access_list.allows`): the person's verified identity, the list's canonical owner, the
 source's freshness bound and its group evidence; an admitted copy that search and listing
-leave out for the person (`access_list.discoverable`) is named so. The answer never holds a
-title, a text, a name or a count, and nothing is written. A read that fails refuses 503,
-never a code it did not establish."""
+leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
+out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
+past the bound, or a switch to mirrored access left it in the namespace to be retired. The
+answer never holds a title, a text, a name or a count, and nothing is written. A read that
+fails refuses 503, never a code it did not establish."""
 
 from __future__ import annotations
 
@@ -37,7 +39,7 @@ from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainInput,
     KnowledgeAccessExplainOutput,
 )
-from server.knowledge.app import source_access
+from server.knowledge.app import copy_freshness, source_access
 from server.knowledge.domain import access_list
 from server.knowledge.domain.access_explain import (
     ACCESS_CODES,
@@ -60,8 +62,8 @@ from server.operations.base import Role
 from server.settings import settings
 
 _UNREAD = (
-    "The grants, roles, access lists or memberships that decide this answer could not be "
-    "read; resend the call."
+    "The grants, roles, access lists, memberships or source verification times that decide "
+    "this answer could not be read; resend the call."
 )
 # Whom no list entry names: only a list open to anyone admits them.
 _NOBODY = ReaderIdentity("", frozenset(), frozenset())
@@ -130,7 +132,7 @@ async def handle_knowledge_access_explain(
             )
     except LoomServerError:
         raise
-    except Exception as e:  # an unread grant, role, list, membership or directory row: no code
+    except Exception as e:  # unread grant, role, list, membership, stamp or directory: no code
         raise BackendUnavailableError(_UNREAD) from e
     if fail_closed.unreadable():
         # A grant read failed and was read as none: never answer `no_namespace_grant` on it.
@@ -143,15 +145,19 @@ async def _explain(
 ) -> KnowledgeAccessExplainOutput:
     copies = await _copies(org, namespace, item, every_source=every_source)
     docs = await _live(org, [(namespace, item), *(c.pair for c in copies)])
-    held = [c for c in copies if c.pair in docs]
-    own = (namespace, item) in docs
-    if not own and not held:
+    if not docs:
         return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
+    withheld = await _withheld(org, docs)
+    served = docs.keys() - withheld
+    held = [c for c in copies if c.pair in served]
+    own = (namespace, item) in served
     person = await _person(org, principal)
     if person is None:
         return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
     admitted = await _admitted(org, namespace, person, every_source=every_source)
     codes: set[AccessCode] = {admitted or "no_namespace_grant"}
+    if withheld:
+        codes.add("copy_withheld")
     listed = False
     if held:
         if not person.named:
@@ -202,6 +208,18 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
         for row in await store.metadata(org, pairs)
         if row.get("superseded_at") is None and (row["namespace"], row["source_uri"]) in wanted
     }
+
+
+async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
+    """The pairs of `docs` every read leaves out: a copy address of a source whose stamp
+    is past the bound, judged at the (namespace, address) that stores it as a read judges
+    it, with one call for all the namespaces that hold a copy address
+    (`copy_freshness.withheld_at`). A mirror holds no stamp (`copy_freshness.stamps`), so
+    a mirrored copy is judged by its own list alone. Stamps that cannot be read raise
+    `StampsUnread`, answered 503: a read leaves those copies out too, but an unread stamp
+    is no evidence that the source went unverified."""
+    held = await copy_freshness.withheld_at(org, docs, refuse_unread=True)
+    return {pair for pair in docs if held.hides(*pair)}
 
 
 async def _person(org: str, principal: str) -> _Person | None:

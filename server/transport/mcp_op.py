@@ -335,9 +335,12 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str) -> str:
+def person_decision(place: str, command: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation"."""
+    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
+    only a page in the person's browser finishes."""
+    if not command:
+        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
     return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
 
 
@@ -418,6 +421,11 @@ _INSTEAD: dict[str, str] = {
         "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
         "import or cancels one",
         "the CLI's `loom call` with this operation",
+    ),
+    # The proof is the person's sign-in with the alias, from a form their browser posts.
+    "person.alias_confirm": person_decision(
+        "the person presses Confirm under Your email aliases in the dashboard's Settings → "
+        "Connected accounts, then signs in with the alias"
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"

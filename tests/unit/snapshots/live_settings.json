@@ -139,6 +139,7 @@
  "knowledge_gaps_merge_similarity",
  "knowledge_gaps_min_askers",
  "knowledge_hit_authors_max",
+ "knowledge_identity_alias_max_per_person",
  "knowledge_ingest_max_chunks",
  "knowledge_live_search_max_ancestors",
  "knowledge_live_search_max_hits",

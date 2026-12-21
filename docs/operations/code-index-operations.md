@@ -175,8 +175,13 @@ place when set.
 
 The setting settles trust, not reach. In the sandbox the egress proxy refuses a remote
 whose name resolves to a loopback, private or link-local address, whatever bundle is
-set, and no setting admits one. A forge on a private address therefore indexes only as an
-operator repository on a host that does not run the sandbox (see _Without the sandbox_).
+set, unless the name is in `LOOM_CODE_EGRESS_PRIVATE_HOSTS`. That setting lists the
+hostnames or IP literals of a forge or package registry on a private address (comma
+separated, no port or wildcard, matched exactly in any case; empty by default). A listed
+host may resolve to a loopback or private address, never a link-local or
+instance-metadata one, and the proxy connects to the address it resolved, as for any
+host. Listing a host accepts that a job's clone, fetch and dependency downloads reach
+that machine from the sandbox, on the proxy's ports only.
 
 `embed_exclude` (`LOOM_CODE_EMBED_EXCLUDE` for the scalar entry, and for a
 `LOOM_CODE_REPOS_JSON` entry without its own list) applies to configured entries only: a
@@ -1739,7 +1744,8 @@ instead (_On macOS_ below). On Linux:
   `/etc/hosts` or nsswitch, and no search domains, so a remote needs its full DNS name),
   refuses it unless **every** address
   is public (loopback, private ranges, link-local and the cloud metadata address are
-  refused, including when reached through a redirect or a `.gitmodules` URL) and
+  refused, including when reached through a redirect or a `.gitmodules` URL; a host in
+  `LOOM_CODE_EGRESS_PRIVATE_HOSTS` may also be loopback or private) and
   connects to the address it vetted. Plain HTTP has no route. One job holds at most 32
   tunnels at a time. A client inside the sandbox reaches the proxy through a local relay
   (its HTTPS proxy), which bridges at most 32 connections; one more waits until a bridge

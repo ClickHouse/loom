@@ -391,6 +391,8 @@ class _Upstream:
         # fetched text is.
         self.tags: dict[str, tuple[str, ...]] = {}
         self.access: dict[str, SyncAccess] = {}
+        # The creation time and author a document is fetched with.
+        self.dates: dict[str, tuple[str, str]] = {}
         self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
         # The code the listing raises instead of a page, and the pages it lists first.
@@ -451,6 +453,8 @@ class _Upstream:
                 tags=self.tags.get(document_id, ()),
                 mime_type=self.mime_type,
                 access=self.access.get(document_id),
+                created_at=self.dates.get(document_id, ("", ""))[0],
+                author=self.dates.get(document_id, ("", ""))[1],
             )
 
     async def removed(
@@ -1135,8 +1139,42 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
     assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
     # A reader that says nothing of its text sends plain text.
     plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
-    sent = sync._upload(plain, with_access=False)
+    sent = sync._upload(plain, with_access=False, with_dates=False)
     assert (sent["mime_type"], sent["tags"]) == ("text/plain", [])
+
+
+@pytest.mark.parametrize("features", [None, ["budget_reservations"], ["put_dates"]])
+async def test_a_put_carries_dates_and_an_author_only_to_a_server_that_stores_them(
+    features: list[str] | None,
+) -> None:
+    """Fails when a put sends `created_at` or `source_author` to a server whose claim
+    does not list `put_dates`, which would drop them, or leaves them out for one that
+    does; when a creation time past the put's bound is sent; or when an author is not
+    cut to the put's bound."""
+    upstream, server = _four(), _Server()
+    server.features = features
+    upstream.dates = {
+        "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+        "b": ("2025-01-10T08:00:00.000000+01:00:00.000000", "B" * 600),
+        "c": ("", "Cy Example"),
+    }
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    sent = {
+        put["document_id"]: (put.get("created_at"), put.get("source_author"))
+        for put in server.sent("put")
+    }
+    if features is None or "put_dates" not in features:
+        assert sent == dict.fromkeys("abcd", (None, None))
+    else:
+        assert sent == {
+            "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+            "b": (None, "B" * 512),
+            "c": (None, "Cy Example"),
+            "d": (None, None),
+        }
 
 
 async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:

@@ -166,7 +166,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_fields import DATE_KEY, stored_date, stored_link
+from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -1233,9 +1233,20 @@ async def _kept_out(turn: Turn, address: str, uri: str, title: str, text: str) -
     return True
 
 
-def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
-    """The stored link, the stored source date ('' for none) and the stored title of an
-    upload, or invalid input. No message echoes a field."""
+class _Upload(NamedTuple):
+    """An upload's checked fields: the link and source date as its copy stores them
+    ('' for none), its creation time and author as sent (`source_fields.stamped` keeps
+    what of them a copy may store) and its title as stored."""
+
+    link: str
+    date: str
+    created: str
+    author: str
+    title: str
+
+
+def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> _Upload:
+    """The checked fields of an upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
         if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
             raise ValidationError(f"{field}: at most {MAX_ITEM_ID_BYTES} bytes")
@@ -1244,21 +1255,22 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str
         link = stored_link(input.source_link) or ""
         if not link:
             raise ValidationError("source_link: '' or an https link with a host and no user name")
-    date = ""
-    if input.modified_at:
+    for field in ("modified_at", "created_at"):
+        value = getattr(input, field)
         try:
-            aware = datetime.fromisoformat(input.modified_at).tzinfo is not None
+            aware = not value or datetime.fromisoformat(value).tzinfo is not None
         except ValueError:
             aware = False
         if not aware:
-            raise ValidationError("modified_at: '' or an ISO 8601 time with an offset")
-        # A time outside the range a document stores costs the copy its date, not the
-        # document: the worker counts a refused put as a failed document.
-        date = stored_date(input.modified_at) or ""
+            raise ValidationError(f"{field}: '' or an ISO 8601 time with an offset")
+    # A time outside the range a document stores costs the copy its date, not the
+    # document: the worker counts a refused put as a failed document.
+    date = stored_date(input.modified_at) or ""
     if any(map(observations.reserved_tag, input.tags)):
         # The three tags that mark a copy are the server's to set.
         raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
-    return link, date, observations.clean_title(input.title)
+    title = observations.clean_title(input.title)
+    return _Upload(link, date, input.created_at, input.source_author, title)
 
 
 async def _keeps_chunks(
@@ -1448,13 +1460,13 @@ async def _store_upload(
     past half the source's bound, so a list the worker reads again keeps the copy
     readable."""
     src = turn.src
-    link, modified_at, title = _checked_upload(input)
+    upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
     # it. The exclusion list and the keep-out entries name a document by its address in
     # the namespace.
     address = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, address) or await _kept_out(turn, address, uri, title, text):
+    if await _excluded(turn, address) or await _kept_out(turn, address, uri, upload.title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [
@@ -1469,12 +1481,14 @@ async def _store_upload(
         "source_name": src.name,
         "source_revision": input.revision,
         "source_document_id": input.document_id,
-        "source_link": link,
+        "source_link": upload.link,
         "ingested_from": input.document_id,
         "ingested_format": observations.MIME_TYPES[input.mime_type],
     }
-    if modified_at:
-        metadata[DATE_KEY] = modified_at
+    if upload.date:
+        metadata[DATE_KEY] = upload.date
+    # When the upstream created the document and who did, apart from the source date.
+    metadata.update(stamped(upload.created, upload.author))
     # The card's tags: the worker's own put tags stay, whatever the card holds.
     tags, metadata = card_tags.stamp(
         await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
@@ -1486,7 +1500,7 @@ async def _store_upload(
             namespace=src.namespace,
             source_uri=uri,
             content=text,
-            title=title,
+            title=upload.title,
             description="",
             policy=await _screen_policy(turn),
         )

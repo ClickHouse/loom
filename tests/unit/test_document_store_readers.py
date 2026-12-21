@@ -251,8 +251,10 @@ NOT_READS: dict[str, frozenset[str]] = {
 # Readers that apply the bound, and the helpers they apply it through.
 APPLIES = frozenset(
     {
+        "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.copy_freshness.withheld_at",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -277,7 +279,6 @@ APPLIES = frozenset(
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
         "knowledge.app.held_items.handle_knowledge_source_held",
-        "knowledge.app.hit_documents._withheld",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.hit_documents.page_rows",
         "knowledge.app.hit_documents.source_states",
@@ -615,7 +616,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/retired_purge.py": "retirement and sync",
-    "server/knowledge/store/source_access.py": "mirror",
+    # Explain reads the namespace's own document at the item's address beside its mirrored
+    # copies, and drops the rows a read withholds.
+    "server/knowledge/store/source_access.py": "mirror, "
+    "through: knowledge.app.access_explain._withheld",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
     # A source's retention plan reads its own copies, a withheld one too, to delete those

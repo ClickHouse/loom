@@ -264,7 +264,7 @@ module ClickHouse
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include mine_decisions paused repo kind_options members_notified backfill_days read_again confirm_channels expected_notice_sha256 optout_reaction recording_links confirm description tags item_descriptions item_tags authority examples archived_on preferred_sources rate_budget secret_policy secret_allow_patterns discover_org_wide].freeze, %w[org namespace name].freeze),
         "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests budget_want_rps].freeze, %w[org readers profile_digests].freeze, false),
         "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error observations absence_cut reader_options reader_stats qualification budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze),
-        "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at tags payload payload_encoding access budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
+        "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at created_at source_author tags payload payload_encoding access budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
         "knowledge.source.worker.renew" => OpSpec.new("knowledge.source.worker.renew", "knowledge", "source_worker_renew", false, false, "writer", "experimental", %w[org namespace name claim budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim budget_want_rps].freeze, false),
         "knowledge.source.worker.stored" => OpSpec.new("knowledge.source.worker.stored", "knowledge", "source_worker_stored", true, false, "writer", "experimental", %w[org namespace name claim after limit document_ids budget_want_rps].freeze, %w[org namespace name claim].freeze),
         "knowledge.source.worker_accounts" => OpSpec.new("knowledge.source.worker_accounts", "knowledge", "source_worker_accounts", true, true, "viewer", "experimental", %w[reply_chars org namespace limit after].freeze, %w[org namespace].freeze),
@@ -470,6 +470,9 @@ module ClickHouse
         "org.sso.get" => OpSpec.new("org.sso.get", "org", "sso_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.sso.set" => OpSpec.new("org.sso.set", "org", "sso_set", true, false, "org_admin", "experimental", %w[org connection_id issuer client_id client_secret email_domains jit_role admin_group enabled].freeze, %w[org].freeze, false),
         "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim state add_org_admin remove_org_admin].freeze, %w[name version].freeze, false),
+        "person.alias_add" => OpSpec.new("person.alias_add", "person", "alias_add", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
+        "person.alias_confirm" => OpSpec.new("person.alias_confirm", "person", "alias_confirm", true, false, "viewer", "experimental", %w[org alias_id].freeze, %w[org alias_id].freeze, false),
+        "person.alias_remove" => OpSpec.new("person.alias_remove", "person", "alias_remove", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[reply_chars org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[reply_chars org namespace decision limit].freeze, %w[org namespace].freeze),
         "policy.delete" => OpSpec.new("policy.delete", "policy", "delete", true, false, "admin", "experimental", %w[org namespace policy_id removed_by].freeze, %w[org namespace policy_id].freeze),
@@ -3836,6 +3839,30 @@ module ClickHouse
         end
       end
 
+      # The `person.*` operations.
+      class PersonOps < OpGroup
+        # `person.alias_add` (org_admin, Idempotency-Key, experimental).
+        # Enter an email alias for a person, pending until the person proves it by signing in
+        # Required: org, person, address.
+        def alias_add(body = nil, request_options: nil, **fields)
+          call_op("person.alias_add", body, fields, request_options)
+        end
+
+        # `person.alias_confirm` (viewer, Idempotency-Key, no replay, experimental).
+        # Start the proof of one of the caller's own pending aliases: the dashboard posts the
+        # Required: org, alias_id.
+        def alias_confirm(body = nil, request_options: nil, **fields)
+          call_op("person.alias_confirm", body, fields, request_options)
+        end
+
+        # `person.alias_remove` (org_admin, Idempotency-Key, experimental).
+        # Remove a person's email alias; a list naming the address admits them no longer.
+        # Required: org, person, address.
+        def alias_remove(body = nil, request_options: nil, **fields)
+          call_op("person.alias_remove", body, fields, request_options)
+        end
+      end
+
       # The `policy.*` operations.
       class PolicyOps < OpGroup
         # `policy.check` (viewer, read-only).
@@ -4636,6 +4663,7 @@ module ClickHouse
         "observe" => ObserveOps,
         "ops" => OpsOps,
         "org" => OrgOps,
+        "person" => PersonOps,
         "policy" => PolicyOps,
         "procedure" => ProcedureOps,
         "profile" => ProfileOps,
@@ -4803,6 +4831,10 @@ module ClickHouse
 
         def org
           op_group("org")
+        end
+
+        def person
+          op_group("person")
         end
 
         def policy

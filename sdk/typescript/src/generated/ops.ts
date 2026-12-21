@@ -20,6 +20,7 @@ export interface UserSummary {
   last_active?: string | null;
   has_password_auth?: boolean;
   is_service_account?: boolean | null;
+  aliases?: PersonAlias[];
 }
 
 export interface UserNamespaceGrant {
@@ -28,6 +29,19 @@ export interface UserNamespaceGrant {
   is_owner: boolean;
   granted_at?: string | null;
   pending_role?: string | null;
+}
+
+export interface PersonAlias {
+  /** The alias's id: what person.alias_confirm names. */
+  alias_id: string;
+  /** The alias, in lower case. */
+  address: string;
+  /** pending: entered, admits nothing until the person proves it; verified: proved, a list naming it admits the person; removed: admits nothing. */
+  state: "pending" | "verified" | "removed";
+  /** admin: an org admin entered it; directory: the org's directory lists it. */
+  origin: "admin" | "directory";
+  /** When the person proved it; None while pending. */
+  proved_at?: string | null;
 }
 
 export interface AdminUsersOutput {
@@ -6815,7 +6829,7 @@ export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed" | "not_discoverable">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed" | "not_discoverable">;
 }
 
 export interface DerivedFromIn {
@@ -11516,6 +11530,10 @@ export interface KnowledgeSourceWorkerPutInput {
   mime_type: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
+  /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
+  created_at?: string;
+  /** Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. */
+  source_author?: string;
   /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
   tags?: string[];
   /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
@@ -19122,6 +19140,51 @@ export interface OrgUpdateInput {
   remove_org_admin?: string;
 }
 
+export interface PersonAliasAddInput {
+  /** The org of the person: the caller's own. */
+  org: string;
+  /** The person: their login name, or an email address their account verified. */
+  person: string;
+  /** The alias, an email address; stored in lower case. */
+  address: string;
+}
+
+export interface PersonAliasAddOutput {
+  /** The person's login name. */
+  person: string;
+  alias: PersonAlias;
+  /** False when the person already held the alias: it keeps its state. */
+  changed: boolean;
+}
+
+export interface PersonAliasConfirmInput {
+  /** The caller's org. */
+  org: string;
+  /** The pending alias's id. */
+  alias_id: string;
+}
+
+export interface PersonAliasConfirmOutput {
+  /** The sealed start of the proof, posted as the form field `ticket`. */
+  ticket: string;
+  /** Seconds the ticket starts a proof for. */
+  expires_in_s: number;
+}
+
+export interface PersonAliasRemoveInput {
+  /** The org of the person: the caller's own. */
+  org: string;
+  /** The person: their login name, or an email address of their account, whatever the account's state. */
+  person: string;
+  /** The alias, an email address; stored in lower case. */
+  address: string;
+}
+
+export interface PersonAliasRemoveOutput {
+  /** False when the person held no such alias. */
+  removed: boolean;
+}
+
 export interface PolicyCheckInput {
   reply_chars?: number | null;
   org: string;
@@ -22854,6 +22917,9 @@ export type OpName =
   | "org.sso.get"
   | "org.sso.set"
   | "org.update"
+  | "person.alias_add"
+  | "person.alias_confirm"
+  | "person.alias_remove"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -23421,6 +23487,9 @@ export interface OpMap {
   "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
   "org.sso.set": { input: OrgSsoSetInput; output: OrgSsoSetOutput };
   "org.update": { input: OrgUpdateInput; output: OrgClaimed };
+  "person.alias_add": { input: PersonAliasAddInput; output: PersonAliasAddOutput };
+  "person.alias_confirm": { input: PersonAliasConfirmInput; output: PersonAliasConfirmOutput };
+  "person.alias_remove": { input: PersonAliasRemoveInput; output: PersonAliasRemoveOutput };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -23988,6 +24057,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.sso.get", group: "org", method: "ssoGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.sso.set", group: "org", method: "ssoSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "org.update", group: "org", method: "update", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "person.alias_add", group: "person", method: "aliasAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "person.alias_confirm", group: "person", method: "aliasConfirm", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
+  { name: "person.alias_remove", group: "person", method: "aliasRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },

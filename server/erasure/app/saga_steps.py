@@ -15,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import namespace_rows
+from server.auth import alias_rows, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -695,6 +695,35 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _alias_names(org: str, user_id: str) -> tuple[list[str], list[str]]:
+    """The user's spellings, which find the aliases whose person they are, and of them the
+    addresses the claim check counts as the user's (`alias_rows.addresses_of`), which find
+    the aliases at an address of theirs."""
+    spellings = await folded_spellings(org, user_id)
+    return spellings, await alias_rows.addresses_of(org, spellings, _default_client())
+
+
+async def _step_delete_pg_person_aliases_by_user(org: str, user_id: str) -> int:
+    """The user's email aliases out of the Postgres head, and the user's name off the
+    aliases they entered for others, under the org's alias lease, so no claim or proof that
+    read a row before the change writes it back."""
+    spellings, addresses = await _alias_names(org, user_id)
+    async with alias_rows.claim_lease(org):
+        return await pg_steps.delete_pg_person_aliases_by_user(org, spellings, addresses)
+
+
+async def _step_delete_person_aliases_by_user(org: str, user_id: str) -> int:
+    """The user's email aliases in ClickHouse, and the user's name off the aliases they
+    entered for others, under ClickHouse-only under the org's alias lease. Under Postgres
+    the head's step ran first, and this one changes the rows the head's copy left in
+    ClickHouse, which no writer touches."""
+    spellings, addresses = await _alias_names(org, user_id)
+    if pg.enabled():
+        return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
+    async with alias_rows.claim_lease(org):
+        return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
+
+
 async def _step_forget_pg_collection_owner_by_user(org: str, user_id: str) -> int:
     created = await pg_steps.pg_collections_created_by(org, user_id)
     return await _forget_owner(org, user_id, created, pg_steps.forget_pg_collection_owner_by_user)
@@ -1332,6 +1361,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_collections.forget_owner",
         "pg_reports.delete",
         "pg_corrections.delete",
+        "pg_person_aliases.delete",
     }
 )
 
@@ -1465,6 +1495,11 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
+    # The user's email aliases, found by the spellings the directory ties to them while it
+    # still does, and their name on the aliases they entered for others: the head's rows
+    # under Postgres, then the ClickHouse rows.
+    ("pg_person_aliases.delete", _step_delete_pg_person_aliases_by_user),
+    ("person_aliases.delete", _step_delete_person_aliases_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, an invitation, a group or
     # the tree still says about them. Under Postgres the grants, the groups, the directory
     # and the tree are heads and the invitations a Postgres table, each with its step ahead

@@ -23,7 +23,7 @@ from typing import Any, Final, Literal, get_args
 
 import httpx
 
-from ..mapping import canonical
+from .._syntax import canonical
 from ..sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
 
 FaultKind = Literal["server_error", "rate_limited", "timeout", "denied"]
