@@ -515,6 +515,10 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.paths_ingest": "an indexer instance ships the index; nothing to call",
+    "code.paths_status": (
+        "an indexer instance ships the index and polls its batch; nothing to call"
+    ),
     "code.repo_group.set": _REPO_GROUP_EDIT,
     "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.

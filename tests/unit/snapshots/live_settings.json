@@ -61,6 +61,7 @@
  "code_mirror_warmup_retry_s",
  "code_parse_memory_mb",
  "code_parse_timeout_s",
+ "code_paths_org_waiting_max_bytes",
  "code_pr_overlay_cache_ttl_s",
  "code_pr_overlay_file_ttl_s",
  "code_pr_overlay_parse_window_s",

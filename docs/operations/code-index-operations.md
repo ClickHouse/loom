@@ -303,10 +303,11 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-This deployment's workers do not clone, fetch or index such an entry, and no replica
-keeps a mirror of it. No operation of this build takes an index from another instance,
-so the entry has no index: `code.index_status` reports `indexer: external` and, in
-`quality_warnings`, "No index of this entry has been received from its indexer yet."
+This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
+mirror of it. This build stages the index another instance ships for it
+([shipped index uploads](#shipped-index-uploads)) and applies none of it, so the entry has
+no index: `code.index_status` reports `indexer: external` and, in `quality_warnings`, "No
+index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -336,6 +337,37 @@ that is neither `local` nor `external` skips the entry: indexing it here would c
 repository meant for another instance. Add the key once every replica runs a build that
 reads it; an older build ignores it and clones the entry's remote
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
+
+#### Shipped index uploads
+
+The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
+entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
+of the body (base64 of gzip, one JSON record a line). The operation is off until
+`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
+for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+
+- **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
+  its format version is not the one this build reads or its shape differs from the entry's:
+  the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
+  contrib paths, generated-file rule and ignore file. The refusal names the first
+  difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
+  build, extractor stamps and row-shaping settings travel in the header and are not
+  compared. `code.paths_status` without a `batch_id` shows the format version and the shape
+  this deployment holds the entry to, the stamps recorded on it and its newest batch.
+- **A stored header or part never changes.** An upload of the same content again is taken
+  and writes nothing; other content under the same batch id or part number answers 422
+  `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
+  batch takes parts for six days after its part 0.
+- **What an org stages is bounded.** A namespace holds at most two batches that wait to be
+  applied; a third part 0 answers 503 with `retry_after_s: 60`. The stored parts of an org's
+  waiting batches hold at most `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each
+  call); a part past it answers the same.
+- **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
+  days in `code_paths_parts`, by their TTLs. A namespace's erasure purges both, and refuses
+  a part while it runs (`ERASURE_RUNNING`).
+
+With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
+([MCP](../reference/mcp.md)).
 
 ## First index
 

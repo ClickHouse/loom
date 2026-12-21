@@ -153,6 +153,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "code.path_guards": ("sdk_method",),
+    "code.paths_ingest": ("sdk_method",),
+    "code.paths_status": ("sdk_method",),
     "code.pr_check": ("sdk_method",),
     "code.read": (
         "sdk_method",

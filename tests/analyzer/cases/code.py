@@ -573,6 +573,15 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
+    # A shipped index's staging: the batch, a namespace's newest and waiting batches, an
+    # org's waiting bytes, the parts
+    await repo.get_paths_batch(ORG, NS, "b1")
+    await repo.newest_paths_batch(ORG, NS)
+    await repo.newest_paths_batch_at(ORG, NS)
+    await repo.waiting_paths_batches(ORG, NS, datetime(2026, 1, 1), 2)
+    await repo.waiting_paths_bytes(ORG)
+    await repo.paths_part_hash(ORG, NS, "b1", 0)
+    await repo.paths_parts_received(ORG, NS, "b1")
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
 
@@ -757,6 +766,14 @@ async def _pr_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pr_decision_reads.read_today(ch, ORG, NS, since=datetime(2026, 1, 1))
 
 
+async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Which of an erasure's namespaces hold an index-state row or a staged batch: what
+    a code namespace's purge reads before it deletes (server/code/app/index/erasing.py)."""
+    from server.code.app.index import erasing
+
+    await erasing._written(ORG, [NS, f"{NS}-26-1"])
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -766,6 +783,7 @@ def cases() -> list[Case]:
             {},
         ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
+        Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),
         Case(
             "code_repo.search",
             MODULE,
