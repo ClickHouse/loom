@@ -481,6 +481,14 @@
               "body",
               "options"
             ],
+            "paths_ingest": [
+              "body",
+              "options"
+            ],
+            "paths_status": [
+              "body",
+              "options"
+            ],
             "pr_check": [
               "body",
               "options"
@@ -1343,6 +1351,10 @@
               "options"
             ],
             "source_list": [
+              "body",
+              "options"
+            ],
+            "source_list_org": [
               "body",
               "options"
             ],

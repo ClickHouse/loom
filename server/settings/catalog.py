@@ -1668,6 +1668,17 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # --- an index another Loom instance ships ---
+    # Take the index another Loom instance ships for an entry whose `indexer` is `external`
+    # (code.paths_ingest). Off: the operation refuses every part.
+    code_paths_apply_enabled: bool = False
+    # A new shipment of an org starts only while the stored parts of its shipments that wait
+    # to be applied, with the new one's first part, hold at most this many bytes; past it
+    # the start is refused with a retry. A started shipment takes all its parts whatever
+    # this is, up to 64 GiB.
+    code_paths_org_waiting_max_bytes: Annotated[int, LIVE] = Field(
+        default=4 * 1024 * 1024 * 1024, ge=1
+    )
     # --- compiler-tier indexes (SCIP) ---
     # SCIP delta apply (compiler-grade tier uploaded via code.scip_ingest).
     code_scip_apply_enabled: bool = False
@@ -3934,9 +3945,9 @@ class McpSettings(BaseModel):
     # List code.* tools on the MCP surface (core toolset union). Off = code
     # ops are HTTP/SDK-only.
     mcp_code_tools: bool = False
-    # Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which
-    # hides both when off. On, an upload is accepted, on every transport, only for a
-    # namespace that has a repository entry.
+    # Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest,
+    # code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is
+    # accepted, on every transport, only for a namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
     # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
     # extension) to a client that declares it, each on a connection that lists the tool
@@ -5319,9 +5330,9 @@ class MemorySearchSettings(BaseModel):
     # over rows newer than their mark, so df and corpus size are exact. Off =
     # roll-ups alone (up to ~70 s behind a write).
     memory_search_bm25_live_tail: Annotated[bool, LIVE] = True
-    # Seconds a parked page (a `paging=true` search's tail) stays fetchable
-    # before the TTL merge reclaims it.
-    memory_search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=1)
+    # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
+    # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+    search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=60, le=86_400)
 
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
     # loom.entity_vectors holds one row per (entity, memory_key) edge, so the
@@ -8543,6 +8554,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.review_brief": 8000,
     "code.scip_ingest": 2000,
     "code.scip_status": 150,
+    # one part of a shipped index: point reads of the batch and of the part's hash, the
+    # org's waiting bytes, and one insert of up to 4 MiB of text
+    "code.paths_ingest": 2000,
+    # the batch, its part numbers and the namespace's state rows
+    "code.paths_status": 150,
     # Priced per shape with bench/code_search_stage_latency.py (`live --handler`, the
     # whole op in process with the real embedder): a shape's budget is its sampled
     # max x ~1.6. The base covers the exact symbol route and every answer before the
@@ -8961,6 +8977,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
+    # A synced page: one range read of the registry, then one read of its sync states, one
+    # of its budgets and one admin check per namespace of the page, run concurrently. A live
+    # page: the org's leg audit reads, then one scope check and one read of its inactive
+    # namespaces, run concurrently. Not measured.
+    "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

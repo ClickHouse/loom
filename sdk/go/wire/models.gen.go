@@ -3028,6 +3028,65 @@ type CodePathGuardsOutput struct {
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
 }
 
+// CodePathsIngestInput is the request to code.paths_ingest.
+type CodePathsIngestInput struct {
+	Org       *string               `json:"org,omitempty"`
+	Namespace *string               `json:"namespace,omitempty"`
+	Agent     *string               `json:"agent,omitempty"`
+	UserID    *string               `json:"user_id,omitempty"`
+	Consumer  *string               `json:"consumer,omitempty"`
+	BatchID   string                `json:"batch_id"`
+	Seq       int64                 `json:"seq"`
+	Header    Optional[PathsHeader] `json:"header,omitempty"`
+	Payload   string                `json:"payload"`
+}
+
+// CodePathsIngestOutput is the response from code.paths_ingest.
+type CodePathsIngestOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	BatchID       string             `json:"batch_id"`
+	PartsReceived int64              `json:"parts_received"`
+	TotalParts    int64              `json:"total_parts"`
+	Complete      bool               `json:"complete"`
+}
+
+// CodePathsStatusInput is the request to code.paths_status.
+type CodePathsStatusInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	Consumer  *string `json:"consumer,omitempty"`
+	BatchID   *string `json:"batch_id,omitempty"`
+}
+
+// CodePathsStatusOutput is the response from code.paths_status.
+type CodePathsStatusOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	BatchID        *string            `json:"batch_id,omitempty"`
+	Status         *string            `json:"status,omitempty"`
+	PartsReceived  *int64             `json:"parts_received,omitempty"`
+	TotalParts     *int64             `json:"total_parts,omitempty"`
+	MissingParts   *[]int64           `json:"missing_parts,omitempty"`
+	Paths          *int64             `json:"paths,omitempty"`
+	PathsApplied   *int64             `json:"paths_applied,omitempty"`
+	Error          *string            `json:"error,omitempty"`
+	CommitSHA      *string            `json:"commit_sha,omitempty"`
+	AppliedAt      *string            `json:"applied_at,omitempty"`
+	GitHead        *string            `json:"git_head,omitempty"`
+	FormatVersion  *int64             `json:"format_version,omitempty"`
+	Shape          *map[string]string `json:"shape,omitempty"`
+	ExtractorStamp *string            `json:"extractor_stamp,omitempty"`
+	StageStamps    *map[string]string `json:"stage_stamps,omitempty"`
+	LanguageStamps *map[string]string `json:"language_stamps,omitempty"`
+}
+
 // CodePrCheckInput is the request to code.pr_check.
 type CodePrCheckInput struct {
 	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
@@ -11315,6 +11374,12 @@ type KnowledgeSourceListInput struct {
 	Namespace  string          `json:"namespace"`
 }
 
+// KnowledgeSourceListOrgInput is the request to knowledge.source.list_org.
+type KnowledgeSourceListOrgInput = SourceListOrgInput
+
+// KnowledgeSourceListOrgOutput is the response from knowledge.source.list_org.
+type KnowledgeSourceListOrgOutput = SourceListOrgOutput
+
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
 	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
@@ -17467,7 +17532,8 @@ type NamespaceLeaveOutput struct {
 
 // NamespaceListAccessibleInput is the request to namespace.list_accessible.
 type NamespaceListAccessibleInput struct {
-	Org string `json:"org"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
 }
 
 // NamespaceListAccessibleOutput is the response from namespace.list_accessible.
@@ -17884,13 +17950,14 @@ type NamespaceTopEntity struct {
 
 // NamespaceTryOntologyInput is the request to namespace.try_ontology.
 type NamespaceTryOntologyInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Prompt    *string            `json:"prompt,omitempty"`
-	FilePath  *string            `json:"file_path,omitempty"`
-	Repo      *string            `json:"repo,omitempty"`
-	Seen      *[]string          `json:"seen,omitempty"`
-	Entry     Optional[TryEntry] `json:"entry,omitempty"`
+	ReplyChars Optional[int64]    `json:"reply_chars,omitempty"`
+	Org        string             `json:"org"`
+	Namespace  string             `json:"namespace"`
+	Prompt     *string            `json:"prompt,omitempty"`
+	FilePath   *string            `json:"file_path,omitempty"`
+	Repo       *string            `json:"repo,omitempty"`
+	Seen       *[]string          `json:"seen,omitempty"`
+	Entry      Optional[TryEntry] `json:"entry,omitempty"`
 }
 
 // NamespaceTryOntologyOutput is the response from namespace.try_ontology.
@@ -18655,6 +18722,17 @@ type OrgListOutput struct {
 	Unregistered *[]string          `json:"unregistered,omitempty"`
 }
 
+// OrgLiveRow is a model used by Loom operations.
+type OrgLiveRow struct {
+	Namespace   string            `json:"namespace"`
+	Name        string            `json:"name"`
+	Engine      string            `json:"engine"`
+	Breaker     string            `json:"breaker"`
+	OpenedAt    Optional[string]  `json:"opened_at,omitempty"`
+	Outcomes24H *map[string]int64 `json:"outcomes_24h,omitempty"`
+	OrgCap      *int64            `json:"org_cap,omitempty"`
+}
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput struct {
 	Org string `json:"org"`
@@ -18744,6 +18822,19 @@ type OrgSetRetentionInput struct {
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = OrgRetentionOutput
+
+// OrgSourceRow is a model used by Loom operations.
+type OrgSourceRow struct {
+	Namespace    string                        `json:"namespace"`
+	Name         string                        `json:"name"`
+	Kind         string                        `json:"kind"`
+	State        *string                       `json:"state,omitempty"`
+	LastSyncedAt Optional[string]              `json:"last_synced_at,omitempty"`
+	LagBoundS    Optional[int64]               `json:"lag_bound_s,omitempty"`
+	Detail       *string                       `json:"detail,omitempty"`
+	Rate         Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	CanRetry     *bool                         `json:"can_retry,omitempty"`
+}
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection struct {
@@ -18996,6 +19087,25 @@ type PathEdge struct {
 	CoOccur   int64            `json:"co_occur"`
 	ValidFrom Optional[string] `json:"valid_from,omitempty"`
 	ValidTo   Optional[string] `json:"valid_to,omitempty"`
+}
+
+// PathsHeader is a model used by Loom operations.
+type PathsHeader struct {
+	FormatVersion  int64              `json:"format_version"`
+	CommitSHA      string             `json:"commit_sha"`
+	BaseSHA        *string            `json:"base_sha,omitempty"`
+	Complete       *bool              `json:"complete,omitempty"`
+	TotalParts     int64              `json:"total_parts"`
+	Paths          int64              `json:"paths"`
+	Build          string             `json:"build"`
+	ExtractorStamp string             `json:"extractor_stamp"`
+	StageStamps    map[string]string  `json:"stage_stamps"`
+	LanguageStamps map[string]string  `json:"language_stamps"`
+	Shape          map[string]string  `json:"shape"`
+	Settings       map[string]string  `json:"settings"`
+	RemoteHead     *string            `json:"remote_head,omitempty"`
+	Ahead          *int64             `json:"ahead,omitempty"`
+	Chain          *[]json.RawMessage `json:"chain,omitempty"`
 }
 
 // PendingChange is a model used by Loom operations.
@@ -21820,6 +21930,7 @@ type SearchOutput struct {
 	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
 	Applied       *[]Applied                           `json:"applied,omitempty"`
+	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
@@ -22726,6 +22837,31 @@ type SourceJobs struct {
 	Latest          IngestJob `json:"latest"`
 	Current         IngestJob `json:"current"`
 	Replaced        *bool     `json:"replaced,omitempty"`
+}
+
+// SourceListOrgInput is a model used by Loom operations.
+type SourceListOrgInput struct {
+	Org      string           `json:"org"`
+	Rows     *string          `json:"rows,omitempty"`
+	PageSize *int64           `json:"page_size,omitempty"`
+	Cursor   Optional[string] `json:"cursor,omitempty"`
+}
+
+// SourceListOrgOutput is a model used by Loom operations.
+type SourceListOrgOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
+	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
 }
 
 // SourceNote is a model used by Loom operations.
