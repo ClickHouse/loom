@@ -413,7 +413,7 @@ test("a source archived in its details labels its passages Archived", async ({ p
   await dialog.getByLabel("Archived on").fill("2026-01-31");
   await dialog.getByRole("button", { name: "Save archive", exact: true }).click();
   // The Access section's explanation is a second live region in the same dialog.
-  await expect(dialog.getByRole("status").filter({ hasText: "Archive saved." })).toBeVisible();
+  await expect(dialog.getByRole("status").filter({ hasText: "Archive saved." })).toHaveText("Archive saved.");
   expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
   expect(sent[0]).not.toHaveProperty("preferred_sources");
   expect(await violations(page)).toEqual([]);
