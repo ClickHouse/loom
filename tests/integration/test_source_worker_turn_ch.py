@@ -397,6 +397,90 @@ def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
         assert shown["sync"]["status"] == "ok"
 
 
+def test_a_changed_profile_is_shown_until_a_full_listing_rewrites_its_copies(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when what a turn's field profile did is not shown to a viewer as the sync
+    block's `fields`, when a profile digest that changed with the field profile as it
+    was marks the source `profile_changed`, when a commit naming another field profile
+    does not mark it, when a full listing one of whose turns refused a document clears
+    the mark, the first of the two turns it spans included, when a full listing that
+    refused none keeps it, or when a caller of another namespace is shown any of it."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "field-profile")
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    counts = {"listed": 2, "uploaded": 1, "fields_dropped": 6, "redactions_domain": 2}
+    kept, narrower = "c" * 64, "d" * 64
+
+    turn = _claimed(base, worker, org)
+    last = {**at, "claim": turn["claim"], "seq": 1, "done": True, "listing": "complete"}
+    sent = {**last, "counts": {**counts, "profile_refused": 1}, "fields_digest": kept}
+    ended = _post(base, worker, commit, sent)
+    assert ended.status_code == 200, ended.text[:300]
+    sync = _shown(base, viewer, org)
+    assert sync["fields"] == {"dropped": 6, "redactions": {"domain": 2}, "refused": 1}
+    assert sync["unconverted_reasons"] == {"profile_refused": 1}
+    assert sync["profile_changed"] is False
+
+    def assign(digest: str) -> None:
+        moved = _post(
+            base,
+            admin,
+            "knowledge.source.worker_assign",
+            {
+                **at,
+                "worker_subject": WORKER,
+                "reader": "pages",
+                "ref": "notes-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}, {"id": "page-2"}],
+            },
+        )
+        assert moved.status_code == 200 and moved.json()["changed"], moved.text[:300]
+
+    def full_turn(digest: str, fields: str, listing: str = "complete", **sent: Any) -> None:
+        asked = _post(base, writer, "knowledge.source.sync_now", {**at, "full": True})
+        assert asked.status_code == 200, asked.text[:300]
+        poll = {"org": org, "readers": ["pages"], "profile_digests": [digest]}
+        claimed = _post(base, worker, "knowledge.source.worker.claim", poll)
+        assert claimed.status_code == 200 and claimed.json()["status"] == "claimed", claimed.text[
+            :300
+        ]
+        assert claimed.json()["source"]["full"] is True
+        body = {**last, "claim": claimed.json()["claim"], "listing": listing, "counts": sent}
+        assert _post(base, worker, commit, {**body, "fields_digest": fields}).status_code == 200
+
+    # A digest pinned again with the field profile as it was sends nothing again.
+    repinned = DIGEST[:-1] + "c"
+    assign(repinned)
+    full_turn(repinned, kept, **counts)
+    assert _shown(base, viewer, org)["profile_changed"] is False
+
+    # A listing of two turns whose first refused a record leaves a copy as it was made.
+    changed = DIGEST[:-1] + "d"
+    assign(changed)
+    full_turn(changed, narrower, "partial", **counts, profile_refused=1)
+    assert _shown(base, viewer, org)["profile_changed"] is True
+    full_turn(changed, narrower, **counts)
+    assert _shown(base, viewer, org)["profile_changed"] is True
+    full_turn(changed, narrower, **counts)
+    sync = _shown(base, viewer, org)
+    assert sync["profile_changed"] is False
+    assert sync["fields"] == {"dropped": 6, "redactions": {"domain": 2}, "refused": 0}
+
+    # A caller of another namespace is refused the list, so none of the block.
+    stranger = mint_test_token(org=org, namespaces=["elsewhere"], roles=["viewer"], subject="eve")
+    listed = _post(base, stranger, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 403, listed.text[:300]
+    assert "fields" not in listed.text and "profile_changed" not in listed.text
+
+
 def test_two_concurrent_claims_give_one_turn(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:

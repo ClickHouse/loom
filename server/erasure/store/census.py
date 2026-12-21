@@ -81,9 +81,19 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
     label_actors,
+    person_ends,
     session_pred,
 )
 from server.erasure.store.provider_copies import copy_residue
+from server.erasure.store.steps_item_links import (
+    ALIAS_USER,
+    END_USER,
+    FACET_USER,
+    LABEL_NS,
+    LABEL_USER,
+    LINK_USER,
+    SPELLED,
+)
 from server.erasure.store.steps_memory import (
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
@@ -913,6 +923,37 @@ _CENSUS: tuple[Substrate, ...] = (
         )
         for table in ("loom.document_links", "loom.document_link_targets")
     ),
+    # Links between items and entities (docs/architecture/links.md): an owner item's
+    # assertions, their two end rows (written by item_link_ends_mv, which carries no
+    # delete) and the aliases its writes asserted. A user's rows are those they wrote,
+    # those with an end at their person entity and the person: assertions they made,
+    # whoever owns them.
+    Substrate("loom.item_links", LINK_USER, "item_links.delete", "item_links.delete"),
+    Substrate("loom.item_link_ends", END_USER, "item_links.delete", "item_links.delete"),
+    Substrate("loom.address_aliases", ALIAS_USER, "item_links.delete", "item_links.delete"),
+    Substrate("loom.address_alias_owners", ALIAS_USER, "item_links.delete", "item_links.delete"),
+    # An item's typed facet values (a person value is the person's entity address), the
+    # same rows keyed by item (document_facet_items_mv), and the record of what was
+    # derived from which revision.
+    Substrate(
+        "loom.document_facets", FACET_USER, "document_facets.delete", "document_facets.delete"
+    ),
+    Substrate(
+        "loom.document_facet_items",
+        FACET_USER,
+        "document_facets.delete",
+        "document_facets.delete",
+    ),
+    Substrate("loom.item_derivations", SPELLED, "document_facets.delete", "document_facets.delete"),
+    # Extractor audit samples: addresses and spans of an owner item, and the labelling
+    # admin; a namespace's are its sources' samples and those of its items.
+    Substrate(
+        "loom.link_audit_labels",
+        LABEL_USER,
+        "link_audits.delete",
+        "link_audits.delete",
+        ns_pred=LABEL_NS,
+    ),
     # Agents' held edits of documents: the text, the change note and the author, decider
     # and token creator. A user's drafts go whole, every version at once. Counted with
     # sequential consistency.
@@ -1652,7 +1693,9 @@ def census_tables(scope_type: str) -> list[str]:
 # records who uploaded which original, and a usage event a request's use of a memory,
 # with no content; a document's anchors go with its loom.documents row (and are ordered
 # by code namespace), and so do its mark events (ordered by repository); a message's state
-# rows go with its loom.conversations rows.
+# rows go with its loom.conversations rows; a link's end rows go with its loom.item_links
+# row and an alias with its loom.address_alias_owners row, the same rows ordered by end
+# and by alias.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.conversation_states",
@@ -1664,6 +1707,8 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.memory_usage_events",
         "loom.document_anchors",
         "loom.document_mark_events",
+        "loom.item_link_ends",
+        "loom.address_aliases",
     }
 )
 
@@ -1927,6 +1972,8 @@ async def table_residue(
         # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
+        # The user's person entity as link ends name it, and their person asserters.
+        params |= person_ends(org, spellings)
         # Where the count of the user's read receipts and code calls stops
         # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
@@ -1986,6 +2033,7 @@ async def document_residue(
         params["uid"] = scope
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
+        params |= person_ends(org, spellings)
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = dict.fromkeys((uri for _, uri in keys.filter.docs), 0)
     seen: set[str] = set()
@@ -2008,16 +2056,19 @@ async def document_residue(
             if kind == "pending":
                 continue
             held, held_params = doc_filter_sql(sub.table)
-            group = "source_uri" if kind == "doc" else "namespace, toString(sha256) AS sha"
+            # A link or alias row counts against the item that asserts it.
+            group, group_by = {
+                "doc": ("source_uri", "source_uri"),
+                "owner_doc": ("owner_uri AS source_uri", "source_uri"),
+            }.get(kind, ("namespace, toString(sha256) AS sha", "namespace, sha"))
             rows_ = await ch.query_all(
                 f"SELECT {group}, count() AS n FROM {sub.table} "
-                f"WHERE org = {{org:String}} AND {pred}{held} "
-                f"GROUP BY {'source_uri' if kind == 'doc' else 'namespace, sha'}",
+                f"WHERE org = {{org:String}} AND {pred}{held} GROUP BY {group_by}",
                 params={**params, **held_params},
             )
             for r in rows_:
                 n = int(r["n"])
-                if kind == "doc":
+                if kind in ("doc", "owner_doc"):
                     uri = str(r["source_uri"])
                     if uri in out:
                         out[uri] += n

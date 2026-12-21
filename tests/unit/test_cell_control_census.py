@@ -347,7 +347,13 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
     # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
-    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_purge.py": {
+        ("_purge_slice", "DELETE FROM", "{table}"): 2,
+        # `loom.link_audit_labels`, the extractor audit samples below each floor.
+        ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
+        ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+    },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },

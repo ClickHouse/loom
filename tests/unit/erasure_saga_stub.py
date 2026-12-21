@@ -16,12 +16,24 @@ from server.erasure.app import saga
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import steps_memory
-from server.knowledge.domain import marks
+from server.knowledge.domain import item_links, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
 _LIGHT = re.compile(r"DELETE FROM\s+(\S+)")
 _UPDATED = re.compile(r"WHERE \((.*)\)\s+AND \(\{erasure_mutation_tag", re.S)
+# A whole-key read of a table derived from an item answers one key of the table's shape.
+_KEY_READ = re.compile(r" AS k FROM (\S+) ")
+_KEYS = {
+    item_links.LINK_TABLE: item_links.LINK_KEY,
+    item_links.ENDS_TABLE: item_links.LINK_KEY,
+    item_links.ALIAS_TABLE: item_links.ALIAS_KEY,
+    item_links.ALIAS_OWNERS_TABLE: item_links.ALIAS_KEY,
+    item_links.FACET_TABLE: item_links.FACET_KEY,
+    item_links.FACET_ITEMS_TABLE: item_links.FACET_KEY,
+    item_links.DERIVATION_TABLE: item_links.DERIVATION_KEY,
+    item_links.AUDIT_TABLE: item_links.AUDIT_KEY,
+}
 
 
 class _AnyRow(dict[str, Any]):
@@ -129,6 +141,9 @@ class _TraceCH:
         if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
             rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
             return [] if rewrote else [_AnyRow()]
+        if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
+            key = _KEYS[m.group(1)]
+            return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

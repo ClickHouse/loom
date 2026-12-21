@@ -336,7 +336,7 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 ## A restore
 
 Under the Postgres authority every hold write also records its row in Postgres
-`loom.legal_holds` (`137_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+`loom.legal_holds` (`138_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
 row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
 A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
 ClickHouse row and then upsert the record, which keeps the row with the higher version,
@@ -472,10 +472,12 @@ has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
-`cityHash64(namespace, source_uri)`, a chunk version by its `version_id` (chunk-term
-posting rows store no address), an original by `(namespace, sha)`. `DOC_FILTER_KINDS`
+`cityHash64(namespace, source_uri)`, a row an item owns (a link or an alias) by
+`cityHash64(namespace, owner_uri)` over the same hashes, a chunk version by its
+`version_id` (chunk-term posting rows store no address), an original by
+`(namespace, sha)`. `DOC_FILTER_KINDS`
 names the kind of each document table; `DOC_FILTER_EXEMPT` names the census tables with a
-`source_uri` column that the filter leaves alone and why
+`source_uri` or `owner_uri` column that the filter leaves alone and why
 (`tests/unit/test_doc_filter_coverage.py` keeps both complete). Every statement of a
 document step, `count_then_mutate` and the explicit reads and deletes alike, appends the
 filter of its block (`doc_filter_sql`). A filter has three modes:
