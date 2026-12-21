@@ -265,10 +265,9 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again, in one
     transaction that commits only when it leaves nothing beyond the setup's grants. Else it
     rolls back and the role is refused, as it is before any statement when `_refusal` says
-    an admin acts first. A transaction that stops waiting for a lock DDL in schema loom
-    holds is tried again, as is one whose wait ends in an internal error because that DDL
-    committed (`tuple concurrently updated`), five tries in all (`pg.retry_lock_waits`):
-    it is rolled back whole, and the last error closes the surface."""
+    an admin acts first. A try that gives up a lock wait, or fails with an internal error
+    such as the `tuple concurrently updated` a committing DDL causes, is rolled back and run
+    again, five tries in all (`pg.retry_lock_waits`); the last error closes the surface."""
     import asyncpg
 
     if settings.sql_surface_pg_password:
