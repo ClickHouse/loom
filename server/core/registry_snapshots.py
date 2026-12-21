@@ -153,8 +153,9 @@ class NamedEntries[V]:
     visits no entry and the entries it voided leave like expired ones, not counted as
     evictions.
     `put` keeps nothing read while a notice of its org arrived: the read may have begun
-    before that change committed. Under ClickHouse-only no notice arrives and the entries
-    live their TTL."""
+    before that change committed. Handed the cache's `generation` taken before the read, it
+    keeps nothing read across this process's own drop either (`TtlCache.put`). Under
+    ClickHouse-only no notice arrives: an entry lives its TTL unless this process drops it."""
 
     def __init__(self, cache: TtlCache[tuple[str, str], tuple[int, V]]) -> None:
         self._cache = cache
@@ -167,6 +168,11 @@ class NamedEntries[V]:
         """How many notices of `org` arrived: taken before a read and handed to `put`."""
         return self._heard.get(org, 0)
 
+    @property
+    def generation(self) -> int:
+        """The cache's `TtlCache.generation`: taken before a read and handed to `put`."""
+        return self._cache.generation
+
     @overload
     def get(self, key: tuple[str, str]) -> V | None: ...
     @overload
@@ -176,12 +182,20 @@ class NamedEntries[V]:
         return default if hit is None else hit[1]
 
     def put(
-        self, key: tuple[str, str], value: V, heard: int, *, started: float | None = None
+        self,
+        key: tuple[str, str],
+        value: V,
+        heard: int,
+        *,
+        started: float | None = None,
+        generation: int | None = None,
     ) -> None:
-        """Keep `value` unless a notice of its org arrived since `heard` was taken."""
+        """Keep `value` unless a notice of its org arrived since `heard` was taken, or a drop
+        since `generation` was."""
         org = key[0]
         if self.heard(org) == heard:
-            self._cache.put(key, (self._dropped.get(org, 0), value), started=started)
+            entry = (self._dropped.get(org, 0), value)
+            self._cache.put(key, entry, started=started, generation=generation)
 
     def pop(self, key: tuple[str, str]) -> None:
         self._cache.pop(key)

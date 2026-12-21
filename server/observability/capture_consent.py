@@ -67,6 +67,7 @@ class ReadStamp(NamedTuple):
     """Taken before a read of an org's registry rows, for keeping what it reads."""
 
     heard: int  # the org's notice count: a notice during the read voids what it read
+    generation: int  # the cache's drop count: an `invalidate` during the read voids it too
     started: float  # when the read began: the TTL of what it read counts from here
 
 
@@ -107,7 +108,7 @@ async def resolve(org: str, namespace: str) -> str:
 def before_read(org: str) -> ReadStamp:
     """The stamp to take just before reading `org`'s registry rows and to hand to `keep_row`
     with the row read."""
-    return ReadStamp(_cache.heard(org), time.monotonic())
+    return ReadStamp(_cache.heard(org), _cache.generation, time.monotonic())
 
 
 def keep_row(org: str, namespace: str, row: dict[str, Any] | None, before: ReadStamp) -> None:
@@ -118,7 +119,7 @@ def keep_row(org: str, namespace: str, row: dict[str, Any] | None, before: ReadS
 
 
 def _keep(key: tuple[str, str], override: bool | None, before: ReadStamp) -> None:
-    _cache.put(key, override, before.heard, started=before.started)
+    _cache.put(key, override, before.heard, started=before.started, generation=before.generation)
 
 
 async def resolve_or_off(org: str, namespace: str) -> str:
@@ -179,17 +180,19 @@ async def level_uncached(org: str, namespace: str) -> str:
 async def _read(org: str, namespace: str) -> bool | None:
     if pg.enabled():
         return _override(await pg_registry.row(org, namespace, COLUMNS))
-    from server.core.ch import get_client
+    from server.core.ch import get_client, sequential_reads
 
-    row = await get_client().query_one(
-        """
-        SELECT capture_generation_io
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    # Sequential: the read after a register may reach a replica its insert has not.
+    with sequential_reads():
+        row = await get_client().query_one(
+            """
+            SELECT capture_generation_io
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     return _override(row)
 
 

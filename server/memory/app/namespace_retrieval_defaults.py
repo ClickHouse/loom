@@ -108,10 +108,12 @@ def serialize(model: Any) -> str:
 
 
 def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
-    """Cache the defaults of the row `namespace.register` just wrote. Under the Postgres
-    authority the write's commit dropped the entry instead: another write's notice may
-    have arrived since, and this row would hide it."""
+    """Cache the defaults of the row `namespace.register` just wrote, after a drop that voids
+    a read under way (it may have begun before the write). Under the Postgres authority the
+    write's commit dropped the entry instead: another write's notice may have arrived since,
+    and this row would hide it."""
     if not pg.enabled():
+        _cache.pop((org, namespace))
         _cache.put((org, namespace), parse(row.get("retrieval_defaults")), _cache.heard(org))
 
 
@@ -131,6 +133,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     if hit is not None:
         return hit
     heard = _cache.heard(org)
+    generation = _cache.generation  # a register while the read runs voids its put
     defaults: dict[str, Any] = {}
     try:
         if pg.enabled():
@@ -153,7 +156,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)
         defaults = {}
-    _cache.put((org, namespace), defaults, heard)
+    _cache.put((org, namespace), defaults, heard, generation=generation)
     return defaults
 
 

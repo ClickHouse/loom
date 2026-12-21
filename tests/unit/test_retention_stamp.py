@@ -67,6 +67,67 @@ async def test_a_cached_stamp_needs_no_read_and_a_forgotten_one_is_read_again() 
     assert len(ch.statements(NS_READ)) == 2
 
 
+_FORGETS = {
+    "namespace": lambda: retention_stamp.forget("o", "a"),
+    "org": lambda: retention_stamp.forget_org("o"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forget", sorted(_FORGETS))
+async def test_a_read_under_way_across_a_forget_keeps_no_entry(forget: str) -> None:
+    own = {("o", "a"): (30, 0)}
+    ch = _ch(own, {})
+    real = ch.query_all
+
+    async def across(sql: str, params: Any = None, **kw: Any) -> Any:
+        rows = await real(sql, params)
+        if NS_READ in sql and len(ch.statements(NS_READ)) == 1:
+            own[("o", "a")] = (7, 0)  # a register lands after the first read saw the row
+            _FORGETS[forget]()
+        return rows
+
+    ch.query_all = across  # type: ignore[method-assign]
+    assert (await retention_stamp.stamps({("o", "a")}, ch=ch))[("o", "a")].retention_days == 30
+    # The next write stamps what the register wrote, not what was read before it.
+    assert (await retention_stamp.stamps({("o", "a")}, ch=ch))[("o", "a")].retention_days == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forget", sorted(_FORGETS))
+async def test_a_stamp_asked_after_a_forget_does_not_wait_on_a_read_begun_before_it(
+    forget: str,
+) -> None:
+    own = {("o", "a"): (30, 0)}
+    ch = _ch(own, {})
+    real = ch.query_all
+    gates = [asyncio.Event(), asyncio.Event()]  # one per namespace read, in order
+
+    async def held(sql: str, params: Any = None, **kw: Any) -> Any:
+        rows = await real(sql, params)
+        if NS_READ in sql:
+            await gates[len(ch.statements(NS_READ)) - 1].wait()
+        return rows
+
+    ch.query_all = held  # type: ignore[method-assign]
+    before = asyncio.ensure_future(retention_stamp.stamps({("o", "a")}, ch=ch))
+    await asyncio.sleep(0)
+    own[("o", "a")] = (7, 0)
+    _FORGETS[forget]()
+    after = asyncio.ensure_future(retention_stamp.stamps({("o", "a")}, ch=ch))
+    await asyncio.sleep(0)
+    gates[0].set()
+    assert (await before)[("o", "a")].retention_days == 30
+    # The read begun before the forget ended without taking the later one's place: a third
+    # stamp waits on that one.
+    third = asyncio.ensure_future(retention_stamp.stamps({("o", "a")}, ch=ch))
+    await asyncio.sleep(0)
+    gates[1].set()
+    assert (await after)[("o", "a")].retention_days == 7
+    assert (await third)[("o", "a")].retention_days == 7
+    assert len(ch.statements(NS_READ)) == 2
+
+
 @pytest.mark.asyncio
 async def test_an_entry_ages_from_the_start_of_its_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """A read that took longer than the TTL serves its batch and is not cached, so a

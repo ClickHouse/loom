@@ -175,6 +175,7 @@ async def policy_for(
     if hit is not None and not fresh and now - hit[0] < settings.memory_proposals_policy_ttl_s:
         return hit[1]
     heard = _POLICY_CACHE.heard(org)
+    generation = _POLICY_CACHE.generation  # `invalidate_policy` while the read runs voids its put
     try:
         if pg.enabled():
             row = await pg_registry.row(org, namespace, ("proposal_policy",))
@@ -183,19 +184,21 @@ async def policy_for(
                 from server.core.ch import get_client
 
                 ch = get_client()
-            row = await ch.query_one(
-                """
-                SELECT proposal_policy FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                LIMIT 1
-                """,
-                params={"org": org, "ns": namespace},
-            )
+            # Sequential: the read after a register may reach a replica its insert has not.
+            with sequential_reads():
+                row = await ch.query_one(
+                    """
+                    SELECT proposal_policy FROM loom.namespaces FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                    LIMIT 1
+                    """,
+                    params={"org": org, "ns": namespace},
+                )
     except Exception as e:  # noqa: BLE001 — unreadable reads as manual
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE.put(key, (now, policy), heard, started=now)
+    _POLICY_CACHE.put(key, (now, policy), heard, started=now, generation=generation)
     return policy
 
 

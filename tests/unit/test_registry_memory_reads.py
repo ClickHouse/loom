@@ -168,6 +168,33 @@ async def test_a_cached_read_that_heard_a_change_keeps_nothing(
     assert await read() != first
 
 
+@pytest.mark.parametrize("name", sorted(_CACHED))
+async def test_a_cached_read_across_a_register_in_this_process_keeps_nothing(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse-only no notice arrives: what `namespace.register` does to this
+    process's caches after its write (a drop, or the retrieval defaults' refresh) voids a
+    read begun before it."""
+    from server.identity.app.namespace import _forget_cached_settings
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    read, before, after = _CACHED[name]
+    seams.answers = {"loom.namespaces": [before]}
+
+    def register() -> None:  # lands after the first read saw `before`
+        seams.during_read = lambda: None
+        seams.answers = {"loom.namespaces": [after]}
+        namespace_retrieval_defaults.note_registered(ORG, "ns", after)
+        _forget_cached_settings(ORG, "ns")
+
+    seams.during_read = register
+    first = await read()
+    assert await read() != first
+    # The read after the register, where one is sent, may reach a replica its insert has
+    # not unless it is sequential.
+    assert all(seams.sequential[1:]), seams.sequential
+
+
 async def test_under_postgres_a_registration_leaves_the_defaults_to_the_head(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -192,6 +219,19 @@ def test_a_move_that_names_no_row_drops_only_its_orgs_entries(
     assert entries.get(("other", "a")) == 2
     entries.put((ORG, "a"), 3, entries.heard(ORG))
     assert entries.get((ORG, "a")) == 3
+
+
+def test_a_put_from_a_read_begun_before_this_process_dropped_the_entry_keeps_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
+    entries: NamedEntries[int] = NamedEntries(TtlCache(60.0, name="test.named_entries"))
+    heard, generation = entries.heard(ORG), entries.generation
+    entries.pop((ORG, "a"))  # no notice: `heard` does not move
+    entries.put((ORG, "a"), 1, heard, generation=generation)
+    assert entries.get((ORG, "a")) is None
+    entries.put((ORG, "a"), 2, entries.heard(ORG), generation=entries.generation)
+    assert entries.get((ORG, "a")) == 2
 
 
 def test_entries_a_nameless_move_voided_leave_without_counting_as_evictions(

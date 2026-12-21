@@ -3147,6 +3147,11 @@ adds `select_sequential_consistency = 1` where it matters:
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
+- **A miss of a process's cache of a namespace setting** that `namespace.register` drops
+  (the capture switches, the capture consent, the coverage sweep switch, the proposal
+  policy, the retention stamps), and of the history rules, reads its row with sequential
+  consistency: the read after a register or a policy write may otherwise reach a replica
+  its insert has not.
 - **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
   20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by

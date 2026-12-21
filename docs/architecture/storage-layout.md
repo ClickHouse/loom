@@ -313,7 +313,8 @@ How a change reaches the caches:
   split's visibilities, the retrieval defaults, the proposal policy, the coverage sweep
   switch, the capture consent, the traffic class), read from the head, drops the entry a
   notice names, or every entry of the org for a move that names nothing, and a read that
-  heard a notice of its org while it ran keeps nothing. A traffic class miss reads the row's
+  heard a notice of its org, or ran across a drop of an entry in this process (a
+  `namespace.register`'s), keeps nothing. A traffic class miss reads the row's
   capture consent in the same statement and keeps both, each for its own TTL, and a search
   reads the consent of all its uncached namespaces of an org in one statement;
 - the restricted list (`namespace_classification.restricted_set`) reads the head's
