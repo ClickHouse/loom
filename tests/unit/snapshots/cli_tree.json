@@ -55416,7 +55416,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim; without a token, a single-user server's, and elsewhere pass --org)",
+       "help": "Org (default: the token's `org` claim; without a token, a single-user server's own; needed without a token on another server without sign-in)",
        "metavar": null
       },
       {
@@ -55431,7 +55431,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's registered ones) into a folder of its name, and import reads each such folder into the namespace it names",
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -55688,7 +55688,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim; without a token, a single-user server's, and elsewhere pass --org)",
+       "help": "Org (default: the token's `org` claim; without a token, a single-user server's own; needed without a token on another server without sign-in)",
        "metavar": null
       },
       {
@@ -55703,7 +55703,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's registered ones) into a folder of its name, and import reads each such folder into the namespace it names",
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {

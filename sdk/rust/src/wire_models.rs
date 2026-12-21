@@ -1560,6 +1560,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace"],
     ),
     ("namespace.list_mine", true, true, &["org"], &[]),
+    ("namespace.list_accessible", true, true, &["org"], &[]),
     ("namespace.mark_seen", true, false, &["org"], &["namespace"]),
     ("namespace.snapshot", true, false, &["org"], &["namespace"]),
     ("namespace.restore", true, false, &["org"], &[]),
@@ -87045,6 +87046,77 @@ impl NamespaceListInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceAccessibleEntryRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceAccessibleEntry {
+    pub namespace: String,
+    pub role: NamespaceAccessibleEntryRole,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceListAccessibleOutputWildcardRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceListAccessibleOutput {
+    pub rows: Vec<NamespaceAccessibleEntry>,
+    #[serde(default = "default_namespace_list_accessible_output_wildcard_role")]
+    pub wildcard_role: Option<NamespaceListAccessibleOutputWildcardRole>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceListAccessibleInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for NamespaceListAccessibleInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceListAccessibleInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceListAccessibleOutput>, crate::CallFailure> {
+        client
+            .call("namespace.list_accessible", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CategoryEntry {
@@ -126729,6 +126801,10 @@ fn default_namespace_list_output_next_cursor() -> Option<String> {
 }
 fn default_namespace_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_list_accessible_output_wildcard_role(
+) -> Option<NamespaceListAccessibleOutputWildcardRole> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_mine_entry_token_role() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

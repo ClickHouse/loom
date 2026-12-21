@@ -5,7 +5,8 @@ The process listens to nothing and keeps no state: its settings, its profiles an
 token are files an operator mounts, and a turn that stops anywhere is resumed by the
 next claim from the checkpoint the server holds. A person reads a source's status in
 Loom; the process logs one line a turn. `loom-source-sync qualify` proves a profile's
-capability words and exits (`conformance.cli`).
+capability words and exits (`conformance.cli`), and `loom-source-sync spec-check` checks
+a read mapping and its profile offline (`spec_check`).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
+from . import spec_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
 from ._syntax import https_origin, visible_ascii
 from .conformance import cli as conformance_cli
@@ -243,6 +245,7 @@ def parser() -> argparse.ArgumentParser:
     entry.add_argument("--check", action="store_true", help=_CHECK_HELP)
     commands = entry.add_subparsers(dest="command", metavar="command")
     conformance_cli.add_parser(commands)
+    spec_check.add_parser(commands)
     return entry
 
 

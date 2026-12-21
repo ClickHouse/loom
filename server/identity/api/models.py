@@ -772,10 +772,28 @@ class NamespaceListMineOutput(BaseModel):
     # names `token_roles_unread`).
     token_roles_read: bool = False
     # The namespaces whose registration the caller may complete as the owner a first write
-    # named (`namespace.owner_completes`), whether or not it holds a role there: a first
-    # write grants nothing. `namespace.register` updates them and `namespace.get` reads them
-    # without an admin grant, until someone else joins. Empty when the owners were not read.
+    # named (`namespace.owner_completes`), whether or not it holds a role there: a token's
+    # first write grants nothing. `namespace.register` updates them and `namespace.get` reads
+    # them without an admin grant, until someone else joins. Empty when the owners were not
+    # read, and with sign-in off.
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
+
+
+class NamespaceListAccessibleInput(BaseModel):
+    org: str
+
+
+class NamespaceAccessibleEntry(BaseModel):
+    namespace: str
+    # The highest role the current token holds in this namespace.
+    role: GrantRoleStr
+
+
+class NamespaceListAccessibleOutput(BaseModel):
+    rows: list[NamespaceAccessibleEntry]
+    # The default role on standard namespaces covered by the wildcard.
+    # Restricted namespaces and collections have separate access rules.
+    wildcard_role: GrantRoleStr | None = None
 
 
 class NamespaceMarkSeenInput(BaseModel):

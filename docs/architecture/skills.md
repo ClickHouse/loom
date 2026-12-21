@@ -176,6 +176,7 @@ The report never refuses and never changes `ok`. It is a match on names, not a r
 - **A name written with a wildcard.** `tracker.source.*` is taken as `tracker.source` and `loom_code_*` as the tool `loom_code_`; no build holds either.
 - **A section that names removed things on purpose.** A migration note that lists retired ops reports each as unknown.
 - **A file name.** A code span such as `memory.md` is a dotted name whose first segment is an op group.
+- **A package name.** A Python import of a package whose name starts with `loom_`, such as `loom_source_worker`, is reported as an unknown tool.
 
 A tool name qualified by a host (a server prefix before `loom_`) is not matched.
 
@@ -228,6 +229,7 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-runs`                | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-source-spec`         | 2              | 2             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
 | `server/transport/served_skills/loom-code`                        | 34             | 0             | 0      | 0          |
 | `server/transport/served_skills/loom-memory`                      | 52             | 1             | 0      | 0          |
@@ -235,9 +237,9 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `skills/loom-code`                                                | 35             | 0             | 0      | 0          |
 | `skills/loom-memory`                                              | 53             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 515            | 4             | 0      | 0          |
+| Total                                                             | 517            | 6             | 0      | 0          |
 
-30 skill texts are measured; 13 of them name no operation and have no row. 11 more folders are copies that answer the same names as a text above and are counted once.
+31 skill texts are measured; 13 of them name no operation and have no row. 12 more folders are copies that answer the same names as a text above and are counted once.
 
 A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
 

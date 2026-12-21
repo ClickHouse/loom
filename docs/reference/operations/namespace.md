@@ -357,6 +357,21 @@ List the org's namespaces with their settings, but for the collections and the r
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
+## `namespace.list_accessible`
+
+List namespaces the current token can read and its highest role in each.
+
+`POST /v1/namespace.list_accessible` · MCP `loom_namespace_list_accessible` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[NamespaceAccessibleEntry]` |  |
+| `wildcard_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The default role on standard namespaces covered by the wildcard. |
+
 ## `namespace.list_categories`
 
 Enumerate registered categories with item counts.
@@ -390,7 +405,7 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
 | `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
-| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a first write grants nothing. |
+| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a token's first write grants nothing. |
 
 ## `namespace.list_ontology`
 
