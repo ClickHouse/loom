@@ -33,15 +33,15 @@ line. So is a delete a request sends only while ClickHouse has not merged a row 
 repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
 count: the count is the mutation's time.
 
-A request that retires an orphan row, reads a shared row's consent or captures an
-erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
-carry no request id; the schema guard's ledger read, a refresh read, has a tag of its
-own. They are read by the tag and by the time between the send and the answer, so
-`memory.demote`'s file holds its writes. The statements read that started before the
-answer must be at least as many as the request's `Server-Timing` header counts, so a tag
-missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
-the request sends after its handler (its audit row, its tail), so a missing tag of no
-more statements than those still passes.
+A request that retires an orphan row, reads a shared row's consent, captures an
+erasure's refusals or erases a user's email aliases replaces its query tag
+(`_SWITCHED_TAGS`), and its later statements carry no request id; the schema guard's
+ledger read, a refresh read, has a tag of its own. They are read by the tag and by the
+time between the send and the answer, so `memory.demote`'s file holds its writes. The
+statements read that started before the answer must be at least as many as the request's
+`Server-Timing` header counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The
+header is built before the statements the request sends after its handler (its audit row,
+its tail), so a missing tag of no more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache

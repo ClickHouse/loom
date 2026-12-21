@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server import boot
 from server.core import pg, pg_cursors
 from server.core.ch import get_client
 from server.core.vectors.index import domain as vi
@@ -62,6 +63,13 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
                 "VALUES ('', $1, '', '', $2)",
                 SYNC_STATE_COPY,
                 pg_cursors.DONE,
+            )
+            # Every one-time step has passed, as a boot leaves the database: a user
+            # erasure's steps on the tables they copied refuse until theirs has.
+            await pg.execute(
+                "INSERT INTO loom.mode_step_passes (step, passed_at) "
+                "SELECT unnest($1::text[]), now()",
+                list(boot.MODE_STEPS),
             )
             yield target
         finally:

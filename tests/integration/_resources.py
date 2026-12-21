@@ -502,32 +502,21 @@ def _delete(client: Any, database: str, tables: list[str], orgs: frozenset[str])
         time.sleep(0.1)
 
 
-# The Postgres authority's tables that hold rows by org, children before parents.
-_PG_TABLES = (
-    "loom.knowledge_datasets",
-    "loom.knowledge_jobs",
-    "loom.knowledge_deliveries",
-    "loom.knowledge_heads",
-    "loom.memory_deliveries",
-    # A cell-wide read of the journal (a restore's republication, `restore_backlog`) would
-    # publish a purged org's rows into ClickHouse again.
-    "loom.memory_journal",
-    "loom.memory_journal_floor",
-    "loom.memory_redactions",
-    "loom.memory_current",
-    "loom.idempotency",
-    "loom.scope_generations",
-    "loom.erased_memories",
-    "loom.erased_documents",
-    "loom.audit_outbox",
-    "loom.idempotency_fences",
-    "loom.cursor_entries",
-    "loom.cursors",
-    "loom.namespace_grants",
-    "loom.principal_group_members",
-    "loom.principal_groups",
-    "loom.collections",
-)
+# Tables an org's deletion keeps whose rows of a test org go too: counters and deletion
+# evidence, no content.
+_PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erased_documents")
+
+
+def _pg_tables() -> tuple[str, ...]:
+    """The Postgres tables `purge_pg` empties: those an org's deletion empties, in its order
+    (children before parents), its audit outbox and `_PG_KEPT_PURGED`. A test org's row
+    left in one outlives the session, and the drills that run after it read the whole
+    database: a restore's republication reads the journal (`restore_backlog`), and a live
+    mirror row sets the mirror latch again (`latch_boot.reassert_after_restore`)."""
+    from server.erasure.store import org_scope
+
+    batches = (b.table for b in org_scope.PG_ORG_BATCHES)
+    return (*batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
 
 
 async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
@@ -543,7 +532,7 @@ async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
         if not await conn.fetchval("SELECT to_regclass('loom.memory_current') IS NOT NULL"):
             return {}
         left: dict[str, int] = {}
-        for table in _PG_TABLES:
+        for table in _pg_tables():
             await conn.execute(f"DELETE FROM {table} WHERE org = ANY($1::text[])", sorted(orgs))
             n = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = ANY($1::text[])", sorted(orgs)
