@@ -134,6 +134,21 @@ def test_a_chat_s_bot_turns_are_cut_and_counted() -> None:
     assert output.machine_omitted == 1 and output.body_total == len(output.content)
 
 
+def test_a_turn_that_states_no_kind_is_cut_by_the_document_s_kind() -> None:
+    """An agent's chat whose turns state no kind: each turn takes the document's kind, as
+    each chunk does (`chunk_author_kinds`), so the read cuts every turn where search leaves
+    out every passage; a person's chat keeps them."""
+    unstated = dataclasses.replace(
+        _map(), turns=tuple(dataclasses.replace(t, author_kind="") for t in TURNS)
+    )
+    ranges = [(t.char_start, t.char_end) for t in TURNS]
+    assert provenance.chunk_author_kinds(ranges, unstated, "agent") == ["agent"] * len(TURNS)
+    output = _cut(_row(CHAT, "agent", {"source_kind": "slack"}), unstated)
+    assert output.content.strip() == "" and output.machine_omitted == len(TURNS)
+    output = _cut(_row(CHAT, "person", {"source_kind": "slack"}), unstated)
+    assert output.content == CHAT and output.machine_omitted == 0
+
+
 def _discussion(row: DocumentRow, maps: list[Any], **over: Any) -> tuple[Any, Any, list[bool]]:
     """`_discussion` of a get of `row`, its map read answering each of `maps` in turn (an
     exception raises); with the `with_turns` of each read."""

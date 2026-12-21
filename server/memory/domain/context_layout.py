@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.memory.domain import served_label
+from server.core.ifc import UNTRUSTED_CLASSES
+from server.memory.domain import prompt_fence, served_label
 from server.memory.domain.check_flags import CHECK_LINE_START
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
 
@@ -93,6 +94,9 @@ class DisputeItem:
     actor: str
     lead: str
     body: str
+    # The body is text its writer copied from outside Loom (`UNTRUSTED_CLASSES`), which a
+    # text a model reads fences as data; false for a claim served without its text.
+    copied: bool = False
 
 
 def _of(obj: Any, name: str) -> Any:
@@ -148,6 +152,7 @@ def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
                 actor=str(_of(other, "actor") or ""),
                 lead=_lead(state, name, key, _of(other, "applies_to"), scope),
                 body=_NO_TEXT if body is None else str(body),
+                copied=bool(body) and _of(other, "source_class") in UNTRUSTED_CLASSES,
             )
         )
     return items
@@ -229,12 +234,19 @@ def unshown_note(*, read: bool) -> str:
     return (DISPUTE_READ if read else "") + DISPUTE_UNSHOWN
 
 
-def dispute_item_line(item: DisputeItem, *, body_chars: int | None, read: bool) -> str:
+def dispute_item_line(
+    item: DisputeItem, *, body_chars: int | None, read: bool, nonce: str | None = None
+) -> str:
     """`- [<key> by=<actor>] <lead> <body>` for a search text. With `body_chars` the
     body is on one line, its whitespace runs single spaces, and cut at that length;
     with None it is whole, as written, for a caller that indents its lines (`one_item`).
-    `read` ends the item with the read that lists every claim (`DISPUTE_READ`)."""
+    `read` ends the item with the read that lists every claim (`DISPUTE_READ`). With
+    `nonce`, for a text a model reads, a copied body (`DisputeItem.copied`) is fenced as
+    data under it (`prompt_fence.fence_data`), on the body's one line with `body_chars`."""
     body = item.body if body_chars is None else " ".join(item.body.split())[:body_chars]
+    if nonce is not None and item.copied:
+        body = prompt_fence.fence_data("body", body, nonce)
+        body = body if body_chars is None else body.replace("\n", " ")
     label = f"{label_part(item.memory_key)}{author_label([item.actor])}"
     return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
 

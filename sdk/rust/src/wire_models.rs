@@ -3724,6 +3724,8 @@ pub struct OtherClaim {
     pub applies_to: std::collections::HashMap<String, String>,
     #[serde(deserialize_with = "required_nullable")]
     pub body: Option<String>,
+    #[serde(default = "default_other_claim_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113313,6 +113315,9 @@ fn default_guidance_freshness_upstream() -> GuidanceFreshnessUpstream {
 }
 fn default_guidance_freshness_decision() -> GuidanceFreshnessDecision {
     serde_json::from_str("\"not_applicable\"").expect("schema default")
+}
+fn default_other_claim_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_use_guidance_definition_dispute() -> Option<DefinitionDisputeDetail> {
     serde_json::from_str("null").expect("schema default")

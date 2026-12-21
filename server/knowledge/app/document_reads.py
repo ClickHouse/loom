@@ -1125,14 +1125,15 @@ def _without_machine_text(
 ) -> None:
     """With `machine_authored: exclude`, leave the text bots or agents wrote out of
     `output`'s: the turns of a meeting or chat they wrote, by its `turn_map` (read with its
-    turns, `_discussion`), or the whole text of a document one of them wrote
-    (`row.author_kind`) that has no map to cut by (another document, a map that is missing
-    or unread); `machine_omitted` counts the turns, or 1 for a whole document."""
+    turns, `_discussion`), a turn that states no kind taking the document's
+    (`row.author_kind`), or the whole text of a document one of them wrote that has no
+    map to cut by (another document, a map that is missing or unread); `machine_omitted`
+    counts the turns, or 1 for a whole document."""
     served = output._served
     if input.machine_authored != "exclude" or row is None or served is None:
         return
     if turn_map is not None:
-        ranges = provenance.machine_turns(turn_map)
+        ranges = provenance.machine_turns(turn_map, row.author_kind)
     elif ifc.machine_authored(row.author_kind):
         ranges = [(0, len(row.content))]
     else:

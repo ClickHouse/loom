@@ -3623,7 +3623,7 @@ export function Documents() {
 
 const SOURCE_CLASS_LABELS: Record<string, string> = {
   imported: "Imported",
-  external: "Read live",
+  external: "Fetched",
   extracted: "Extracted",
   derived: "Derived",
   observed: "Observed",

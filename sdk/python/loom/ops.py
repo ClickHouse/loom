@@ -9518,6 +9518,7 @@ class OtherClaim(TypedDict, total=False):
     term: Required[str]
     applies_to: Required[dict[str, str]]
     body: Required[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class CodeEdgeWire(TypedDict, total=False):

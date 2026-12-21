@@ -79,11 +79,17 @@ def chunk_author_kinds(
     return [_shared_kind(turn_map.overlapping(start, end), document) for start, end in ranges]
 
 
-def machine_turns(turn_map: TurnMap | None) -> list[tuple[int, int]]:
-    """The `[char_start, char_end)` ranges of the turns bots or agents wrote, in order."""
+def machine_turns(turn_map: TurnMap | None, document: str) -> list[tuple[int, int]]:
+    """The `[char_start, char_end)` ranges of the turns bots or agents wrote, in order: a
+    turn that states no kind takes the document's kind (`document`), as its chunks do
+    (`chunk_author_kinds`)."""
     if turn_map is None:
         return []
-    return [(t.char_start, t.char_end) for t in turn_map.turns if machine_authored(t.author_kind)]
+    return [
+        (t.char_start, t.char_end)
+        for t in turn_map.turns
+        if machine_authored(t.author_kind or document)
+    ]
 
 
 def without_ranges(served: Served, ranges: Sequence[tuple[int, int]]) -> Served:

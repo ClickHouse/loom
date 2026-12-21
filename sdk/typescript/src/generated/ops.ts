@@ -851,6 +851,7 @@ export interface OtherClaim {
   term: string;
   applies_to: Record<string, string>;
   body: string | null;
+  source_class?: string;
 }
 
 export interface CodeEdgeWire {

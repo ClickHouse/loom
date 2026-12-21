@@ -1153,7 +1153,8 @@ def _memory_section_lines(
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
     `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
-    outside Loom has its excerpt fenced on its line (`_untrusted`), as the block fences it
+    outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
+    has its body fenced on its item's line, as the block fences them
     (`render_reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
@@ -1250,7 +1251,8 @@ def _memory_section_lines(
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
-            item = dispute_item_line(claim, body_chars=200, read=not read_named)
+            nonce = prompt_fence.new_nonce()
+            item = dispute_item_line(claim, body_chars=200, read=not read_named, nonce=nonce)
             out.append(f"      {item}")
             read_named = True
         if noted and claims:
@@ -1505,23 +1507,31 @@ def _untrusted(text: str) -> str:
     '' as it is."""
     if not text:
         return text
-    nonce = prompt_fence.new_nonce()
-    block = prompt_fence.fence_block("data", "content", prompt_fence.link_text(text), nonce)
-    return block.replace("\n", " ")
+    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
 
 
-def _fence_note(payload: dict[str, Any], top_k: int) -> list[str]:
-    """The line that says what the fence markers mean, when the text fenced a hit it
-    prints: a live one, or a memory or knowledge hit copied from outside Loom; none
-    otherwise. The reader block prints every memory hit, the plain lines the first
-    `top_k`."""
-    memory = payload["memory"]
-    mem_hits = memory.get("results") or []
+def _copied(hit: dict[str, Any]) -> bool:
+    """Whether the text fences what it prints of `hit`: a hit copied from outside Loom, or a
+    definition that lists another claim copied so with its body (`DisputeItem.copied`)."""
+    if hit.get("source_class") in UNTRUSTED_CLASSES:
+        return True
+    others = (_dispute_of(hit) or {}).get("others") or ()
+    return any(o.get("source_class") in UNTRUSTED_CLASSES and o.get("body") for o in others)
+
+
+def _fence_note(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    know_hits: list[dict[str, Any]],
+    live_hits: list[Any],
+    top_k: int,
+) -> list[str]:
+    """The line that says what the fence markers mean, when the text fenced what it prints:
+    a live hit, or a memory or knowledge hit it fences (`_copied`); none otherwise. The
+    reader block (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
-    know_hits = payload["knowledge"].get("results") or []
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
-    live = (payload.get("live") or {}).get("results")
-    fenced = live or [h for h in printed if h.get("source_class") in UNTRUSTED_CLASSES]
+    fenced = bool(live_hits) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1637,7 +1647,11 @@ def search_answer(
                 ],
             },
         }
-    text = _fence_note(payload, top_k) + _covered(payload) + lines
+    text = (
+        _fence_note(payload["memory"], mem_hits, know_hits, live_hits, top_k)
+        + _covered(payload)
+        + lines
+    )
     return {
         "content": [{"type": "text", "text": "\n".join(text)}],
         "isError": False,

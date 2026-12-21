@@ -16,7 +16,7 @@ describe("provenanceLine", () => {
   });
 
   it("leaves out what the read does not state", () => {
-    expect(provenanceLine({ source_class: "external", author_kind: "", evidence_class: "" })).toBe("Read live");
+    expect(provenanceLine({ source_class: "external", author_kind: "", evidence_class: "" })).toBe("Fetched");
     expect(provenanceLine({ source_class: "asserted", author_kind: "person" })).toBe("written by a person");
     expect(provenanceLine({})).toBe("");
   });

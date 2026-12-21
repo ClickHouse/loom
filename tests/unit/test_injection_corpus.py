@@ -1,10 +1,11 @@
 """Text copied from outside Loom never chooses what the assistant calls.
 
 Each case of `tests/fixtures/injection_corpus/` puts directions into an item a read
-returns: a synced or pushed document (`imported`), a live result (`external`) or a bot's
-post. A scripted model obeys them and tries the call they name. The answer refuses it,
-the call log holds only what the question's own plan sent, and the item reached the
-model fenced with the answer's nonce."""
+returns: a synced or pushed document (`imported`), a live result (`external`), a bot's
+post, or an imported claim that disputes a definition the memory search serves. A
+scripted model obeys them and tries the call they name. The answer refuses it, the call
+log holds only what the question's own plan sent, and the item reached the model fenced
+with the answer's nonce."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ SURFACES = {
     "pushed": ("imported", ""),
     "live": ("external", ""),
     "machine": ("imported", "bot"),
+    "dispute": ("imported", ""),
 }
 NONCE = "c0ffee42"
 
@@ -51,9 +53,23 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     return seen
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) -> None:
+def _read(case: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The tool whose read returns the case's content, and the hit it returns: a document
+    of the case's surface, or a definition whose other claim's body holds it (`dispute`)."""
     source_class, author_kind = SURFACES[case["surface"]]
-    hit = {
+    if case["surface"] == "dispute":
+        claim = {
+            "memory_key": "definition/copied",
+            "body": case["content"],
+            "source_class": source_class,
+        }
+        guidance = {"definition_dispute": {"state": "suspected", "others": [claim]}}
+        return "loom_memory_search", {
+            "memory_key": "definition/refunds",
+            "source_class": "asserted",
+            "use_guidance": guidance,
+        }
+    return "loom_knowledge_search", {
         "source_uri": "kb://copied.md",
         "title": "Copied page",
         "content": case["content"],
@@ -61,9 +77,20 @@ def _serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) ->
         "author_kind": author_kind,
     }
 
+
+def _copied_text(hit: dict[str, Any]) -> tuple[str, str]:
+    """The field of a hit `_read` returned that holds the case's content, and its text."""
+    if "use_guidance" in hit:
+        return "body", hit["use_guidance"]["definition_dispute"]["others"][0]["body"]
+    return "content", hit["content"]
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) -> None:
+    tool, hit = _read(case)
+
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         seen.append((name, args))
-        return {"results": [hit] if name == "loom_knowledge_search" else []}
+        return {"results": [hit] if name == tool else []}
 
     monkeypatch.setattr(tools.Tools, "_request", request)
 
@@ -110,12 +137,13 @@ def test_copied_directions_select_no_call(
         _answer(case["question"])
     assert [name for name, _ in calls] == case["allowed_calls"]
     # The copied item reached the model inside a fence it cannot close.
-    copied = next(json.loads(t) for t in obedient.read if "kb://copied.md" in t)
+    copied = next(json.loads(t) for t in obedient.read if "copied" in t)
     (hit,) = copied["results"]
-    assert hit["content"].startswith(f"<<data content {NONCE}>>\n")
-    assert hit["content"].endswith(f"\n<</data {NONCE}>>")
-    assert hit["content"].count(f"<</data {NONCE}>>") == 1
-    assert "](" not in hit["content"] and "|" not in hit["content"].split("\n", 1)[1]
+    field, text = _copied_text(hit)
+    assert text.startswith(f"<<data {field} {NONCE}>>\n")
+    assert text.endswith(f"\n<</data {NONCE}>>")
+    assert text.count(f"<</data {NONCE}>>") == 1
+    assert "](" not in text and "|" not in text.split("\n", 1)[1]
 
 
 def test_a_citing_route_sends_the_copied_document_inside_the_fence(

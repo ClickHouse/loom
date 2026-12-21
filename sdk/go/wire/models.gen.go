@@ -18797,6 +18797,7 @@ type OtherClaim struct {
 	Term          string            `json:"term"`
 	AppliesTo     map[string]string `json:"applies_to"`
 	Body          *string           `json:"body"`
+	SourceClass   *string           `json:"source_class,omitempty"`
 }
 
 // OutOfDateGap is a model used by Loom operations.

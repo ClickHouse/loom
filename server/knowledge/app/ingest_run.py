@@ -62,7 +62,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.core import governance_journal, leases, org_quota, pg
+from server.auth.machines import fleet_at_cached
+from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
 from server.core.error_summary import error_summary
@@ -2119,8 +2120,10 @@ async def _recut_rows(
     """A synced document's chunks cut again with its new hidden passages apart, so no
     context or section path names a heading the original hid: a discussion's windows
     snapped to the turns of its map, each one's stored vector reused when its embedding
-    input is unchanged, the rest embedded. Returns the rows and the content class their
-    windows were sized by."""
+    input is unchanged, the rest embedded. Each chunk's author kind is its turns', else the
+    document's, once a write of the same text would decide kinds (`writes._plan`): every
+    live process stores them, or the head holds one; '' before. Returns the rows and the
+    content class their windows were sized by."""
     from server.embedding import get_embedder
     from server.knowledge.app.writes import embedding_texts, plan_text, with_held
     from server.knowledge.store import chunks as chunks_repo
@@ -2140,6 +2143,7 @@ async def _recut_rows(
     held = {i for i, m in enumerate(marks) if m.reason == hidden_text.HELD}
     inputs = [t for i, t in enumerate(embedding_texts(chunks)) if i not in held]
     vectors, _ = await _vectors(job, inputs, embedder, live=True)
+    refine = bool(live.author_kind) or await fleet_at_cached(ifc.PROVENANCE_MIGRATION)
     rows = chunks_repo.build_chunk_rows(
         org=live.org,
         namespace=live.namespace,
@@ -2158,8 +2162,9 @@ async def _recut_rows(
         embedding_dim=embedder.dim,
         now=datetime.now(UTC).replace(tzinfo=None),
         author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
-        # The live document's writers: each chunk's from its turns, else the document's.
-        author_kinds=provenance.chunk_author_kinds(ranges, turn_map, live.author_kind),
+        author_kinds=(
+            provenance.chunk_author_kinds(ranges, turn_map, live.author_kind) if refine else None
+        ),
     )
     return rows, chunks[0].content_class
 

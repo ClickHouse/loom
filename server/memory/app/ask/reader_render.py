@@ -90,10 +90,10 @@ def render_reader_block(
     upstream-changed hit prints no code note, and an out-of-date one names the writer of a
     row the caller did not write after its type (`by=`, from its event's `writer`, set
     only on a server with sign-in). The text of a hit copied from outside Loom
-    (`UNTRUSTED_CLASSES`) is fenced as data under one nonce drawn for the block, its links
-    written as text (`prompt_fence.fence_untrusted`). The block then opens with what was
-    compared (`code_change.compared`) and the legend of the labels printed
-    (`served_label.legend`).
+    (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
+    is fenced as data under one nonce drawn for the block, its links written as text
+    (`prompt_fence.fence_data`). The block then opens with what was compared
+    (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -167,7 +167,7 @@ def render_reader_block(
         checks = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or ()))
         items = ""
         for claim in claims:
-            line = dispute_item_line(claim, body_chars=None, read=not read_named)
+            line = dispute_item_line(claim, body_chars=None, read=not read_named, nonce=nonce)
             # Each line of the item is indented under the paragraph's first.
             items += "\n  " + one_item(line).replace("\n", "\n  ")
             read_named = True
@@ -190,7 +190,7 @@ def _fenced(text: str, mark: str, nonce: str) -> str:
     wrote it."""
     cut = bool(mark) and text.endswith(mark)
     body = text.removesuffix(mark) if cut else text
-    block = prompt_fence.fence_block("data", "content", prompt_fence.link_text(body), nonce)
+    block = prompt_fence.fence_data("content", body, nonce)
     return block + mark if cut else block
 
 
