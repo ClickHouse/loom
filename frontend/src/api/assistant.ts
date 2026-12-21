@@ -194,7 +194,7 @@ export interface TuneProposal {
     code_only?: boolean;
   };
   affected_agents: string[];
-  /** null when the namespace's writers could not be read. */
+  /** null when the namespace's writers were not read: their read failed, or `sources` is code alone. */
   affected_agents_total: number | null;
   effect: "future";
   historical: string;

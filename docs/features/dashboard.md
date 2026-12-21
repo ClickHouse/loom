@@ -2587,7 +2587,7 @@ gives its draft its buttons back and says why. Each ontology draft shows its dra
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's
 indexed repositories ([drafts from code](namespaces-and-sharing.md#drafts-from-code)), with
-no model call: each shows the definitions it names, with their kind, path and the places
+no model call: each shows the symbols it names, with their kind, path and the places
 outside tests that use them, and when agents are told it once accepted, or for a common
 word such as `order` that only a prompt writing it as code names it, with the alias that
 lets plain prose name it. When the code drafts nothing, the card says why (no repository,

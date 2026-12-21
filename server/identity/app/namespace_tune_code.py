@@ -95,6 +95,8 @@ async def _drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
         if p.target == "namespace.ontology"
     }
     cands: list[Candidate] = []
+    # The repositories whose candidates were read; one not indexed yet, or whose read
+    # failed, is its own skip.
     read: list[str] = []
     for repo in repos:
         found = await run.guarded(f"code.{repo.name}", partial(_candidates, run, out, repo), None)
@@ -113,11 +115,17 @@ async def _drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     # Spare groups take the places of those the reread drops.
     kept = await _confirmed(run, groups[: 2 * i.max_code_proposals], {r.repo_id: r for r in repos})
     if not kept:
-        _skip(run, out, "none_qualify", _none_qualify(read))
+        # A failed reread is its own `skipped` line, and its members may still qualify.
+        if run.unread(*(f"code.{name}" for name in read)) is None:
+            _skip(run, out, "none_qualify", _none_qualify(read))
         return []
     drafts = [_proposal(run, k) for k in kept[: i.max_code_proposals]]
-    # An accepted entity type is offered to extraction, as a memory draft's is.
-    agents, total = await extraction_agents(run)
+    # An accepted entity type is offered to extraction, as a memory draft's is. Code alone
+    # reads no memory row: its drafts name no writer, and a None total says none was read.
+    if "memories" in i.sources:
+        agents, total = await extraction_agents(run)
+    else:
+        agents, total = [], None
     for d in drafts:
         d.affected_agents, d.affected_agents_total = agents, total
     return drafts
@@ -163,13 +171,16 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
     return repos[:REPOS_MAX]
 
 
-async def _candidates(run: TuneRun, out: NamespaceTuneOutput, repo: Repository) -> list[Candidate]:
-    """The domain types of one repository with their uses; none before its first index."""
+async def _candidates(
+    run: TuneRun, out: NamespaceTuneOutput, repo: Repository
+) -> list[Candidate] | None:
+    """The domain types of one repository with their uses; None before its first index,
+    which is not a read of the repository."""
     org = run.inp.org
     if not await memory_links.indexed_head(org, repo.code_namespace):
         line = f"{repo.name} is not indexed yet; it drafts after its first index"
         _skip(run, out, "not_indexed", line, repo.name)
-        return []
+        return None
     rows, cut = await domain_types.candidates(
         org,
         repo.code_namespace,

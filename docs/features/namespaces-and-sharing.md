@@ -1979,9 +1979,10 @@ proposal names:
   none of them flagged, or the tagged rows another category already holds; null when that
   count could not be read, and for a guide, which changes no stored row).
 - **`affected_agents`**: the writers the change shapes, at most 20, with
-  `affected_agents_total`: for extraction instructions, the agents whose rows extraction
-  wrote; for a category or the guide, every agent that wrote live rows;
-  `affected_agents_total` is null when the namespace's writers could not be read.
+  `affected_agents_total`: for extraction instructions and an ontology draft, the agents
+  whose rows extraction wrote; for a category or the guide, every agent that wrote live
+  rows; `affected_agents_total` is null when the namespace's writers were not read: their
+  read failed, or `sources` is `["code"]` alone.
 - **`effect`** (`future`) and **`historical`**: a setting shapes the memories written
   after it changes; reworking stored rows (`memory.move`, `memory.assign_category`) is a
   separate action with its own approval.
@@ -2192,10 +2193,10 @@ same on every read. A `.sql` file's tables are in the index only with
   refs an admin gave it.
 - **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
   first 20000 candidate types are read, schema types first; past that, `skipped` says so.
-  The candidates are read with no lock on the newest version, then each draft's members
-  are read again by key, and a member that is gone or no longer qualifies leaves its
-  draft, so twice `max_code_proposals` drafts are read again and the first left are
-  drafted.
+  The candidates are read without merging each definition's versions, so one can be
+  listed from an older version; then each draft's members are read again by key, and a
+  member that is gone or no longer qualifies leaves its draft, so twice
+  `max_code_proposals` drafts are read again and the first left are drafted.
 - **A draft.** Its `proposed` is the name and its `current` is empty, as for a draft from
   memories; `apply.args` carry the description (the first sentence of the first member's
   doc comment, printable ASCII, at most 160 characters) and `code_refs` in id form, so
@@ -2203,7 +2204,9 @@ same on every read. A `.sql` file's tables are in the index only with
   members (repository, path, qualified name, kind and uses), `evidence.supporting_count`
   counts them, and `evidence.code_only` is true for a common-word name (`order`), which
   a prompt names to agents only as code. Its `reject` registers the name tombstoned with
-  the same description and refs.
+  the same description and refs. `affected_agents` names extraction's writers when
+  `sources` holds `"memories"` too; with code alone, which reads no memory row, it is
+  empty and `affected_agents_total` is null.
 
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),

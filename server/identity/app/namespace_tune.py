@@ -25,8 +25,8 @@ again in process.
 `sources` chooses where drafts come from: "memories", every draft above, and "code",
 entity types with code refs from the domain types in the namespace's indexed repositories
 (`server.identity.app.namespace_tune_code`, no model). With "code" alone the audit and
-every read the memory drafts make are skipped; the code drafts read only extraction's
-writers, whom they name as affected.
+every read of the namespace's memory rows are skipped, so the code drafts name no writer
+as affected.
 
 Each section is guarded: one that cannot be read lands in `skipped` and drafts nothing.
 

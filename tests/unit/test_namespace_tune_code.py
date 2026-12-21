@@ -208,8 +208,18 @@ async def test_a_draft_registers_its_name_with_code_refs_in_id_form(world: World
     )
     assert "definition" not in customer.rationale
     assert customer.limits.startswith("Drafted from names in the code index")
-    assert (customer.affected_agents, customer.affected_agents_total) == (["bot"], 1)
+    # Code alone reads no memory row, so extraction's writers are not read.
+    assert (customer.affected_agents, customer.affected_agents_total) == ([], None)
     assert out.code_skipped == [] and run.skipped == []
+
+
+@pytest.mark.asyncio
+async def test_a_draft_names_extractions_writers_when_memories_are_read_too(
+    world: World,
+) -> None:
+    drafts, _, _ = await _drafts(sources=["memories", "code"])
+    assert [(d.affected_agents, d.affected_agents_total) for d in drafts] == [(["bot"], 1)] * 2
+    assert world.reads.count("writers") == 1
 
 
 @pytest.mark.asyncio
@@ -243,13 +253,13 @@ async def test_code_alone_skips_the_audit_and_the_memory_reads(
 
     for name in ("handle_namespace_audit", "handle_namespace_guide_get", "document_drafts"):
         monkeypatch.setattr(tune, name, refused)
-    for name in ("plain_tags", "writing_agents", "relation_verbs"):
+    for name in ("plain_tags", "writing_agents", "relation_verbs", "extraction_writers"):
         monkeypatch.setattr(tune.store, name, refused)
     out = await tune.handle_namespace_tune(
         NamespaceTuneInput(org="o", namespace="ns", sources=["code"])
     )
     assert [p.proposed for p in out.proposals] == ["customer", "order"]
-    assert out.skipped == [] and world.reads.count("writers") == 1
+    assert out.skipped == []
 
 
 @pytest.mark.asyncio
@@ -294,6 +304,29 @@ async def test_a_repository_not_indexed_yet_drafts_after_its_first_index(world: 
     assert _skips(out) == [("not_indexed", "acme/api")]
     assert run.skipped == ["code: acme/api is not indexed yet; it drafts after its first index"]
     assert f"candidates {API.code_namespace}" not in world.reads
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_whose_only_repository_is_not_indexed_says_only_that(
+    world: World,
+) -> None:
+    world.heads[SHOP.code_namespace] = ""
+    drafts, out, run = await _drafts()
+    assert drafts == [] and _skips(out) == [("not_indexed", "acme/shop")]
+    assert run.skipped == ["code: acme/shop is not indexed yet; it drafts after its first index"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reread_is_skipped_and_not_said_to_qualify_for_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("reread")
+
+    monkeypatch.setattr(domain_types, "confirmed", refused)
+    drafts, out, run = await _drafts()
+    assert drafts == [] and out.code_skipped == []
+    assert run.skipped == ["code.acme/shop: RuntimeError"]
 
 
 @pytest.mark.asyncio

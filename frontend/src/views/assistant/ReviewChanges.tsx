@@ -31,13 +31,14 @@ const places = (n: number) => `${fmtInt(n)} ${n === 1 ? "place" : "places"}`;
 
 /** When agents are told an entity type drafted from code once it is accepted: its refs make
  *  it deliverable at once, and a common-word name (an `orders` table drafts `order`) only
- *  when a prompt writes it as code. */
+ *  when a prompt writes it as code. A draft with no description is told as its name and refs. */
 function deliveryNote(p: TuneProposal): string {
   const name = draftName(p);
-  if (!p.evidence.code_only) return "Accepting tells agents this description when the term comes up.";
+  const told = p.apply.args.description ? "this description" : "its name and code refs";
+  if (!p.evidence.code_only) return `Accepting tells agents ${told} when the term comes up.`;
   const Name = name.charAt(0).toUpperCase() + name.slice(1);
   return (
-    `${name} is a common word: accepting tells agents this description when a prompt writes it as code ` +
+    `${name} is a common word: accepting tells agents ${told} when a prompt writes it as code ` +
     `(\`${name}\`, ${Name} mid-sentence, ${name}.id) or the agent opens one of its files. To match it in plain ` +
     "prose, add an alias of two or more words in Structure after accepting."
   );
@@ -223,7 +224,7 @@ function ProposalCard({ proposal: p, actions }: { proposal: TuneProposal; action
   const head = `${prefix}-proposal-${p.id}`;
   const more = p.affected_agents_total === null ? 0 : Math.max(0, p.affected_agents_total - p.affected_agents.length);
   const description = String(p.apply.args.description ?? "");
-  // The definitions an entity type drafted from code names; none for any other draft.
+  // The symbols an entity type drafted from code names; none for any other draft.
   const symbols = (p.evidence.code_symbols?.length ?? 0) > 0 ? p.evidence.code_symbols : undefined;
   return (
     <li className="pane-card space-y-2 text-sm" aria-labelledby={head} data-proposal={p.id} data-target={p.target}>
@@ -317,7 +318,7 @@ function ProposalCard({ proposal: p, actions }: { proposal: TuneProposal; action
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted" data-testid="affected-agents">
         <span>Affected agents:</span>
         {p.affected_agents_total === null ? (
-          <span>the namespace's writers could not be read</span>
+          <span>the namespace's writers were not read</span>
         ) : p.affected_agents.length === 0 ? (
           <span>none</span>
         ) : (

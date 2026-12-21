@@ -232,7 +232,8 @@ class TuneProposal(BaseModel):
     # entry, the agents whose rows extraction wrote; for a category or the guide, every
     # agent that wrote live rows.
     affected_agents: list[str] = Field(default_factory=list)
-    # None when the namespace's writers could not be read.
+    # None when the namespace's writers were not read: their read failed, or `sources` is
+    # "code" alone, which reads no memory row.
     affected_agents_total: int | None = 0
     # Always "future": a setting shapes the memories written after it changes.
     effect: Literal["future"] = "future"

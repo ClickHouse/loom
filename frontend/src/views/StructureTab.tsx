@@ -678,9 +678,9 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  */
 /** Draft from code: the Assistant opens on a tune card of entity types drafted from the
  *  domain types in the namespace's indexed repositories alone, read with no model call, its
- *  controls offering the memories' drafts too. The server drafts for an admin of the
- *  namespace, so the button is an admin's, as the card's own toggle is. The card's code
- *  loads with the panel's, not with this page. */
+ *  controls offering the memories' drafts too. The server drafts from code for any reader,
+ *  but accepting or rejecting a draft takes an admin, so the button is an admin's, as the
+ *  card's own toggle is. The card's code loads with the panel's, not with this page. */
 function DraftFromCode() {
   const namespace = useIdentity().namespace;
   const whoami = useStore((s) => s.whoami);

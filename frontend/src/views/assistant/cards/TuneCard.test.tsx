@@ -953,8 +953,9 @@ describe("the tune card's drafts from code", () => {
     expect(within(customer).getByTestId("delivery-note")).toHaveTextContent(
       "Accepting tells agents this description when the term comes up.",
     );
+    // No description drafted: agents are told its name and refs.
     expect(within(order).getByTestId("delivery-note")).toHaveTextContent(
-      "order is a common word: accepting tells agents this description when a prompt writes it as code " +
+      "order is a common word: accepting tells agents its name and code refs when a prompt writes it as code " +
         "(`order`, Order mid-sentence, order.id) or the agent opens one of its files. To match it in plain " +
         "prose, add an alias of two or more words in Structure after accepting.",
     );
@@ -1096,6 +1097,23 @@ describe("the tune card's drafts from code", () => {
     expect(sentTo(TUNE_READ)).toHaveLength(1);
     land.order();
     await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(2));
+    expect(bodies()).toEqual([{ ...ORDER.reject?.args, consumer: "loom-ui" }]);
+  });
+
+  it("a re-read after the notice left waits for the rejects being sent", async () => {
+    held();
+    const card = await openTune();
+    await userEvent.click(named(draftOf(card, ORDER), "Reject order"));
+    await userEvent.click(within(toastOf("Rejected order.")).getByRole("button", { name: "Dismiss notification" }));
+    await waitFor(() => expect(land.order).toBeDefined());
+    drafted = [CUSTOMER];
+    await userEvent.click(named(card, "Read again"));
+    await waitFor(() => expect(within(card).getByTestId("tune-ontology-bulk")).toHaveTextContent("Sending 1 reject…"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sentTo(TUNE_READ)).toHaveLength(1);
+    land.order();
+    await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(2));
+    await waitFor(() => expect(within(card).queryByRole("listitem", { name: ORDER.title })).toBeNull());
     expect(bodies()).toEqual([{ ...ORDER.reject?.args, consumer: "loom-ui" }]);
   });
 

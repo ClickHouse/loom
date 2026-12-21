@@ -11,16 +11,18 @@ import { dismissToast } from "../../../components/Toast";
 export interface HeldBatch {
   /** The card's turn: a read of the card sends its batches first. */
   turnId: string;
-  /** Read again as the batch is sent: a decision made meanwhile takes its draft out. */
+  /** Read again as the batch is sent: a decision made meanwhile takes its draft out. A draft
+   *  leaves once its write landed, so a read of the card waits for it until then. */
   drafts: TuneProposal[];
   toastId: number;
   /** A write that failed: its draft gets its buttons back. */
   failed: (p: TuneProposal, e: unknown) => void;
+  /** Its send, once started: a later send, and a read of its card, wait for it. */
+  sending?: Promise<void>;
 }
 
-/** Every batch held or being sent; `waiting` the held ones, not yet settled. */
+/** Every batch held or being sent; a batch leaves once settled. */
 const batches = new Set<HeldBatch>();
-const waiting = new Set<HeldBatch>();
 
 /** The name a draft decides, in the namespace it was read in. */
 export function draftKey(p: TuneProposal): string {
@@ -30,16 +32,10 @@ export function draftKey(p: TuneProposal): string {
 
 export function hold(batch: HeldBatch): void {
   batches.add(batch);
-  waiting.add(batch);
 }
 
-/** Settle `batch`: true the first time only. */
-function take(batch: HeldBatch): boolean {
-  return waiting.delete(batch);
-}
-
-/** The batches turn `turnId` still holds. */
-export const heldOf = (turnId: string) => [...waiting].filter((b) => b.turnId === turnId);
+/** The batches turn `turnId` holds or is sending. */
+export const heldOf = (turnId: string) => [...batches].filter((b) => b.turnId === turnId);
 
 /** The draft of `key` is decided again: no batch sends its reject any more. */
 export function release(key: string): void {
@@ -48,24 +44,31 @@ export function release(key: string): void {
 
 /** Undo: the batch is dropped unsent; its drafts, or null when it was settled already. */
 export function undo(batch: HeldBatch): TuneProposal[] | null {
-  if (!take(batch)) return null;
-  batches.delete(batch);
+  if (batch.sending || !batches.delete(batch)) return null;
   return batch.drafts;
 }
 
-/** Send `batch`'s rejects, one at a time, and remove its toast; nothing when it was
- *  settled already. */
-export async function send(batch: HeldBatch): Promise<void> {
-  if (!take(batch)) return;
-  dismissToast(batch.toastId);
+/** Send `batch`'s rejects, one at a time, and remove its toast. A batch already being sent
+ *  answers that send, and one dropped by Undo or the page going sends nothing. */
+export function send(batch: HeldBatch): Promise<void> {
+  if (!batch.sending && batches.has(batch)) {
+    batch.sending = sendEach(batch);
+    // Set first: the toast's `onLeave` sends the batch again, which answers this send.
+    dismissToast(batch.toastId);
+  }
+  return batch.sending ?? Promise.resolve();
+}
+
+async function sendEach(batch: HeldBatch): Promise<void> {
   try {
-    for (let p = batch.drafts.shift(); p; p = batch.drafts.shift()) {
-      if (!p.reject) continue;
+    while (batch.drafts.length > 0) {
+      const p = batch.drafts[0];
       try {
-        await decideOntologyDraft(p.reject);
+        if (p.reject) await decideOntologyDraft(p.reject);
       } catch (e) {
         batch.failed(p, e);
       }
+      batch.drafts = batch.drafts.filter((d) => d !== p);
     }
   } finally {
     batches.delete(batch);
@@ -80,12 +83,14 @@ const KEEPALIVE_BYTES = 64 * 1024;
  *  read), and its toast is removed, so a page restored from the back-forward cache shows no
  *  Undo for writes already sent. */
 function sendOnPageHide(): void {
-  const writes = [...waiting].flatMap((batch) => {
-    take(batch);
-    batches.delete(batch);
-    dismissToast(batch.toastId);
-    return batch.drafts.flatMap((p) => (p.reject ? [p.reject] : []));
-  });
+  // A batch being sent goes on as it is.
+  const writes = [...batches]
+    .filter((batch) => !batch.sending)
+    .flatMap((batch) => {
+      batches.delete(batch);
+      dismissToast(batch.toastId);
+      return batch.drafts.flatMap((p) => (p.reject ? [p.reject] : []));
+    });
   let room = KEEPALIVE_BYTES;
   for (const write of writes) {
     // The body sent: the args and the dashboard's `consumer`.

@@ -347,7 +347,7 @@ and writes nothing. The operation's inputs are tokens: `min_rows=10`,
 `sample_limit=` (`loom call namespace.tune --help` lists them); a list field takes one
 token an element, so `sources=memories sources=code` sends both. `sources=code` drafts
 entity types from the domain types in the code index of the namespace's repositories,
-each with its code refs, and the listing prints the definitions behind each.
+each with its code refs, and the listing prints the symbols behind each.
 `--out FILE` keeps the drafts with the values they were read with, in a file only its
 owner reads: it holds the guide's text and memory keys.
 
@@ -1127,7 +1127,7 @@ def _undo(draft: Mapping[str, Any]) -> str:
 
 
 def _code_lines(draft: Mapping[str, Any], namespace: str, session: Sequence[str]) -> list[str]:
-    """What the listing prints under a draft from code: the definitions it names, its
+    """What the listing prints under a draft from code: the symbols it names, its
     drafted description, and when agents are told it once accepted."""
     evidence = draft.get("evidence")
     found = evidence.get("code_symbols") if isinstance(evidence, Mapping) else None
