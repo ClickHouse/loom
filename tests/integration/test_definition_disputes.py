@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import pg  # noqa: E402
+from tests.integration import _knowledge_reports  # noqa: E402
+
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
 NINETY = {"term": "active  USER", "aliases": ["AU"], "body": "Signed in during the last 90 days."}
 
@@ -713,28 +716,7 @@ async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
         assert dispute["exceptions"] == []
 
 
-_REQUEST_ROW = (
-    "org",
-    "namespace",
-    "agent",
-    "user_id",
-    "session_id",
-    "report_id",
-    "version",
-    "kind",
-    "state",
-    "target_kind",
-    "target_key",
-    "target_version",
-    "target_sha256",
-    "problem",
-    "reporter",
-    "created_at",
-    "updated_at",
-)
-
-
-def _stored_requests(
+async def _stored_requests(
     ch_client: Any, org: str, ns: str, claims: list[dict[str, Any]], prefix: str
 ) -> list[str]:
     """One open correction request per entry of `claims`, written as a submit stores it:
@@ -743,28 +725,28 @@ def _stored_requests(
     start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
     ids = [f"{prefix}-{n:03d}" for n in range(len(claims))]
     rows = [
-        [
-            org,
-            ns,
-            "-",
-            "-",
-            "-",
-            report_id,
-            1,
-            "incorrect",
-            "open",
-            "memory",
-            claim["memory_key"],
-            claim["version"],
-            claim["content_sha256"],
-            "The window is wrong.",
-            f"reporter-{n % 7}",
-            start + timedelta(seconds=n),
-            start + timedelta(seconds=n),
-        ]
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "report_id": report_id,
+            "version": 1,
+            "kind": "incorrect",
+            "state": "open",
+            "target_kind": "memory",
+            "target_key": claim["memory_key"],
+            "target_version": claim["version"],
+            "target_sha256": claim["content_sha256"],
+            "problem": "The window is wrong.",
+            "reporter": f"reporter-{n % 7}",
+            "created_at": start + timedelta(seconds=n),
+            "updated_at": start + timedelta(seconds=n),
+        }
         for n, (report_id, claim) in enumerate(zip(ids, claims, strict=True))
     ]
-    ch_client.insert("loom.knowledge_reports", rows, column_names=_REQUEST_ROW)
+    await _knowledge_reports.insert(ch_client, *rows)
     return ids
 
 
@@ -860,7 +842,7 @@ async def test_two_hundred_requests_on_one_claim_do_not_hide_another_claims(
         await a.define(PLAIN_KEY, THIRTY)
         await a.define(FINANCE_KEY, NINETY)
         by_key = (await a.dispute())["by_key"]
-        many = _stored_requests(ch_client, org, ns, [by_key[FINANCE_KEY]] * 200, "many")
+        many = await _stored_requests(ch_client, org, ns, [by_key[FINANCE_KEY]] * 200, "many")
         one = await a.request(by_key[PLAIN_KEY], "The window is 28 days.")
 
         by_key = (await a.dispute())["by_key"]
@@ -922,6 +904,7 @@ async def test_a_request_resolved_during_the_read_is_listed_or_not_never_half(
 
 @pytest.mark.slow
 @pytest.mark.asyncio
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's report statements")
 async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:
@@ -975,7 +958,7 @@ async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_r
         # Two hundred requests: one on every fifth claim and two more on every tenth.
         asked = claims[::5] + 2 * claims[::10]
         assert len(asked) == 200
-        _stored_requests(ch_client, org, ns, asked, "load")
+        await _stored_requests(ch_client, org, ns, asked, "load")
 
         loaded = [await read(f"{tag}-full-{n:02d}") for n in range(READS)]
         after = loaded[-1][1]

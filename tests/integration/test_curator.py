@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params, request_work
+from server.core import ch_params, pg, request_work
 from server.core.ch import get_client, query_tag
 from server.core.hashing import served_content_sha256
 from server.knowledge.app import document_state, gap_drafts
@@ -65,7 +65,7 @@ from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.fixtures import curator_mirrored_cases as mirrored_cases
-from tests.integration import _mirrored_copy
+from tests.integration import _knowledge_reports, _mirrored_copy
 from tests.integration._resources import past_rate_limit
 from tests.integration.test_curator_draft_candidate import _seed, _token
 from tests.integration.test_curator_pass import (
@@ -1940,10 +1940,6 @@ LIMIT_PROBLEM = "The handbook says the upload limit is 20 files a request, not 1
 CORRECTION = json.dumps(
     {"answer": "revise", "value": LIMIT_VALUE, "quotes": [{"passage": 1, "text": LIMIT_QUOTE}]}
 )
-_REPORTS = (
-    "SELECT report_id, version, state FROM loom.knowledge_reports "
-    "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY report_id, version"
-)
 
 
 async def _reported(
@@ -2071,7 +2067,8 @@ async def test_nothing_but_a_person_accepts_the_curators_plan(
     )
     scope = {"org": org.org, "ns": team}
     before = ch_client.query(_MEMORY, parameters=scope).result_rows
-    reports = ch_client.query(_REPORTS, parameters=scope).result_rows
+    columns = "report_id, version, state"
+    reports = await _knowledge_reports.held(ch_client, org.org, columns, team)
     assert (len(before), len(reports)) == (2, 1)
 
     assert (await worker.run_pass())["failed"] == 0
@@ -2079,7 +2076,7 @@ async def test_nothing_but_a_person_accepts_the_curators_plan(
     (made,) = await _corrections(org, team)
     assert made["plan_state"] == "awaiting_review"
     assert ch_client.query(_MEMORY, parameters=scope).result_rows == before
-    assert ch_client.query(_REPORTS, parameters=scope).result_rows == reports
+    assert await _knowledge_reports.held(ch_client, org.org, columns, team) == reports
     assert _candidates(ch_client, org, team) == []
     assert await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY) == fact
 
@@ -2570,6 +2567,7 @@ _REPORTED_FACTS = 2000
 _STATUS_CALLS = 5
 
 
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's correction statements")
 async def test_status_with_two_thousand_flagged_rows_reads_corrections_once(
     org: _Org,  # noqa: F811 — the fixture
     ch_client: Any,

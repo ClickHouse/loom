@@ -3699,8 +3699,9 @@ settings:
   # --- knowledge reports ---
 
   # Under the Postgres authority, the most reports a list, fold or reported-targets
-  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
-  # reads all. [live]
+  # count reads; past it the answer says so (truncated, too_large). A list or fold at an
+  # address named without its kind reads up to this many of each kind, then keeps this
+  # many. ClickHouse-only reads all. [live]
   # knowledge_reports_scan_cap: 20000
 
   # --- knowledge corrections ---

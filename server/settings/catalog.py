@@ -3149,7 +3149,9 @@ class KnowledgeSettings(BaseModel):
 
     # ---- knowledge reports ----
     # Under the Postgres authority, the most reports a list, fold or reported-targets count
-    # reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all.
+    # reads; past it the answer says so (truncated, too_large). A list or fold at an address
+    # named without its kind reads up to this many of each kind, then keeps this many.
+    # ClickHouse-only reads all.
     knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
     # ---- knowledge corrections ----

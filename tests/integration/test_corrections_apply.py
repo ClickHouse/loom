@@ -1793,12 +1793,7 @@ async def test_the_report_is_resolved_on_the_published_revision(team: _Team) -> 
         2,
     )
     # The report's version is the reviewer's own write, and the lines live in `outcomes`.
-    row = await get_client().query_one(
-        "SELECT written_by FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND report_id = {id:String}"
-        " SETTINGS select_sequential_consistency = 1",
-        params={"org": team.org, "ns": team.ns, "id": report},
-    )
+    row = await reports_store.latest(team.org, team.ns, report)
     assert row is not None and team.name("bob") in row["written_by"]
     head = (await _heads(team.org, team.ns))[cid]
     assert json.loads(head["outcomes"])[-1] == resolved

@@ -63,6 +63,7 @@ from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from tests.integration import _knowledge_reports
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
@@ -315,7 +316,7 @@ class _Tenant:
         )
 
     def reports(self, count: int, **columns: Any) -> list[str]:
-        """`count` waiting reports written directly in one insert, each about its own
+        """`count` waiting reports written directly in one write, each about its own
         memory key and in the next of the three waiting states. Each is filed a second
         after the one before and last changed a second before it: the oldest filed is
         the newest changed. `columns` sets columns by name on every row; one left out
@@ -340,11 +341,7 @@ class _Tenant:
             }
             for n, report_id in enumerate(ids)
         ]
-        self.ch.insert(
-            "loom.knowledge_reports",
-            [list(row.values()) for row in rows],
-            column_names=list(rows[0]),
-        )
+        _knowledge_reports.seed(self.ch, *rows)
         return ids
 
     def corrections(self, count: int, **columns: Any) -> list[str]:

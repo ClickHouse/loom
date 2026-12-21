@@ -704,11 +704,12 @@ reporter's reports when the caller names one, else the assignee's, the reports a
 address, the open reports, and otherwise the whole queue (for a fold, its targeted reports).
 A page's walk reads in the page's order, so a page cut at the cap holds the newest changes
 of the walk's range; an address named without its kind is walked one kind at a time, each in
-its index's order. A walk that stopped at the cap with rows left in its range answers
-`truncated`, and a fold's counts are then floors. A filter the walk's index leads with, such
-as `reporter`, narrows the range the cap applies to, so such a read stops at the cap only
-when that filter alone matches more reports. The reads of the open reports below read the
-partial indexes of the open reports alone, so their cost follows the reports that are open.
+its index's order and at most the cap of each, and their union is cut at the cap. A walk
+that stopped at the cap with rows left in its range answers `truncated`, and a fold's counts
+are then floors. A filter the walk's index leads with, such as `reporter`, narrows the range
+the cap applies to, so such a read stops at the cap only when that filter alone matches more
+reports. The reads of the open reports below read the partial indexes of the open reports
+alone, so their cost follows the reports that are open.
 
 A removal request stores what it asks in `remove_what` and what was done in
 `resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
