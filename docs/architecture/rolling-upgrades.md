@@ -12491,6 +12491,27 @@ in ClickHouse as before.
      `test_speaker_resolution_chain.py` check N's side; the mixed-version gate does not
      check this rule ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
 
+582. **An ontology entry's vocabulary fields** (`315_ontology_vocabulary.sql`;
+     `vocabulary.VOCABULARY_MIGRATION`): the migration adds `usage_notes`, `code_refs`,
+     `transitive` and `ever_accepted` to `loom.namespace_ontology`. N-1 rewrites a row
+     without them, which resets the first three to their defaults and `ever_accepted` to
+     1, so N stores `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases`
+     only once `machines.fleet_at` says every live replica runs the migration: until then
+     `namespace.register_ontology` with any of them answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing. A register
+     that sends none of them is served as before. N-1 names the three fields in
+     `ignored_args` and stores the rest of the call, and refuses an entity type's
+     `aliases` with 422 `relation_fields_on_kind`; it ignores the list's `names` filter
+     and answers every entry. The SDKs raise `NotAppliedError` for each
+     (`APPLIED_FIELDS`), and `loom ontology` prints the not-applied line, or "this
+     server cannot store an entity type's aliases yet", and exits 1. So no row holds a
+     vocabulary value while N-1 serves. N writes `ever_accepted` from the deploy on; a
+     row N-1 writes reads 1, so a pending entry it rewrote and that is then retired
+     restores as accepted, as every entry did before. A rollback leaves the columns: N-1
+     reads none of them, and its next register of an entry resets them.
+     `tests/unit/test_namespace_ontology.py` checks the gate; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

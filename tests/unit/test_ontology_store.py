@@ -37,6 +37,10 @@ def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[
         "to_types": [],
         "attributes": "[]",
         "aliases": [],
+        "usage_notes": "",
+        "code_refs": [],
+        "transitive": 0,
+        "ever_accepted": 1,
         **fields,
     }
 
@@ -55,6 +59,10 @@ async def test_an_entry_reads_back_every_column(tmp_path: Path) -> None:
         to_types=["item:issue", "item:incident"],
         attributes='[{"name":"sev","type":"enum","enum":["low"]}]',
         aliases=["closes", "resolves"],
+        usage_notes="Closing keywords in a PR body.",
+        code_refs=["0123456789:src/links.py#close_issue", "0123456789:src/links.py"],
+        transitive=1,
+        ever_accepted=0,
     )
     await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
     read = await store.read_entry("acme", "eng", "relation_verb", "fixes", ch=ch)  # type: ignore[arg-type]
@@ -78,7 +86,7 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
         _row("entity_type", "draft", status="pending"),
         _row("relation_verb", "closes", status="pending", description="long text"),
         _row("relation_verb", "backport_of", status="tombstoned", aliases=["backports"]),
-        _row("relation_verb", "works_at", cardinality="one"),
+        _row("relation_verb", "works_at", cardinality="one", transitive=1),
         _row("attribute", "pet", status="tombstoned"),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
@@ -90,14 +98,18 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
         ("relation_verb", "works_at", "accepted", ""),
     ]
     assert rows[1]["aliases"] == ["backports"] and rows[3]["cardinality"] == "one"
+    # The cache reads the transitive flag, and no other vocabulary field.
+    assert [r["transitive"] for r in rows] == [0, 0, 0, 1]
+    assert not {"usage_notes", "code_refs", "ever_accepted"} & set(rows[0])
     accepted = await store.read_entries("acme", "eng", kind=None, status="accepted", ch=ch)  # type: ignore[arg-type]
     assert [r["name"] for r in accepted] == ["service", "backport_of", "closes", "works_at"]
     pending = await store.read_entries("acme", "eng", kind="entity_type", status="pending", ch=ch)  # type: ignore[arg-type]
     assert [r["name"] for r in pending] == ["draft"]
 
 
-async def test_a_row_without_every_column_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="direction"):
+@pytest.mark.parametrize("column", ["direction", "ever_accepted"])
+async def test_a_row_without_every_column_is_refused(column: str) -> None:
+    with pytest.raises(ValueError, match=column):
         await store.insert_entry(
-            {k: v for k, v in _row("relation_verb", "x").items() if k != "direction"}
+            {k: v for k, v in _row("relation_verb", "x").items() if k != column}
         )

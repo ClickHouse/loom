@@ -36,10 +36,7 @@ from server.identity.api.models_namespace_tune import (
     TuneEvidence,
     TuneProposal,
 )
-from server.identity.app.namespace_ontology import (
-    DESCRIPTION_CHARS,
-    handle_namespace_list_ontology,
-)
+from server.identity.app.namespace_ontology import handle_namespace_list_ontology
 from server.identity.app.namespace_tune import (
     MAX_CANDIDATES,
     PLAIN_NAME,
@@ -48,6 +45,7 @@ from server.identity.app.namespace_tune import (
     proposal_id,
 )
 from server.identity.domain import relations
+from server.identity.domain.vocabulary import DESCRIPTION_CHARS
 from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
 from server.memory.app.finding_evidence import IDENTITY
