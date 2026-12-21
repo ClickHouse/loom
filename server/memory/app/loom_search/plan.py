@@ -53,8 +53,8 @@ SECTION_NAMES: Final[tuple[str, ...]] = get_args(SectionName)
 # The sections that honour `sources` and `kinds`.
 SOURCE_SECTIONS: Final = frozenset({"knowledge", "catalog", "live"})
 SOURCES_WITHOUT_SECTION: Final = (
-    "sources and kinds filter the knowledge, catalog and live sections; add knowledge to "
-    "sections or leave sources and kinds out."
+    "sources and kinds filter the knowledge, catalog and live sections; add knowledge or "
+    "catalog to sections or leave sources and kinds out."
 )
 
 

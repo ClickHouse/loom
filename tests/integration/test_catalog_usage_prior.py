@@ -3,8 +3,9 @@
 HTTP router in this process on a server that requires a token
 (`tests/integration/_archived.py`): a card the caller fetched at its address in the last
 30 days rises among the cards it is shown, and no other read moves it: not another
-subject's, not one in another org, not one of another kind or from before the window, and
-not one the subject made for a person, an audience or a bot.
+subject's, not one in another org, not one of another kind or from before the window, not
+one the subject made for a person, an audience or a bot, and not a fetch another party
+made under the subject, which leaves no receipt.
 The statement that counts the reads names only the cards the caller is shown, never one
 of a namespace it does not read. A card the query names stays first. With receipts off,
 with the weight at 0 and for a request another party makes for the subject, nothing is
@@ -85,6 +86,25 @@ def _usage_reads(ch: Any, org: str) -> list[str]:
     return [str(q) for (q,) in rows]
 
 
+def _fetch_receipts(ch: Any, org: str) -> dict[str, int]:
+    """The `catalog_card` receipts of `org` the server wrote for fetches (`_read`'s rows
+    left out), by the user each is filed for."""
+    rows = ch.query(
+        "SELECT user_id, count() FROM loom.read_receipts WHERE org = {org:String}"
+        " AND kind = 'catalog_card' AND NOT startsWith(request_id, 'req-') GROUP BY user_id",
+        parameters={"org": org},
+    ).result_rows
+    return {str(user): int(n) for user, n in rows}
+
+
+async def _fetch(client: Any, bearer: str, org: str, ns: str, name: str, n: int) -> None:
+    """`n` whole reads of the source card `name` at its address."""
+    address = {"org": org, "namespace": ns, "source_uri": f"catalog://{ns}/{name}"}
+    for _ in range(n):
+        r = await post(client, bearer, "knowledge.get", address)
+        assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
+
+
 async def _names(client: Any, bearer: str, org: str, ns: str, query: str = QUERY) -> list[str]:
     r = await post(client, bearer, "search.query", {"org": org, "namespace": ns, "query": query})
     assert r.status_code == 200, r.text[:300]
@@ -130,16 +150,14 @@ async def test_only_the_callers_own_reads_of_a_card_it_is_shown_lift_it(
     _read(ch_client, org, other, HIDDEN, subject, 5)
     assert await _names(served, viewer, org, ns) == baseline
 
-    # The caller's own fetches of the card at its address are counted.
+    # A token pinned to one end user fetches the card under the subject: no receipt. The
+    # caller's own fetches of the card at its address are counted.
     monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
-    for _ in range(3):
-        fetched = await post(
-            served,
-            viewer,
-            "knowledge.get",
-            {"org": org, "namespace": ns, "source_uri": f"catalog://{ns}/{last}"},
-        )
-        assert fetched.status_code == 200 and fetched.json()["found"] is True, fetched.text[:300]
+    pinned = mint_test_token(
+        org=org, namespaces=[ns], roles=["viewer"], subject=subject, read_user_id="u-1"
+    )
+    await _fetch(served, pinned, org, ns, last, 3)
+    await _fetch(served, viewer, org, ns, last, 3)
 
     async def lifted() -> list[str] | None:
         names = await _names(served, viewer, org, ns)
@@ -148,6 +166,15 @@ async def test_only_the_callers_own_reads_of_a_card_it_is_shown_lift_it(
     moved = await eventually(lifted, interval=0.5, description="the caller's reads land")
     assert sorted(moved) == sorted(baseline)
     assert all(HIDDEN not in q for q in _usage_reads(ch_client, org))
+
+    # The process's read batch sends rows in the order they were queued: once the caller's
+    # three receipts are in, a receipt of the pinned token's earlier fetches would be too.
+    async def own_three() -> dict[str, int] | None:
+        held = _fetch_receipts(ch_client, org)
+        return held if held.get("-", 0) >= 3 else None
+
+    landed = await eventually(own_three, interval=0.5, description="the caller's receipts land")
+    assert landed == {"-": 3}
 
 
 async def test_a_card_the_query_names_stays_first_and_nothing_is_read_without_the_prior(

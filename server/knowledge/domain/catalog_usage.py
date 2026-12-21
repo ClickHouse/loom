@@ -56,9 +56,17 @@ def usage_shares(reads: Mapping[ReadKey, int]) -> dict[ReadKey, float]:
     return {card: n / most for card, n in reads.items() if n > 0} if most > 0 else {}
 
 
+def _parts[R: Ranked](cards: Sequence[R]) -> tuple[list[R], list[R], list[R]]:
+    """`cards` as the prior splits them: the exact names, its window (the first PRIOR_TOP
+    of the others) and the cards past the window."""
+    head = [c for c in cards if c.exact]
+    rest = [c for c in cards if not c.exact]
+    return head, rest[:PRIOR_TOP], rest[PRIOR_TOP:]
+
+
 def prior_window[R: Ranked](cards: Sequence[R]) -> list[R]:
     """The cards the prior can move: the first PRIOR_TOP the query does not name exactly."""
-    return [c for c in cards if not c.exact][:PRIOR_TOP]
+    return _parts(cards)[1]
 
 
 def apply_prior[R: Ranked](
@@ -71,12 +79,9 @@ def apply_prior[R: Ranked](
     lift = min(weight, PRIOR_CEILING) * max((c.score for c in cards), default=0.0)
     if lift <= 0 or not shares:
         return list(cards)
-    head = [c for c in cards if c.exact]
-    rest = [c for c in cards if not c.exact]
-    window = sorted(
-        rest[:PRIOR_TOP], key=lambda c: (-(c.score + lift * shares.get(c.read_key, 0.0)), c.place)
-    )
-    return [*head, *window, *rest[PRIOR_TOP:]]
+    head, window, past = _parts(cards)
+    window.sort(key=lambda c: (-(c.score + lift * shares.get(c.read_key, 0.0)), c.place))
+    return [*head, *window, *past]
 
 
 __all__ = [

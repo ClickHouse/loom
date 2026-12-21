@@ -8502,7 +8502,7 @@
           "maximum": 0.06,
           "minimum": 0.0,
           "type": "number",
-          "description": "How far a caller's own catalogue card reads of the last 30 days lift a card among the first 20 after the cards the query names exactly, which stay first, as a share of the best score. 0 = off."
+          "description": "The most a caller's own catalogue card reads of the last 30 days lift a card, as a share of the best score, among the 20 after the exact names, which stay first. 0 = off."
         },
         "search_exclude_max": {
           "default": 200,

@@ -290,13 +290,14 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject and no person, audience or bot. Another caller's reads, another
-  org's and those a trusted caller made for a person it named never move its order.
+  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
+  another org's and those a trusted caller made for a person it named never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
-- A call that does not ask as its token's subject alone reads no prior: a delegated token, a bearer acting for
-  another subject, an end user's agent, a token that reads as an end user or under a read scope, and a request that
-  names a person. Its subject's receipts can hold another person's reads.
+- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
+  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
+  scope, and a request that names a person leave no `catalog_card` receipt and read no prior, so another party's
+  reads under the subject never lift the subject's cards.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
@@ -550,15 +551,16 @@ kinds; sent together, a source must hold both. `date: "created"` makes `since` a
 `until` compare when a document was created at its source; one that records no creation
 time is left out and counted in `coverage.trimmed.no_created_at`
 ([filtering by date](./knowledge.md#filtering-by-date)). The knowledge section applies
-them, and the live section asks only the selected sources. Memory, profile, conversations
-and tracker hold no source's documents, so under `sources` or `kinds` they are `skipped`
-with `filtered_out`, which leaves the answer `complete` and its summary with no absence
+them, the catalogue section `sources` and `kinds` (a date window skips it), and the live
+section asks only the selected sources. Memory, profile, conversations and tracker hold
+no source's documents, so under `sources` or `kinds` they are `skipped` with
+`filtered_out`, which leaves the answer `complete` and its summary with no absence
 sentence. `coverage.sources` then lists the selected sources alone, so a source left out
 cannot make the answer incomplete. Under a code scope the scoped repository's documents,
 which belong to no source, are left out of the knowledge section. A request whose
-`sections` leaves out `knowledge` and does not ask for `live` is refused with 422
-`VALIDATION_FAILED`, `reason` `sources_without_section` and `field` naming `sources`, or
-`kinds` when only that was sent.
+`sections` names neither `knowledge` nor `catalog` and that does not ask for `live` is
+refused with 422 `VALIDATION_FAILED`, `reason` `sources_without_section` and `field`
+naming `sources`, or `kinds` when only that was sent.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`

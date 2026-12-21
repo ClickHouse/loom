@@ -388,9 +388,11 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
 @_never_fails
 def note_card(namespace: str, card_type: str, name: str) -> None:
     """Note a catalogue card the running op reads from its start, at its `catalog://`
-    address."""
+    address, for a request that reads as its token's subject alone (`_as_subject_alone`):
+    the usage prior counts the receipt as that subject's own read, so a read another party
+    makes under the subject leaves none."""
     notes = _open_notes()
-    if notes is not None and namespace and name:
+    if notes is not None and namespace and name and _as_subject_alone():
         add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
@@ -567,18 +569,14 @@ async def recorded(
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
 
 
-def card_reads_readable() -> bool:
-    """Whether this request may read the caller's card reads (`card_reads`): read receipts
-    are on and the request asks as its token's subject alone. No party acts for another
+def _as_subject_alone() -> bool:
+    """Whether the request reads as its token's subject alone: no party acts for another
     (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
     agent), and it reads as no end user, under no read scope and for no person a trusted
-    caller named. `card_reads` then counts the subject's receipts that name no person,
-    audience or bot, so a read a trusted caller made for a person it named is not counted."""
+    caller named."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
 
-    if not settings.read_receipts_enabled:
-        return False
     auth = current_auth()
     acting = auth is not None and (
         auth.creator
@@ -590,14 +588,22 @@ def card_reads_readable() -> bool:
     return not acting and not unmapped_person.person()
 
 
+def card_reads_readable() -> bool:
+    """Whether this request may read the caller's card reads (`card_reads`): read receipts
+    are on and it reads as its token's subject alone, as each counted read was made."""
+    return settings.read_receipts_enabled and _as_subject_alone()
+
+
 async def card_reads(
     org: str, cards: Sequence[tuple[str, str]], *, days: int
 ) -> dict[tuple[str, str], int]:
     """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
     start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject, made for no person, audience or bot. Asked only once
-    `card_reads_readable` holds, which the caller checks first: `catalog_section.search`
-    shows more cards on it. A failed read raises."""
+    own token subject, filed for no end user, person, audience or bot. When
+    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
+    read raises."""
+    if not cards or not card_reads_readable():
+        return {}
     return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
 
 

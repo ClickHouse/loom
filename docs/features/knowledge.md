@@ -2449,8 +2449,9 @@ leaves it as it is.
   the reader is shown it then, and counts one gone or no longer shown in
   `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
   first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
-  `knowledge.get` of a card's address from its start leaves a `catalog_card` read
-  receipt, and a later page of the read leaves none.
+  `knowledge.get` of a card's address from its start, by a request that reads as its
+  token's subject alone, leaves a `catalog_card` read receipt, and a later page of the
+  read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
