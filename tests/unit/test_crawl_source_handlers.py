@@ -1,13 +1,14 @@
-"""Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
-crawl row keeps no selection, approval or registrant, a listing shows crawl options only
-to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, an add stores `discover_org_wide` beside its selectors, a malformed
-add, or an operator's malformed update, is a bad config, and the mining switch named
-alone registers nothing again."""
+"""Crawl source handlers: remove and sync_now ask the operator check before and under the
+sources lease, a removed or retired crawl row keeps no selection, approval or registrant,
+a listing shows crawl options only to an operator, a provider outage answers retryably,
+an update proves the operator before it compares items, an add stores
+`discover_org_wide` beside its selectors, a malformed add, or an operator's malformed
+update, is a bad config, and the mining switch named alone registers nothing again."""
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -25,7 +26,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import crawl_sources, source_push, sources
+from server.knowledge.app import crawl_sources, item_links_write, source_push, sources
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
@@ -100,16 +101,43 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 
 @pytest.mark.asyncio
-async def test_remove_checks_the_operator_and_clears_the_crawl_selection(
-    world: dict[str, list[Any]],
+async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_the_crawl_selection(
+    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The operator check passes on the row read before the links are retracted, and again
+    on the row read under the lease, which is the row the removal retires."""
+    fresh = dataclasses.replace(_SOURCE, version=1)
+    reads = iter([_SOURCE])
+    steps: list[str] = []
+
+    async def source(*_a: Any) -> KnowledgeSource:
+        return next(reads, fresh)
+
+    async def operator(src: KnowledgeSource) -> None:
+        steps.append(f"operator {src.version}")
+
+    async def retract(src: KnowledgeSource) -> int:
+        steps.append(f"retract {src.version}")
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        steps.append("lease")
+        yield
+
+    monkeypatch.setattr(sources.store, "get_source", source)
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(sources, "sources_lease", lease)
     await sources.handle_knowledge_source_remove(
         KnowledgeSourceRemoveInput(
             org="org", namespace="team", name="workspace", confirm="workspace"
         )
     )
-    assert world["operator"] == ["workspace"]
+    # The late retraction, last under the lease, retracts what a sync turn wrote meanwhile.
+    assert steps == ["operator 0", "retract 0", "lease", "operator 1", "retract 1"]
     (retired,) = world["inserted"]
+    assert retired.version == fresh.version
     assert not retired.active and retired.pending_delete
     assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
     assert (retired.credential_enc, retired.secret_enc) == ("", "")
