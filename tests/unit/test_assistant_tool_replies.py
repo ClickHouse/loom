@@ -1,6 +1,7 @@
 """The assistant asks every read for a reply within its tool result bound, and reads a
-reply past its budget, which names how to narrow the call, as an answer the model acts on.
-An expired page is an answer already. Any other refused call still ends the answer."""
+reply past its budget, which names how to narrow the call, and an expired page, which names
+the fresh search to run, as answers the model acts on. Any other refused call still ends
+the answer."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import pytest
 from server.assistant.app import tools
 from server.core.errors import AssistantUpstreamError
 from server.settings import settings
+from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
 
 
 def _sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -91,9 +93,9 @@ def _answering(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> None:
     monkeypatch.setattr(tools, "new_client", client)
 
 
-def _request(arguments: dict[str, Any]) -> dict[str, Any]:
+def _request(arguments: dict[str, Any], name: str = "loom_knowledge_get") -> dict[str, Any]:
     tool = tools.Tools("acme", "team", "token", "run")
-    return asyncio.run(tool._request("loom_knowledge_get", arguments))
+    return asyncio.run(tool._request(name, arguments))
 
 
 def test_a_reply_past_its_budget_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,17 +118,15 @@ def test_a_reply_past_its_budget_is_the_tools_answer(monkeypatch: pytest.MonkeyP
     }
 
 
-def test_an_expired_page_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    expired = {"results": [], "abstain_code": "page_expired"}
-    _answering(
-        monkeypatch,
-        {
-            "content": [{"type": "text", "text": "run the search again"}],
-            "isError": False,
-            "structuredContent": expired,
-        },
-    )
-    assert _request({"page": "page/x@1"}) == expired
+def test_an_expired_page_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the `isError` result an MCP search answers an expired page with ends the
+    answer instead of telling the model to run the search again."""
+    _answering(monkeypatch, page_expired_result())
+    page = {"page": "page/x@3", "query": "deploy runbook"}
+    assert _request(page, "loom_knowledge_search") == {
+        "tool_error": PAGE_EXPIRED_TEXT,
+        "reason": "page_expired",
+    }
 
 
 @pytest.mark.parametrize(

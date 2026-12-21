@@ -42,7 +42,7 @@ MAX_STEPS = 20
 # A reply budget that cuts the document's read into a few pages.
 PAGE_CHARS = 4_000
 # A connection's reply budget that cuts a search of the tenant's documents.
-CUT_BUDGET = 4000
+CUT_BUDGET = 4_000
 # How long a parked page may take to be readable: a cut parks it by an unwaited insert.
 PAGE_WAIT_S = 30.0
 

@@ -51,13 +51,12 @@ _INPUTS = frozenset(
         "include_examples",
         "lead",
         "kinds",
-        # A cut result's `cut.next` names these, so the model can read on; `reply_chars`
-        # is always the host's bound (`Tools.call`).
-        "reply_chars",
-        "reply_offset",
-        "reply_set",
     }
 )
+# What a cut result's `cut.next` names so the model can read on: accepted as it is sent and
+# never offered to the model. `reply_chars` is always the host's bound (`Tools.call`);
+# `page` reads the hits a cut search reply left out.
+_CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page"})
 
 
 def set_app(app: Any) -> None:
@@ -156,7 +155,7 @@ class Tools:
             *ASSISTANT_DROPPED_ARGS,
             *ASSISTANT_FORCED_ARGS.get(op.name, {}),
         }
-        if set(raw) - _INPUTS - hidden:
+        if set(raw) - _INPUTS - _CONTINUED - hidden:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
             )
@@ -197,9 +196,14 @@ class Tools:
                 and (k != "namespace" or not op.name.startswith("code."))
             }
         )
+        # A search repeats one by its query whatever its other arguments, and a page of
+        # its hits is another request.
         dedup = args
         if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            dedup = {"query": " ".join(args["query"].casefold().split())}
+            dedup = {
+                "query": " ".join(args["query"].casefold().split()),
+                "page": args.get("page") or "",
+            }
         signature = json.dumps([op.name, dedup], sort_keys=True, separators=(",", ":"))
         if signature in self.seen:
             raise AssistantUpstreamError(
