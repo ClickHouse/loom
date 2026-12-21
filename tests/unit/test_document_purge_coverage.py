@@ -8,7 +8,8 @@ from collections.abc import Callable, Collection
 
 import pytest
 
-from server.core import authority_copy
+from server.core import authority_copy, governance_journal
+from server.erasure.store import census
 from server.knowledge.store import document_purge
 from tests.unit.schema_ddl import columns, tables
 
@@ -112,3 +113,13 @@ def test_the_authority_goes_first_and_the_documents_last() -> None:
 def test_every_copied_table_with_an_address_is_purged_from_a_pre_copy() -> None:
     copied = [t for t in document_purge.PURGED_TABLES if t.startswith("copy:")]
     assert copied == [f"copy:loom.{t}" for t in authority_copy.ADDRESS_TABLES]
+
+
+def test_the_purge_path_holds_every_content_table_the_purge_deletes_from() -> None:
+    """Inside a path the governance guard counts a delete from a content table the path's
+    tables leave out as a bypass. A pre-copy's tables leave inside `authority.copy_forget`,
+    which `authority_copy.forget` enters."""
+    purged = {t for t in document_purge.PURGED_TABLES if not t.startswith("copy:")}
+    path = governance_journal.REMOVAL_PATHS["knowledge.document_purge"].tables
+    outside = sorted((purged & census.content_tables()) - path)
+    assert outside == [], "add each table to governance_journal._DOCUMENT_PURGE"

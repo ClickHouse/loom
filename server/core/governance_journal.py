@@ -182,7 +182,9 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes.
+# Every row and original of a document's versions: what a purge of them deletes. A table
+# the purge gains goes here: the purge worker's path holds every content table of
+# `document_purge.PURGED_TABLES` (tests/unit/test_document_purge_coverage.py).
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -192,7 +194,21 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_open_marks",
+    "loom.document_marks",
+    "loom.document_mark_events",
+    "loom.document_drafts",
+    "loom.knowledge_ingestions",
     "loom.knowledge_held_items",
+    # What an item's derivation writes: links, aliases, facet values, its record and the
+    # extractor audit samples.
+    "loom.item_links",
+    "loom.item_link_ends",
+    "loom.address_aliases",
+    "loom.address_alias_owners",
+    "loom.document_facets",
+    "loom.document_facet_items",
+    "loom.item_derivations",
+    "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",

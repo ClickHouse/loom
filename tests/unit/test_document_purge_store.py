@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 
-from server.core import authority_copy, ch_params
+from server.core import authority_copy, ch_params, governance_journal
 from server.core.ch import sequential_reads_active
+from server.erasure.store import census
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.workers.pass_context import PassStopped
@@ -1547,3 +1548,47 @@ async def test_the_record_counts_while_its_derive_is_behind(world: _World, tmp_p
         "b.md": {"loom.item_derivations": 1},
         "c.md": {"loom.item_derivations": 1},
     }
+
+
+_BELOW_Y: dict[str, Any] = {"below_revision": {"y.md": 2}}
+
+
+@pytest.mark.parametrize(
+    ("path", "uris", "asked"),
+    [
+        ("knowledge.document_purge", ["x.md", "y.md"], _removed({"x.md": {"X"}, "y.md": {"A"}})),
+        ("knowledge.source.held", ["y.md"], _BELOW_Y),
+        ("namespace.attribution_opt_out", ["y.md"], _BELOW_Y),
+    ],
+    ids=["worker", "held", "opt_out"],
+)
+async def test_no_delete_of_a_purge_is_a_bypass_inside_the_path_that_runs_it(
+    world: _World,
+    strict_guard: None,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    uris: list[str],
+    asked: dict[str, Any],
+) -> None:
+    """Under the strict guard no delete of a purge raises inside the path that runs it: the
+    worker's, of one address whole and one below the head written since, and a removal's
+    below a revision, each with a retracted key of every owned pair."""
+    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
+
+    def retracted(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        owned = next(o for o in document_purge.RETRACTED_BELOW if f" FROM {o.table} " in sql)
+        key = [1 if t.startswith("UInt") else "k" for t in owned.key.types]
+        return [{"owner": "y.md", "k": key, "top": 1}]
+
+    world.heads = {"x.md": _head(1, "X", live=False), "y.md": _head(2, "Y", live=True)}
+    ch = _client(world, retracted=retracted)
+    await document_purge.purge_documents(ORG, NS, uris, **asked, vectors="window", ch=ch)
+    deletes = _deletes(ch)
+    with governance_journal._entered(governance_journal.REMOVAL_PATHS[path]):
+        for s in deletes:  # as the client reports each statement it sends
+            governance_journal.observe_statement(s.sql)
+    tables = {s.sql.split()[2] for s in deletes}
+    pairs = {t for o in document_purge.RETRACTED_BELOW for t in (o.table, *dict(o.partners))}
+    assert pairs | {document_purge.AUDIT_TABLE} <= tables
+    # only a whole purge deletes from every table of WHOLE_ONLY
+    assert (set(document_purge.WHOLE_ONLY) <= tables) == ("removed_at" in asked)
