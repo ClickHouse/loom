@@ -18,7 +18,6 @@ batch of its own and one with more runs small batches (`batch_for`).
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import time
 import weakref
@@ -29,6 +28,7 @@ from typing import Protocol
 
 from server.core import cut_deadline, request_work
 from server.core.background import detached_task, retrieve_task
+from server.core.diagnostics import public_diagnostics
 from server.core.slots import loop_value
 from server.embedding import local_models
 from server.embedding.local import onnx_threads
@@ -138,9 +138,19 @@ class ScoreCount(ValueError):
     not the pinned model's answer, where any other ValueError is the libraries' own."""
 
 
-@functools.cache
+# Whether the read-ahead warning was logged. Only a call whose diagnostics are public
+# sets it: under private work `public_log` drops the line, and a flag set there would
+# silence the next public call that meets the same model.
+_read_ahead_warned = False
+
+
 def _warn_read_ahead() -> None:
-    """Logged once per process: the model read passages past the batch it scored."""
+    """Logged once per process, by the first call whose diagnostics are public: the model
+    read passages past the batch it scored."""
+    global _read_ahead_warned
+    if _read_ahead_warned or not public_diagnostics():
+        return
+    _read_ahead_warned = True
     log.warning(
         "builtin:local's fastembed read passages past the batch it scored; each inference "
         "runs every batch instead of stopping before one that would end past its end"

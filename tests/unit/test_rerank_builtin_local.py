@@ -2103,7 +2103,7 @@ def test_a_model_that_reads_past_its_batch_runs_to_the_end(
     the scores kept, and the process warns once."""
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
-    local_rerank._warn_read_ahead.cache_clear()
+    monkeypatch.setattr(local_rerank, "_read_ahead_warned", False)
 
     class _ReadsAhead:
         def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
@@ -2120,7 +2120,6 @@ def test_a_model_that_reads_past_its_batch_runs_to_the_end(
         "builtin:local's fastembed read passages past the batch it scored; each inference runs"
         " every batch instead of stopping before one that would end past its end"
     ]
-    local_rerank._warn_read_ahead.cache_clear()
 
 
 def test_a_model_that_starts_reading_one_batch_ahead_later_runs_on_from_there(
@@ -2132,7 +2131,7 @@ def test_a_model_that_starts_reading_one_batch_ahead_later_runs_on_from_there(
     which it would have stopped before the fifth, it reads every score and warns."""
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
-    local_rerank._warn_read_ahead.cache_clear()
+    monkeypatch.setattr(local_rerank, "_read_ahead_warned", False)
 
     class _ReadsAheadFromTheFourth:
         def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
@@ -2160,7 +2159,33 @@ def test_a_model_that_starts_reading_one_batch_ahead_later_runs_on_from_there(
             float(i) for i in range(10)
         ]
     assert len(_warned(caplog)) == 1
-    local_rerank._warn_read_ahead.cache_clear()
+
+
+def test_a_read_ahead_met_under_private_work_leaves_the_warning_to_a_public_call(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under private work `public_log` drops the warning's line, so a read ahead met there
+    spends nothing: the next public call that meets one logs the process's one warning."""
+    from server.core.diagnostics import private_work
+
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(local_rerank, "_read_ahead_warned", False)
+
+    class _ReadsAhead:
+        def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
+            texts = list(documents)
+            clock.advance(len(texts))  # 1 s a pair, all of them run now
+            return iter([float(t.rsplit(" ", 1)[-1]) for t in texts])
+
+    passages = ["a 1", "b 2", "c 3"]
+    with caplog.at_level(logging.WARNING, logger=local_rerank.log.name):
+        with private_work():
+            local_rerank.score(_ReadsAhead(), "q", passages, 1, clock.t + 1.5)
+        assert _warned(caplog) == []
+        for _ in range(2):
+            local_rerank.score(_ReadsAhead(), "q", passages, 1, clock.t + 1.5)
+    assert len(_warned(caplog)) == 1
 
 
 @pytest.mark.asyncio
@@ -2178,7 +2203,7 @@ async def test_a_model_that_reads_ahead_scores_every_candidate_and_rates_every_p
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
-    local_rerank._warn_read_ahead.cache_clear()
+    monkeypatch.setattr(local_rerank, "_read_ahead_warned", False)
     took = iter([0.6, 0.1, 0.1])
 
     def _ahead(
@@ -2199,7 +2224,6 @@ async def test_a_model_that_reads_ahead_scores_every_candidate_and_rates_every_p
     heads = local_rerank._head_sizes("q", passages, local_rerank.batch_for(3))
     assert turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] * heads[-1] == pytest.approx(0.8)
     assert len(_warned(caplog)) == 1
-    local_rerank._warn_read_ahead.cache_clear()
 
 
 @pytest.mark.asyncio
