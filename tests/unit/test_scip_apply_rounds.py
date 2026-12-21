@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 from server.code.app.index import scip_delta as sd
+from server.core.ch import sequential_reads_active
 
 
 class _Cfg:
@@ -301,3 +302,36 @@ def test_a_file_whose_build_only_retires_a_symbol_writes_a_kept_row_again() -> N
         (r["qualified_name"], r["tombstoned_at"] is None, r["indexed_commit"]) for r in repo.rows
     }
     assert written == {("ns::gone", False, "c" * 40), ("ns::stay", True, "c" * 40)}
+
+
+class _ReplicaRepo(_HeldRepo):
+    """A store whose reads see the rows the apply inserted only with sequential
+    consistency, as a replica another worker's statement lands on may not."""
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        if tier != "scip":
+            return {}
+        held = {p: list(rows) for p, rows in self.held.items()}
+        for row in self.rows if sequential_reads_active() else []:
+            key = (row["qualified_name"], row["symbol_id"])
+            for p in held:
+                held[p] = [r for r in held[p] if (r["qualified_name"], r["symbol_id"]) != key]
+            if row["tombstoned_at"] is None:
+                held.setdefault(row["path"], []).append(row)
+        return {p: held.get(p, []) for p in paths}
+
+
+def test_a_symbol_moved_to_a_file_of_an_earlier_round_keeps_its_row() -> None:
+    """A rename: `src/new.cpp` takes `ns::moved` from `src/old.cpp`, which the delta
+    deletes, so the deletion comes in a later round. That round reads the rows the first
+    one wrote, the key's newest at `src/new.cpp`, and retires none."""
+    repo = _ReplicaRepo({"src/old.cpp": [_live("src/old.cpp", "ns::moved")]})
+    delta = _symbols(("src/new.cpp", ["ns::moved"])).model_copy(
+        update={"deleted_files": ["src/old.cpp"]}
+    )
+    with (
+        patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()),
+        patch.object(sd, "APPLY_ROUND_FILES", 1),
+    ):
+        asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="clang"))  # type: ignore[arg-type]
+    assert [(r["path"], r["tombstoned_at"] is None) for r in repo.rows] == [("src/new.cpp", True)]

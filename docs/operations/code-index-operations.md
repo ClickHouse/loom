@@ -2909,7 +2909,8 @@ where a row of the file holds that commit already), and the newest row of a symb
 file's document holds, at any path, as a symbol row's key holds no path and a later build
 may have moved the symbol to another file. A symbol's retirement counts as no such row,
 as a merge keeps the moved symbol's row of the key in its place, and a round that moves a
-symbol from one of its files to another writes the moved row alone. A row of a commit off that line, as one a push replaced or no mirror here holds, is
+symbol from one of its files to another writes the moved row alone, as a later round,
+which reads the rows the earlier ones wrote, does. A row of a commit off that line, as one a push replaced or no mirror here holds, is
 no build the later commit stands for, and the batch applies its file, as it applies one on
 which the two builds agree, whose rows it would leave as they are. A file whose bytes the
 two commits share so keeps the later build's answers, whose imports the older commit's

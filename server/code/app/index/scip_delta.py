@@ -2040,8 +2040,11 @@ async def _apply_round(
     restamp: bool = True,
 ) -> None:
     """One round: the three reads once for every path, the per-file
-    key-diff unchanged, the rows of the round in one insert per table."""
-    reads = await _round_reads(repo, org, ns, files)
+    key-diff unchanged, the rows of the round in one insert per table. The reads see the
+    rows the apply's earlier rounds wrote: a symbol one of them moved to a file reads at
+    that file, and the round of the file it left retires none."""
+    with own_write_reads():
+        reads = await _round_reads(repo, org, ns, files)
     sink = _RoundSink()
     for f in files:
         await _apply_file(
@@ -2050,8 +2053,7 @@ async def _apply_round(
         stats.files += 1
     # A symbol the round moves from one of its files to another: the key holds no path, so
     # the retirement, built after the other file's row where that file comes first, would
-    # take the newer version and retire the moved row. A later round reads the key's
-    # newest row, at the file it moved to, and retires none.
+    # take the newer version and retire the moved row.
     written = {_symbol_key(r) for r in sink.symbols if r.get("tombstoned_at") is None}
     symbols = [
         r for r in sink.symbols if r.get("tombstoned_at") is None or _symbol_key(r) not in written
