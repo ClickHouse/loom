@@ -7,6 +7,7 @@ from typing import Any
 from server.auth import pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
+from server.core.principals import SERVICE_ACCOUNT
 from server.settings import settings
 
 
@@ -66,7 +67,7 @@ def bot_name(auth: AuthInfo | None) -> str:
         or reader_subject(auth)
     ):
         return ""
-    name = auth.subject.removeprefix("sa:")
+    name = auth.subject.removeprefix(SERVICE_ACCOUNT)
     return name if name != auth.subject and ":" not in name else ""
 
 

@@ -256,7 +256,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
         if bot["delegation"]:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
         if bot["reads_as"]:
-            print(f"  reads as: {', '.join(bot['reads_as'])}")
+            print(f"  labels: {', '.join(bot['reads_as'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -291,8 +291,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            flags = bot_flags.label(bot_flags.from_row(r))
+            row_flags = bot_flags.from_row(r)
+            flags = bot_flags.label(row_flags)
+            labels = ", ".join(row_flags.reads_as)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
+            shown += f"  labels: {labels}" if labels else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

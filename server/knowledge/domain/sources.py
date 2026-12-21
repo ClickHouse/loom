@@ -1275,10 +1275,11 @@ def _reads_as_principal(label: str, value: object) -> str:
     return principal
 
 
-def stored_reads_as(options_json: str) -> dict[str, tuple[str, ...]] | None:
-    """The `reads_as` mapping a row's stored options hold, {} for none; None when the
-    stored value does not parse, which a reader takes as mapping nothing."""
-    stored = json_object(options_json).get(READS_AS)
+def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
+    """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
+    {} for none; None when the stored value does not parse, which a reader takes as
+    mapping nothing."""
+    stored = options.get(READS_AS)
     if stored is None:
         return {}
     try:

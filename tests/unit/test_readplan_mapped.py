@@ -295,3 +295,43 @@ async def test_discovery_keys_follow_the_reader(world):
         "email_unicode",
         "e:lee@example.com",
     ]
+
+
+async def _fresh_admits(world: _World, access: AccessList, *, bot: str = "triage") -> bool:
+    """The fresh re-read's check of the copy's list as its upstream reads it now."""
+    return await app.current_access_admits(
+        "acme",
+        MIRROR,
+        SID,
+        access,
+        reader="",
+        bot=bot,
+        reads_as={k: tuple(v) for k, v in world.mappings[SID].items()},
+    )
+
+
+async def test_a_fresh_reread_admits_the_bot_as_its_read_plan_does(world):
+    """Fails when a bot's fresh re-read of a copy its mapping admits answers no access, or
+    admits one its mapping does not: the fetch and the fresh answer disagree."""
+    assert await _fresh_admits(world, AccessList(emails=("ann@example.com",)))
+    assert not await _fresh_admits(world, AccessList(emails=("bob@example.com",)))
+    assert not await _fresh_admits(world, AccessList(owner="ann@example.com"))
+    groups = AccessList(groups=("eng",))
+    assert not await _fresh_admits(world, groups)  # no row says the group exists
+    world.group("eng")
+    assert await _fresh_admits(world, groups)
+    world.groups_down = True
+    assert not await _fresh_admits(world, groups)
+    # No bot, or a bot whose labels the source maps to nobody, passes only `anyone`.
+    assert not await _fresh_admits(world, AccessList(emails=("ann@example.com",)), bot="")
+    world.labels = ["billing"]
+    authz.forget_ended("bot", "triage")
+    assert not await _fresh_admits(world, AccessList(emails=("ann@example.com",)))
+    assert await _fresh_admits(world, AccessList(anyone=True))
+
+
+def test_the_live_reach_names_the_bot_of_its_own_token_alone(world):
+    from server.live.app import broker
+
+    assert broker.request_reach(world.auth).bot == "triage"
+    assert broker.request_reach(_bot_auth(act="sa:host")).bot == ""

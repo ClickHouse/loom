@@ -244,6 +244,22 @@ def test_bot_list_words_a_bots_flags_after_its_proofs(monkeypatch, capsys) -> No
     assert granter.endswith(" key  grants only (max viewer)")
 
 
+def test_bot_list_names_a_bots_identity_labels_after_its_flags(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "viewer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "desk", "read_only": 1, "reads_as": ["support-desk", "billing"]}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    assert (
+        capsys.readouterr().out.rstrip().endswith(" key  read-only  labels: support-desk, billing")
+    )
+
+
 def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     parser = argparse.ArgumentParser()
     bots.register_bot_cli(parser.add_subparsers())
@@ -429,7 +445,7 @@ def test_a_bot_is_saved_with_the_labels_it_reads_as(monkeypatch, tmp_path, capsy
     args.reads_as = ["support-desk", "billing"]
     assert bots._cmd_create(args) == 0
     assert saved[0]["reads_as"] == ["support-desk", "billing"]
-    assert "reads as: support-desk, billing" in capsys.readouterr().out
+    assert "labels: support-desk, billing" in capsys.readouterr().out
     args = _args(tmp_path / "again.pem")
     args.reads_as = ["Support"]
     assert bots._cmd_create(args) == 2

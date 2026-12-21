@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -27,6 +27,7 @@ from server.core import per_item_scope, pg, request_work
 from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
+from server.core.principals import SERVICE_ACCOUNT
 from server.knowledge.app import coverage_tally
 from server.knowledge.domain import access_list
 from server.knowledge.domain.access_list import (
@@ -43,6 +44,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
     is_worker_source,
+    json_object,
     stored_reads_as,
 )
 from server.knowledge.store import mirrors as mirrors_repo
@@ -72,16 +74,21 @@ class Mapped:
 NO_MAPPING: Final = Mapped()
 
 
-def mapped_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
-    """What an `active_sources` row read with its options maps `labels` to, the union over
-    the labels; NO_MAPPING for a row that maps none of them, or whose mapping does not
-    read."""
-    mapping = stored_reads_as(str(row.get("options_json") or "")) or {}
+def principals_mapped(mapping: Mapping[str, Sequence[str]], labels: Sequence[str]) -> Mapped:
+    """What a source's `reads_as` `mapping` maps `labels` to, the union over the labels;
+    NO_MAPPING when it maps none of them."""
     named = {p for label in labels for p in mapping.get(label, ())}
     return Mapped(
         frozenset(p.removeprefix("user:") for p in named if p.startswith("user:")),
         frozenset(p.removeprefix("group:") for p in named if p.startswith("group:")),
     )
+
+
+def mapped_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
+    """What an `active_sources` row read with its options maps `labels` to
+    (`principals_mapped`); NO_MAPPING too for a row whose mapping does not read."""
+    mapping = stored_reads_as(json_object(str(row.get("options_json") or ""))) or {}
+    return principals_mapped(mapping, labels)
 
 
 @dataclass(frozen=True)
@@ -639,19 +646,31 @@ def member_evidence(
 
 
 async def current_access_admits(
-    org: str, copy_namespace: str, source_id: str, access: AccessList, *, reader: str
+    org: str,
+    copy_namespace: str,
+    source_id: str,
+    access: AccessList,
+    *,
+    reader: str,
+    bot: str = "",
+    reads_as: Mapping[str, Sequence[str]] | None = None,
 ) -> bool:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
     owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
-    An empty reader, or one with no verified identity, passes only a list open to anyone.
-    An unread list or any failure to read the evidence answers False."""
+    With no reader, `bot`, the name of a bot reading on its own token
+    (`reader_identity.bot_name`), passes as the principals the source's `reads_as` maps
+    the labels its row declares to, as a read plan admits it (`_bot_admits`). Anyone else
+    passes only a list open to anyone. An unread list or any failure to read the
+    evidence answers False."""
     if access.unread:
         return False
     try:
         # Decision statements: a wrong read admits an item to a reader.
         with sequential_reads(), private_work(), decision_reads():
             identity = await resolve_reader(org, reader) if reader else None
+            if identity is None and bot and reads_as:
+                return await _bot_admits(org, copy_namespace, source_id, access, bot, reads_as)
             if identity is None:
                 return allows(access, subject="")
             owner = await canonical_subject(org, access.owner) if access.owner else ""
@@ -674,6 +693,31 @@ async def current_access_admits(
         domains=identity.domains,
         groups=groups,
     )
+
+
+async def _bot_admits(
+    org: str,
+    copy_namespace: str,
+    source_id: str,
+    access: AccessList,
+    bot: str,
+    reads_as: Mapping[str, Sequence[str]],
+) -> bool:
+    """Whether bot `bot` passes `access` through the source's `reads_as` mapping of the
+    labels its row declares: by a mapped email, or a mapped group the list names whose
+    members row of the source is current and not deleted, whoever its members; never as
+    the list's owner or through a domain."""
+    from server.auth import bot_flags
+
+    mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
+    wanted = {(copy_namespace, source_id, g) for g in access.groups if g in mapped.groups}
+    at = now()
+    groups = frozenset(
+        row["group"]
+        for row in (await store.group_members(org, sorted(wanted)) if wanted else [])
+        if group_current(row, wanted, at)
+    )
+    return allows(access, subject=SERVICE_ACCOUNT + bot, emails=mapped.emails, groups=groups)
 
 
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:

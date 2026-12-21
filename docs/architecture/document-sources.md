@@ -2969,7 +2969,10 @@ delegation token of the bot, its agents' tokens and a bot acting for a person re
 mapping and cost no row read. An unread bot row fails the leg with
 `knowledge: mirror_unread`, and a stored mapping that does not read maps nothing. Search
 and listing narrow their candidates for such a bot to `anyone`, `group` when a source
-maps a group, and the mapped emails; the strict check per source still decides.
+maps a group, and the mapped emails; the strict check per source still decides. A fresh
+read of a cited copy checks the list it reads now for the bot the same way. Only a
+mirrored source holds a mapping: an assignment that switches a source to namespace
+access drops it, and a retired row keeps none.
 
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong

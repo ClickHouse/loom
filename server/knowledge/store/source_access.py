@@ -128,10 +128,9 @@ async def active_sources(
     if not namespaces:
         return []
     if pg.enabled():
-        found = await pg_sources.mirrored_registrations(org, namespaces)
-        dropped = {"config_json"} if mappings else {"config_json", "options_json"}
+        found = await pg_sources.mirrored_registrations(org, namespaces, mappings=mappings)
         return [
-            {k: v for k, v in r.items() if k not in dropped}
+            {k: v for k, v in r.items() if k != "config_json"}
             for r in found
             if r["credential_mode"] != "worker"
             or _assigned(r)

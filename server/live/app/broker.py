@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import bot_name, reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -463,6 +463,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
+        bot=bot_name(auth),
     )
 
 

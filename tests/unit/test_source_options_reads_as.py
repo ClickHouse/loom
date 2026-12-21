@@ -6,6 +6,8 @@ built and read back with no store."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 from typing import Any
 
@@ -26,23 +28,25 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     READS_AS,
     KnowledgeSource,
+    json_object,
     retired,
     stored_reads_as,
     with_option,
 )
 from server.knowledge.store import sources as store
+from tests.unit.ch_fake import RecordingCH
 
 SID = "11111111-2222-4333-8444-555555555555"
 
 
 def test_a_stored_mapping_reads_back_and_one_that_does_not_maps_nothing() -> None:
     stored = with_option("{}", READS_AS, {"support": ("group:eng",)})
-    assert stored_reads_as(stored) == {"support": ("group:eng",)}
-    assert stored_reads_as("{}") == {}
-    assert stored_reads_as("not json") == {}
+    assert stored_reads_as(json_object(stored)) == {"support": ("group:eng",)}
+    assert stored_reads_as(json_object("{}")) == {}
+    assert stored_reads_as(json_object("not json")) == {}
     # A value that no longer parses reads as None: the store maps nothing for it.
-    assert stored_reads_as(json.dumps({READS_AS: {"Bad Label": ["group:eng"]}})) is None
-    assert stored_reads_as(json.dumps({READS_AS: ["group:eng"]})) is None
+    assert stored_reads_as({READS_AS: {"Bad Label": ["group:eng"]}}) is None
+    assert stored_reads_as({READS_AS: ["group:eng"]}) is None
 
 
 def test_an_option_set_keeps_every_other_key_and_an_empty_one_drops_its_key() -> None:
@@ -141,6 +145,26 @@ def test_a_retired_row_holds_no_mapping() -> None:
     worker = retired(_assigned(reads_as=mapping, discover_org_wide=True), pending_delete=False)
     assert worker.reads_as == {} and worker.worker_history is not None
     assert worker.worker_history.options_json == '{"discover_org_wide":true}'
+
+
+def test_the_erasure_writes_retired_an_inactive_row_that_kept_its_mapping() -> None:
+    """Fails when the ClickHouse erasure passes over an inactive assigned row whose history
+    options still hold a mapping, as a build that does not know the key retires it, or
+    when its frozen-row leg under Postgres does."""
+    kept = dataclasses.replace(
+        _assigned(reads_as={"support": ("user:ann@example.com",)}), active=False
+    )
+    assert kept.worker_history is not None
+    row = store._row(kept, store._history_columns(kept, kept.worker_history))
+    for retire, clause in (
+        (store.retire_mapped, "NOT active AND JSONHas(options_json, 'reads_as')"),
+        (store.retire_frozen, "OR JSONHas(options_json, 'reads_as'))"),
+    ):
+        ch = RecordingCH().on("FROM loom.knowledge_sources FINAL", [row])
+        assert asyncio.run(retire("acme", ["docs"], ch=ch)) == 1
+        assert ch.statements(clause)
+        (written,) = ch.inserted("loom.knowledge_sources")
+        assert READS_AS not in written["options_json"] and not written["active"]
 
 
 @pytest.mark.parametrize(

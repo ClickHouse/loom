@@ -1965,9 +1965,11 @@ _RETIREMENTS = "loom.knowledge_source_retirements"
 _EXCLUSIONS = "loom.knowledge_source_exclusions"
 _CRAWL = "credential_mode = 'crawl'"
 # A row's options that hold a reads_as mapping, whose principals a retired row keeps not.
+# CASE, not AND, guards the cast: Postgres does not promise the order AND evaluates in.
 _MAPS = (
-    "(pg_input_is_valid(options_json, 'jsonb') "
-    "AND jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as')"
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as' "
+    "END, false)"
 )
 # A registry row a retirement still changes: active, holding a credential or a mapping.
 _UNRETIRED = (

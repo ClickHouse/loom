@@ -426,8 +426,9 @@ async def _planned(request: _Request) -> _Plan:
     if assigned is not None and not request.discovery_sent:
         row = with_discovery(row, assigned.discover_org_wide)
     if assigned is not None:
-        # The assign op sends no mapping: a re-sent assignment keeps the held one.
-        row = with_reads_as(row, assigned.reads_as)
+        # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
+        # switch to namespace access drops it, since only a mirrored source holds one.
+        row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
     # Before the fleet gates on what the assignment asks for (access lists, discovery, an
     # access switch): a change the held source refuses is refused for good, never answered
     # with one of their retries. The gate above answers first, before the held row is read.
