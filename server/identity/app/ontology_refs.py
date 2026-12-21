@@ -465,7 +465,8 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             ):
                 if await erasing.being_erased(org, cns):
                     continue
-                # `code.repo.remove` recorded the removal before it wrote the retirement.
+                # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
+                # it wrote the retirement.
                 with governance_journal.journalled_by("code.repo.remove"):
                     await store.delete_code_namespace(org, cns)
                     await forget_owed(org, [cns])

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal
+from server.core import ch, governance_journal
 from server.identity.app import code_refs
 from server.identity.app import ontology_refs as refs
 from server.identity.app.code_refs import ResolvedRef
@@ -421,31 +421,30 @@ async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorde
     # Both tables hold content, so the guard refuses a delete outside a removal path.
     cursors = "loom.code_index_state"
     monkeypatch.setattr(governance_journal, "_census", frozenset({store.TABLE, cursors}))
-    sent: list[str] = []
+    sent: list[tuple[str, bool]] = []
 
-    class Client:
+    class Client:  # hands each statement to the guard, as `CHClient.execute` does
         async def execute(self, sql: str, _params: Any = None) -> None:
-            governance_journal.observe_statement(sql)  # as CHClient.execute reports it
-            sent.append(sql)
-
-    async def delete_code_namespace(org: str, cns: str) -> None:
-        await DELETE_CODE_NAMESPACE(org, cns, ch=Client())  # type: ignore[arg-type]
+            governance_journal.observe_statement(sql)
+            sent.append((sql.split(" WHERE ")[0], ch.quorum_writes_var.get()))
 
     async def forget_owed(_org: str, _cnss: list[str]) -> int:
+        # Stands in for the owed items' delete: a delete from the cursor table, which
+        # the guard refuses unless the pass awaits it inside the path.
         await Client().execute(f"DELETE FROM {cursors} WHERE state_key IN {{keys:Array(String)}}")
         return 1
 
-    monkeypatch.setattr(store, "delete_code_namespace", delete_code_namespace)
+    monkeypatch.setattr(store, "_default_client", Client)
+    monkeypatch.setattr(store, "delete_code_namespace", DELETE_CODE_NAMESPACE)
     monkeypatch.setattr(refs, "forget_owed", forget_owed)
     plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
     result = refs.RefsReconcileResult()
     await refs._retired(result, [])
-    assert [sql.split(" WHERE ")[0] for sql in sent] == [
-        f"DELETE FROM {store.TABLE}",
-        f"DELETE FROM {cursors}",
-    ]
+    # the store's own statement, then the stand-in, each as a quorum write
+    assert sent == [(f"DELETE FROM {store.TABLE}", True), (f"DELETE FROM {cursors}", True)]
     assert result.retired_repositories == 1
     assert governance_journal.scope_tables() == frozenset()  # the path ends with the delete
+    assert not ch.quorum_writes_var.get()
 
 
 async def test_an_unanswered_lease_or_an_erasure_under_it_deletes_nothing(
