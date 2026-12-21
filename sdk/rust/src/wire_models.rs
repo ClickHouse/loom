@@ -56517,6 +56517,18 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub created_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_author: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub tags: Option<Vec<String>>,
     pub payload: String,
     #[serde(
@@ -56558,6 +56570,8 @@ impl KnowledgeSourceWorkerPutInput {
             source_link: None,
             mime_type: required.mime_type,
             modified_at: None,
+            created_at: None,
+            source_author: None,
             tags: None,
             payload: required.payload,
             payload_encoding: None,
@@ -56580,6 +56594,14 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn modified_at(mut self, modified_at: impl Into<String>) -> Self {
         self.modified_at = Some(modified_at.into());
+        self
+    }
+    pub fn created_at(mut self, created_at: impl Into<String>) -> Self {
+        self.created_at = Some(created_at.into());
+        self
+    }
+    pub fn source_author(mut self, source_author: impl Into<String>) -> Self {
+        self.source_author = Some(source_author.into());
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {

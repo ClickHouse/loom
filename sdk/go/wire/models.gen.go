@@ -11919,6 +11919,8 @@ type KnowledgeSourceWorkerPutInput struct {
 	SourceLink       *string                                 `json:"source_link,omitempty"`
 	MimeType         string                                  `json:"mime_type"`
 	ModifiedAt       *string                                 `json:"modified_at,omitempty"`
+	CreatedAt        *string                                 `json:"created_at,omitempty"`
+	SourceAuthor     *string                                 `json:"source_author,omitempty"`
 	Tags             *[]string                               `json:"tags,omitempty"`
 	Payload          string                                  `json:"payload"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`

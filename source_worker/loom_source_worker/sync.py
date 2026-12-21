@@ -24,6 +24,10 @@ copy holds was read more than half the turn's `permission_lag_bound_s` ago, so t
 is read again before readers stop trusting it, and a put answered `unchanged` spends
 none of the turn's uploads.
 
+A put carries a document's `created_at` and `source_author` only to a server that stores
+them, one whose claim answer lists `put_dates`. An older server would drop both, and the
+document is put again only at its next revision, so it would keep neither until then.
+
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
 share counts a step once: a step that sends the upstream more than one request sends the
@@ -54,7 +58,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
@@ -90,8 +94,8 @@ STORED_IDS_PER_CALL = 500
 _ID_CHARS = 2048
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
-# The put op's bounds on a title and a link, in characters, and on a modified time.
-_TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
+# The put op's bounds on a title and a link, in characters, on a time and on an author.
+_TITLE_CHARS, _LINK_CHARS, _TIME_CHARS, _AUTHOR_CHARS = 4096, 2048, 40, 512
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
 # The word of a claim answer's `server_features` that says a put takes `access` and
@@ -99,6 +103,8 @@ _CLAIM_LOG_EVERY_S = 86_400
 ACCESS_LISTS = "access_lists"
 # The word that says the server stores a qualification report a last commit carries.
 CONTRACT_V2 = "contract_v2"
+# The word that says a put takes `created_at` and `source_author` and stores them.
+PUT_DATES = "put_dates"
 
 _COUNTS = (
     "listed",
@@ -201,13 +207,15 @@ class _Live:
         self.ended: Exception | None = None
 
     def subject(self, subject: harness.Subject) -> harness.Subject:
-        """`subject` with each reader of the upstream itself read through this."""
+        """`subject` with each reader of the upstream itself, and each run of a live
+        operation there, read through this."""
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             reader = await subject.make_reader(upstream, faults)
             return reader if upstream is not None else _LiveReader(reader, self)
 
-        return dataclasses.replace(subject, make_reader=make_reader)
+        live_ops = tuple(_LiveOperation(op, self) for op in subject.live_ops)
+        return dataclasses.replace(subject, make_reader=make_reader, live_ops=live_ops)
 
     async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
         """`send`'s answer, sent once the share allows the step. The turn's deadline
@@ -258,6 +266,41 @@ class _LiveReader:
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
         return await self._live.call(lambda: self._reader.removed(document_id, deadline=deadline))
+
+
+@dataclass(frozen=True, slots=True)
+class _LiveOperation:
+    """`op`, whose run against the upstream itself is one of `live`'s calls."""
+
+    op: harness.LiveOperation
+    live: _Live
+
+    @property
+    def name(self) -> str:
+        return self.op.name
+
+    @property
+    def deadline_s(self) -> float:
+        return self.op.deadline_s
+
+    @property
+    def golden(self) -> Mapping[str, Any]:
+        return self.op.golden
+
+    @property
+    def result_schema(self) -> Mapping[str, Any] | None:
+        return self.op.result_schema
+
+    def binding_read_only(self) -> bool:
+        return self.op.binding_read_only()
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Any:
+        def send() -> Awaitable[Any]:
+            return self.op.run(params, upstream=upstream, deadline=deadline)
+
+        return await (send() if upstream is not None else self.live.call(send))
 
 
 class _Copy(NamedTuple):
@@ -438,6 +481,8 @@ class _Turn:
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
+        # Whether the server stores a put's creation time and author.
+        self._dates = PUT_DATES in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
@@ -951,7 +996,9 @@ class _Turn:
         try:
             arguments = {
                 **self._scope(),
-                **_upload(document, with_access=self._mirrored and self._lists),
+                **_upload(
+                    document, with_access=self._mirrored and self._lists, with_dates=self._dates
+                ),
             }
         except UnicodeError:  # text that is not UTF-8 is no document
             counts["failed"] += 1
@@ -991,9 +1038,10 @@ class _Turn:
         return status in _PUT_HELD
 
 
-def _upload(document: SyncDocument, *, with_access: bool) -> dict[str, Any]:
+def _upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one."""
+    its access list when it has one, and with `with_dates` its creation time and author
+    when it has them."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -1007,11 +1055,15 @@ def _upload(document: SyncDocument, *, with_access: bool) -> dict[str, Any]:
         # A value over the op's bound is left out: the op would refuse the document.
         "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
         "mime_type": document.mime_type,
-        "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "modified_at": document.modified_at if len(document.modified_at) <= _TIME_CHARS else "",
         "tags": list(document.tags),
         "payload": payload,
         "payload_encoding": encoding,
     }
+    if with_dates and document.created_at and len(document.created_at) <= _TIME_CHARS:
+        arguments["created_at"] = document.created_at
+    if with_dates and document.author:
+        arguments["source_author"] = document.author[:_AUTHOR_CHARS]
     access = document.access
     if with_access and access is not None:
         arguments["access"] = {

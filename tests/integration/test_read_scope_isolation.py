@@ -501,6 +501,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
         "fingerprint": "a" * 64,
+        # live.source.approve: a spec digest of the shape the server issues.
+        "digest": "a" * 64,
         # A worker's claim: the gate refuses it before its handler runs, so no source
         # need be assigned.
         "readers": ["pages"],
@@ -543,8 +545,12 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                 out[name] = "canary"
             elif ann is int:
                 out[name] = 1
+            elif ann is float:
+                out[name] = 1.0
             elif ann is bool:
                 out[name] = False
+            elif typing.get_origin(ann) is dict:
+                out[name] = {}
             elif typing.get_origin(ann) is typing.Literal:
                 out[name] = typing.get_args(ann)[0]
             else:
