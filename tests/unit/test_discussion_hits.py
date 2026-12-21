@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_citations import CitationAnswer
-from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_discussion import DiscussionHit, TranscribedByOut
 from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
 from server.knowledge.app import discussion_hits, document_reads
 from server.knowledge.domain.discussion import CitedSpan, Turn, TurnMap
@@ -127,6 +127,7 @@ def _row(ns: str, uri: str, metadata: dict[str, Any], **over: Any) -> dict[str, 
         "source_link": over.get("source_link", ""),
         "source_modified_at": over.get("source_modified_at", ""),
         "metadata": json.dumps(metadata),
+        "format": over.get("format", ""),
     }
 
 
@@ -772,6 +773,57 @@ def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
     assert got is not None and got.recording_link is None
 
 
+TRANSCRIBED_META = {
+    "ingested_format": "transcript",
+    "transcribed_by": {
+        "backend": "local",
+        "model": "transducer-0.6b-int8",
+        "profile": "cpu",
+        "capabilities": ["speakers"],
+        "lost": ["word_confidence"],
+    },
+}
+
+
+@pytest.mark.parametrize(("fmt", "served"), [("audio", True), ("", False), ("transcript", False)])
+def test_only_an_audio_or_video_document_names_its_transcriber(
+    stored: dict[str, Any], fmt: str, served: bool
+) -> None:
+    """A writer's metadata may hold `transcribed_by` (`knowledge.add` stores any key); only
+    the transcribe stage writes an audio or video document, so only one serves it, on a
+    hit, a fetched document and a found citation alike."""
+    from server.knowledge.app import citations
+    from server.knowledge.store.documents import DocumentRow
+
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"))
+    stored["rows"][("team", "zoom://m/1")] = _row(
+        "team", "zoom://m/1", TRANSCRIBED_META, format=fmt
+    )
+    hit = _hit(0, 50)
+    hit._discussion_kind = None
+    _attach([hit])
+    row = DocumentRow(
+        org="acme",
+        namespace="team",
+        source_uri="zoom://m/1",
+        doc_id="d",
+        content="x",
+        version=1,
+        revision=2,
+        ingested_at="2026-01-01T00:00:00",
+        metadata=json.dumps(TRANSCRIBED_META),
+        format=fmt,
+    )
+    doc = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    answer = CitationAnswer(verdict="found")
+    answer._quote_doc_span = (0, 10)
+    cited = citations._cited_span(answer, row, "meeting")
+    want = TranscribedByOut(backend="local", model="transducer-0.6b-int8", lost=["word_confidence"])
+    assert hit.discussion is not None and doc is not None and cited is not None
+    assert hit.discussion.transcribed_by == doc.transcribed_by == (want if served else None)
+    assert (cited.transcribed_by is not None) is served
+
+
 RECORDING_META = {
     "source_kind": "recording",
     "source_name": "weekly",
@@ -795,6 +847,7 @@ def test_a_found_citation_of_a_recording_source_serves_its_link_only_while_the_s
         revision=2,
         title="Weekly",
         metadata=json.dumps(RECORDING_META),
+        format="",
     )
 
     def found() -> CitationAnswer:

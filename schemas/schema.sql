@@ -3482,6 +3482,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_ingestions
     `coverage` String DEFAULT '',
     `warnings` Array(String) DEFAULT [],
     `artifact_sha256` String DEFAULT '',
+    `transcript_sha256` String DEFAULT '',
+    `media` String DEFAULT '',
     `chunks` UInt32 DEFAULT 0,
     `revision` UInt64 DEFAULT 0,
     `doc_version` UInt64 DEFAULT 0,

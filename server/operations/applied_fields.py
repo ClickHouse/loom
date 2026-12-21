@@ -166,8 +166,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    # A recheck answers a job like an upload's ingest.
-    "knowledge.ingest": {"recheck_hidden": ""},
+    # A recheck answers a job like an upload's ingest. A server a release behind ingests an
+    # audio or video upload as text and names `transcription` in `ignored_args`, as a
+    # current one does for a file that is not audio or video.
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole

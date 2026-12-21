@@ -5366,6 +5366,11 @@ fn knowledge_ingest() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.ingest:namespace"
     );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.ingest:ignored_args"
+    );
 }
 #[test]
 fn knowledge_ingest_status() {
@@ -5463,6 +5468,16 @@ fn knowledge_ingest_status() {
         encoded["updated_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.ingest_status:updated_at"
+    );
+    assert_eq!(
+        encoded["media"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:media"
+    );
+    assert_eq!(
+        encoded["next_attempt_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:next_attempt_at"
     );
 }
 #[test]

@@ -4081,6 +4081,8 @@ export interface DiscussionHit {
   confidence_available?: boolean;
   /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
   low_confidence_spans?: LowConfidenceSpan[];
+  /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
+  transcribed_by?: TranscribedByOut | null;
   /** Where the first cited turn starts, as a person reads it ('12:34 into the recording', or '0:05 into recording 2 of 2' for a meeting recorded in several files); ' */
   offset_text?: string;
   /** The first and last cited turns; every cited turn, up to 20, with include_turns or narrow_spans. */
@@ -4102,6 +4104,15 @@ export interface LowConfidenceSpan {
   asr_confidence: number;
   /** Milliseconds from the recording's start to the first low-confidence word; -1 when unknown. */
   offset_ms?: number;
+}
+
+export interface TranscribedByOut {
+  /** The transcriber's backend: local, or openai_compatible for a remote endpoint. */
+  backend: string;
+  /** The speech model's name as the transcriber declares it. */
+  model: string;
+  /** What this machine transcript lacks: any of speakers, word_times, word_confidence and visual. */
+  lost?: string[];
 }
 
 export interface Turn {
@@ -8067,6 +8078,7 @@ export interface KnowledgeFormat {
   extensions?: string[];
   media_types?: string[];
   available?: boolean | null;
+  max_media_seconds?: number | null;
 }
 
 export interface KnowledgeFormatsOutput {
@@ -8189,6 +8201,8 @@ export interface DiscussionDocument {
   confidence_available?: boolean;
   /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
   low_confidence_spans?: LowConfidenceSpan[];
+  /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
+  transcribed_by?: TranscribedByOut | null;
   /** The meeting's participants; emails to namespace admins only. */
   participants?: DiscussionParticipant[];
   /** This page of the document's turns, 200 at most, with include_turns; empty without it. */
@@ -8295,6 +8309,20 @@ export interface KnowledgeIngestOptions {
   sql_dialect?: string;
 }
 
+export interface KnowledgeIngestTranscription {
+  language?: string;
+  diarize?: boolean | null;
+  vocabulary?: string[];
+  participants?: KnowledgeMediaParticipant[];
+  recording_link?: string;
+  started_at?: string | null;
+}
+
+export interface KnowledgeMediaParticipant {
+  name: string;
+  email?: string;
+}
+
 export interface KnowledgeIngestInput {
   org: string;
   namespace: string;
@@ -8309,6 +8337,7 @@ export interface KnowledgeIngestInput {
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
+  transcription?: KnowledgeIngestTranscription | null;
   agent?: string;
   session_id?: string;
   source_class?: string | null;
@@ -8320,6 +8349,7 @@ export interface KnowledgeIngestOutput {
   state: string;
   source_uri: string;
   namespace?: string;
+  ignored_args?: string[];
 }
 
 export interface KnowledgeIngestCancelInput {
@@ -8339,6 +8369,11 @@ export interface KnowledgeIngestStatusInput {
   org: string;
   namespace: string;
   ingestion_id: string;
+}
+
+export interface KnowledgeIngestMediaStatus {
+  seconds?: number | null;
+  transcribed_by?: TranscribedByOut | null;
 }
 
 export interface KnowledgeIngestStatusOutput {
@@ -8361,6 +8396,8 @@ export interface KnowledgeIngestStatusOutput {
   cancel_requested?: boolean;
   created_at?: string | null;
   updated_at?: string | null;
+  media?: KnowledgeIngestMediaStatus | null;
+  next_attempt_at?: string | null;
 }
 
 export interface CheckTextIn {
@@ -23696,7 +23733,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "turns_cursor": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
-  { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
+  { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "decisions_of": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },

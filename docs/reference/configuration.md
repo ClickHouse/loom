@@ -1160,7 +1160,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. |
+| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |
@@ -1169,6 +1169,16 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
 | `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` | `int` | `14400` | live | Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound that holds is the lower of this and the transcriber's max_media_seconds. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` | `int` | `2147483648` | live | Largest audio or video a job transcribes, in bytes; larger fails too_large before the call. An upload is bound first by knowledge_upload_max_bytes. |
+| `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` | `int` | `2` | live | Transcription calls running at once across the deployment; more jobs wait their turn. |
+| `LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR` | `float` | `1.0` | live | A call's deadline: the longest media transcribed times this, plus 300 s; a call past it is cut and retried. |
+| `LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS` | `int` | `86400` | live | Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait over_quota, and 0 transcribes nothing. |
+| `LOOM_KNOWLEDGE_STT_CAP_SHARE` | `float` | `0.5` | live | Share of a namespace's daily spend cap transcription may use; past it jobs wait over_budget. |
+| `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` | `float \| None` | `None` | live | USD per audio minute of a remote transcription route; unset, a remote route is not called and its jobs fail stt_unpriced. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED` | `bool` | `True` |  | The worker that transcribes audio and video jobs, beside the ingest worker. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` | `int` | `5` |  | Seconds between transcribe passes, and between the fills of a running pass. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
 

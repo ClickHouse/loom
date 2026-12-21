@@ -8221,7 +8221,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    "knowledge.ingest": {"recheck_hidden": ""},
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
@@ -13878,6 +13878,7 @@ class DiscussionHit(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     offset_text: NotRequired[str]
     turns: NotRequired[list["Turn"]]
     turn_count: NotRequired[int]
@@ -13892,6 +13893,14 @@ class LowConfidenceSpan(TypedDict, total=False):
     char_end: Required[int]
     asr_confidence: Required[float]
     offset_ms: NotRequired[int]
+
+
+class TranscribedByOut(TypedDict, total=False):
+    "The transcriber that wrote a machine transcript, and what the transcript lacks."
+
+    backend: Required[str]
+    model: Required[str]
+    lost: NotRequired[list[str]]
 
 
 class Turn(TypedDict, total=False):
@@ -19359,6 +19368,7 @@ class KnowledgeFormat(TypedDict, total=False):
     extensions: NotRequired[list[str]]
     media_types: NotRequired[list[str]]
     available: NotRequired[Optional[bool]]
+    max_media_seconds: NotRequired[Optional[int]]
 
 
 class KnowledgeGapsDraftInput(TypedDict, total=False):
@@ -19574,6 +19584,7 @@ class DiscussionDocument(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     participants: NotRequired[list["DiscussionParticipant"]]
     turns: NotRequired[list["Turn"]]
     next_turns_cursor: NotRequired[Optional[str]]
@@ -19653,6 +19664,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19663,6 +19675,20 @@ class KnowledgeIngestOptions(TypedDict, total=False):
     format: NotRequired[str]
     encoding: NotRequired[str]
     sql_dialect: NotRequired[str]
+
+
+class KnowledgeIngestTranscription(TypedDict, total=False):
+    language: NotRequired[str]
+    diarize: NotRequired[Optional[bool]]
+    vocabulary: NotRequired[list[str]]
+    participants: NotRequired[list["KnowledgeMediaParticipant"]]
+    recording_link: NotRequired[str]
+    started_at: NotRequired[Optional[str]]
+
+
+class KnowledgeMediaParticipant(TypedDict, total=False):
+    name: Required[str]
+    email: NotRequired[str]
 
 
 class KnowledgeIngestBody(TypedDict, total=False):
@@ -19681,6 +19707,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19692,6 +19719,7 @@ class KnowledgeIngestOutput(TypedDict, total=False):
     state: Required[str]
     source_uri: Required[str]
     namespace: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
 
 
 class KnowledgeIngestCancelInput(TypedDict, total=False):
@@ -19750,6 +19778,13 @@ class KnowledgeIngestStatusOutput(TypedDict, total=False):
     cancel_requested: NotRequired[bool]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
+    media: NotRequired[Optional["KnowledgeIngestMediaStatus"]]
+    next_attempt_at: NotRequired[Optional[str]]
+
+
+class KnowledgeIngestMediaStatus(TypedDict, total=False):
+    seconds: NotRequired[Optional[float]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
 
 
 class KnowledgeInspectInput(TypedDict, total=False):

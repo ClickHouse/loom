@@ -34,15 +34,19 @@ DECISIONS_OF_MAX = 50
 # class of its message; the message itself is not returned):
 # extractor_unavailable: no extractor took the format, or the one routed to it is
 #   unreachable, slow past its timeout or failing (failed, or pending to retry), or
-#   answered an artifact that breaks the contract (`invalid_artifact`);
+#   answered an artifact that breaks the contract (`invalid_artifact`); for audio and
+#   video, no transcriber is routed (`no_extractor`), the remote one has no price
+#   (`stt_unpriced`), or the job waits for one that cannot be reached;
 # missing_access: the stored original could not be read (`original_gone`), or the
 #   extractor refused the server's credential (401, 403, 407);
 # bad_content: the extractor rejected the file, or the server refused what it made of it
 #   (an incomplete extraction without allow_partial, no text, too many chunks, a row
 #   Postgres cannot store);
 # retrying: an open job whose last attempt hit another outage (a store or embedder), a
-#   retried job a worker is running again, or a published transcript's job waiting out a
-#   store outage to write its turn map (`turn_map_retrying`, its document served);
+#   retried job a worker is running again, a published transcript's job waiting out a
+#   store outage to write its turn map (`turn_map_retrying`, its document served), or an
+#   audio or video job's other wait (its error_code names it: the quota, the spend share,
+#   a busy transcriber, an unread opt-out list);
 #   retries_exhausted: failed after such an outage used up knowledge_ingest_max_attempts,
 #   or after runs cut off before they finished;
 # revision_conflict: a later write of the source landed first; cancelled (a pending job

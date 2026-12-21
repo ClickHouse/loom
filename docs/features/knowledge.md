@@ -6453,8 +6453,8 @@ ingest a later write of the source overtook (a text write, a metadata edit or a 
 fails `revision_conflict`.
 
 `knowledge.ingest_status` follows a job: `pending`, `processing` (with its `stage`:
-`parse`, `embed`, `publish`), then `ready`, `partial`, `failed` or `cancelled`, with the
-coverage, the parser's warnings, the chunks and revision published, and `retrieval`
+`transcribe` for audio and video, then `parse`, `embed`, `publish`), then `ready`,
+`partial`, `failed` or `cancelled`, with the coverage, the parser's warnings, the chunks and revision published, and `retrieval`
 (`ready` once the document is searchable). A job's record is kept for 30 days after its
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
@@ -6473,6 +6473,10 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `no_text`               | the file holds no text to index                                                                                                                                                                        |
 | `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `no_extractor`          | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
+| `too_long`              | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
+| `no_speech`             | the audio or video holds no speech                                                                                                                                                                     |
+| `stt_unpriced`          | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
 | `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
@@ -6556,6 +6560,68 @@ document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends
 and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
 for converting a vendor's output are in [transcript
 uploads](../guides/transcript-uploads.md).
+
+### Audio and video uploads
+
+An audio or video file (the names and media types `knowledge.formats` lists under `audio`
+and `video`) goes through the same two steps, and `knowledge.ingest` takes its
+speech-to-text options in `transcription`: `language` (a tag such as `en` or `pt-BR`, or
+`auto`), `diarize`, `vocabulary` (at most 100 terms), `participants` (names and emails,
+never matched to a speaker label), `recording_link` and `started_at`. On any other file
+they have no effect and the answer names them in `ignored_args`. The ingest answers `503
+rollout_incomplete` until every live replica runs a build that transcribes, and writes no
+job before then.
+
+The `knowledge_transcribe` worker runs these jobs beside the ingest queue, so an hour of
+audio never holds up a Markdown file. It sends the stored media to the transcriber the
+deployment routes the format to ([the
+transcriber](../architecture/document-extraction.md#the-transcriber)), at most
+`LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` calls at once across the deployment, checks the
+transcript it answers, stores it and hands the job to the ingest queue, which converts it
+as a `.transcript.json` upload and publishes it. The document's original is that
+transcript (`<name>.transcript.json`, what `knowledge.download` serves), its metadata's
+`transcribed_by` names the transcriber's backend and model and what the transcript lacks
+(`speakers`, `word_times`, `word_confidence`, `visual` for a video), and a search hit's
+`discussion.transcribed_by` says the same; only an audio or video document serves it,
+whatever another document's metadata holds. What the transcript lacks is also its
+coverage's `lost`, so such a job ends `partial` rather than `ready`, with `retrieval`
+`ready`, whatever `allow_partial` says: the document is searchable all the same. Every
+video ends `partial` (`visual`), as does a transcript whose transcriber labels no speakers,
+or times or scores no words.
+The media is not kept: once its job ends, the upload's bytes are left to the originals
+sweep.
+
+A job that may not run yet stays `pending`, with `error_code` saying why and
+`next_attempt_at` when it is tried again; a wait spends no attempt:
+
+| `error_code`            | Waits for                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `over_quota`            | the namespace's `LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS` (a day of audio) over the last 24 hours, 0 for none |
+| `over_budget`           | the namespace's `LOOM_KNOWLEDGE_STT_CAP_SHARE` (half) of its daily spend cap                                 |
+| `extractor_busy`        | a free slot of the transcriber                                                                               |
+| `extractor_unavailable` | the transcriber's capabilities, which could not be read                                                      |
+| `quota_unread`          | the audio quota or the spend total, which could not be read                                                  |
+| `optout_unreadable`     | the attribution opt-out list, which could not be read                                                        |
+
+A job ends `failed` with `no_extractor` when no transcriber of the deployment takes the
+format, `too_large` past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` (2 GiB; the upload is bound
+first by `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`) or the transcriber's own `max_bytes`,
+`too_long` past the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` (4 hours) and the
+transcriber's own bound, which `knowledge.formats` answers as `max_media_seconds`,
+`no_speech` when the media holds no speech, and `stt_unpriced` when the route is a remote
+endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset. `no_extractor` and a
+`too_large` past the setting are known when the ingest runs, so its answer is already
+`failed`. A job's end releases its upload, so `knowledge.ingest` refuses an upload a job
+of which has ended (`409 PRECONDITION_FAILED`, as an expired upload): upload the file again
+first. `knowledge.ingest_status` answers `media`, the media's length
+in seconds and its transcriber, once transcribed. A cancel stops a running call within 15
+seconds. Each call the transcriber answers writes one `worker.knowledge_transcribe` row to
+`loom.agent_events` with its audio seconds, cost and outcome, which the quota and the spend
+cap read; an answer with no speech or one that fails the transcript check is booked too,
+and one Loom cannot read (out of the extractor contract, `invalid_artifact`, or past
+`LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`, `resource_limit`) is booked at the length
+bound, the most the call may have cost. A call that answers nothing (an error, a timeout,
+a cut) books nothing, and a job makes at most `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` calls.
 
 ### Many files from the dashboard
 
