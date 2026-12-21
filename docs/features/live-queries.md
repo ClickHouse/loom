@@ -86,7 +86,9 @@ with its spec's golden parameters every `source_probe_interval_seconds` (300 s b
 its upstream budget, and the operation stores what it found: `probe_state` (`ok` or
 `failing`), `probed_at` and `probe_reason`, which `live.source.list`, the source's catalogue
 card and the operation's search hit show. A source that calls with each caller's own
-identity (`connected` or `obo`) is never probed: a probe has no caller.
+identity (`connected` or `obo`) is never probed, since a probe has no caller, and neither
+is one past `live_registration_check_max_age_s` since its last passing check, which serves
+no call until a check passes again.
 
 | `probe_reason`           | What the golden call met                                                                                                                                                                                               |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -99,11 +101,13 @@ A rate limit, an open breaker, a source that does not serve or a skipped call ch
 nothing: the next pass probes the operation again. Each operation counts its failing
 probes in a row, and a passing probe resets the count. A failing operation keeps serving,
 and so do the source's other operations. When operations of a source turn failing in a
-pass, its owners get one notice that names each with its reason: a `live.source.notice`
-audit row with `state` `probe_failing` and, when the namespace names a reminder inbox, a
-`live.operation.probe_failing` event there, at most one a day per source. Each change of
-state also writes a `live.probe` audit row. Restore what changed on the source, or set and
-approve a spec that matches it ([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
+pass, a `live.source.notice` audit row with `state` `probe_failing` names each with its
+reason. When the namespace names a reminder inbox, each pass that finds operations of a
+source failing sends a `live.operation.probe_failing` event there naming them, and the
+inbox keeps one a day per source, so the owners hear again each day the operations stay
+failing. Each change of state also writes a `live.probe` audit row. Restore what changed
+on the source, or set and approve a spec that matches it
+([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
 
 A pass of the worker, every 60 s, starts at most 200 probes, the longest unprobed first. It
 probes at most four sources at once and one operation of a source at a time, and starts no
@@ -111,7 +115,8 @@ probe after 45 s. With golden calls of about a second spread over four sources o
 pass probes about 180 operations, so at the default interval the worker keeps up with about
 900 approved operations; fewer when the calls are slower or fall on fewer sources. The
 pass's outcome in `/v1/admin/workers.status` counts `probed`, `probe_failing` and
-`probes_left`, the due operations it did not start, which the next pass takes first.
+`probes_left`, the due operations it did not start (at least that many when more than 200
+are due), which the next pass takes first.
 Choose golden parameters that answer well inside 60 seconds. Turning
 `live_registration_check_enabled` off stops the probes with the checks.
 

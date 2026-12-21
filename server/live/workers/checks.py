@@ -7,11 +7,12 @@ probe failed.
 The probes run first, so slow re-checks never keep a pass from them. A pass starts at most
 `PROBES_PER_PASS`, the longest unprobed first, at most `PROBES_AT_ONCE` registrations at
 once and one operation of a registration at a time, and none after `PROBE_STARTS_S`; each
-ends within `PROBE_RUN_S`, so the probes end well inside the pass. A probe whose outcome
-changes its operation's state is stored on the operation's row (`cards.write_probe`), and
-the operations of a registration whose probe turned failing in the pass are named in one
-notice to its owners. An outcome that says nothing of the operation (a rate limit, an open
-breaker) writes nothing, and the next pass probes it again.
+ends within `PROBE_RUN_S`, so the probes end well inside the pass. A probe with an outcome
+is stored on the operation's row (`cards.write_probe`), and the operations of a
+registration whose probe the pass stored failing are named in one notice to its owners,
+which the inbox keeps one a day, so a notice a stop or a failed read lost goes out with a
+later pass. An outcome that says nothing of the operation (a rate limit, an open breaker)
+writes nothing, and the next pass probes it again.
 
 A re-check starts only while the pass has `RECHECK_NEEDS_S` left before its deadline, and
 holds a per-registration claim sized from the checklist's bound, so a slow target ends its
@@ -53,8 +54,8 @@ PROBES_PER_PASS: Final = 200
 PROBES_AT_ONCE: Final = 4
 # not a setting: no probe starts later than this into the probe phase
 PROBE_STARTS_S: Final = 45.0
-# not a setting: one probe's bound, below any registration's `max_execution_s`, so the
-# probes end inside the pass
+# not a setting: one probe's bound, or the registration's `max_execution_s` when lower, so
+# the probes end inside the pass
 PROBE_RUN_S: Final = 60.0
 # not a setting: how long the failing-operations gauge stands after a pass, ten passes
 PROBE_GAUGE_FRESH_S: Final = 600.0
@@ -107,12 +108,20 @@ async def run_pass() -> dict[str, int]:
 
 
 async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> bool:
-    """Probe the due operations and set the failing-operations gauge: whether any was
-    due. Raises PassStopped, bare, when the pass is stopped."""
-    # Read on each pass, so an override takes effect at the next one.
-    due = await specs.probes_due(
-        int(cards.probe_spacing_s()), refused=refused_orgs, limit=PROBES_PER_PASS + 1
-    )
+    """Probe the due operations and set the failing-operations gauge: whether any was due,
+    or the due ones could not be read. Raises PassStopped, bare, when the pass is stopped;
+    a failed read leaves the re-checks to run."""
+    try:
+        # Read on each pass, so an override takes effect at the next one.
+        due = await specs.probes_due(
+            int(cards.probe_spacing_s()),
+            max_age_s=settings.live_registration_check_max_age_s,
+            refused=refused_orgs,
+            limit=PROBES_PER_PASS + 1,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread probe list must not stop the re-checks
+        pass_context.note_failure(e, _PROBE)
+        return True
     # The row past the page says more are due.
     result["probes_left"] = max(0, len(due) - PROBES_PER_PASS)
     groups: dict[tuple[str, str, str], list[DueOp]] = {}
@@ -124,37 +133,55 @@ async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> b
     # deadline still cancels every probe: a cancelled gather cancels its children.
     ended = await bounded_gather(
         PROBES_AT_ONCE,
-        (_probe_registration(key, ops, stop_at, result) for key, ops in groups.items()),
+        (
+            _probe_registration(key, ops, stop_at, refused_orgs, result)
+            for key, ops in groups.items()
+        ),
         return_exceptions=True,
     )
     if (stopped := next((e for e in ended if isinstance(e, BaseException)), None)) is not None:
         raise stopped
     if result["probes_left"]:
         log.info("live probes: %d due operations left for the next pass", result["probes_left"])
-    metrics_gauges.set_live_probe_failing_operations(
-        await specs.failing_count(), fresh_for=PROBE_GAUGE_FRESH_S
-    )
+    try:
+        failing = await specs.failing_count(max_age_s=settings.live_registration_check_max_age_s)
+    except Exception as e:  # noqa: BLE001 — telemetry: the gauge goes stale, the re-checks run
+        pass_context.note_failure(e, _PROBE)
+    else:
+        metrics_gauges.set_live_probe_failing_operations(failing, fresh_for=PROBE_GAUGE_FRESH_S)
     return bool(due)
 
 
 async def _probe_registration(
-    key: tuple[str, str, str], ops: Sequence[DueOp], stop_at: float, result: dict[str, int]
+    key: tuple[str, str, str],
+    ops: Sequence[DueOp],
+    stop_at: float,
+    refused_orgs: Sequence[str],
+    result: dict[str, int],
 ) -> None:
-    """Probe one registration's due operations, one at a time, and notify its owners once
-    of those whose probe turned failing. Every Exception is caught here: what leaves is
-    PassStopped."""
+    """Probe one registration's due operations, one at a time, and name those whose probe
+    it stored failing in one notice to its owners. Every Exception is caught here: what
+    leaves is PassStopped."""
     org, ns, name = key
     if time.monotonic() >= stop_at:
         result["probes_left"] += len(ops)
+        return
+    if not org_registry.takes_work(org, refused_orgs):
         return
     try:
         row = await registrations.row(org, ns, name)
     except Exception as e:  # noqa: BLE001 — one unreadable registration must not stop the other probes
         pass_context.note_failure(e, _PROBE)
         return
-    if row is None or row.deleted or row.check_state != "ready":
+    # The broker refuses a registration that does not serve: it is not called.
+    if (
+        row is None
+        or row.deleted
+        or registrations.serving_state(row, naive_utc_now_ms())[0] != "ready"
+    ):
         return
     failed: list[dict[str, Any]] = []
+    turned = False
     for i, op in enumerate(ops):
         if time.monotonic() >= stop_at:
             result["probes_left"] += len(ops) - i  # the next pass takes them first
@@ -175,18 +202,28 @@ async def _probe_registration(
             if outcome is None:
                 continue  # nothing said of the operation: written never, probed next pass
             changed = await cards.write_probe(row, op, outcome, at=naive_utc_now_ms())
-            result["probed"] += 1
-            result["probe_failing"] += outcome.state == "failing"
-            if changed and outcome.state == "failing":
-                failed.append({"operation": op.operation.id, "reason": outcome.reason})
+        except LookupError as e:
+            # run_service's own says an approval dropped the operation since the read: no
+            # outcome. A KeyError or an IndexError is a fault.
+            if type(e) is not LookupError:
+                pass_context.note_failure(e, _PROBE)
+            continue
         except Exception as e:  # noqa: BLE001 — one operation's probe must not stop the pass
             pass_context.note_failure(e, _PROBE)
+            continue
+        result["probed"] += 1
+        if outcome.state == "failing":
+            result["probe_failing"] += 1
+            if changed is not None:  # None: another replica stored it, or it went
+                failed.append({"operation": op.operation.id, "reason": outcome.reason})
+                turned = turned or changed
     if not failed:
         return
     try:
-        # One notice for every operation that turned failing in this pass.
+        # One notice for every operation this pass stored failing, sent on each such pass:
+        # the inbox keeps one a day, so one a stop or a failed read lost goes out later.
         await notices.notify_owner(
-            row, kind="probe_failing", subject={"operations": failed}, turned=True
+            row, kind="probe_failing", subject={"operations": failed}, turned=turned
         )
     except Exception as e:  # noqa: BLE001 — a lost notice must not stop the pass
         pass_context.note_failure(e, _PROBE)

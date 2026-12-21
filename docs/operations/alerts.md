@@ -1302,9 +1302,10 @@ More than a quarter of one kind's live legs over 15 minutes, with at least 20 le
 `unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
 reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
 its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
-metrics count only legs run outside private work; a connected source's search runs under
-it and leaves only audit rows that name the source, with no outcome
-([live broker](../architecture/live-broker.md#private-work)).
+metrics count only callers' legs run outside private work; a connected source's search runs
+under it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)), and a scheduled probe is
+Loom's own leg, which [`LoomLiveProbeFailing`](#loomliveprobefailing) reports instead.
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.

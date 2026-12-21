@@ -2,9 +2,9 @@
 """Storing what a golden-parameter probe found (`cards.write_probe`): the operation's row
 carried forward one version past it through the one write path, its failures in a row
 counted, the change of state audited once; nothing written for a row probed within the
-spacing, one no longer active, a registration removed or serving another spec, or while
-an erasure of the namespace runs; and a write that waits for the namespace's claim while
-another holds it."""
+spacing, one no longer active, a registration removed, rotated or serving another spec, or
+while an erasure of the namespace runs; and a write that waits for the namespace's claim
+while another holds it."""
 
 from __future__ import annotations
 
@@ -142,7 +142,7 @@ async def test_a_row_probed_within_the_spacing_is_left_as_it_is(
 ) -> None:
     monkeypatch.setattr(cards.settings, "source_probe_interval_seconds", 300)
     store.specs[:] = [stored_op(probed_at=_AT - timedelta(seconds=269))]
-    assert await cards.write_probe(_row(store), _DUE, _FAILING, at=_AT) is False
+    assert await cards.write_probe(_row(store), _DUE, _FAILING, at=_AT) is None
     assert len(store.specs) == 1 and audited == []
     # With the spacing lowered at run time, the same row is due.
     monkeypatch.setattr(cards.settings, "source_probe_interval_seconds", 60)
@@ -158,6 +158,7 @@ async def test_a_row_probed_within_the_spacing_is_left_as_it_is(
         ({"deleted": 1, "credential_enc": ""}, {}),
         ({"active_spec": "d2"}, {}),
         ({"source_id": "src-2"}, {}),
+        ({"generation": 4}, {}),  # rotated: maybe another login or target
     ],
 )
 async def test_nothing_is_written_for_an_operation_that_no_longer_serves(
@@ -170,7 +171,7 @@ async def test_nothing_is_written_for_an_operation_that_no_longer_serves(
     store.specs[:] = [stored_op(**operation)]
     if registration:
         store.seed(**{"active_spec": "d1", "check_state": "ready"} | registration)
-    assert await cards.write_probe(row, _DUE, _FAILING, at=_AT) is False
+    assert await cards.write_probe(row, _DUE, _FAILING, at=_AT) is None
     assert len(store.specs) == 1 and audited == []
 
 

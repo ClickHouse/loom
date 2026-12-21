@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from server.core import hosts, leases, org_registry
+from server.core.datetimes import naive_utc_now_ms
 from server.live.app import cards as live_cards
 from server.live.app import checklist, egress_hosts, engines, registrations
 from server.live.app import sources as handlers
@@ -312,7 +313,8 @@ async def test_probes_run_when_rechecks_are_slow(
     monkeypatch.setattr(pass_context, "time_left", lambda: deadline - time.monotonic())
     names = [f"slow{n}" for n in range(5)]
     for n, name in enumerate(names):
-        _due(store, name, _SLOW, datetime(2026, 1, 1 + n))
+        # Serving: its last passing check within its age, so its operation is probed.
+        _due(store, name, _SLOW, datetime(2026, 1, 1 + n), check_ok_at=naive_utc_now_ms())
     op = Operation(id="errors", kind="query", title="Errors", description="Errors.")
 
     async def probes_due(due_s: int, **_: Any) -> list[DueOp]:

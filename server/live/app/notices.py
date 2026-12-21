@@ -56,10 +56,11 @@ async def notify_owner(
     """Tell the owners of `row` it stopped serving, or that operations of it failed their
     probe. `subject`: {"items": [codes]}, the failing items of the checklist run, for
     `refused`; {"operations": [{"operation": id, "reason": code}, ...]}, the operations
-    whose probe turned failing in one pass, for `probe_failing`. `turned`: this run
-    changed the source or the operations to `kind`, which the audit row and the metric
-    count once; the inbox notice is scheduled on every call, so one a failed read or
-    delivery lost goes out on a later run, and keeps one a day."""
+    whose probe one pass stored failing, for `probe_failing`. `turned`: this run changed
+    the source or an operation to `kind`, which the audit row and the metric count once.
+    The inbox notice is scheduled on every call, each run that reads the source refused
+    or stores a failing probe, so one a stop, a failed read or a delivery lost goes out on
+    a later run, and the inbox keeps one a day."""
     # Imported here: the reminders module reads knowledge modules, which the live plane
     # does not load at import time.
     from server.memory.app import reminders

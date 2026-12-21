@@ -672,26 +672,30 @@ def probe_spacing_s() -> float:
 
 async def write_probe(
     row: SourceRow, op: DueOp, outcome: probes.ProbeOutcome, *, at: datetime
-) -> bool:
+) -> bool | None:
     """Store what a probe of `op` on the registration `row` found at `at`: whether its
-    state or reason changed, which is audited as `live.probe`. Written under the
-    namespace's registration claim, waited for up to `registrations.WRITE_WAIT_S`, through
-    the one write path; nothing is written when, under the claim, the registration is
-    removed, re-added or serves another spec, the operation's row is not active, or another
-    write probed it within `probe_spacing_s`. Raises ErasureRunningError while an erasure
-    of the namespace runs or has run since the call."""
+    state or reason changed, which is audited as `live.probe`, or None when nothing was
+    written. Written under the namespace's registration claim, waited for up to
+    `registrations.WRITE_WAIT_S`, through the one write path; nothing is written when,
+    under the claim, the registration is removed, re-added, rotated or serves another
+    spec, the operation's row is not active, or another write probed it within
+    `probe_spacing_s`. Raises ErasureRunningError while an erasure of the namespace runs
+    or has run since the call."""
     started = int(time.time())
     org, ns, name = row.key
     op_id = op.operation.id
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
         head = await registrations.row(org, ns, name, fresh=True)
+        # A rotation or a re-add keeps the id and the spec, and may name another login
+        # or target: the probe ran under the generation `row` holds.
         if (
             head is None
             or head.deleted
             or head.source_id != row.source_id
+            or head.generation != row.generation
             or head.active_spec != op.spec_digest
         ):
-            return False
+            return None
         stored = await specs.op_row(org, ns, name, op.spec_digest, op_id)
         if (
             stored is None
@@ -700,7 +704,7 @@ async def write_probe(
             or (as_aware_utc(at) - as_aware_utc(stored["probed_at"])).total_seconds()
             < probe_spacing_s()
         ):
-            return False
+            return None
         written = specs.probe_row(stored, outcome, actor=writer_actor(SYSTEM_ACTOR), now=at)
         await registrations.write(org, ns, started, specs=[written])
     if (stored["probe_state"], stored["probe_reason"]) == (outcome.state, outcome.reason):
