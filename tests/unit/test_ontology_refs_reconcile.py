@@ -237,6 +237,7 @@ def plane(
         "registry_read": True,
         "registered": set(),
         "sequential": [],
+        "decision": [],
         "listed": [],
         "forgot": [],
         "cursors": {},
@@ -266,6 +267,7 @@ def plane(
         return bool(state["registry_read"])
 
     async def registered(_org: str, cns: str) -> bool:
+        state["decision"].append(ch.decision_reads_var.get())
         return cns in state["registered"]
 
     async def being_erased(_org: str, _cns: str) -> bool:
@@ -455,6 +457,35 @@ async def test_a_repository_added_again_before_its_lease_is_held_keeps_its_rows(
     assert [r["code_namespace"] for r in table.final()] == ["code-back"]
     assert (plane["forgot"], result.retired_repositories) == ([(ORG, ["code-gone"])], 1)
     assert leases.taken == [refs.lease_name(ORG, "code-back"), refs.lease_name(ORG, "code-gone")]
+    # each asked once its lease is held, as a decision statement
+    assert plane["decision"] == [True, True]
+
+
+async def test_a_registry_that_does_not_answer_under_the_lease_deletes_nothing(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import repo_registry
+
+    async def unanswered(_org: str, _cns: str) -> bool:
+        raise ConnectionError("the registry did not answer")
+
+    monkeypatch.setattr(repo_registry, "registered", unanswered)
+    table.put(row(B, code_namespace="code-gone"))
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    entries.put([A])
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    assert [r["code_namespace"] for r in table.final() if r["declared"] == B] == ["code-gone"]
+    assert (plane["forgot"], result.retired_repositories) == ([], 0)
+    # the lease is given back at once, and the namespace reconcile still runs
+    assert leases.released[0] == refs.lease_name(ORG, "code-gone")
+    assert result.errors == ["retired repositories: ConnectionError"]
+    assert (result.namespaces, result.inserted) == (1, 1)
 
 
 async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorded_it(
@@ -526,7 +557,6 @@ async def test_a_failed_retirement_sweep_still_reconciles_every_namespace(
         raise ConnectionError("the owed items did not answer")
 
     monkeypatch.setattr(refs, "owed_code_namespaces", unanswered)
-    plane["listed"] = [(ORG, "code-gone")]
     entries.put([A])
     result = refs.RefsReconcileResult()
     await refs.reconcile(result, until=time.monotonic() + 60)
