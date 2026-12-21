@@ -7,7 +7,8 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1554,11 +1555,16 @@ _BELOW_Y: dict[str, Any] = {"below_revision": {"y.md": 2}}
 
 
 @pytest.mark.parametrize(
-    ("path", "uris", "asked"),
+    ("enter", "path", "uris", "asked"),
     [
-        ("knowledge.document_purge", ["x.md", "y.md"], _removed({"x.md": {"X"}, "y.md": {"A"}})),
-        ("knowledge.source.held", ["y.md"], _BELOW_Y),
-        ("namespace.attribution_opt_out", ["y.md"], _BELOW_Y),
+        (
+            governance_journal.not_journalled,
+            "knowledge.document_purge",
+            ["x.md", "y.md"],
+            _removed({"x.md": {"X"}, "y.md": {"A"}}),
+        ),
+        (governance_journal.journalled_by, "knowledge.source.held", ["y.md"], _BELOW_Y),
+        (governance_journal.journalled_by, "namespace.attribution_opt_out", ["y.md"], _BELOW_Y),
     ],
     ids=["worker", "held", "opt_out"],
 )
@@ -1566,13 +1572,15 @@ async def test_no_delete_of_a_purge_is_a_bypass_inside_the_path_that_runs_it(
     world: _World,
     strict_guard: None,
     monkeypatch: pytest.MonkeyPatch,
+    enter: Callable[[str], AbstractContextManager[None]],
     path: str,
     uris: list[str],
     asked: dict[str, Any],
 ) -> None:
     """Under the strict guard no delete of a purge raises inside the path that runs it: the
-    worker's, of one address whole and one below the head written since, and a removal's
-    below a revision, each with a retracted key of every owned pair."""
+    worker's housekeeping path, of one address whole and one below the head written since,
+    and a recording removal's, below a revision, each with a retracted key of every owned
+    pair. `enter` refuses a path of the other class."""
     monkeypatch.setattr(governance_journal, "_census", census.content_tables())
 
     def retracted(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1584,11 +1592,13 @@ async def test_no_delete_of_a_purge_is_a_bypass_inside_the_path_that_runs_it(
     ch = _client(world, retracted=retracted)
     await document_purge.purge_documents(ORG, NS, uris, **asked, vectors="window", ch=ch)
     deletes = _deletes(ch)
-    with governance_journal._entered(governance_journal.REMOVAL_PATHS[path]):
+    with enter(path):
         for s in deletes:  # as the client reports each statement it sends
             governance_journal.observe_statement(s.sql)
     tables = {s.sql.split()[2] for s in deletes}
     pairs = {t for o in document_purge.RETRACTED_BELOW for t in (o.table, *dict(o.partners))}
-    assert pairs | {document_purge.AUDIT_TABLE} <= tables
-    # only a whole purge deletes from every table of WHOLE_ONLY
-    assert (set(document_purge.WHOLE_ONLY) <= tables) == ("removed_at" in asked)
+    assert document_purge.AUDIT_TABLE in tables
+    # a whole purge deletes from every table of WHOLE_ONLY, one below a revision from the
+    # owned pairs alone
+    whole_only = set(document_purge.WHOLE_ONLY)
+    assert tables & whole_only == (whole_only if "removed_at" in asked else pairs)

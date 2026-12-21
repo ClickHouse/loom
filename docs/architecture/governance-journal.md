@@ -154,7 +154,13 @@ inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` a
 namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
 the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
-content table.
+content table. Nor does it follow a loop over the tables another function yields, as the
+deletes of a whole document purge are (`document_purge._whole_only`):
+`tests/unit/test_document_purge_coverage.py` checks that the purge worker's path,
+`knowledge.document_purge`, holds every content table of `document_purge.PURGED_TABLES`,
+and `tests/unit/test_document_purge_store.py` reports a purge's deletes to the strict guard
+inside that path and inside `knowledge.source.held` and `namespace.attribution_opt_out`,
+which purge below a revision.
 
 ## Governance field changes
 

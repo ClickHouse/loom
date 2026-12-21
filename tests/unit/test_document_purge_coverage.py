@@ -122,4 +122,6 @@ def test_the_purge_path_holds_every_content_table_the_purge_deletes_from() -> No
     purged = {t for t in document_purge.PURGED_TABLES if not t.startswith("copy:")}
     path = governance_journal.REMOVAL_PATHS["knowledge.document_purge"].tables
     outside = sorted((purged & census.content_tables()) - path)
-    assert outside == [], "add each table to governance_journal._DOCUMENT_PURGE"
+    # in the path's own rule, or in the set it shares with the removals that purge below
+    # a revision when such a purge deletes from the table too
+    assert outside == [], "add each table to the path's rule or governance_journal._DOCUMENT_PURGE"

@@ -182,8 +182,10 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes. A table
-# the purge gains goes here: the purge worker's path holds every content table of
+# Every row and original of a document's versions: what a purge of them deletes. The
+# purge worker's path and the removals that purge below a revision share it. A table a
+# purge below a revision deletes from goes here; a table only a whole purge deletes from
+# goes on the worker's rule, which holds every content table of
 # `document_purge.PURGED_TABLES` (tests/unit/test_document_purge_coverage.py).
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
@@ -194,20 +196,15 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_open_marks",
-    "loom.document_marks",
-    "loom.document_mark_events",
-    "loom.document_drafts",
-    "loom.knowledge_ingestions",
     "loom.knowledge_held_items",
-    # What an item's derivation writes: links, aliases, facet values, its record and the
-    # extractor audit samples.
+    # What an item's derivation writes: links, aliases, facet values and the extractor
+    # audit samples.
     "loom.item_links",
     "loom.item_link_ends",
     "loom.address_aliases",
     "loom.address_alias_owners",
     "loom.document_facets",
     "loom.document_facet_items",
-    "loom.item_derivations",
     "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
@@ -528,8 +525,18 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document.
-        _DOCUMENT_PURGE | {"loom.decision_proposals"},
+        # A whole purge also takes what a purge below a revision keeps: the address's
+        # ingestions, marks, drafts and derivation record, and the decision proposals that
+        # quote the document.
+        _DOCUMENT_PURGE
+        | {
+            "loom.knowledge_ingestions",
+            "loom.document_marks",
+            "loom.document_mark_events",
+            "loom.document_drafts",
+            "loom.item_derivations",
+            "loom.decision_proposals",
+        },
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
