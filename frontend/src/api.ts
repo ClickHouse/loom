@@ -22,8 +22,9 @@ export function getSavedNamespace(): string | null {
 }
 
 /** Save the pick in this browser and, signed in, as the person's server-side default. With
- *  auth off it stays in this browser: a call that names no namespace keeps landing in
- *  LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets agent writes. */
+ *  auth off it stays in this browser: on a single-user server a call that names no
+ *  namespace keeps landing in LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets
+ *  agent writes. */
 export function setSavedNamespace(ns: string): void {
   keepSavedNamespace(ns);
   if (!isAuthDisabled()) postDefaultNamespace(ns);
@@ -47,8 +48,8 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts a call without a
-// token. The SPA skips the TokenGate and acts as the server's single user, naming its org.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false or LOOM_IDENTITY_PROVIDER=single-user,
+// the server accepts a call without a token. The SPA skips the TokenGate and acts as the server's single user, naming its org.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
@@ -64,7 +65,7 @@ export function isSingleUser(): boolean {
   return _SINGLE_USER;
 }
 
-// Where an auth-disabled deployment's calls that name no namespace land
+// Where a single-user server's calls that name no namespace land
 // (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
 // default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";

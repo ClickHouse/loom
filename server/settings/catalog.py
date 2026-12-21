@@ -241,8 +241,8 @@ class AuthSettings(BaseModel):
     # names its org, and a code call takes code_org when that is set.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
-    # Where an auth-off call that names no namespace lands, and the namespace the
-    # dashboard opens by default (provisioned at boot). Ignored when auth is
+    # Where a call without a token that names no namespace lands on a single-user
+    # server, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is
     # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
     # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
