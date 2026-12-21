@@ -14,7 +14,7 @@ import pytest
 
 from server.core import pg
 from server.memory.app import restore_reconcile
-from server.memory.domain.content_keys import seal_row
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_journal, pg_memory, restore_backlog
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, MEMORY_PERSISTED_COLS

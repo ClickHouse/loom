@@ -343,3 +343,41 @@ def field_invalid_text(field: str, columns: Sequence[str]) -> str:
     return (
         f"{field[:_NAME_CHARS]} is not a column of this operation; it answers {', '.join(columns)}."
     )
+
+
+# ---- the sentences of a refused reduction: what to change in the plan, each name cut to
+# `_NAME_CHARS`; the result's full column names are in the refusal beside it.
+
+REDUCE_NOTHING: Final = "Send group_by, aggregates or both."
+REDUCE_UNSTORED: Final = (
+    "Loom could not store this result to reduce it right now; retry after {retry_after_s} s."
+)
+REDUCE_ROUTED: Final = "A {name} operation does not reduce its rows; drop reduce."
+
+
+def reduce_unknown_text(name: str, columns: Sequence[str]) -> str:
+    listed = ", ".join(c[:_NAME_CHARS] for c in columns)
+    return f"{name[:_NAME_CHARS]} is not a column of this result. Its columns: {listed}."
+
+
+def reduce_needs_column_text(fn: str) -> str:
+    return f"{fn} needs a column."
+
+
+def reduce_not_served_text(fn: str, column: str, column_type: str, served: Sequence[str]) -> str:
+    """The sentence of `fn` over a column whose type serves only the functions `served`."""
+    listed = ", ".join(served[:-1]) + " and " + served[-1]
+    return f"{fn} is not served over {column[:_NAME_CHARS]} ({column_type}); {listed} are."
+
+
+def reduce_twice_text(name: str) -> str:
+    return f"{name[:_NAME_CHARS]} appears twice in the reduced result; drop one of them."
+
+
+def reduce_order_text(name: str) -> str:
+    return f"order names {name[:_NAME_CHARS]}, which is not a group_by column or an aggregate."
+
+
+def reduce_whole_text(field: str) -> str:
+    """The sentence of a reduce call that also sends `field`, which bounds its rows."""
+    return f"reduce works on the whole result; drop {field}."

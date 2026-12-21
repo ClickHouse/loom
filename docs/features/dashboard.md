@@ -663,7 +663,11 @@ request, and a panel headed "Served by request" and the same 8 characters lists 
 memories, documents and skills the request served. A request that served nothing
 recorded says "This request served nothing that was recorded.", a read that fails says
 "The request could not be read." with **Retry**, and a server a release behind says that
-it cannot show what a request served yet. A search that finds no run and reads as a
+it cannot show what a request served yet. A
+[team vocabulary](team-vocabulary.md#in-a-coding-session) term that a coding-agent
+plugin matched on the person's machine went with no request, so neither this panel, a
+run nor Recall lists it: [Try a prompt](team-vocabulary.md#try-a-prompt) shows what a
+prompt delivers. A search that finds no run and reads as a
 request id offers **Look for a request with this id**. `served_key`, with `served_kind`
 for a document or a skill, filters the list to the runs that were served one item, under
 a chip that reads "Served:" and the key and removes the filter. **What this request

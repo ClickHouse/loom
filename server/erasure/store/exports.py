@@ -23,7 +23,7 @@ from server.erasure.store.rows import (
     MemoryExportRow,
 )
 from server.knowledge.domain import turn_liveness, turn_saves
-from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.observability.store.event_reads import MASKED_EVENTS
 

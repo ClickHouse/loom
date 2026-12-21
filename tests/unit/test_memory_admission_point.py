@@ -9,11 +9,11 @@ from typing import Any
 
 import pytest
 
+from server.core import content_keys
 from server.memory import store
 from server.memory.domain.admission import admit
 from server.memory.domain.proposal_review import enforce_review, reviewed_changes
 from server.memory.domain.suite_gate import SuiteAnswer
-from server.memory.store import pg_content_keys
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row
 
@@ -115,7 +115,7 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        if sql == pg_content_keys._READ_KEYS:
+        if sql == content_keys._READ_KEYS:
             return [
                 {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
                 for o, n, k in zip(*args, strict=True)

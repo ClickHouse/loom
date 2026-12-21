@@ -26,7 +26,7 @@ from server.code.app.index import erasing
 from server.code.app.repo_scope import repositories_by_id, retired_code_namespace
 from server.code.domain.index.repos import registry_unread, repo_for_namespace
 from server.core import governance_journal, leases, org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.identity.app.code_refs import ResolvedRef, resolve_stored
 from server.identity.domain.code_refs import ref_key, split_stored
@@ -321,8 +321,9 @@ async def settle_owed_entries(org: str, cns: str, *, until: float = math.inf) ->
     by_entry: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     actors: dict[tuple[str, str, str], str] = {}
     for key, item in (await _owed(f"{OWED_PREFIX}{org}/{cns}/")).items():
-        # a code namespace whose name extends this one's shares the prefix
-        if item.get("code_namespace") != cns:
+        # an org or a code namespace whose name continues this one's with a `/` shares
+        # the prefix
+        if item.get("org") != org or item.get("code_namespace") != cns:
             continue
         entry = (item["namespace"], item["kind"], item["name"])
         by_entry[entry].append(key)
@@ -370,13 +371,14 @@ async def purge_leases(org: str, cnss: Sequence[str]) -> AsyncIterator[list[str]
 
 
 async def forget_owed(org: str, cnss: Sequence[str]) -> int:
-    """Delete every owed item of `cnss`: the erasure step, and the reconcile pass for a
-    retired code namespace. The items deleted."""
+    """Delete every owed item of `cnss` in `org`: the erasure step, and the reconcile pass
+    for a retired code namespace. An org whose name continues this one's with a `/` shares
+    the key prefix, so the item's own org decides. The items deleted."""
     wanted = set(cnss)
     keys = [
         key
         for key, item in (await _owed(f"{OWED_PREFIX}{org}/")).items()
-        if item.get("code_namespace") in wanted
+        if item.get("org") == org and item.get("code_namespace") in wanted
     ]
     await code.delete_worker_cursors(keys, namespace=CURSOR_NS)
     return len(keys)
@@ -441,11 +443,25 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
         await code.write_worker_cursors({RECONCILE_START: cut}, namespace=CURSOR_NS)
 
 
+async def _added_again(org: str, cns: str) -> bool:
+    """Whether the registry holds an active repository under `cns` now, asked once its
+    lease is held: it may have been added again since the pass's read. A decision
+    statement: a wrong "no" deletes an active repository's rows."""
+    from server.code.app.index.repo_registry import registered
+
+    with decision_reads():
+        return await registered(org, cns)
+
+
 async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     """Delete the rows and owed items of each listed code namespace whose retirement the
-    registry holds, under its lease, after one forced registry read (a retirement another
-    replica wrote). An unread registry deletes nothing."""
-    from server.code.app.index.repo_registry import refresh_db_repos
+    registry holds, under its lease, after one registry read made now that sees every
+    write before it (a retirement another replica wrote, a repository added again). A
+    read that failed keeps the last snapshot, which may hold the retirement of a
+    repository added again since, so it deletes nothing and says so in `result.errors`;
+    neither does an unread registry. A namespace registered again by the time its lease
+    is held is left."""
+    from server.code.app.index.repo_registry import read_registry
 
     listed = set(await store.code_namespaces(live=False)) | await owed_code_namespaces()
     unconfigured = sorted(
@@ -455,7 +471,11 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     )
     if not unconfigured:
         return
-    await refresh_db_repos(force=True)
+    with sequential_reads():  # a lagging read would show a retirement an add replaced
+        read = await read_registry()
+    if not read:
+        result.errors.append("retired repositories: registry unread")
+        return
     for org, cns in unconfigured:
         if not retired_code_namespace(org, cns):
             continue
@@ -463,7 +483,7 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
-                if await erasing.being_erased(org, cns):
+                if await erasing.being_erased(org, cns) or await _added_again(org, cns):
                     continue
                 # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
                 # it wrote the retirement.
