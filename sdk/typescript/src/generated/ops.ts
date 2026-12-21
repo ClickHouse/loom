@@ -6900,6 +6900,22 @@ export interface InsightsCatalogOutput {
   max_rows_to_read: number;
 }
 
+export interface DocSetSpec {
+  query?: string | null;
+  match?: "any" | "all";
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  tags?: string[];
+  tags_every?: boolean;
+  uri_prefix?: string[];
+  sources?: string[];
+  kinds?: string[];
+  since?: string | null;
+  until?: string | null;
+  date?: "modified" | "created";
+}
+
 export interface InsightsQueryInput {
   reply_chars?: number | null;
   org: string;
@@ -6908,6 +6924,8 @@ export interface InsightsQueryInput {
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
+  /** Named document sets the statement reads as tables `docs_<name>` (source_uri, title, tags, source_link, dated_at, created_at; no text), each the documents the ca */
+  doc_sets?: Record<string, DocSetSpec> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -6916,12 +6934,39 @@ export interface AnalysisColumn {
   type: string;
 }
 
+export interface DocSetReport {
+  name: string;
+  documents?: number;
+  from_mirrors?: number;
+  form?: "external" | "parameter";
+  truncated?: boolean;
+  cut?: Cut | null;
+  resolve_ms?: number;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
 export interface InsightsQueryOutput {
   columns?: AnalysisColumn[];
   rows?: unknown[][];
   row_count?: number;
   truncated?: boolean;
   sql_digest?: string;
+  doc_sets?: DocSetReport[];
+  statement?: string;
+  coverage?: Coverage | null;
 }
 
 export interface InsightsSqlAccessInput {
@@ -7303,20 +7348,6 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
-}
-
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -24686,7 +24717,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.principals", group: "inbox", method: "principals", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
-  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"doc_sets": "doc_sets"} },
   { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
   { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
