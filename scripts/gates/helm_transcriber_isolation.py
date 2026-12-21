@@ -3,10 +3,12 @@
 and reach: nothing that selects Loom's pods selects them; their policy admits the
 release's web and workers pods alone and allows no egress with backend local, or only
 the configured peers on their port, and DNS unless switched off, with openai_compatible;
-they hold the extractor token alone and run locked down; their memory follows
-modelMemoryMb; a new token restarts them with the Loom pods; the web and workers pods
-get the audio and video routes and the job count unless the operator sets either; and
-each value the chart refuses is refused with its message.
+they hold the extractor token alone and run locked down; the models volume and the
+endpoint's files are mounted read-only, the files outside every directory a job's
+children read; their memory follows modelMemoryMb; a new token restarts them with the
+Loom pods; the web and workers pods get the audio and video routes and the job count
+unless the operator sets either; and each value the chart refuses is refused with its
+message.
 
     python -m scripts.gates.helm_transcriber_isolation
 
@@ -15,6 +17,7 @@ Needs `helm` on PATH and PyYAML.
 
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import sys
@@ -23,7 +26,9 @@ from typing import Any
 
 import yaml
 
-CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
+ROOT = Path(__file__).resolve().parents[2]
+CHART = ROOT / "deploy" / "helm" / "loom"
+CHILD = ROOT / "extractor" / "loom_extractor" / "child.py"
 NAME = "loom-transcriber"
 TOKEN = "secrets.extractorToken=" + "t" * 24
 ON = ("transcriber.enabled=true", TOKEN)
@@ -40,6 +45,18 @@ REMOTE = (
     "transcriber.remote.caSecret.name=stt-ca",
     "transcriber.remote.caSecret.key=ca.pem",
 )
+MODELS = {"persistentVolumeClaim": {"claimName": "stt-models", "readOnly": True}}
+QUALIFICATION = (
+    "transcriber.qualification.configMap.name=qualification",
+    "transcriber.qualification.configMap.key=record.json",
+)
+# Each file setting the chart renders, by the file it names in the files volume.
+QUALIFICATION_FILE = {"LOOM_EXTRACTOR_STT_QUALIFICATION_FILE": "qualification.json"}
+REMOTE_FILES = {
+    "LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE": "remote-token",
+    "LOOM_EXTRACTOR_STT_REMOTE_CA_FILE": "remote-ca.pem",
+    **QUALIFICATION_FILE,
+}
 DNS = {
     "to": [
         {"namespaceSelector": {}, "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}},
@@ -58,6 +75,24 @@ def sets(*values: str) -> tuple[str, ...]:
 
 def peers(value: list[dict[str, Any]]) -> tuple[str, ...]:
     return ("--set-json", f"transcriber.remote.to={json.dumps(value)}")
+
+
+def files() -> tuple[str, ...]:
+    """A models volume of the operator's and a qualification record."""
+    return ("--set-json", f"transcriber.models.volume={json.dumps(MODELS)}", *sets(*QUALIFICATION))
+
+
+def child_reads() -> tuple[str, ...]:
+    """The directories a job's children may read in the image: `child.LINUX_READS`, read
+    off its source since this gate runs without the extractor's dependencies, then the
+    image's environment and the models (extractor/Dockerfile)."""
+    (reads,) = [
+        node.value
+        for node in ast.parse(CHILD.read_text()).body
+        if isinstance(node, ast.Assign)
+        and [getattr(t, "id", None) for t in node.targets] == ["LINUX_READS"]
+    ]
+    return (*ast.literal_eval(reads), "/opt/venv", "/models")
 
 
 def _helm(overlay: str, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
@@ -194,6 +229,23 @@ def check_isolated(docs: list[dict[str, Any]], *, policy_on: bool) -> dict[str, 
     return policy
 
 
+def check_files(docs: list[dict[str, Any]], want: dict[str, str]) -> None:
+    """The models volume read-only at /models, and the files volume read-only outside
+    every directory a job's children read, so the endpoint's token never reaches them;
+    each file setting names its file there, those of `want` alone."""
+    (container,) = named(docs, "Deployment", NAME)["spec"]["template"]["spec"]["containers"]
+    mounts = {m["name"]: m for m in container["volumeMounts"]}
+    assert mounts["models"] == {"name": "models", "mountPath": "/models", "readOnly": True}
+    assert mounts["files"]["readOnly"] is True, mounts["files"]
+    root = mounts["files"]["mountPath"]
+    under = [r for r in child_reads() if f"{root}/".startswith(f"{r}/")]
+    assert not under, f"the files volume {root} is under {under}, which a job's children read"
+    named_files = {
+        e["name"]: e.get("value") for e in container["env"] if e["name"].endswith("_FILE")
+    }
+    assert named_files == {k: f"{root}/{v}" for k, v in want.items()}, named_files
+
+
 def secret_name(docs: list[dict[str, Any]]) -> str:
     """The Secret the Loom pods read the token from."""
     return str(loom_container(docs, CALLERS[0])["envFrom"][0]["secretRef"]["name"])
@@ -318,9 +370,15 @@ def main() -> None:
         # The policy off (the EKS overlay turns it on): the Loom pods' egress-only one.
         off = render(*sets(*ON, *WORKERS, "networkPolicy.enabled=false"), overlay=overlay)
         assert check_isolated(off, policy_on=False)["egress"] == []
+        # The operator's models volume and qualification record, read-only.
+        local = render(*on, *files(), overlay=overlay)
+        assert check_isolated(local, policy_on=True)["egress"] == []
+        check_files(local, QUALIFICATION_FILE)
         # Remote: the peers on the port, then DNS unless switched off.
         remote = (*on, *sets(*REMOTE, "transcriber.remote.port=8443"), *peers(PEERS))
-        policy = check_isolated(render(*remote, overlay=overlay), policy_on=True)
+        docs_remote = render(*remote, *files(), overlay=overlay)
+        policy = check_isolated(docs_remote, policy_on=True)
+        check_files(docs_remote, REMOTE_FILES)
         want = {"to": PEERS, "ports": [{"port": 8443, "protocol": "TCP"}]}
         assert policy["egress"] == [want, DNS], policy["egress"]
         quiet = (*remote, *sets("transcriber.remote.allowDns=false"))
@@ -351,8 +409,8 @@ def main() -> None:
     check_operator_values()
     check_refusals()
     print(
-        "transcriber isolation: selectors, policies, token, memory, restarts, routes, "
-        "job count and refusals checked"
+        "transcriber isolation: selectors, policies, token, mounts, memory, restarts, "
+        "routes, job count and refusals checked"
     )
 
 

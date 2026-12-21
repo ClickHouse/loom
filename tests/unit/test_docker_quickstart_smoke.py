@@ -249,6 +249,9 @@ def test_release_gate_installs_browser_dependencies_before_running_provider_flow
     )
     assert setup < browser < smoke
     assert '--extractor-image "ghcr.io/clickhouse/loom-extractor:$VERSION"' in steps[smoke]["run"]
+    # A dry run downloads the two images the smoke runs, not the transcriber's.
+    (download,) = [s for s in steps if "pattern" in s.get("with", {})]
+    assert download["with"]["pattern"] == "scanned-{server,extractor}-${{ matrix.arch }}"
     matrix = workflow["jobs"]["docker"]["strategy"]["matrix"]
     images = [i["image"] for i in matrix["include"] if "image" in i]
     assert images == [

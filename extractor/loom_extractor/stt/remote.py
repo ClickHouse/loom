@@ -27,6 +27,7 @@ from loom_extractor.stt.config import SttConfig, read_token
 from loom_extractor.stt.decode import SAMPLE_RATE
 from loom_extractor.stt.model import MAX_WORD_CHARS, RawWord, Region
 from loom_extractor.stt.pipeline import RemoteUnavailable
+from loom_extractor.stt.vad import MAX_REGION_S
 
 RESPONSE_MAX_BYTES = 1024 * 1024
 TEXT_MAX_CHARS = 20_000
@@ -37,7 +38,6 @@ CONCURRENCY = 4  # regions in flight per job
 REQUEST_TIMEOUT_S = 120.0
 # An endpoint a policy drops fails each attempt in this, not in REQUEST_TIMEOUT_S.
 CONNECT_TIMEOUT_S = 10.0
-REGION_MAX_S = 30.0
 # None: the network. Tests put an endpoint in process here.
 transport: httpx.AsyncBaseTransport | None = None
 Form = dict[str, str | list[str]]  # a request's fields beside its file
@@ -57,14 +57,14 @@ class RemoteAnswer:
 
 
 def pieces(regions: Sequence[Region]) -> list[Region]:
-    """The regions in order, each longer than REGION_MAX_S cut into pieces of at most
-    that, whatever the model process answered."""
+    """The regions in order, each longer than the voice activity step's MAX_REGION_S cut
+    into pieces of at most that: the model process's answer is not trusted to hold it."""
     out: list[Region] = []
     for r in regions:
         start = r.start
-        while r.end - start > REGION_MAX_S:
-            out.append(Region(start, start + REGION_MAX_S))
-            start += REGION_MAX_S
+        while r.end - start > MAX_REGION_S:
+            out.append(Region(start, start + MAX_REGION_S))
+            start += MAX_REGION_S
         if r.end > start:
             out.append(Region(start, r.end))
     return out
@@ -131,7 +131,8 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
     """A verbose JSON answer for a region of `region_s` seconds: `text` of at most
     TEXT_MAX_CHARS, and at most WORDS_MAX `words` ({word, start, end}) and `segments`
     ({start, end, text}), every time in [0, region_s + 1]; ValueError on anything else.
-    An answer with text and no segment is one segment over the whole region."""
+    An answer with text and no segment is one segment over the whole region. Without
+    `words` the segments' texts give the words, so they too hold at most WORDS_MAX."""
     if len(data) > RESPONSE_MAX_BYTES:
         raise ValueError("the answer is over its bound")
     doc = json.loads(data)
@@ -150,6 +151,8 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
         segments.append(RemoteSegment(start, end, _text(seg.get("text"))))
     if not segments and text.strip():
         segments.append(RemoteSegment(0.0, region_s, text))
+    if not words and sum(len(seg.text.split()) for seg in segments) > WORDS_MAX:
+        raise ValueError(f"the segments hold over {WORDS_MAX} words")
     return RemoteAnswer(tuple(segments), tuple(words) or None)
 
 
@@ -191,7 +194,8 @@ def _form(stt: SttConfig, language: str, vocabulary: Sequence[str]) -> Form:
         "temperature": "0",
     }
     if language != "auto":
-        form["language"] = language
+        # The primary subtag (`pt` for `pt-BR`): the code such endpoints take.
+        form["language"] = language.split("-", 1)[0]
     if vocabulary:
         form["prompt"] = ", ".join(vocabulary)
     return form

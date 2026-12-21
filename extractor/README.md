@@ -179,8 +179,9 @@ With `LOOM_EXTRACTOR_STT_BACKEND=openai_compatible` the pod still finds the spee
 regions and the speakers, and the service posts each speech region to an
 OpenAI-compatible transcription endpoint
 ([the remote backend](../docs/architecture/document-extraction.md#the-transcriber)).
-It then also takes a `vocabulary`, sent as the endpoint's prompt, and its words
-carry no confidence. The service needs the `httpx` client, which the `stt` extra
+It then also takes a `vocabulary`, sent as the endpoint's prompt, sends a call's
+language as its primary subtag (`pt` for `pt-BR`), and its words carry no
+confidence. The service needs the `httpx` client, which the `stt` extra
 holds. These settings are refused on the local backend:
 
 | Variable                               | Default | Meaning                                                                                   |

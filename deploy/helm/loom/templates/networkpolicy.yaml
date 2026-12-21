@@ -94,16 +94,7 @@ spec:
               {{- include "loom.selectorLabels" $ | nindent 14 }}
       {{- end }}
   egress:
-    - to:
-        - namespaceSelector: {}
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-        # NodeLocal DNSCache's default address.
-        - ipBlock: { cidr: 169.254.20.10/32 }
-      ports:
-        - { port: 53, protocol: UDP }
-        - { port: 53, protocol: TCP }
+    {{- include "loom.dnsEgress" . | nindent 4 }}
     # helm test reaches the web pods.
     - to:
         - podSelector:

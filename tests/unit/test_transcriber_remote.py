@@ -179,10 +179,13 @@ async def test_each_region_is_posted_as_wav_of_at_most_30_s_with_the_endpoint_s_
 async def test_a_language_and_a_vocabulary_are_sent_only_when_the_call_has_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The language as its primary subtag, the code an OpenAI-style endpoint takes."""
     endpoint = _endpoint(monkeypatch, _json(_words()))
     await _transcribe(tmp_path, (Region(1.0, 3.0),), language="pt-BR", vocabulary=("Acme", "Loom"))
-    fields, _ = _form(endpoint.requests[0])
-    assert (fields["language"], fields["prompt"]) == (["pt-BR"], ["Acme, Loom"])
+    await _transcribe(tmp_path, (Region(1.0, 3.0),), language="yue")
+    first, second = (_form(r)[0] for r in endpoint.requests)
+    assert (first["language"], first["prompt"]) == (["pt"], ["Acme, Loom"])
+    assert second["language"] == ["yue"] and "prompt" not in second
 
 
 async def test_words_are_rebased_to_the_recording_and_held_inside_their_region(
@@ -277,6 +280,12 @@ def _many_words(n: int) -> dict[str, Any]:
     return _words(*[("a", 0.0, 0.1)] * n)
 
 
+def _many_segment_words(n: int) -> dict[str, Any]:
+    """`n` untimed words over two segments, each within the text bound."""
+    texts = ["a " * (n // 2), "a " * (n - n // 2)]
+    return {"text": "", "segments": [{"start": 0, "end": 1, "text": t} for t in texts]}
+
+
 @pytest.mark.parametrize(
     ("answer", "named"),
     [
@@ -288,6 +297,9 @@ def _many_words(n: int) -> dict[str, Any]:
         (_json(_words(("late", 2.5, 3.1))), "answer is not a transcription"),  # region 2 s
         (_json(_words(("back", 1.0, 0.5))), "answer is not a transcription"),
         (_json({"text": "x" * (remote.TEXT_MAX_CHARS + 1)}), "answer is not a transcription"),
+        # Untimed, the segments' texts are the words: they hold no more than words may.
+        (_json(_many_segment_words(remote.WORDS_MAX + 1)), "answer is not a transcription"),
+        (_json({"text": "a " * (remote.WORDS_MAX + 1)}), "answer is not a transcription"),
         (_json({"text": 7}), "answer is not a transcription"),
         (_json(["a list"]), "answer is not a transcription"),
         (lambda request: httpx.Response(200, content=b"<html>"), "answer is not a transcription"),
@@ -308,10 +320,11 @@ async def test_an_answer_out_of_its_bounds_is_remote_unavailable(
     assert len(endpoint.requests) == 1  # the same answer would come again
 
 
+@pytest.mark.parametrize("answer", [_many_words, _many_segment_words])
 async def test_the_most_words_an_answer_may_hold_are_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Callable[[int], dict[str, Any]]
 ) -> None:
-    _endpoint(monkeypatch, _json(_many_words(remote.WORDS_MAX)))
+    _endpoint(monkeypatch, _json(answer(remote.WORDS_MAX)))
     assert len(await _transcribe(tmp_path, (Region(1.0, 3.0),))) == remote.WORDS_MAX
 
 
@@ -546,7 +559,7 @@ async def test_a_remote_job_sends_the_speech_regions_and_answers_their_words(
     assert [w["start"] for t in turns for w in t["words"]] == [1.0, 1.4, 10.5]
     assert doc["coverage"]["lost"] == ["word_confidence"]
     assert sorted(round(_seconds(_form(r)[1]), 1) for r in endpoint.requests) == [8.5, 10.0]
-    assert {_form(r)[0]["language"][0] for r in endpoint.requests} == {"sv-FI"}
+    assert {_form(r)[0]["language"][0] for r in endpoint.requests} == {"sv"}
     assert list((tmp_path / "work").iterdir()) == []
 
 

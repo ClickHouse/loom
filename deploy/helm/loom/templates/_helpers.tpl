@@ -1348,6 +1348,22 @@ tolerations:
     {{- end }}
 {{- end }}
 
+{{/* The rule that lets a pod resolve names: the cluster DNS and NodeLocal DNSCache's
+default address, on 53 over UDP and TCP. Loom's policy holds it, and the transcriber's
+in openai_compatible mode unless transcriber.remote.allowDns is false. */}}
+{{- define "loom.dnsEgress" -}}
+- to:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # NodeLocal DNSCache's default address.
+    - ipBlock: { cidr: 169.254.20.10/32 }
+  ports:
+    - { port: 53, protocol: UDP }
+    - { port: 53, protocol: TCP }
+{{- end }}
+
 {{/* The rule that lets a pod reach 443, the ClickHouse port and the Postgres port on
 every address but `egressExcept`. The full policy holds it while
 `networkPolicy.components` lists no component; then `<release>-egress-any` holds it

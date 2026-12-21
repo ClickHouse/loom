@@ -853,8 +853,7 @@ to start on a file that differs from its pin.
 
 **Remote** (`backend: openai_compatible`): the pod still finds the speech regions and the
 speakers, and posts each speech region of at most 30 s to `remote.url` +
-`/audio/transcriptions`. The endpoint receives speech regions only, never the media file
-or its name.
+`/audio/transcriptions`.
 
 ```yaml
 transcriber:
@@ -868,8 +867,17 @@ transcriber:
       - ipBlock: { cidr: 192.0.2.10/32 }
   qualification:
     configMap: { name: stt-qualification, key: record.json }
+settingsFile:
+  knowledge_stt_price_per_minute_usd: 0.006
 ```
 
+- `knowledge_stt_price_per_minute_usd` is the price of an audio minute at the endpoint,
+  which Loom books against each namespace's daily spend cap. Set it in `settingsFile` or
+  `env` (`LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`), or at runtime
+  ([runtime settings](./runtime-settings.md)). Loom calls no remote route without it:
+  every audio and video job fails `stt_unpriced`, and its file has to be uploaded again
+  once the price is set. The endpoint receives the speech regions this deployment sends
+  it, never the media file or its name.
 - `remote.to` lists the endpoint's NetworkPolicy peers on `remote.port` (443): its
   addresses, or a selector for a gateway in the cluster, never a host name. A `/0`, an
   empty selector and a peer with none of `ipBlock`, `podSelector` and `namespaceSelector`
@@ -881,7 +889,8 @@ transcriber:
 - `remote.tokenSecret` and `remote.caSecret` name a key of a Secret of your own, the
   endpoint's bearer token and a CA bundle that replaces the default roots; the pod reads the
   token at each job, so a rotated Secret needs no restart. `remote.languages` (`*`) is
-  what the transcriber declares.
+  what the transcriber declares; the endpoint gets a call's language as its primary
+  subtag (`pt` for `pt-BR`).
 - The image's qualification record measures its own models, so the remote backend
   declares no format until `qualification.configMap` names a record of the endpoint's
   model, written by `bench/transcriber.py --backend openai_compatible`
