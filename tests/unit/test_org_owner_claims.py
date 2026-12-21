@@ -521,6 +521,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
     monkeypatch.setattr(jit, "holds_state", fake.holds)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return fake
 

@@ -3457,6 +3457,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=60, le=604_800
     )
+    # Most aliases (extra email addresses an org admin enters for a person) one person holds,
+    # pending and verified together; an alias past it is refused.
+    knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -7817,15 +7820,26 @@ class StorageSettings(BaseModel):
         return v
 
 
+def _upper_bound(model: type[BaseModel], field: str) -> int:
+    """The `le` bound `field` of `model` declares."""
+    from annotated_types import Le
+
+    bound: Any = next(m.le for m in model.model_fields[field].metadata if isinstance(m, Le))
+    return int(bound)
+
+
 def retention_cache_cap_s() -> int:
     """The longest a writer may keep a retention stamp it read: the upper bound of
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
-    from annotated_types import Le
+    return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
 
-    field = StorageSettings.model_fields["namespace_retention_cache_ttl_s"]
-    bound: Any = next(m.le for m in field.metadata if isinstance(m, Le))
-    return int(bound)
+
+def alias_max_cap() -> int:
+    """The most aliases one person can hold: the upper bound of
+    `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
+    setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
 
 
 # ===== Task ===================================================================
@@ -9306,6 +9320,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.sso.delete": 200,
     "org.sso.get": 100,
     "org.sso.set": 1000,
+    # A change of a person's aliases holds the org's alias lease over two reads and a write.
+    "person.alias_add": 1000,
+    "person.alias_confirm": 300,
+    "person.alias_remove": 1000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
@@ -390,6 +391,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # The spellings naming a person, verified aliases too, whether one admits them, and the
+    # check an alias write runs.
+    "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
+    "alias claim check": lambda c: alias_rows.check(
+        "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
+    ),
+    # The addresses a user erasure takes as the user's, which find the aliases it deletes.
+    "erased user's alias addresses": lambda c: alias_rows.addresses_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
@@ -560,7 +572,12 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _SettingsRecorder()
-    for module in ("server.core.ch", "server.core.idempotency", "server.auth.scim"):
+    for module in (
+        "server.core.ch",
+        "server.core.idempotency",
+        "server.auth.scim",
+        "server.auth.alias_rows",
+    ):
         monkeypatch.setattr(f"{module}.get_client", lambda: client)
     await FUNNELS[funnel](client)
     assert client.sent, "the funnel sent no statement"

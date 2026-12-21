@@ -4071,6 +4071,10 @@ settings:
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
 
+  # Most aliases (extra email addresses an org admin enters for a person) one person
+  # holds, pending and verified together; an alias past it is refused. [live]
+  # knowledge_identity_alias_max_per_person: 10
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000

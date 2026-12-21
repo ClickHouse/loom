@@ -1708,6 +1708,38 @@ membership. A missing domain claim, link change, account release or issuer chang
 the domain. These identity inputs do not expose mirrored documents; mirrored source
 creation remains unavailable until the read and session protections are complete.
 
+**Email aliases.** An org admin may enter an extra address of a person as an alias
+(`person.alias_add`, `server/auth/alias_rows.py`), and an alias admits nothing until the
+person proves it. Loom tokens carry no email, so only the identity provider can vouch for
+the address: the person's own sign-in session asks for a ticket (`person.alias_confirm`,
+over HTTP only, hidden from MCP, sealed for 120 seconds), the dashboard posts it to
+`POST /oauth/alias-confirm` as a same-site form (a `GET` is 405, and the cross-site post
+gate refuses another site's post), and that route starts a round trip of its own kind,
+`alias_confirm`, with `prompt=login`, so the provider asks for credentials rather than
+answering for the session the browser holds; on an org host without a connection of its
+own the platform hand-off asks the same way (`server/auth/alias_proof.py`). The callback
+hands the round trip to the proof before any account step: nothing is linked, provisioned
+or attested and no token is minted. The alias is verified only when the provider's
+verified email is its address and the claim check passes again. A verified alias names the
+person as a verified email does (`aliases.verified_tie`, `reader_identity.resolve_reader`),
+so an access list naming it admits the person, and a grant made to it is written under the
+person's login name, even one that is itself an email (`aliases.canonical_subject`). Every
+read that admits by a grant ties the accounts alone, as the gate's grant map does
+(`aliases.subject_aliases`, `aliases.verified_spellings`), so a grant stored under the
+address before the proof admits the person nowhere, and the spellings an erasure or a
+sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
+claim check runs under the org's one alias lease and refuses an address
+that two persons claim, that another person holds as an alias not removed, or that is
+another account's login name, in any state, or verified email (`alias_taken`); it fails
+closed on a read it cannot make. An alias ties its person only while the person's account
+is active with a verified email and no other account holds the address
+(`alias_rows.admitted`), and JIT provisioning makes no account at an address a person
+holds as a verified alias, so an account that comes to hold the address after the proof,
+at a mailbox the identity provider reassigned, is never read as the person. Writes and
+proofs wait for every live process to run the build that reads aliases
+(`rollout_incomplete`), so an older replica never takes an `alias_confirm` callback for a
+sign-in.
+
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
 those routes take, beside an org's own token on its host ([An org's own SCIM

@@ -508,6 +508,9 @@ OpName = Literal[
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1075,6 +1078,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -6712,6 +6718,43 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "person.alias_add": OpSpec(
+        "person.alias_add",
+        "PersonAliasAddInput",
+        "PersonAliasAddBody",
+        "PersonAliasAddOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "person.alias_confirm": OpSpec(
+        "person.alias_confirm",
+        "PersonAliasConfirmInput",
+        "PersonAliasConfirmBody",
+        "PersonAliasConfirmOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        False,
+        replays=False,
+    ),
+    "person.alias_remove": OpSpec(
+        "person.alias_remove",
+        "PersonAliasRemoveInput",
+        "PersonAliasRemoveBody",
+        "PersonAliasRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "policy.check": OpSpec(
         "policy.check",
         "PolicyCheckInput",
@@ -8337,6 +8380,7 @@ class UserSummary(TypedDict, total=False):
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
     is_service_account: NotRequired[Optional[bool]]
+    aliases: NotRequired[list["PersonAlias"]]
 
 
 class UserNamespaceGrant(TypedDict, total=False):
@@ -8345,6 +8389,14 @@ class UserNamespaceGrant(TypedDict, total=False):
     is_owner: Required[bool]
     granted_at: NotRequired[Optional[str]]
     pending_role: NotRequired[Optional[str]]
+
+
+class PersonAlias(TypedDict, total=False):
+    alias_id: Required[str]
+    address: Required[str]
+    state: Required[Literal["pending", "verified", "removed"]]
+    origin: Required[Literal["admin", "directory"]]
+    proved_at: NotRequired[Optional[str]]
 
 
 class AgentsConnectedInput(TypedDict, total=False):
@@ -34036,6 +34088,67 @@ class OrgUpdateBody(TypedDict, total=False):
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
+
+
+class PersonAliasAddInput(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddBody(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddOutput(TypedDict, total=False):
+    person: Required[str]
+    alias: Required["PersonAlias"]
+    changed: Required[bool]
+
+
+class PersonAliasConfirmInput(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: Required[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmBody(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: NotRequired[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmOutput(TypedDict, total=False):
+    ticket: Required[str]
+    expires_in_s: Required[int]
+
+
+class PersonAliasRemoveInput(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveBody(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

@@ -1585,6 +1585,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "person.alias_add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "person.alias_confirm": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "person.alias_remove": (
+        "sdk_method",
+        "dashboard",
+    ),
     "policy.check": (
         "sdk_method",
         "dashboard",

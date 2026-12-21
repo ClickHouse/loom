@@ -1742,6 +1742,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
+    ("person.alias_add", true, false, &["org"], &[]),
+    ("person.alias_remove", true, false, &["org"], &[]),
+    ("person.alias_confirm", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -3212,6 +3215,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "org.scim.issue",
     "org.sso.set",
     "org.update",
+    "person.alias_confirm",
     "question.ask",
     "usage.month",
 ];
@@ -11417,6 +11421,37 @@ pub struct UserNamespaceGrant {
     pub pending_role: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PersonAliasOrigin {
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "directory")]
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonAlias {
+    pub alias_id: String,
+    pub address: String,
+    pub state: PersonAliasState,
+    pub origin: PersonAliasOrigin,
+    #[serde(default = "default_person_alias_proved_at")]
+    pub proved_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserSummary {
@@ -11432,6 +11467,8 @@ pub struct UserSummary {
     pub has_password_auth: bool,
     #[serde(default = "default_user_summary_is_service_account")]
     pub is_service_account: Option<bool>,
+    #[serde(default = "default_user_summary_aliases")]
+    pub aliases: Vec<PersonAlias>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93691,6 +93728,124 @@ impl OrgUpdateInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddOutput {
+    pub person: String,
+    pub alias: PersonAlias,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasAddInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasAddInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasAddOutput>, crate::CallFailure> {
+        client.call("person.alias_add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmOutput {
+    pub ticket: String,
+    pub expires_in_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasConfirmInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub alias_id: String,
+}
+impl AliasConfirmInput {
+    pub fn new(alias_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            alias_id: alias_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasConfirmOutput>, crate::CallFailure> {
+        client.call("person.alias_confirm", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveOutput {
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AliasRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub person: String,
+    pub address: String,
+}
+impl AliasRemoveInput {
+    pub fn new(person: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            person: person.into(),
+            address: address.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AliasRemoveOutput>, crate::CallFailure> {
+        client.call("person.alias_remove", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PolicyCheckOutputDecision {
@@ -113484,6 +113639,12 @@ fn default_user_summary_has_password_auth() -> bool {
 }
 fn default_user_summary_is_service_account() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_person_alias_proved_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_user_summary_aliases() -> Vec<PersonAlias> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_admin_users_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
