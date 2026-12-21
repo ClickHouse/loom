@@ -232,7 +232,7 @@ def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
             AuthUnavailable("provisioning is not readable", reason="provisioning"),
             "5",
             "tokens cannot be checked yet",
-            "invalid",
+            "unavailable",
         ),
     ],
     ids=["bot_flags_pending", "unavailable", "provisioning"],

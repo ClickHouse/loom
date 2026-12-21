@@ -611,8 +611,9 @@ Under the Postgres authority each commit keeps its org's usage counters, and the
 `loom.operation`, `loom.transport`, `loom.slo_class`, `loom.status_class` (`ok`, `client`,
 `server`) and `loom.over_budget`; a failure's code is on `loom.request.errors`. Two kinds of
 refusal write no ledger row and are added from their own counters: a bearer refused because
-the revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
-process answers before any route runs (`loom.process.refusals`). The share of requests that
+the server cannot judge it yet, its revocation list or a provisioning check not read
+(`loom.auth.refusals{reason="unavailable"}`), and a 503 a process answers before any route
+runs (`loom.process.refusals`). The share of requests that
 failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export gives:
 
 ```promql

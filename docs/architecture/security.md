@@ -1289,12 +1289,14 @@ A build serves a flag only where it enforces it, so a replica never serves a bot
 than its flags. The `grants_only` flag is enforced: before anything is read or provisioned
 for the call, a grants-only bot's content read is refused in the words of a namespace that
 does not exist, with no reason, join hint or next step that would tell the two apart, and
-any other op, and any route outside the op endpoint, 403 `grants_only`. A token carrying
-any other flag, or a claim key or value the build cannot read, is refused when it is
-authenticated: 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on
-every surface, which a replica that enforces the flag serves. No input sets a flag, so
-`ops.capabilities` and `/v1/whoami` report `bot_flags: pending`, and a replace of a bot
-whose row carries one is refused rather than writing it unflagged.
+any other op, and any route outside the op endpoint, 403 `grants_only`. Two routes stay
+open to it: `/v1/whoami`, which describes the token alone, and `/v1/health`, which gives it
+the view a caller without a token gets. A token carrying any other flag, or a claim key or
+value the build cannot read, is refused when it is authenticated: 503 `AUTH_UNAVAILABLE`,
+reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which a replica that
+enforces the flag serves. No input sets a flag, so `ops.capabilities` and `/v1/whoami`
+report `bot_flags: pending`, and a replace of a bot whose row carries one is refused rather
+than writing it unflagged.
 
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and

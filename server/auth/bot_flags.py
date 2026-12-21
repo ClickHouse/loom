@@ -214,7 +214,8 @@ def check_enforced(auth: AuthorizationClaims) -> None:
 def refuses(auth: AuthorizationClaims) -> bool:
     """Whether every op `auth` calls and every route outside the op endpoint refuse it,
     without reading anything for it: a grants-only bot's (`refusal` words an op's,
-    `route_refusal` a route's)."""
+    `route_refusal` a route's). `/v1/whoami` still describes its token, and `/v1/health`
+    gives it the view of a caller without one."""
     return auth.bot_flags.grants_only
 
 

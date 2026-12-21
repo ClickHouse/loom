@@ -77,7 +77,7 @@ class TenancyMiddleware:
         if not acts_in_token_org(path):
             await self.app(scope, receive, send)
             return
-        from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+        from server.auth.jwt import AuthUnavailable, BotFlagsPending, TokenError, authenticate_token
 
         try:
             token = _bearer(scope)
@@ -101,8 +101,7 @@ class TenancyMiddleware:
             record_auth_refusal(e, transport="http", surface=surface)
             from server.auth.bearer import unavailable_reason
 
-            reason = unavailable_reason(e)
-            if reason:
+            if isinstance(e, BotFlagsPending):
                 message = str(e)
             else:
                 kind = shown_unauthenticated(log, "tenancy middleware", e)
@@ -113,7 +112,7 @@ class TenancyMiddleware:
                 send,
                 path,
                 503,
-                {"code": "AUTH_UNAVAILABLE", "message": message, **reason},
+                {"code": "AUTH_UNAVAILABLE", "message": message, **unavailable_reason(e)},
                 {"Retry-After": str(e.retry_after_s)},
             )
             return

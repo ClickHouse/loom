@@ -39,6 +39,10 @@ _ADDRESS = "x@example.com"
 _ACCOUNT = {"owner_email": "public", "contact_email": _ADDRESS, "alias": 0}
 
 
+class _Past(Exception):
+    """The call got past the check under test."""
+
+
 def _refused(e: pytest.ExceptionInfo[ValidationError]) -> None:
     assert e.value.to_detail().get("reason") == "public_reserved", e.value.to_detail()
 
@@ -106,9 +110,6 @@ def test_a_store_of_a_grant_to_it_writes_no_row(monkeypatch: pytest.MonkeyPatch)
     _refused(e)
 
     # A caller that writes a public grant passes its flag to the principal check.
-    class _Past(Exception):
-        pass
-
     def spy(namespace: str, subject: str, *, public_grant: bool = False) -> None:
         seen.append({"subject": subject, "public_grant": public_grant})
 
@@ -192,10 +193,6 @@ def test_no_sign_up_takes_it_as_a_name() -> None:
     assert e.value.status_code == 422
     assert e.value.detail["reason"] == "public_reserved"  # type: ignore[index]
     assert claimable_namespace("publicity") == "publicity"
-
-
-class _Past(Exception):
-    """The register call got past the owner check."""
 
 
 @pytest.fixture

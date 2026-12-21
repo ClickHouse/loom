@@ -29,10 +29,16 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from server.auth import authz, bot_flags, org_scim_tokens, scim
-from server.auth.bearer import bearer_token, unavailable_reason
+from server.auth.bearer import bearer_token
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
-from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import (
+    AuthInfo,
+    AuthUnavailable,
+    BotFlagsPending,
+    TokenError,
+    authenticate_token,
+)
 from server.auth.scim_routes import (
     LAST_INDEX,
     LIST_SCHEMA,
@@ -108,7 +114,7 @@ async def _caller(request: Request) -> _Caller:
         # The revocation list or keyring is not loaded yet, or the bot's flags are not
         # enforced here (its own words and wait): retried after the wait it names.
         record_auth_refusal(e, transport="scim")
-        said = str(e) if unavailable_reason(e) else "tokens cannot be checked yet; retry"
+        said = str(e) if isinstance(e, BotFlagsPending) else "tokens cannot be checked yet; retry"
         raise ScimError(503, said, headers={"Retry-After": str(e.retry_after_s)}) from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")

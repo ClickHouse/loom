@@ -13065,18 +13065,20 @@ in ClickHouse as before.
      any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
      (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
      `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
-     columns: under the Postgres authority its save updates only the columns it knows,
-     so a flag survives it, and its move of a bot to another org writes the defaults,
-     which is safe because no build sets a flag before every replica enforces it. A
-     build without these columns must never serve while a flagged bot exists, so a
-     rollback past N waits until no bot row carries a flag. N also reserves the grant
-     subject `public` for writes: it writes no grant under it, refuses it as a token's or
-     an acted-for subject, and gives no new account that handle. N-1 may still store a
-     grant under `public` during the rollout; both builds read such a row as its
-     account's own grant through the directory tie, so the gate, a revoke and erasure
-     agree on it whichever build serves. `tests/unit/test_bot_flags.py` and
-     `tests/integration/test_bot_flags.py` check the refusals; the mixed-version gate
-     checks that the base's bot rows read unflagged.
+     columns. Under the Postgres authority its save updates only the columns it knows,
+     so a flag survives it, but its move of a bot to another org writes the defaults.
+     Under ClickHouse every N-1 write of a bot row (a namespace's release, a disable, a
+     replace) inserts the whole row, which returns its flags to their defaults. Both are
+     safe because no build sets a flag before every replica enforces it, so no flag is
+     set while N-1 serves. A build without these columns must never serve while a
+     flagged bot exists, so a rollback past N waits until no bot row carries a flag. N
+     also reserves the grant subject `public` for writes: it writes no grant under it,
+     refuses it as a token's or an acted-for subject, and gives no new account that
+     handle. N-1 may still store a grant under `public` during the rollout; both builds
+     read such a row as its account's own grant through the directory tie, so the gate,
+     a revoke and erasure agree on it whichever build serves.
+     `tests/unit/test_bot_flags.py` and `tests/integration/test_bot_flags.py` check the
+     refusals; the mixed-version gate checks that the base's bot rows read unflagged.
 
 ## What checks them
 

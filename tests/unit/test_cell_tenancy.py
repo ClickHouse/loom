@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from server.auth import scim, tenancy
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import AuthInfo, AuthUnavailable, BotFlagsPending, KeyringUnavailable
 from server.core import cell, cell_router, errors
 from server.operations.base import Role
 from server.settings import settings
@@ -2168,17 +2168,45 @@ def test_a_token_of_another_org_is_refused_first_and_records_and_learns_nothing(
     assert calls == [] and cell_pg.writes == []
 
 
+_FLAGS_PENDING = BotFlagsPending(frozenset({"read_only"}))
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "wait", "reason", "shown"),
+    [
+        (
+            KeyringUnavailable("the signing keyring is not loaded yet"),
+            "5",
+            None,
+            "KeyringUnavailable",
+        ),
+        (
+            AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+            "5",
+            None,
+            "AuthUnavailable",
+        ),
+        (_FLAGS_PENDING, "30", "bot_flags_pending", str(_FLAGS_PENDING)),
+    ],
+    ids=["keyring", "provisioning", "bot_flags_pending"],
+)
 async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     monkeypatch: pytest.MonkeyPatch,
+    error: AuthUnavailable,
+    wait: str,
+    reason: str | None,
+    shown: str,
 ) -> None:
-    from server.auth import jwt
+    """Fails when a wait shows the caller its error's text or names a reason, or when the
+    503 for a bot whose flags this server does not enforce words it apart from the op
+    endpoint's: the flags it names, the reason and the wait."""
     from server.transport import tenancy_gate
 
     monkeypatch.setattr(settings, "cell", "eu-1")
 
     def _unavailable(_t: str, *, secret: str | None = None) -> None:
-        raise jwt.KeyringUnavailable("the signing keyring is not loaded yet")
+        raise error
 
     monkeypatch.setattr("server.auth.jwt.verify_token", _unavailable)
     app, send = AsyncMock(), AsyncMock()
@@ -2191,66 +2219,12 @@ async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
     app.assert_not_awaited()
     start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
-    assert start["status"] == 503 and (b"retry-after", b"5") in start["headers"]
-    # The error's kind reaches the caller; its text only the log.
-    assert b"KeyringUnavailable" in body["body"]
-    assert b"not loaded yet" not in body["body"]
-
-
-@pytest.mark.asyncio
-async def test_the_middleware_tells_a_bot_whose_flags_it_cannot_enforce_what_every_surface_does(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the middleware's 503 for a bot whose flags this server does not enforce
-    words it apart from the op endpoint's: the flags it names, the reason and the wait."""
-    from server.auth import jwt
-    from server.transport import tenancy_gate
-
-    monkeypatch.setattr(settings, "cell", "eu-1")
-    pending = jwt.BotFlagsPending(frozenset({"read_only"}))
-    monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(side_effect=pending))
-    app, send = AsyncMock(), AsyncMock()
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/v1/me/sharing-summary",
-        "headers": [(b"authorization", b"Bearer x")],
-    }
-    await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
-    app.assert_not_awaited()
-    start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
-    assert start["status"] == 503 and (b"retry-after", b"30") in start["headers"]
+    assert start["status"] == 503 and (b"retry-after", wait.encode()) in start["headers"]
     detail = json.loads(body["body"])["detail"]
-    assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
-    assert detail["message"] == str(pending)
-
-
-@pytest.mark.asyncio
-async def test_the_middleware_tells_any_other_wait_only_its_kind(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the middleware's 503 for a wait other than a bot's unenforced flags (a
-    provisioning check that cannot run yet) shows the error's text or names a reason."""
-    from server.auth import jwt
-    from server.transport import tenancy_gate
-
-    monkeypatch.setattr(settings, "cell", "eu-1")
-    waiting = jwt.AuthUnavailable("provisioning cannot be checked yet", reason="provisioning")
-    monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(side_effect=waiting))
-    app, send = AsyncMock(), AsyncMock()
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/v1/me/sharing-summary",
-        "headers": [(b"authorization", b"Bearer x")],
-    }
-    await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
-    app.assert_not_awaited()
-    start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
-    assert start["status"] == 503 and (b"retry-after", b"5") in start["headers"]
-    detail = json.loads(body["body"])["detail"]
-    assert detail["code"] == "AUTH_UNAVAILABLE" and "reason" not in detail
-    assert str(waiting) not in detail["message"]
+    assert detail["code"] == "AUTH_UNAVAILABLE" and detail.get("reason") == reason
+    assert shown in detail["message"]
+    if reason is None:  # the error's kind reaches the caller; its text only the log
+        assert str(error) not in detail["message"]
 
 
 def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
