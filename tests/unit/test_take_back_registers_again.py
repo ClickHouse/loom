@@ -326,8 +326,10 @@ async def test_a_put_back_cut_short_writes_every_name_back(
     task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
-    await asyncio.sleep(0)  # the cancel reaches the put-back, at its wait for the write
-    assert not task.cancelled()  # it is raised only once the write the case holds up ends
+    # A cancel that waits for the write cannot end the put-back while the case holds the write
+    # up: a put-back found cancelled after this wait did not wait for it.
+    await asyncio.wait({task}, timeout=0.05)
+    assert not task.cancelled()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
