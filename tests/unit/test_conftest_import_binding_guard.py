@@ -218,11 +218,16 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
 
 
 _PASS_TESTS = """
+from server.core import org_registry
 from server.workers import pass_context
 
 
 def test_a_pass_left_bound():
     pass_context.begin("w")
+
+
+def test_a_registry_pass_left_bound():
+    org_registry.begin_pass("r")
 """
 
 
@@ -237,5 +242,7 @@ def test_a_pass_left_bound_fails_the_test(
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
-    result.assert_outcomes(passed=1, errors=1)
-    result.stdout.fnmatch_lines(["*test left a pass of 'w'*"])
+    result.assert_outcomes(passed=2, errors=2)
+    result.stdout.fnmatch_lines(
+        ["*test left a pass of 'w'*", "*test left a pass of 'r' in org_registry bound*"]
+    )
