@@ -5,8 +5,10 @@ after; the list merges the seed under the namespace's entries."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +29,10 @@ from server.identity.domain.vocabulary import DESCRIPTION_CHARS, VOCABULARY_MIGR
 from server.identity.store import ontology as store
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_cli_curator import _wired
+from tests.unit.test_cli_ontology import REGISTER
+from tests.unit.test_cli_ontology import Server as CliServer
+from tests.unit.test_cli_ontology import _run as _cli
 
 _KEY = ("org", "namespace", "kind", "name")
 T0 = datetime(2026, 5, 1, 12, 0, 0)
@@ -825,6 +831,61 @@ async def test_a_row_written_before_the_column_restores_as_accepted(
     out = await _entity(name="draft", status="tombstoned")
     assert out.entry is not None and not out.entry.rejected
     assert table.final()[0]["ever_accepted"] == 1
+
+
+async def test_a_seed_relation_retired_was_accepted(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # The namespace stores no `blocks`: the seed relation of the name, accepted, answered.
+    out = await _register(name="blocks", status="tombstoned")
+    assert out.previous is not None and out.previous.origin == "seed"
+    assert out.entry is not None and not out.entry.rejected
+    assert table.final()[0]["ever_accepted"] == 1
+    [listed] = await _list(names=["blocks"], status=None)
+    assert (listed.status, listed.origin, listed.rejected) == ("tombstoned", "namespace", False)
+    # A relation of no seed's name, retired as it is first stored, was never accepted.
+    out = await _register(name="unblocks", status="tombstoned")
+    assert out.entry is not None and out.entry.rejected
+
+
+def test_the_cli_restores_a_retired_seed_relation_as_accepted(
+    table: Ontology,
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asyncio.run(_register(name="blocks", status="tombstoned"))
+    [served] = asyncio.run(_list(names=["blocks"], status=None))
+    cli_server = _wired(monkeypatch, tmp_path, CliServer(served.model_dump(mode="json")))
+    # Retired, not rejected: a rejected term would come back pending.
+    code, _, err = _cli(capsys, "retire", "blocks", "--kind", "relation_verb")
+    assert (code, err) == (0, "loom ontology retire: blocks is retired; nothing to retire\n")
+    code, out, _ = _cli(capsys, "restore", "blocks", "--kind", "relation_verb", "--apply")
+    assert (code, out) == (0, "Restored blocks.\n")
+    assert cli_server.bodies(REGISTER)[-1]["status"] == "accepted"
+
+
+async def test_a_draft_that_folds_as_an_accepted_name_is_rejected_and_checked_once_accepted(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _entity(name="customer", aliases=["client"])
+    snapshots = len(table.ch.statements("leftUTF8(description"))
+    for name in ("Customers", "clients"):
+        out = await _entity(name=name, status="tombstoned")
+        assert out.entry is not None and out.entry.rejected
+    # A write that stores an entry retired reads no other entry: it checks no name.
+    assert len(table.ch.statements("leftUTF8(description")) == snapshots
+    # Brought back pending, the name is not checked; accepted, it is.
+    clock[0] += timedelta(minutes=1)
+    await _entity(name="Customers", status="pending")
+    for name, reason in (("Customers", "name_taken"), ("clients", "alias_taken")):
+        with pytest.raises(ValidationError) as refused:
+            await _entity(name=name)
+        assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+            reason,
+            "customer",
+        )
 
 
 async def test_a_new_name_that_folds_as_an_accepted_one_is_refused(

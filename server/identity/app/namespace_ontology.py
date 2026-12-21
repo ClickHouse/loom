@@ -160,6 +160,7 @@ async def handle_namespace_register_ontology(
         _check_count(input, stored, rows)
     _check_names(input, stored, rows)
     refs = await _final_refs(input, stored)
+    seed = relations.seed_entry(input.name) if relation else None
     row = {
         "org": org,
         "namespace": ns,
@@ -173,11 +174,10 @@ async def handle_namespace_register_ontology(
         "created_at": now if stored is None else stored["created_at"],
         "updated_at": updated_at,
         **_columns(candidate),
-        **_vocabulary_columns(input, stored, refs.final),
+        **_vocabulary_columns(input, stored, refs.final, seed),
     }
     await store.insert_entry(row)
     _forget(org, ns)
-    seed = relations.seed_entry(input.name) if relation else None
     previous: _OntologyEntry | None = None
     if stored is not None:
         previous = _served(stored, refs.view)
@@ -204,8 +204,8 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
         raise ValidationError(text, reason="transitive_on_kind")
     if input.aliases is not None and input.kind == "attribute":
         raise ValidationError(_TEXT["aliases_on_attribute"], reason="aliases_on_attribute")
-    taken = "aliases" if input.kind == "entity_type" else ""
-    if input.kind != "relation_verb" and set(sent) - {taken}:
+    allowed = "aliases" if input.kind == "entity_type" else ""
+    if input.kind != "relation_verb" and set(sent) - {allowed}:
         raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
 
 
@@ -213,8 +213,9 @@ async def _read_for_register(
     input: NamespaceRegisterOntologyInput,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """The stored entry, and the namespace's snapshot rows where a check reads them: a
-    relation's definition and count checks, and the name check of sent aliases and of a
-    new entry's name. Uncached: the checks must see what another replica just stored."""
+    relation's definition and count checks, and the name check of sent aliases and of the
+    entry's name (`_name_checked`). Uncached: the checks must see what another replica
+    just stored."""
     org, ns = input.org, input.namespace
     with sequential_reads():
         if input.kind == "relation_verb" or input.aliases is not None:
@@ -224,9 +225,20 @@ async def _read_for_register(
             )
             return stored, rows
         stored = await store.read_entry(org, ns, input.kind, input.name)
-        if stored is not None:
+        if not _name_checked(input, stored):
             return stored, []
-        return None, await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+        return stored, await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+
+
+def _name_checked(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> bool:
+    """Whether the write checks the entry's own name: a new entry not written retired, or
+    one never accepted that this write accepts. A retired entry matches no words, so a
+    draft can always be rejected and is checked once accepted; the status change of an
+    entry accepted before is not checked, so a collision stored before the check never
+    blocks a retire or a restore."""
+    if input.status == "tombstoned":
+        return False
+    return stored is None or (input.status == "accepted" and not stored.get("ever_accepted", 1))
 
 
 def _check_names(
@@ -234,12 +246,12 @@ def _check_names(
     stored: Mapping[str, Any] | None,
     rows: list[dict[str, Any]],
 ) -> None:
-    """Sent aliases, and a new entry's name, against the names and aliases of every other
-    accepted entry of any kind, compared in the vocabulary's one space (`key_text`): two terms
-    that fold alike would match the same words in every prompt and file. A status-only
-    write checks nothing, so a collision stored before this check never blocks it."""
-    new = stored is None
-    if not new and input.aliases is None:
+    """Sent aliases, and the entry's name where `_name_checked`, against the names and
+    aliases of every other accepted entry of any kind, compared in the vocabulary's one
+    space (`key_text`): two terms that fold alike would match the same words in every
+    prompt and file. A write that stores the entry retired checks nothing."""
+    named = _name_checked(input, stored)
+    if input.status == "tombstoned" or (not named and input.aliases is None):
         return
     names: dict[str, Mapping[str, Any]] = {}
     aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -257,7 +269,7 @@ def _check_names(
         if other is not None:
             text = _TEXT["alias_taken"].format(alias=alias, held=held, **_other(other))
             raise ValidationError(text, reason="alias_taken", field=f"aliases[{i}]", **_who(other))
-    if not new:
+    if not named:
         return
     key = key_text(input.name)
     if key in aliases:
@@ -338,15 +350,21 @@ async def _final_refs(
 
 
 def _vocabulary_columns(
-    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, refs: list[str]
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    refs: list[str],
+    seed: RelationDef | None,
 ) -> dict[str, Any]:
     """The vocabulary columns of the row: a field not sent keeps the stored value, an
-    entity type's aliases among them; `ever_accepted` is 1 once the entry was accepted."""
+    entity type's aliases among them; `ever_accepted` is 1 once the entry was accepted,
+    which a seed relation was before the namespace first stores it."""
     held = stored or {}
     if input.status == "accepted":
         ever = 1
+    elif stored is None:
+        ever = int(seed is not None and seed.status == "accepted")
     else:  # a row a build before the column wrote reads 1: its history is unknown
-        ever = 0 if stored is None else int(held.get("ever_accepted", 1))
+        ever = int(held.get("ever_accepted", 1))
     columns = {
         "usage_notes": kept(input.usage_notes, held.get("usage_notes"), ""),
         "code_refs": refs,

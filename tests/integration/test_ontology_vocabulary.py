@@ -81,11 +81,16 @@ async def indexed(
     async def fleet_at(_ch: Any, _migration: int) -> bool:
         return True
 
+    async def fleet_at_cached(_migration: int) -> bool:
+        return True
+
     # The snapshot set above is the registry the handlers read.
     monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
     monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
-    # The fleet gate is the unit tests'; this process is no replica of a fleet.
+    # The fleet gates, cached or not, are the unit tests'; this process is no replica of
+    # a fleet.
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
     head = repo.commit({"models/customer.py": CUSTOMER_PY})
     await index_commit(ORG, cfg.namespace, repo, head, ["models/customer.py"])
     yield _Indexed(cfg.namespace, name, repo_tag(remote).removeprefix("repo:"))

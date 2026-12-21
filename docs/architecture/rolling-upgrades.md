@@ -12509,8 +12509,11 @@ in ClickHouse as before.
      row N-1 writes reads 1, so a pending entry it rewrote and that is then retired
      restores as accepted, as every entry did before. A rollback leaves the columns: N-1
      reads none of them, and its next register of an entry resets them.
-     `tests/unit/test_namespace_ontology.py` checks the gate; the mixed-version gate does
-     not check this rule.
+     `tests/unit/test_namespace_ontology.py` checks the gate; the mixed-version gate
+     checks that N-1 names the three fields and the list's `names` in `ignored_args` and
+     stores none of them, that it refuses an entity type's `aliases` with a 422, and that
+     N refuses each of the four with a 503, a 30-second retry and reason
+     `rollout_incomplete` while N-1 serves (`vocabulary_fields_across`).
 
 ## What checks them
 

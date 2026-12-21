@@ -107,6 +107,33 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
     assert [r["name"] for r in pending] == ["draft"]
 
 
+async def test_the_live_code_refs_leave_out_retired_entries(tmp_path: Path) -> None:
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("relation_verb", "fixes", code_refs=["bbbbbbbbbb:src/links.py"]),
+        _row("entity_type", "invoice", status="pending", code_refs=["aaaaaaaaaa:b.py", "x:a.py"]),
+        _row("entity_type", "customer", status="tombstoned", code_refs=["cccccccccc:c.py"]),
+        _row("entity_type", "account"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    # The newest version decides: a retired entry restored counts again.
+    restored = _row("entity_type", "customer", code_refs=["cccccccccc:c.py"])
+    await store.insert_entry(restored | {"updated_at": T0.replace(second=1)}, ch=ch)  # type: ignore[arg-type]
+    refs = await store.read_live_code_refs("acme", "eng", ch=ch)  # type: ignore[arg-type]
+    assert refs == ["cccccccccc:c.py", "aaaaaaaaaa:b.py", "x:a.py", "bbbbbbbbbb:src/links.py"]
+    retired = _row(
+        "relation_verb",
+        "fixes",
+        status="tombstoned",
+        code_refs=["bbbbbbbbbb:src/links.py"],
+        updated_at=T0.replace(second=1),
+    )
+    await store.insert_entry(retired, ch=ch)  # type: ignore[arg-type]
+    refs = await store.read_live_code_refs("acme", "eng", ch=ch)  # type: ignore[arg-type]
+    assert refs == ["cccccccccc:c.py", "aaaaaaaaaa:b.py", "x:a.py"]
+    assert await store.read_live_code_refs("acme", "other", ch=ch) == []  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("column", ["direction", "ever_accepted"])
 async def test_a_row_without_every_column_is_refused(column: str) -> None:
     with pytest.raises(ValueError, match=column):

@@ -42,6 +42,8 @@ class World:
         self.readable = {BILLING.repo_id, WEB.repo_id}
         self.namespace_repo = BILLING.repo_id
         self.document_repo = ""
+        # The stored refs of the namespace's entries that are not retired.
+        self.live_refs: list[str] = []
         self.heads = {BILLING.code_namespace: HEAD, FORK.code_namespace: HEAD}
         self.paths = {"models/customer.py", "models/empty.py"}
         self.defs: list[tuple[Definition, str]] = [
@@ -55,7 +57,7 @@ class World:
         monkeypatch.setattr(code_refs, "namespace_repo_tag", self._tag)
         monkeypatch.setattr(code_refs, "configured_repos", self._configured)
         monkeypatch.setattr(document_rules, "anchor_rules_of", self._rules)
-        monkeypatch.setattr(ontology_store, "read_entries", self._entries)
+        monkeypatch.setattr(ontology_store, "read_live_code_refs", self._live_refs)
         monkeypatch.setattr(memory_links, "indexed_head", self._head)
         monkeypatch.setattr(memory_links, "present_paths", self._present)
         monkeypatch.setattr(memory_links, "indexed_file_definitions", self._definitions)
@@ -82,8 +84,8 @@ class World:
     async def _rules(self, _org: str, _ns: str) -> Any:
         return SimpleNamespace(document_repo=self.document_repo)
 
-    async def _entries(self, *_args: Any, **_kw: Any) -> list[dict[str, Any]]:
-        return []
+    async def _live_refs(self, _org: str, _ns: str) -> list[str]:
+        return list(self.live_refs)
 
     async def _head(self, _org: str, ns: str) -> str:
         self.reads.append("head")
@@ -284,6 +286,16 @@ async def test_a_ref_without_a_repository_reads_the_same_whatever_the_caller_can
         f"<owner/name>:models/customer.py{listed}."
     )
     assert error.extra["readable"] == (["acme/web"] if case == "several" else [])
+
+
+async def test_a_stored_ref_adds_its_repository_to_the_namespaces(world: World) -> None:
+    world.live_refs = [f"{WEB.repo_id}:app.py", f"{B}:models/customer.py"]
+    error = await _refused("models/customer.py")
+    assert error.extra["readable"] == ["acme/billing", "acme/web"]
+    # The namespace's own repository alone, the stored ref one of its files.
+    world.live_refs = [f"{B}:models/customer.py"]
+    [ref] = await _resolve("models/customer.py")
+    assert ref.repo_id == B
 
 
 async def test_an_unread_registry_answers_as_a_namespace_without_repositories(

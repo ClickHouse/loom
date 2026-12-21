@@ -24,13 +24,13 @@ Write facts, not instructions: "Excludes test accounts (`is_test`)." tells a rea
 
 A description holds at most 4000 characters. A stored one longer than that, written before the bound, is accepted back unchanged, so retiring or restoring such a term never fails; only a new or changed description is held to the bound. The extraction prompt shows an entity type's first 160 characters.
 
-A term retired while it was never accepted (a pending term retired) is served `rejected: true`. Restoring it brings it back as pending, so extraction does not read it unreviewed; any other retired term comes back accepted.
+A term retired while it was never accepted (a pending term retired, never a seed relation) is served `rejected: true`. Restoring it brings it back as pending, so extraction does not read it unreviewed; any other retired term comes back accepted.
 
 ## Code refs
 
 A ref is `<repo>:<path>#<Symbol>`:
 
-- `<repo>` names a configured repository in any form `--repo` takes: `owner/name`, a git remote, `repo:<id>` or a code namespace. Leave it out when the namespace has exactly one repository, counting its own repository, the document repository of its anchor rules and those its terms' refs already point at, and you can read it. Otherwise the refusal lists the namespace's repositories you can read.
+- `<repo>` names a configured repository in any form `--repo` takes: `owner/name`, a git remote, `repo:<id>` or a code namespace. Leave it out when the namespace has exactly one repository, counting its own repository, the document repository of its anchor rules and those the refs of its terms that are not retired already point at, and you can read it. Otherwise the refusal lists the namespace's repositories you can read.
 - `<path>` is the file from the repository root. It holds no `:` and never leaves the repository (`..`, a leading `/`).
 - `#<Symbol>` is a qualified or bare name the file defines (`Customer`, `Customer.save`, `ns::Thing`). Leave it out to refer to the whole file.
 
@@ -46,7 +46,7 @@ A reader sees only the refs in repositories they can read. The others are counte
 
 `namespace.list_ontology` with `names` (at most 50) keeps the terms whose name or alias matches one of them with case, `-`, `_`, spaces, CamelCase and plurals folded ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)). `Customers`, `customer` and `CUSTOMER` all find `customer`, and `user IDs` finds `user_id`. It is a filter: two terms of one kind that fold alike (a retired `customers` beside an accepted `customer`) are both listed.
 
-The same comparison keeps two accepted terms from sharing a word: a new term's name, or an alias sent, that folds as another accepted term's name or alias, of any kind, is refused. A write that changes a status alone is not checked, so a collision stored earlier never blocks a retire.
+The same comparison keeps two accepted terms from sharing a word: a new term's name, the name of a term never accepted when it is accepted, or an alias sent, that folds as another accepted term's name or alias, of any kind, is refused. A write that stores a term retired is not checked, so a draft is rejected whatever its name, and neither is a retire or a restore of a term accepted before, so a collision stored earlier never blocks one.
 
 ## The `loom ontology` command
 
@@ -84,8 +84,8 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 | `transitive_on_kind`       | `transitive` on a kind other than a relation                                                                                |
 | `aliases_on_attribute`     | `aliases` on an attribute                                                                                                   |
 | `relation_fields_on_kind`  | a relation field other than `aliases` on another kind                                                                       |
-| `alias_taken`              | an alias sent, or a new term's name, folds as another accepted term's name or alias; `other` and `other_kind` name it       |
-| `name_taken`               | a new term's name folds as another accepted term's name, of any kind; the message names the commands that edit or retire it |
+| `alias_taken`              | an alias sent, or a checked name (above), folds as another accepted term's name or alias; `other` and `other_kind` name it  |
+| `name_taken`               | a checked name (above) folds as another accepted term's name, of any kind; the message names the commands to edit or retire |
 | `description_too_long`     | a new or changed description over 4000 characters                                                                           |
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).

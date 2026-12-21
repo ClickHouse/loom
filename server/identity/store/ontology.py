@@ -86,6 +86,22 @@ async def read_entries(
     return rows
 
 
+async def read_live_code_refs(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The code refs of the namespace's entries that are not retired, by kind and then
+    name, each entry's in its order: the code its vocabulary is about. Reads only the
+    refs."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT code_refs FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND status != 'tombstoned' AND notEmpty(code_refs) ORDER BY kind, name",
+        params={"org": org, "ns": namespace},
+    )
+    return [ref for r in rows for ref in r["code_refs"]]
+
+
 async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

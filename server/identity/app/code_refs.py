@@ -144,17 +144,17 @@ async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]
 async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
     """The configured repositories a namespace's vocabulary is about, each once, in this
     order: the namespace's own, the document repository of its anchor rules, then those
-    its entries' stored refs point at. No access check. RegistryUnread propagates."""
+    the stored refs of its entries that are not retired point at. No access check.
+    RegistryUnread propagates."""
     from server.knowledge.app.document_rules import anchor_rules_of
 
-    rules, entries = await asyncio.gather(
-        anchor_rules_of(org, namespace),
-        store.read_entries(org, namespace, kind=None, status=None),
+    rules, refs = await asyncio.gather(
+        anchor_rules_of(org, namespace), store.read_live_code_refs(org, namespace)
     )
     ids = [
         namespace_repo_tag(org, namespace).removeprefix("repo:"),
         rules.document_repo,
-        *(split_stored(ref)[0] for e in entries for ref in e.get("code_refs") or ()),
+        *(split_stored(ref)[0] for ref in refs),
     ]
     by_id = repositories_by_id(org)
     return [by_id[rid] for rid in dict.fromkeys(ids) if rid in by_id]
