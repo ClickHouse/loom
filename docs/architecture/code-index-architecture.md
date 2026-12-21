@@ -2114,10 +2114,13 @@ TypeScript, JavaScript, Go, Java, Rust, C and C++):
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
 hold those: a Go struct's fields and an interface's methods (its type has no body and no
-own print), a TypeScript interface's properties, the members of a TypeScript, Java, Rust
-or C++ enum, and the declarations after a Java enum's constants. A member's head there
-ends before the body of the function a TypeScript field is bound to (`close = (r) => {`),
-and holds a Rust variant's fields.
+own print), a Rust tuple struct's fields (named by their index), a TypeScript interface's
+properties and its index, call and construct signatures, the members of a TypeScript,
+Java, Rust or C++ enum, and the declarations after a Java enum's constants. A member's
+head there ends before the body of the function a TypeScript field is bound to
+(`close = (r) => {`), and holds a Rust variant's fields. A member with no name token to
+single out (a tuple struct's field, a call signature, a bare TypeScript enum member) has
+every token as its head.
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
@@ -2139,11 +2142,15 @@ with each direct child definition written as its name and head, and those childr
 alone. A head runs from the definition's first line through the attribute and annotation
 lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
 parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
-parameter list (`fun total() = a + b`). A SQL or Markdown head is its first line, as a
-SQL table's `(` opens its columns. A proto or Prisma field, a C# auto-property and a
-GraphQL field other than a root operation type's are not definitions in the index, so
-they stay in the container's own text. A language with no comment syntax there
-(Markdown, plain text) only has its whitespace folded.
+parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
+strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the
+line naming it. A SQL function's or procedure's head runs through its parameters and
+what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters
+follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head
+and a Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or
+Prisma field, a C# auto-property and a GraphQL field other than a root operation type's
+are not definitions in the index, so they stay in the container's own text. A language
+with no comment syntax there (Markdown, plain text) only has its whitespace folded.
 
 ## The code hook
 

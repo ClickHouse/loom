@@ -4,8 +4,9 @@ child's body edit leaves the container's own print; a field, a member or a child
 changed moves it, and a child renamed or given another head moves the members print too.
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
-as a change of the head, a head read from an attribute, cut inside a wrapped parameter
-list or run into an expression body, a child's body counted in its container's own print,
+as a change of the head, a head read from an attribute or from a name or a bracket quoted
+in one, cut inside a wrapped parameter list or run into an expression body, a SQL
+function's head cut before its parameters, a child's body counted in its container's own print,
 a child of a child counted as the container's, or a comment that shifts the lines after
 it."""
 
@@ -15,6 +16,7 @@ import pytest
 
 from server.code.app.memory_links import file_at
 from server.code.domain.anchor import language
+from server.code.domain.anchor_state import fingerprint
 from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION
 from server.code.domain.symbol_prints import PRINTS_VERSION, Prints, clean, symbol_prints
 
@@ -62,6 +64,18 @@ _DBT = (
     "{{ config(materialized='table') }}\n{# the daily rollup #}\nselect id, total\n"
     "from {{ ref('raw_orders') }}\n"
 )
+# an annotation that quotes the name of the function under it, a default that quotes a bracket
+_ROUTE = (
+    'class Orders {\n    @GetMapping("/orders")\n'
+    '    fun orders(status: String = "(open"): List<Order> {\n'
+    "        return find(status)\n    }\n}\n"
+)
+# a SQL function with one parameter a line, and a ClickHouse one, whose parameters follow `AS`
+_SQL_FUNCTION = (
+    "CREATE OR REPLACE FUNCTION add_tax(\n  amount NUMERIC,\n  rate NUMERIC\n)"
+    " RETURNS NUMERIC AS $$\n  SELECT amount * (1 + rate);\n$$ LANGUAGE sql;\n"
+)
+_CH_FUNCTION = "CREATE FUNCTION linear_equation AS (x, k, b) -> k * x + b;\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -80,6 +94,10 @@ _FILES = {
     "a.md": ("a::Billing", _MARKDOWN),
     "a.lua": ("a::M.total", _LUA),
     "models/orders.sql": ("models.orders::orders", _DBT),
+    "R.kt": ("root.R::Orders", _ROUTE),
+    "RO.kt": ("root.RO::Orders::orders", _ROUTE),
+    "db/tax.sql": ("db.tax::add_tax", _SQL_FUNCTION),
+    "db/ch.sql": ("db.ch::linear_equation", _CH_FUNCTION),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -109,72 +127,87 @@ def _moved(path: str, old: str, new: str, *, renamed: str = "") -> set[str]:
     return {f for f in Prints._fields if getattr(was, f) != getattr(now, f)}
 
 
-@pytest.mark.parametrize(
-    ("path", "old", "new", "moved"),
-    [
-        # a comment edited, added or removed, and a reindent
-        ("db/schema.sql", "-- the key", "-- the order's key", _TEXT),
-        ("db/schema.sql", "  id INT,", "      id    INT,", _TEXT),
-        ("a.proto", "  // the key\n", "", _TEXT),
-        ("a.proto", "int64 id = 1;", "int64 id = 1; /* stable */", _TEXT),
-        ("s.prisma", "@id // the key", "@id // the primary key", _TEXT),
-        ("s.prisma", "  email String @unique", "  email    String    @unique", _TEXT),
-        ("s.graphql", "  # the key\n", "", _TEXT),
-        ("t.thrift", "# the key", "# the order's key", _TEXT),
-        ("t.thrift", "// free text", "// any text", _TEXT),
-        ("A.cs", "    // the id\n", "    /* the id,\n       stable */\n", _TEXT),
-        ("A.kt", "    // closes it\n", "", _TEXT),
-        ("a.rb", "  # closes it\n", "  # closes it for good\n", _TEXT),
-        ("a.rb", "kept for audits", "kept for audits and exports", _TEXT),
-        ("a.md", "How we bill.", "How   we\nbill.", _TEXT),
-        ("models/orders.sql", "the daily rollup", "the rollup by day", _TEXT),
-        ("O.cs", "        OrderDto dto,", "            OrderDto dto,", _TEXT),
-        # a comment marker inside a string is text
-        ("s.prisma", "http://example.com", "http://example.org", _OWN),
-        ("s.graphql", "use # cents", "use # pennies", _OWN),
-        ("A.cs", "http://example.com", "http://example.org", _OWN),
-        # a child's body edited: the container's own print keeps
-        ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
-        ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
-        ("A.kt", "closed = true", "closed = reason.isNotEmpty()", _BODY),
-        ("a.rb", "@closed = true", "@closed = reason", _BODY),
-        ("a.md", "An order is", "An order was", _BODY),
-        # an expression body on its head's line
-        ("O.cs", "=> a + b;", "=> a + b + c;", _BODY),
-        ("A.kt", "= a + b", "= a + b + c", _BODY),
-        # a field or a line of the container's own added, removed or retyped
-        ("a.proto", "int64 id = 1;", "string id = 1;", _OWN),
-        ("a.proto", "  string note = 2;\n", "", _OWN),
-        ("s.prisma", "email String", "email Int", _OWN),
-        ("s.prisma", "  email String @unique\n", "  email String @unique\n  age Int\n", _OWN),
-        ("s.graphql", "total: Float", "total: Int", _OWN),
-        ("t.thrift", "2: string note", "2: binary note", _OWN),
-        ("A.cs", "public int Id", "public long Id", _OWN),
-        ("a.md", "How we bill.", "How we bill and refund.", _OWN),
-        # the head changed
-        ("A.kt", "val id: Long", "val id: String", _OWN | {"sig"}),
-        ("A.cs", "class Account {", "class Account : Entity {", _OWN | {"sig"}),
-        # a method's head runs past its attributes and through its wrapped parameters
-        ("G.cs", "Get(int id)", "Get(int id, bool fresh)", _OWN | {"sig"}),
-        ("G.cs", "HttpGet(", "HttpPost(", _OWN | {"sig"}),
-        ("G.cs", "return Find(id);", "return Find(id, true);", _OWN),
-        ("a.lua", "function(a, b)", "function(a, b, c)", _OWN | {"sig"}),
-        ("a.lua", "return a + b", "return a - b", _OWN),
-        # a child added, renamed or given another head
-        ("db/schema.sql", "DECIMAL(10,2)", "DECIMAL(12,2)", _CHILD),
-        ("db/schema.sql", "  id INT,", "  id INT,\n  placed DATE,", _CHILD),
-        ("a.proto", "message Line {", "message Item {", _CHILD),
-        ("q.graphql", "order(id: ID!)", "orders(id: ID!)", _CHILD),
-        ("s.thrift", "get(1: i64 id)", "get(1: i64 id, 2: bool fresh)", _CHILD),
-        ("A.cs", "void Close(string reason)", "void Shut(string reason)", _CHILD),
-        ("A.kt", "close(reason: String)", "close(reason: String, at: Long)", _CHILD),
-        ("A.kt", "fun total()", "fun total(tax: Int)", _CHILD),
-        ("O.cs", "Get(int id)", "Get(int id, bool fresh)", _CHILD),
-        ("O.cs", "CancellationToken ct)", "CancellationToken ct, int page)", _CHILD),
-        ("a.rb", "def close(reason)", "def close(reason, at)", _CHILD),
-        ("a.md", "## Orders", "## Purchase orders", _CHILD),
-    ],
-)
+# (path, text replaced, its replacement, the prints the edit moves)
+_EDITS = [
+    # a comment edited, added or removed, and a reindent
+    ("db/schema.sql", "-- the key", "-- the order's key", _TEXT),
+    ("db/schema.sql", "  id INT,", "      id    INT,", _TEXT),
+    ("a.proto", "  // the key\n", "", _TEXT),
+    ("a.proto", "int64 id = 1;", "int64 id = 1; /* stable */", _TEXT),
+    ("s.prisma", "@id // the key", "@id // the primary key", _TEXT),
+    ("s.prisma", "  email String @unique", "  email    String    @unique", _TEXT),
+    ("s.graphql", "  # the key\n", "", _TEXT),
+    ("t.thrift", "# the key", "# the order's key", _TEXT),
+    ("t.thrift", "// free text", "// any text", _TEXT),
+    ("A.cs", "    // the id\n", "    /* the id,\n       stable */\n", _TEXT),
+    ("A.kt", "    // closes it\n", "", _TEXT),
+    ("a.rb", "  # closes it\n", "  # closes it for good\n", _TEXT),
+    ("a.rb", "kept for audits", "kept for audits and exports", _TEXT),
+    ("a.md", "How we bill.", "How   we\nbill.", _TEXT),
+    ("models/orders.sql", "the daily rollup", "the rollup by day", _TEXT),
+    ("O.cs", "        OrderDto dto,", "            OrderDto dto,", _TEXT),
+    # a comment marker inside a string is text
+    ("s.prisma", "http://example.com", "http://example.org", _OWN),
+    ("s.graphql", "use # cents", "use # pennies", _OWN),
+    ("A.cs", "http://example.com", "http://example.org", _OWN),
+    # a child's body edited: the container's own print keeps
+    ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
+    ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
+    ("A.kt", "closed = true", "closed = reason.isNotEmpty()", _BODY),
+    ("a.rb", "@closed = true", "@closed = reason", _BODY),
+    ("a.md", "An order is", "An order was", _BODY),
+    # an expression body on its head's line
+    ("O.cs", "=> a + b;", "=> a + b + c;", _BODY),
+    ("A.kt", "= a + b", "= a + b + c", _BODY),
+    # a field or a line of the container's own added, removed or retyped
+    ("a.proto", "int64 id = 1;", "string id = 1;", _OWN),
+    ("a.proto", "  string note = 2;\n", "", _OWN),
+    ("s.prisma", "email String", "email Int", _OWN),
+    ("s.prisma", "  email String @unique\n", "  email String @unique\n  age Int\n", _OWN),
+    ("s.graphql", "total: Float", "total: Int", _OWN),
+    ("t.thrift", "2: string note", "2: binary note", _OWN),
+    ("A.cs", "public int Id", "public long Id", _OWN),
+    ("a.md", "How we bill.", "How we bill and refund.", _OWN),
+    # the head changed
+    ("A.kt", "val id: Long", "val id: String", _OWN | {"sig"}),
+    ("A.cs", "class Account {", "class Account : Entity {", _OWN | {"sig"}),
+    # a method's head runs past its attributes and through its wrapped parameters
+    ("G.cs", "Get(int id)", "Get(int id, bool fresh)", _OWN | {"sig"}),
+    ("G.cs", "HttpGet(", "HttpPost(", _OWN | {"sig"}),
+    ("G.cs", "return Find(id);", "return Find(id, true);", _OWN),
+    ("a.lua", "function(a, b)", "function(a, b, c)", _OWN | {"sig"}),
+    ("a.lua", "return a + b", "return a - b", _OWN),
+    # a child added, renamed or given another head
+    ("db/schema.sql", "DECIMAL(10,2)", "DECIMAL(12,2)", _CHILD),
+    ("db/schema.sql", "  id INT,", "  id INT,\n  placed DATE,", _CHILD),
+    ("a.proto", "message Line {", "message Item {", _CHILD),
+    ("q.graphql", "order(id: ID!)", "orders(id: ID!)", _CHILD),
+    ("s.thrift", "get(1: i64 id)", "get(1: i64 id, 2: bool fresh)", _CHILD),
+    ("A.cs", "void Close(string reason)", "void Shut(string reason)", _CHILD),
+    ("A.kt", "close(reason: String)", "close(reason: String, at: Long)", _CHILD),
+    ("A.kt", "fun total()", "fun total(tax: Int)", _CHILD),
+    ("O.cs", "Get(int id)", "Get(int id, bool fresh)", _CHILD),
+    ("O.cs", "CancellationToken ct)", "CancellationToken ct, int page)", _CHILD),
+    ("a.rb", "def close(reason)", "def close(reason, at)", _CHILD),
+    ("a.md", "## Orders", "## Purchase orders", _CHILD),
+    # an annotation quoting the function's name is not the line naming it, and a bracket
+    # quoted in a parameter's default opens nothing
+    ("RO.kt", '"(open")', '"(open", page: Int)', _OWN | {"sig"}),
+    ("RO.kt", "List<Order>", "Page<Order>", _OWN | {"sig"}),
+    ("RO.kt", '"/orders"', '"/purchases"', _OWN | {"sig"}),
+    ("R.kt", '"(open")', '"(open", page: Int)', _CHILD),
+    ("R.kt", "return find(status)", "return find(status, 1)", _BODY),
+    # a SQL function's head runs through its parameters and what it returns
+    ("db/tax.sql", "  rate NUMERIC\n", "  rate NUMERIC,\n  region TEXT\n", _OWN | {"sig"}),
+    ("db/tax.sql", "RETURNS NUMERIC", "RETURNS DECIMAL", _OWN | {"sig"}),
+    ("db/tax.sql", "(1 + rate)", "(1 + rate / 100)", _OWN),
+    ("db/tax.sql", "  amount NUMERIC,", "  amount NUMERIC, -- before tax", _TEXT),
+    ("db/ch.sql", "(x, k, b)", "(x, k, b, c)", _OWN | {"sig"}),
+    ("db/ch.sql", "k * x + b", "k * x - b", _OWN),
+]
+
+
+@pytest.mark.parametrize(("path", "old", "new", "moved"), _EDITS)
 def test_each_print_moves_only_with_what_it_prints(
     path: str, old: str, new: str, moved: set[str]
 ) -> None:
@@ -278,19 +311,39 @@ def test_has_grammar_is_true_for_exactly_the_tree_sitter_languages() -> None:
     assert not has_grammar("notes.txt")
 
 
-def test_the_prints_change_only_with_prints_version() -> None:
+# Every print of each file above and of each of its edits, under `PRINTS_VERSION`
+_PINNED = {
+    "A.cs": "f5b3685557d24fda",
+    "A.kt": "8d043716e325759a",
+    "G.cs": "119728a4791dab15",
+    "O.cs": "e95d860b2c32e259",
+    "R.kt": "d8b7df1308eaa4ea",
+    "RO.kt": "da4978726c166bc3",
+    "a.lua": "e1e3a61d1b4d1344",
+    "a.md": "f6ab42aef5499d43",
+    "a.proto": "8f832428864e8fa4",
+    "a.rb": "b21254c54b7ab35e",
+    "db/ch.sql": "f7d3df97b0e2871c",
+    "db/schema.sql": "e5cd68cac57110da",
+    "db/tax.sql": "c0235f912ae57b6a",
+    "models/orders.sql": "b9fa72774adca872",
+    "q.graphql": "edc9399748a102f6",
+    "s.graphql": "4967506d48805026",
+    "s.prisma": "6f0533e896085e52",
+    "s.thrift": "a19d18392ea9f788",
+    "t.thrift": "7c617101109b4893",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_FILES))
+def test_the_prints_change_only_with_prints_version(path: str) -> None:
     """Prints stored under one `PRINTS_VERSION` are compared with prints taken under
     the same rules: a print that moves here ships with a `PRINTS_VERSION` bump, so what
     was stored is printed again."""
-    p = _prints("A.cs", _CSHARP)
-    pinned = [
-        "d121494991a91a55",
-        "5381782ed240ac5b",
-        "9ab24fcd306c08da",
-        "0ea460cc7bb3bd69",
-        "840debc8bedda8d7",
-    ]
-    assert (PRINTS_VERSION, [v[:16] for v in p]) == (1, pinned), (
+    src = _FILES[path][1]
+    texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
+    pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
+    assert (PRINTS_VERSION, pinned) == (1, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

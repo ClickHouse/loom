@@ -92,17 +92,19 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
     """One left-to-right pass: code that starts like a comment, comments (the `comment`
-    group) and strings, in that order where two start at one place, and a block before
-    a line comment (Lua's `--[[` is no `--`). A string ends at its closing quote or at
-    the end of its line, so a stray quote cannot hide the comments of the lines after
-    it; an unclosed block comment runs to the end."""
+    group) and strings (the `string` group), in that order where two start at one place,
+    and a block before a line comment (Lua's `--[[` is no `--`). A string ends at its
+    closing quote or at the end of its line, so a stray quote cannot hide the comments of
+    the lines after it; an unclosed block comment runs to the end."""
     comments = [
         *(f"{re.escape(a)}(?s:.*?)(?:{re.escape(b)}|\\Z)" for a, b in syntax.block),
         *(f"{re.escape(p)}[^\\n]*" for p in syntax.line),
     ]
     strings = [f"{q}(?:\\\\.|[^{q}\\\\\\n])*{q}?" for q in map(re.escape, syntax.quotes)]
     code = [re.escape(c) for c in syntax.code]
-    return re.compile("|".join([*code, f"(?P<comment>{'|'.join(comments)})", *strings]))
+    return re.compile(
+        "|".join([*code, f"(?P<comment>{'|'.join(comments)})", f"(?P<string>{'|'.join(strings)})"])
+    )
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
@@ -119,6 +121,19 @@ def _uncommented(text: str, language: str) -> str:
     """`text` with its comments blanked, every line still at its place."""
     scanner = _SCANNERS.get(language)
     return text if scanner is None else scanner.sub(_blank, text)
+
+
+def _spaced(m: re.Match[str]) -> str:
+    """A string as spaces, so what follows it keeps its column; a comment or code as
+    written."""
+    return m.group() if m.group("string") is None else " " * len(m.group())
+
+
+def _unquoted(text: str, language: str) -> str:
+    """`text` with its strings blanked: a name, a bracket or a `{` quoted in it is text,
+    not code. A string ends at its line, so every line keeps its length."""
+    scanner = _SCANNERS.get(language)
+    return text if scanner is None else scanner.sub(_spaced, text)
 
 
 def _folded(text: str) -> str:
@@ -141,28 +156,42 @@ _HEAD_ENDS = re.compile(r"[(){\n]|=>|(?<![=!<>])=(?!=)")
 # the languages whose definition's head is its first line: a SQL table's `(` opens its
 # columns, a Markdown heading is one line
 _LINE_HEADS = frozenset({"sql", "doc"})
+# a SQL function's or procedure's head runs on through its parameters and what it
+# returns, to its body: `AS` or `IS` (PL/SQL), `BEGIN` or `$$`. ClickHouse writes a
+# function's parameters after its `AS` (`AS (x, k) -> k * x`): an `AS` before a `(`
+# stays in the head, which then ends at the `->`. An aggregate keeps its first line,
+# which holds its argument types (`CREATE AGGREGATE sum_sq (int) (`)
+_SQL_ROUTINES = frozenset({"function", "procedure"})
+_SQL_ROUTINE_ENDS = re.compile(r"[()]|\b(?:AS|IS)\b(?!\s*\()|\bBEGIN\b|\$\$|->", re.IGNORECASE)
 
 
-def _head(lines: Sequence[str], name: str, language: str) -> str:
+def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
     """A definition's head from its comment-blanked lines, folded; '' when all are blank.
     It runs from its first line holding more than whitespace through the attribute and
     annotation lines before the line naming it, and from the name on through the lines
-    a parenthesis stays open over (a wrapped parameter list), up to its body. A SQL or
-    Markdown head is its first line."""
+    a parenthesis stays open over (a wrapped parameter list), up to its body. Where it
+    names, nests and ends is read outside strings: `@GetMapping("/orders")` does not
+    name `orders`. A SQL function's or procedure's head ends at its body; any other SQL
+    or Markdown head is its first line."""
     rows = [row for row in lines if row.strip()]
-    if not rows or language in _LINE_HEADS:
+    routine = language == "sql" and kind in _SQL_ROUTINES
+    if not rows or language in _LINE_HEADS and not routine:
         return _folded(rows[0]) if rows else ""
+    code = _unquoted("\n".join(rows), language).split("\n")
     named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
     i, depth = 0, 0  # depth: the brackets an attribute left open
-    while i + 1 < len(rows) and (named is None or not named.search(rows[i])):
-        if depth <= 0 and not rows[i].lstrip().startswith(_ANNOTATIONS):
+    while True:
+        found = named.search(code[i]) if named else None
+        if found or i + 1 == len(rows):
             break
-        depth += sum(map(rows[i].count, "([")) - sum(map(rows[i].count, ")]"))
+        if depth <= 0 and not code[i].lstrip().startswith(_ANNOTATIONS):
+            break
+        depth += sum(map(code[i].count, "([")) - sum(map(code[i].count, ")]"))
         i += 1
-    found = named.search(rows[i]) if named else None
     text = "\n".join(rows[i:])
     end, depth, closed = len(text), 0, False
-    for mark in _HEAD_ENDS.finditer(text, found.end() if found else 0):
+    ends = _SQL_ROUTINE_ENDS if routine else _HEAD_ENDS
+    for mark in ends.finditer("\n".join(code[i:]), found.end() if found else 0):
         if mark[0] == "(":
             depth += 1
         elif mark[0] == ")":
@@ -215,7 +244,7 @@ def symbol_prints(
     for c in children:
         child_name = bare_name(c.name)
         rows = bare[c.start_line - first : c.end_line - first + 1]
-        heads.append((child_name, _head(rows, child_name, language)))
+        heads.append((child_name, _head(rows, child_name, language, c.kind)))
     # each child's lines as one line naming it; `d`'s first line is its own head, kept
     # whole even when a child starts on it
     own: list[str] = []
@@ -229,7 +258,7 @@ def symbol_prints(
         at = max(at, end)
     own.extend(bare[at:])
     name = bare_name(d.name)
-    sig = _head(bare, name, language)
+    sig = _head(bare, name, language, d.kind)
     if name:
         sig = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "_", sig)
     return Prints(

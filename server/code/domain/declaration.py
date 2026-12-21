@@ -107,11 +107,15 @@ _DECLARATIONS = {
     "mod_item",
     "macro_definition",
 }
+# a TS interface's members that have no name, each spelled by what it is
+_UNNAMED = {"call_signature": "()", "construct_signature": "new"}
 # the members a container lists that are no declaration here: their heads join its
 # members print, while its own and member prints leave them out as stored links and
 # anchors hold those prints
 _HEAD_ONLY = {
     "property_signature",  # a TS interface's property
+    "index_signature",  # a TS interface's `[key: string]: T`, named by its key
+    *_UNNAMED,
     "enum_assignment",  # a TS enum's `A = 1`
     "property_identifier",  # a TS enum's bare `A`
     "enum_constant",  # Java
@@ -630,7 +634,14 @@ class Declarations:
         indent = self.source[self.source.rfind(b"\n", 0, start) + 1 : start]
         shown = conditions + (indent.decode() if indent.isspace() else "") + own
         if found is None:
-            return Member.unparsed(_guarded(guard, own), shown)
+            unparsed = Member.unparsed(_guarded(guard, own), shown)
+            if nested:
+                return unparsed
+            # a member with no name token to single out (a tuple struct's field, a TS
+            # call signature, a bare TS enum member): its head is every token, so a
+            # comment or a reformat leaves it
+            head = _signature(None, None, self._tokens(at, at[1]))
+            return unparsed._replace(signature=_guarded(guard, head))
         tokens = self._tokens(at, found[0])
         hashed = _guarded(guard, _hashed(tokens))
         shape = self._shape(found, name, guard, tokens) if shapes else NO_SHAPE
@@ -668,10 +679,13 @@ class Declarations:
         """The members of `decl` that give its members print a head while its own and
         member prints leave them out, as stored memory links and document anchors hold
         those: a Go struct's fields or an interface's methods (in its type, not a body),
-        a TS interface's properties, an enum's members and the declarations after a Java
-        enum's constants. In source order, as `_nested` gives them."""
+        a Rust tuple struct's fields, a TS interface's properties and signatures, an
+        enum's members and the declarations after a Java enum's constants. In source
+        order, as `_nested` gives them."""
         if not _is_container(decl):
             return self._nested(_go_members(decl))
+        if body is not None and body.type == "ordered_field_declaration_list":
+            return _positional(body)
         found = []
         for c in body.named_children if body is not None else ():
             if c.type == "enum_body_declarations":
@@ -679,7 +693,8 @@ class Declarations:
             elif c.type in _HEAD_ONLY:
                 at = _prefixed(c, self.grammar)
                 named = c.child_by_field_name("name") or c  # a bare TS enum member is its name
-                found.append(((at[0].start_byte, c.end_byte), self._text(named), at))
+                spelling = _UNNAMED.get(c.type) or self._text(named)
+                found.append(((at[0].start_byte, c.end_byte), spelling, at))
         return found
 
     def _member_prints(
@@ -959,6 +974,22 @@ def _go_members(decl: Any) -> Any:
     return next((c for c in typ.named_children if c.type == "field_declaration_list"), None)
 
 
+def _positional(fields: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
+    """A Rust tuple struct's fields (`struct UserId(pub u64)`), as `_nested` gives
+    members: each named by its index and read from its attributes and visibility
+    through its type."""
+    found: list[tuple[tuple[int, int], str, tuple[Any, Any]]] = []
+    first = None
+    for i, c in enumerate(fields.children):
+        if fields.field_name_for_child(i) == "type":
+            at = (first or c, c)
+            found.append(((at[0].start_byte, c.end_byte), str(len(found)), at))
+            first = None
+        elif first is None and c.is_named and c.type not in _COMMENTS:
+            first = c
+    return found
+
+
 def _guarded(guard: str, text: str) -> str:
     return f"{guard}\n{text}" if guard else text
 
@@ -980,8 +1011,8 @@ def _member_body(found: tuple[Any, Any, Any]) -> Any:
 def _signature(named: Any, body: Any, tokens: _Tokens) -> str:
     """The declaration's head as its fingerprint covers it: the tokens before `body`
     (every token when it has none: an abstract method, an alias), the declared name token
-    `named` written `_`. Comments and layout are already out of `tokens` (`_leaves`), so
-    a reformat or a comment leaves it, and so does a rename."""
+    `named` (when it has one) written `_`. Comments and layout are already out of
+    `tokens` (`_leaves`), so a reformat or a comment leaves it, and so does a rename."""
     leaves, marks, texts, _ = tokens
     end = body.start_byte if body is not None else None
     return "\n".join(
@@ -1532,7 +1563,9 @@ def _within(node: Any, outer: Any) -> bool:
 
 
 def _same(a: Any, b: Any) -> bool:
-    return bool(a is not None and (a.start_byte, a.end_byte) == (b.start_byte, b.end_byte))
+    if a is None or b is None:
+        return False
+    return (a.start_byte, a.end_byte) == (b.start_byte, b.end_byte)
 
 
 def _is_method(decl: Any) -> bool:

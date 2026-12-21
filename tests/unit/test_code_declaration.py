@@ -714,6 +714,12 @@ _COLOR_JAVA = (
 _COLOR_RS = "enum Color {\n    Red,\n    Green(u8),\n}\n"
 _COLOR_CPP = "enum class Color {\n  Red,\n  Green = 2,\n};\n"
 _STORE_GO = "package a\n\ntype Store interface {\n\tGet(id int) Order\n}\n"
+# a tuple struct's fields, a TS interface's index, call and construct signatures
+_USER_ID_RS = "pub struct UserId(pub u64, Vec<u8>);\n"
+_DICT_TS = (
+    "export interface Dict {\n  [key: string]: number;\n  (a: number): string;\n"
+    "  new (a: number): Dict;\n}\n"
+)
 # path -> (the container's qualified name, its file)
 _CONTAINERS = {
     "a.py": ("a::Account", _ACCOUNT_PY),
@@ -728,6 +734,8 @@ _CONTAINERS = {
     "e.rs": ("crate::e::Color", _COLOR_RS),
     "e.cpp": ("Color", _COLOR_CPP),
     "i.go": ("root.a::Store", _STORE_GO),
+    "t.rs": ("crate::t::UserId", _USER_ID_RS),
+    "x.ts": ("x::Dict", _DICT_TS),
 }
 # (path, text replaced, its replacement, the prints the edit leaves)
 _MEMBER_CHANGES = [
@@ -749,6 +757,11 @@ _MEMBER_CHANGES = [
     ("e.rs", "Green(u8)", "Green(u16)", ("sig_hash", "own_hash")),  # a variant's fields
     ("e.cpp", "Green = 2", "Lime = 2", ("sig_hash", "own_hash")),
     ("i.go", "Get(id int)", "Get(id int, fresh bool)", ("own_hash",)),  # an interface's
+    ("t.rs", "pub u64", "pub String", ("sig_hash", "own_hash")),  # a newtype retyped
+    ("t.rs", "Vec<u8>", "Vec<u16>", ("sig_hash", "own_hash")),
+    ("x.ts", "]: number", "]: string", ("sig_hash", "own_hash")),  # an index signature's
+    ("x.ts", "(a: number): string", "(a: string): string", ("sig_hash", "own_hash")),
+    ("x.ts", "new (a: number)", "new (a: number, b: number)", ("sig_hash", "own_hash")),
 ]
 # (path, text replaced, its replacement): a member's body, a comment, a reformat
 _QUIET_EDITS = [
@@ -771,6 +784,9 @@ _QUIET_EDITS = [
     ("e.rs", "    Red,\n", "    /// the first\n    Red,\n"),
     ("e.cpp", "  Red,\n", "  Red, // the first\n"),
     ("i.go", "\tGet(id int) Order\n", "\t// reads one\n\tGet(id  int)  Order\n"),
+    ("t.rs", "Vec<u8>", "/* raw */ Vec< u8 >"),
+    ("x.ts", "  [key: string]: number;\n", "  /** any key */\n  [key:   string]:   number;\n"),
+    ("x.ts", "(a: number): string", "( a:number ):string"),
 ]
 
 
@@ -810,6 +826,7 @@ def test_a_body_edit_a_comment_or_a_reformat_keeps_members_sig(
         ("i.ts", ("total: number;", "note?: string;")),
         ("E.java", ("RED,", "GREEN(2);", "Color() {}", "Color(int rgb) {}", "int code() {")),
         ("i.go", ("Get(id int) Order",)),
+        ("x.ts", ("[key: string]: number;", "(a: number): string;", "new (a: number): Dict;")),
     ],
 )
 def test_member_lines_are_the_line_each_member_is_named_on(
@@ -853,7 +870,16 @@ _STORED_PRINTS = {
     "e.rs": "81a732e9cc972e28",
     "e.cpp": "a3d935f39942c8b4",
     "i.go": "89c075a8bd32348c",
+    "t.rs": "7a8180bf8bd1133a",
+    "x.ts": "bf404777a0f8b806",
 }
+
+
+def _edited(path: str) -> list[str]:
+    """The file at `path` and each of its edits above."""
+    src = _CONTAINERS[path][1]
+    edits = [(o, n) for p, o, n, *_ in [*_MEMBER_CHANGES, *_QUIET_EDITS] if p == path]
+    return [src, *(src.replace(o, n) for o, n in edits)]
 
 
 @pytest.mark.parametrize("path", sorted(_STORED_PRINTS))
@@ -861,25 +887,46 @@ def test_members_sig_leaves_every_stored_print_as_it_was(path: str) -> None:
     from server.code.app.memory_links import file_definitions
     from server.code.domain.anchor_state import fingerprint
 
-    src = _CONTAINERS[path][1]
-    edits = [(o, n) for p, o, n, *_ in [*_MEMBER_CHANGES, *_QUIET_EDITS] if p == path]
     stored = [
         [d.path, d.qualified_name, d.name, d.symbol_id, str(d.start_line), str(d.end_line)]
         + [d.kind, d.shown, d.body_hash, *d.shape, d.sig_hash, d.doc_blind_hash, d.own_hash]
         + [f"{n}={h}" for n, h in d.member_prints]
-        for text in [src, *(src.replace(o, n) for o, n in edits)]
+        for text in _edited(path)
         for d in file_definitions(path, text.encode())
     ]
     assert fingerprint([t for d in stored for t in d])[:16] == _STORED_PRINTS[path]
 
 
-def test_members_sig_changes_only_with_the_rules() -> None:
+# The members print of every definition of each file above and of each of its edits
+_MEMBERS_SIGS = {
+    "A.java": "000248b6a847b4a5",
+    "E.java": "33606e79a5ad7976",
+    "a.cpp": "32faddcd5190a95a",
+    "a.go": "050fd7137804ff79",
+    "a.py": "dfbb34435bf636b6",
+    "a.rs": "d8a344a3caf8d412",
+    "a.ts": "42bd5b5bc14542ad",
+    "e.cpp": "0c16aca29f1833cb",
+    "e.rs": "c55f12a2b9407a62",
+    "e.ts": "5572663607720cdf",
+    "i.go": "f2c3f3b98c606afd",
+    "i.ts": "7807b46a3a74433f",
+    "t.rs": "2dab7970600c8b0b",
+    "x.ts": "509f8095bb7747f9",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_CONTAINERS))
+def test_members_sig_changes_only_with_the_rules(path: str) -> None:
     """A members print stored under one `fingerprint_version` is compared with one taken
     under the same rules: a change to how a member's head prints ships with a `_RULES`
     bump, so what was stored is printed again."""
+    from server.code.app.memory_links import file_definitions
+    from server.code.domain.anchor_state import fingerprint
     from server.code.domain.declaration import fingerprint_version
 
-    assert (fingerprint_version().split("-")[0], _container("a.py").members_sig[:16]) == (
+    sigs = [d.members_sig for text in _edited(path) for d in file_definitions(path, text.encode())]
+    assert (fingerprint_version().split("-")[0], fingerprint(sigs)[:16]) == (
         "9",
-        "acf53926a3b5149a",
+        _MEMBERS_SIGS.get(path),
     ), "members_sig changed: bump _RULES in server/code/domain/declaration.py and re-pin"
