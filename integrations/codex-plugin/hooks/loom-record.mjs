@@ -75,14 +75,14 @@
 // moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `promptContextOn`,
-// `gateMode`); the launcher reads the planes and switches of the scripts the
-// host waits for (WAITED) only to leave one unloaded. What the launcher does
-// itself is the ledger's, keeping the run's begin and counting which store a
-// tool call saved to, and memory's: reading the test report at SessionEnd for
-// the cost of a run that outlived its command, and noting the runs of a shell
-// command for the repository's command conventions and what a slow one took
-// for its command cost.
+// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `vocabularyMode`,
+// `promptContextOn`, `gateMode`); the launcher reads the planes and switches
+// of the scripts the host waits for (WAITED) only to leave one unloaded. What
+// the launcher does itself is the ledger's, keeping the run's begin and
+// counting which store a tool call saved to, and memory's: reading the test
+// report at SessionEnd for the cost of a run that outlived its command, and
+// noting the runs of a shell command for the repository's command conventions
+// and what a slow one took for its command cost.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -100,6 +100,7 @@ import {
   resolveServerUrl,
   resolveToken,
   runHooksTogether,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
@@ -216,7 +217,13 @@ export const WAITED = {
       recall: true,
       on: (env) => promptContextOn(env) && testReportOn(env),
     },
-    { script: "loom-prompt-recall", planes: ["memory"], recall: true, on: (env) => promptRecallMode(env) !== "off" },
+    // Team vocabulary rides the same script, under its own switch.
+    {
+      script: "loom-prompt-recall",
+      planes: ["memory"],
+      recall: true,
+      on: (env) => promptRecallMode(env) !== "off" || vocabularyMode(env) !== "off",
+    },
   ],
   PostToolUse: [
     // A read's result is held no longer than the script holds it as a hook of

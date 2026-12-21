@@ -18,7 +18,14 @@ import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklySho
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { hostText } from "./host-text.mjs";
-import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
+import {
+  envNumber,
+  envSwitch,
+  planeEnabled,
+  pluginDefaults,
+  promptRecallMode,
+  vocabularyMode,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -92,7 +99,10 @@ export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), d
  *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`.
  *  `attentionSlot` asks for the user's out-of-date memories, which this hook
  *  prints in slot 1 of the attention section, and lets the server take them
- *  out of the pack's sections; false where the section has no room for them. */
+ *  out of the pack's sections; false where the section has no room for them.
+ *  The pack also returns the team vocabulary's manifest, which the prompt and file
+ *  hooks match with (lib/vocabulary.mjs); with the vocabulary off it serves no
+ *  vocabulary at all, its startup index included. */
 export function startPackBody(
   scope,
   payload,
@@ -133,6 +143,7 @@ export function startPackBody(
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
     attention_slot: attentionSlot,
+    ...(vocabularyMode(env) === "off" ? { include_vocabulary: false } : { vocabulary_manifest: true }),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;

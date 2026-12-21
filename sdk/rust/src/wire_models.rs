@@ -63086,6 +63086,133 @@ pub enum LiveCallInFormat {
     Csv,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReduceAggregateFn {
+    #[serde(rename = "count")]
+    Count,
+    #[serde(rename = "sum")]
+    Sum,
+    #[serde(rename = "min")]
+    Min,
+    #[serde(rename = "max")]
+    Max,
+    #[serde(rename = "avg")]
+    Avg,
+    #[serde(rename = "uniq")]
+    Uniq,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReduceAggregate {
+    #[serde(rename = "fn")]
+    pub r#fn: ReduceAggregateFn,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub column: Option<Option<String>>,
+}
+impl ReduceAggregate {
+    pub fn new(r#fn: ReduceAggregateFn) -> Self {
+        Self { r#fn, column: None }
+    }
+    pub fn column(mut self, column: impl Into<String>) -> Self {
+        self.column = Some(Some(column.into()));
+        self
+    }
+    pub fn column_null(mut self) -> Self {
+        self.column = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReduceOrder {
+    pub column: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub desc: Option<bool>,
+}
+impl ReduceOrder {
+    pub fn new(column: impl Into<String>) -> Self {
+        Self {
+            column: column.into(),
+            desc: None,
+        }
+    }
+    pub fn desc(mut self, desc: bool) -> Self {
+        self.desc = Some(desc);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReducePlan {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub group_by: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub aggregates: Option<Vec<ReduceAggregate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub order: Option<Vec<ReduceOrder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for ReducePlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ReducePlan {
+    pub fn new() -> Self {
+        Self {
+            group_by: None,
+            aggregates: None,
+            order: None,
+            limit: None,
+        }
+    }
+    pub fn group_by(mut self, group_by: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.group_by = Some(group_by.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn aggregates(mut self, aggregates: Vec<ReduceAggregate>) -> Self {
+        self.aggregates = Some(aggregates);
+        self
+    }
+    pub fn order(mut self, order: Vec<ReduceOrder>) -> Self {
+        self.order = Some(order);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCallIn {
@@ -63126,6 +63253,12 @@ pub struct LiveCallIn {
         deserialize_with = "present_value"
     )]
     pub format: Option<LiveCallInFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reduce: Option<Option<ReducePlan>>,
 }
 impl LiveCallIn {
     pub fn new(op: impl Into<String>) -> Self {
@@ -63137,6 +63270,7 @@ impl LiveCallIn {
             estimate_only: None,
             max_rows: None,
             format: None,
+            reduce: None,
         }
     }
     pub fn id(mut self, id: impl Into<String>) -> Self {
@@ -63176,6 +63310,14 @@ impl LiveCallIn {
     }
     pub fn format(mut self, format: LiveCallInFormat) -> Self {
         self.format = Some(format);
+        self
+    }
+    pub fn reduce(mut self, reduce: ReducePlan) -> Self {
+        self.reduce = Some(Some(reduce));
+        self
+    }
+    pub fn reduce_null(mut self) -> Self {
+        self.reduce = Some(None);
         self
     }
 }
@@ -63241,6 +63383,12 @@ pub struct LiveQueryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub reduce: Option<Option<ReducePlan>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub handle_ttl_s: Option<Option<Integer>>,
     #[serde(
         default,
@@ -63270,6 +63418,7 @@ impl LiveQueryInput {
             offset: None,
             limit: None,
             format: None,
+            reduce: None,
             handle_ttl_s: None,
             deadline_ms: None,
             max_age_s: None,
@@ -63313,6 +63462,14 @@ impl LiveQueryInput {
     }
     pub fn format(mut self, format: LiveQueryInputFormat) -> Self {
         self.format = Some(format);
+        self
+    }
+    pub fn reduce(mut self, reduce: ReducePlan) -> Self {
+        self.reduce = Some(Some(reduce));
+        self
+    }
+    pub fn reduce_null(mut self) -> Self {
+        self.reduce = Some(None);
         self
     }
     pub fn handle_ttl_s(mut self, handle_ttl_s: impl Into<Integer>) -> Self {

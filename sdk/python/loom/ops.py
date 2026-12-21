@@ -25310,6 +25310,7 @@ class LiveQueryInput(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
@@ -25327,6 +25328,30 @@ class LiveCallIn(TypedDict, total=False):
     estimate_only: NotRequired[bool]
     max_rows: NotRequired[Optional[int]]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
+
+
+class ReducePlan(TypedDict, total=False):
+    "Group and aggregate every row of a result in Loom's store, without reading its"
+
+    group_by: NotRequired[list[str]]
+    aggregates: NotRequired[list["ReduceAggregate"]]
+    order: NotRequired[list["ReduceOrder"]]
+    limit: NotRequired[int]
+
+
+class ReduceAggregate(TypedDict, total=False):
+    "One aggregate of a reduction, named in its result `count` for count() and"
+
+    fn: Required[Literal["count", "sum", "min", "max", "avg", "uniq"]]
+    column: NotRequired[Optional[str]]
+
+
+class ReduceOrder(TypedDict, total=False):
+    "One sort key of a reduction's groups."
+
+    column: Required[str]
+    desc: NotRequired[bool]
 
 
 class LiveQueryBody(TypedDict, total=False):
@@ -25337,6 +25362,7 @@ class LiveQueryBody(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
