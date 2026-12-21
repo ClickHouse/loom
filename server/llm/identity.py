@@ -32,6 +32,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -45,6 +46,7 @@ _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers 
 _kept: TtlCache[tuple[str, str, str], tuple[float, str]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
+_warn_pending: set[tuple[str, str, str]] = set()
 
 # What a header value carries as it is: printable ASCII but the space and '%'.
 _AS_IS = "".join(c for c in string.punctuation if c != "%")
@@ -230,18 +232,26 @@ async def _kept_read(
 ) -> str:
     now = time.monotonic()
     hit = _kept.get(key)
-    if hit is not None and now - hit[0] < _KEEP_S:
+    retry_for_warning = key in _warn_pending and public_diagnostics()
+    if hit is not None and now - hit[0] < _KEEP_S and not retry_for_warning:
         return hit[1]
     try:
         value = await read()
     except Exception as e:  # any failed read: the copy in hand serves; with none the call waits
         if hit is None:
             raise IdentityUnread(f"the identity headers could not read {what}") from e
-        log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+        if public_diagnostics():
+            log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+            _warn_pending.discard(key)
+        else:
+            _warn_pending.add(key)
         value = hit[1]
+    else:
+        _warn_pending.discard(key)
     _kept.put(key, (now, value))
     return value
 
 
 def _reset_for_tests() -> None:
     _kept.clear()
+    _warn_pending.clear()

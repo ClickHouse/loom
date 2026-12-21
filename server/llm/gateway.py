@@ -68,6 +68,7 @@ _RETRY_S = 30
 _token = ""
 _expires_at = 0.0
 _renew_at = 0.0
+_renew_warn_pending = False
 _lock = asyncio.Lock()
 
 # The bearer mode's token, as last read from its file (time.monotonic), the token that
@@ -77,6 +78,7 @@ _file_token = ""
 _file_token_before = ""
 _file_read_at = 0.0
 _file_refused = False
+_file_warn_pending = False
 
 # A call's identity, as the gateway judges it: each identity header's value.
 Identity = tuple[tuple[str, str], ...]
@@ -155,10 +157,11 @@ async def bearer(provider_key: str, url: str) -> str:
     if not exchanging():
         return provider_key
     now = time.time()
-    if now < _renew_at and _token and now < _expires_at:  # a retry pause never outlasts it
+    retry_for_warning = _renew_warn_pending and public_diagnostics()
+    if now < _renew_at and _token and now < _expires_at and not retry_for_warning:  # a retry pause never outlasts it
         return _token
     async with _lock:
-        if time.time() >= _renew_at:  # 0 at first: the first call renews
+        if time.time() >= _renew_at or (_renew_warn_pending and public_diagnostics()):  # 0 at first: the first call renews
             await _renew()
     if not _token or time.time() >= _expires_at:
         raise GatewayUnavailable("the inference gateway's token could not be renewed")
@@ -166,7 +169,7 @@ async def bearer(provider_key: str, url: str) -> str:
 
 
 async def _renew() -> None:
-    global _token, _expires_at, _renew_at
+    global _token, _expires_at, _renew_at, _renew_warn_pending
     from server.clients._http import get_model_client as http
 
     try:
@@ -205,12 +208,17 @@ async def _renew() -> None:
         LoomServerError,
     ) as e:
         # The gateway's status and error code, never a token.
-        log.warning("inference gateway token exchange failed: %s", e)
+        if public_diagnostics():
+            log.warning("inference gateway token exchange failed: %s", e)
+            _renew_warn_pending = False
+        else:
+            _renew_warn_pending = True
         _renew_at = time.time() + _RETRY_S  # the token in hand serves until it runs out
         return
     now = time.time()
     _token, _expires_at = token, now + life
     _renew_at = _expires_at - min(_RENEW_BEFORE_S, life / 2)
+    _renew_warn_pending = False
 
 
 async def _workload_bearer() -> str:
@@ -218,11 +226,22 @@ async def _workload_bearer() -> str:
     passed or the gateway answered 401 to it. A failed read serves the token in
     hand, tried again a minute later; with none in hand the call is an outage,
     and the next call reads again."""
-    global _file_token, _file_token_before, _file_read_at, _file_refused
-    if _file_token and not _file_refused and time.monotonic() - _file_read_at < _REREAD_S:
+    global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_pending
+    retry_for_warning = _file_warn_pending and public_diagnostics()
+    if (
+        _file_token
+        and not _file_refused
+        and time.monotonic() - _file_read_at < _REREAD_S
+        and not retry_for_warning
+    ):
         return _file_token
     async with _lock:
-        if not _file_token or _file_refused or time.monotonic() - _file_read_at >= _REREAD_S:
+        if (
+            not _file_token
+            or _file_refused
+            or time.monotonic() - _file_read_at >= _REREAD_S
+            or (_file_warn_pending and public_diagnostics())
+        ):
             try:
                 text = await asyncio.to_thread(
                     Path(settings.inference_workload_token_file).read_text
@@ -233,7 +252,13 @@ async def _workload_bearer() -> str:
                     _file_token_before, _file_token = _file_token, text.strip()
             except (OSError, ValueError) as e:
                 # Its error, never the token.
-                log.warning("inference workload token file could not be read: %s", e)
+                if public_diagnostics():
+                    log.warning("inference workload token file could not be read: %s", e)
+                    _file_warn_pending = False
+                else:
+                    _file_warn_pending = True
+            else:
+                _file_warn_pending = False
             _file_read_at, _file_refused = time.monotonic(), False
     if not _file_token:
         raise GatewayUnavailable("the inference workload token file could not be read")
@@ -531,9 +556,10 @@ def _error_code(r: httpx.Response) -> str:
 
 
 def _reset_for_tests() -> None:
-    global _token, _expires_at, _renew_at
-    global _file_token, _file_token_before, _file_read_at, _file_refused
-    _token, _expires_at, _renew_at = "", 0.0, 0.0
+    global _token, _expires_at, _renew_at, _renew_warn_pending
+    global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_pending
+    _token, _expires_at, _renew_at, _renew_warn_pending = "", 0.0, 0.0, False
     _file_token, _file_token_before, _file_read_at, _file_refused = "", "", 0.0, False
+    _file_warn_pending = False
     _held.clear()
     _logged_at.clear()
