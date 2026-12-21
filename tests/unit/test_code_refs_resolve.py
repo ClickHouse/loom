@@ -173,24 +173,24 @@ async def test_a_stored_ref_that_is_not_missing_is_kept_without_an_index_read(
         (
             "acme/billing:",
             "no_path",
-            "Not registered: code ref 1 `acme/billing:` names no file; write <repo>:<path>#<Symbol>.",
+            "Not registered: code ref 1 names no file; write <repo>:<path>#<Symbol>.",
         ),
         (
             "acme/billing:a:b.py",
             "colon_in_path",
-            "Not registered: code ref 1 `acme/billing:a:b.py`: a path cannot hold ':'; write "
+            "Not registered: code ref 1: a path cannot hold ':'; write "
             "<repo>:<path>#<Symbol>, with ':' only after the repository.",
         ),
         (
             "a.py#X#Y",
             "hash_in_symbol",
-            "Not registered: code ref 1 `a.py#X#Y`: a symbol cannot hold '#'; write one '#', "
+            "Not registered: code ref 1: a symbol cannot hold '#'; write one '#', "
             "before the symbol.",
         ),
         (
             "acme/billing:../x.py",
             "path_escape",
-            "Not registered: code ref 1 `acme/billing:../x.py`: the path leaves the repository; "
+            "Not registered: code ref 1: the path leaves the repository; "
             "write it from the repository root, without '..' or a leading '/'.",
         ),
     ],
@@ -211,8 +211,8 @@ async def test_the_first_refusal_by_position_is_raised(world: World) -> None:
 async def test_an_index_refusal_names_the_ref_the_reason_and_the_remedy(world: World) -> None:
     error = await _refused("acme/billing:gone.py#X")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:gone.py#X`: gone.py is not in acme/billing "
-        "at 3f2a9c1e0b7d; write the path from the repository root."
+        "Not registered: code ref 1: 'gone.py' is not in 'acme/billing' at 3f2a9c1e0b7d; "
+        "write the path from the repository root."
     )
     assert error.extra == {
         "reason": "ref_path_missing",
@@ -226,7 +226,7 @@ async def test_an_index_refusal_names_the_ref_the_reason_and_the_remedy(world: W
     world.heads.clear()
     error = await _refused("acme/billing:models/customer.py")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:models/customer.py`: acme/billing is "
+        "Not registered: code ref 1: 'acme/billing' is "
         "configured but not indexed yet; it can be referenced once its first index finishes "
         "(`loom code backfill` starts one)."
     )
@@ -236,8 +236,8 @@ async def test_an_index_refusal_names_the_ref_the_reason_and_the_remedy(world: W
 async def test_a_symbol_not_found_lists_the_closest_names_read_only_then(world: World) -> None:
     error = await _refused("acme/billing:models/customer.py#Custmer")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:models/customer.py#Custmer`: no Custmer in "
-        "models/customer.py; it defines Customer, Customers, save, close, Account."
+        "Not registered: code ref 1: no 'Custmer' in "
+        "'models/customer.py'; it defines Customer, Customers, save, close, Account."
     )
     assert error.extra["names"] == ["Customer", "Customers", "save", "close", "Account"]
     assert world.reads.count("names") == 1
@@ -255,17 +255,17 @@ async def test_a_file_the_index_holds_no_symbol_of_says_to_refer_to_the_file(
     monkeypatch.setattr(memory_links, "names_in_file", none)
     error = await _refused("acme/billing:models/empty.py#X")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:models/empty.py#X`: no X in models/empty.py; "
-        "the index holds no symbol in it; refer to the file alone "
-        "(acme/billing:models/empty.py)."
+        "Not registered: code ref 1: no 'X' in 'models/empty.py'; "
+        "the index holds no symbol in it; refer to the file alone as "
+        "'acme/billing:models/empty.py'."
     )
 
 
 async def test_a_bare_name_of_several_symbols_asks_for_the_qualified_name(world: World) -> None:
     error = await _refused("acme/billing:models/customer.py#save")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:models/customer.py#save`: save names 2 "
-        "symbols in models/customer.py (Customer.save, Account.save); write the qualified name."
+        "Not registered: code ref 1: 'save' names 2 "
+        "symbols in 'models/customer.py' (Customer.save, Account.save); write the qualified name."
     )
     assert error.extra["names"] == ["Customer.save", "Account.save"]
 
@@ -280,10 +280,10 @@ async def test_a_ref_without_a_repository_reads_the_same_whatever_the_caller_can
     if case == "one unreadable":
         world.readable = set()
     error = await _refused("models/customer.py")
-    listed = "; repositories you can read here: acme/web" if case == "several" else ""
+    listed = "; repositories you can read here: 'acme/web'" if case == "several" else ""
     assert error.message == (
-        "Not registered: code ref 1 `models/customer.py` names no repository; write it as "
-        f"<owner/name>:models/customer.py{listed}."
+        "Not registered: code ref 1 names no repository; write it as "
+        f"'<owner/name>:models/customer.py'{listed}."
     )
     assert error.extra["readable"] == (["acme/web"] if case == "several" else [])
 
@@ -315,7 +315,7 @@ async def test_an_unreadable_repository_answers_as_an_unknown_one(world: World) 
     unknown = await _refused("acme/nothing:x.py")
     assert hidden.message.replace("acme/web", "R") == unknown.message.replace("acme/nothing", "R")
     assert hidden.message == (
-        "Not registered: code ref 1 `acme/web:x.py`: no repository acme/web that you can read; "
+        "Not registered: code ref 1: no repository 'acme/web' that you can read; "
         "add it with code.repo.add (Add repository on the Repositories page), or ask an admin "
         "of its code namespace for viewer."
     )
@@ -337,7 +337,7 @@ async def test_a_bare_owner_name_two_repositories_share(world: World) -> None:
     world.readable = {BILLING.repo_id, FORK.repo_id}
     error = await _refused("acme/billing:models/customer.py")
     assert error.message == (
-        "Not registered: code ref 1 `acme/billing:models/customer.py`: acme/billing names 2 "
+        "Not registered: code ref 1: 'acme/billing' names 2 "
         f"repositories you can read; write one by id: repo:{B} (github.com/acme/billing), "
         f"repo:{FORK.repo_id} (git.example.com/acme/billing)."
     )
@@ -361,3 +361,25 @@ async def test_readable_repo_ids_fails_closed(world: World) -> None:
     world.readable = {BILLING.repo_id}
     ids = await code_refs.readable_repo_ids("acme", [BILLING.repo_id, WEB.repo_id, "dddddddddd"])
     assert ids == frozenset({BILLING.repo_id})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://alice:s3cret@github.com/acme/nothing:x.py",
+        "https://alice:s3cret@github.com/acme/nothing?x=1:x.py",
+        "/srv/repos/billing:x.py",
+        "acme/bill\x1bing:x.py",
+        "acme/billing:gone\x07.py",
+        "acme/billing:models/customer.py#Cus\u202etomer",
+    ],
+)
+async def test_a_refusal_names_the_ref_by_position_and_quotes_what_it_sent(
+    world: World, text: str
+) -> None:
+    # The call ledger keeps the message: no credential, no local path, nothing unseen.
+    error = await _refused(text)
+    assert "s3cret" not in error.message + str(error.extra.get("repo"))
+    assert "/srv/repos" not in error.message + str(error.extra.get("repo"))
+    assert not any(c in error.message for c in "\x1b\x07\u202e")
+    assert error.extra["text"] == text
