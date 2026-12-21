@@ -16,11 +16,11 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `answer_chars` | `int \| None` | `None` | About how many characters the answer should be: a hint the model is told, never a cut. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
 | `history` | `list[AssistantMessage]` | *(computed)* | Earlier turns of the conversation, oldest first, at most 50; empty by default. |
+| `answer_chars` | `int \| None` | `None` | About how many characters the answer should be: a hint the model is told, never a cut. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

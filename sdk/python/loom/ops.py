@@ -8568,11 +8568,11 @@ class ConnectedAgent(TypedDict, total=False):
 
 
 class AssistantAskInput(TypedDict, total=False):
-    answer_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8582,11 +8582,11 @@ class AssistantMessage(TypedDict, total=False):
 
 
 class AssistantAskBody(TypedDict, total=False):
-    answer_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

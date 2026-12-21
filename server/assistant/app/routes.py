@@ -256,11 +256,20 @@ def _sli() -> tuple[str, int]:
 
 class _Held:
     """What one admitted answer holds until its response ends: its answer slot in this
-    web process (`runtime.Ticket`), one of the org's held slots, and its row."""
+    web process (`runtime.Ticket`), one of the org's held slots, and its row. The answer
+    carries the row's request id and the `loom` keys this build does not read."""
 
-    def __init__(self, ticket: runtime.Ticket, row: _Row, slots: contextlib.ExitStack) -> None:
+    def __init__(
+        self,
+        ticket: runtime.Ticket,
+        row: _Row,
+        slots: contextlib.ExitStack,
+        ignored_args: list[str],
+    ) -> None:
         self.ticket, self.row, self.slots = ticket, row, slots
-        self.answer = runtime.Answer(mirrored=ticket.mirrored)
+        self.answer = runtime.Answer(
+            mirrored=ticket.mirrored, request_id=row.request_id, ignored_args=ignored_args
+        )
         self.finished = False  # the stream reached its end, or its error event
 
     def close(self, error: BaseException | None) -> None:
@@ -429,9 +438,7 @@ async def chat_completions(request: Request) -> Any:
         # INTERNAL_ERROR as the op transport records it, or HTTP_499 for a cancellation.
         row.write(e)
         _raise_failure(e, row.request_id)
-    held = _Held(ticket, row, slots)
-    held.answer.request_id = row.request_id
-    held.answer.ignored_args = ignored
+    held = _Held(ticket, row, slots, ignored)
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"

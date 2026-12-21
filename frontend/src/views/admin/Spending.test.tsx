@@ -941,7 +941,10 @@ describe("Spending by turn, run and session", () => {
         .getAllByRole("columnheader")
         .map((h) => h.textContent);
       expect(headers).toEqual(["Started", "Turn", "Calls", "$"]);
-      expect(within(table).getByText("t-alpha").closest("tr")).toHaveTextContent("1 empty · first evidence 450 ms");
+      const row = (text: string) => within(table).getByText(text).closest("tr") as HTMLElement;
+      expect(row("t-alpha")).toHaveTextContent("1 empty · first evidence 450 ms · 4.2k cache read · Loom 120 ms");
+      // A server that sums no cache reads leaves the figure out rather than saying 0.
+      expect(row("undeclared")).toHaveTextContent("first evidence — ms · Loom 120 ms");
       // The search sits under the toolbar, which holds the breakdown alone and so is no search.
       expect(screen.getByRole("textbox", { name: "Find a turn" })).toBeInTheDocument();
       expect(document.querySelector("search")).toBeNull();

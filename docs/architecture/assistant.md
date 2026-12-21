@@ -276,9 +276,11 @@ The cost is the answer's model turns priced from their reported usage, plus its 
 calls' costs as their receipts observed them, plus every estimate: the reservation of a
 tool send that reported no usage. A model turn that reports no usage fails its answer, so
 no completion holds one. Its status is `estimated` when an estimate is in it and
-`reported` when none is. It is `unknown`, with `cost_usd` null, when the route has no
-verified price or the sum is not finite: an unknown cost is never 0. It is not the
-ceiling's figure, which counts a reported send at its reservation when that is larger.
+`reported` when none is. It is `unknown`, with `cost_usd` null, when the answer's route
+had no verified price when it started or the sum is not finite: an unknown cost is
+never 0. The route and its model are fixed when the answer starts, so a live change of
+`assistant_model` or of the price reference applies from the next answer. The cost is not
+the ceiling's figure, which counts a reported send at its reservation when that is larger.
 `usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
 `out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` sums
 them as `cache_read_tokens` and `cache_write_tokens`, plus the prompt-cache tokens of the

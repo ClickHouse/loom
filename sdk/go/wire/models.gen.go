@@ -427,11 +427,11 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
 	Org            string              `json:"org"`
 	Namespace      string              `json:"namespace"`
 	Question       string              `json:"question"`
 	History        *[]AssistantMessage `json:"history,omitempty"`
+	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
 	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 

@@ -87,14 +87,14 @@ export interface AssistantMessage {
 }
 
 export interface AssistantAskInput {
-  /** About how many characters the answer should be: a hint the model is told, never a cut. Counted in characters, not bytes; none by default. */
-  answer_chars?: number | null;
   org: string;
   namespace: string;
   /** The question about this namespace, answered as the caller, at most 20,000 characters. */
   question: string;
   /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
   history?: AssistantMessage[];
+  /** About how many characters the answer should be: a hint the model is told, never a cut. Counted in characters, not bytes; none by default. */
+  answer_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 

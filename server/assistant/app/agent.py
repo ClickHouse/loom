@@ -53,6 +53,11 @@ class State:
     reasoning_known: bool = True
     # The `perf_counter()` the answer started at, once its slot was taken.
     started: float = 0.0
+    # The model the answer runs on, and whether its price was verified, both fixed when
+    # its loop starts: a live change of the model or its price reference applies from the
+    # next answer's completion.
+    model: str = ""
+    price_verified: bool = False
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
@@ -358,6 +363,7 @@ async def run(
     # One definition for the whole answer: its tool messages are shaped for its route,
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
+    state.model, state.price_verified = definition.model, definition.has_verified_price()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     # The prefix every answer shares, which the provider caches: the tools, then the system
     # block of instructions alone. What differs per caller or question follows it, so the

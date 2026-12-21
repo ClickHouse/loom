@@ -771,6 +771,7 @@ function turnDetail(r: CostRow): string {
   return [
     `${r.calls_empty ?? 0} empty`,
     `first evidence ${ms(r.first_evidence_ms)} ms`,
+    r.cache_read_tokens != null && `${fmt(r.cache_read_tokens)} cache read`,
     `Loom ${ms(r.loom_ms)} ms`,
     `provider wait ${ms(r.provider_wait_ms)} ms`,
     `${fmt(r.response_tokens ?? 0)} response tokens (estimated)`,

@@ -43,7 +43,7 @@ class AskOptions(BaseModel):
     )
 
 
-class AssistantAskInput(AskOptions, PerItemInput):
+class _AskFields(PerItemInput):
     org: str
     namespace: str
     question: str = Field(
@@ -62,6 +62,12 @@ class AssistantAskInput(AskOptions, PerItemInput):
             "Loom stores none."
         ),
     )
+
+
+# Pydantic lists the fields of the last base first: the question and its history, then
+# the options, so every option follows the fields a caller must fill.
+class AssistantAskInput(AskOptions, _AskFields):
+    pass
 
 
 class AssistantCitation(BaseModel):

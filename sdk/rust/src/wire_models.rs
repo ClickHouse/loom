@@ -12487,12 +12487,6 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub answer_chars: Option<Option<Integer>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -12514,26 +12508,24 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub answer_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
     pub fn new(question: impl Into<String>) -> Self {
         Self {
-            answer_chars: None,
             org: None,
             namespace: None,
             question: question.into(),
             history: None,
+            answer_chars: None,
             include_per_item: None,
         }
-    }
-    pub fn answer_chars(mut self, answer_chars: impl Into<Integer>) -> Self {
-        self.answer_chars = Some(Some(answer_chars.into()));
-        self
-    }
-    pub fn answer_chars_null(mut self) -> Self {
-        self.answer_chars = Some(None);
-        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -12545,6 +12537,14 @@ impl AssistantAskInput {
     }
     pub fn history(mut self, history: Vec<AssistantMessage>) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn answer_chars(mut self, answer_chars: impl Into<Integer>) -> Self {
+        self.answer_chars = Some(Some(answer_chars.into()));
+        self
+    }
+    pub fn answer_chars_null(mut self) -> Self {
+        self.answer_chars = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

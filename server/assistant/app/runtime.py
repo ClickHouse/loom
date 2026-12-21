@@ -647,7 +647,7 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
         if live:
             yield _event("loom.text_done", answer.run_id)
         yield await _checked(ticket, answer)
-        done = completion.build(answer, model=service.current_definition().model)
+        done = completion.build(answer)
         answer.completion = done
         metrics.record_assistant_cost_status(done.cost_status)
         log.debug(

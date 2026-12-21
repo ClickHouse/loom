@@ -116,12 +116,17 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
         raise AssistantUpstreamError("the citation check could not run", reason="model_failed")
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
-    answer, events = run_answer(monkeypatch, "hi", turns=["Deploys freeze on Fridays."])
+    work = request_work.begin()
+    ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer", work=work)
+    turns = ["Deploys freeze on Fridays."]
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, ticket=ticket)
     assert events[-1]["error"]["reason"] == "model_failed"
     assert not [e for e in events if isinstance(e, dict) and e.get("object") == "loom.done"]
     assert "[DONE]" not in events and answer.completion is None
-    facts = ledger_facts.facts(answer.state, searched=[], coverage=None)
-    assert "cost_status" not in facts and "outcome" not in facts
+    # The row holds the answer's facts, and none of an answer that ended.
+    columns = request_work_columns(work)
+    assert columns["out_cache_read_tokens"] == "0"
+    assert "out_cost_status" not in columns and "out_outcome" not in columns
 
 
 # ---- cost
@@ -161,17 +166,30 @@ def test_an_all_reported_answer_costs_its_turns_as_priced_plus_its_tools_receipt
     assert state.spent > state.model_cost_usd + tool and reserved[0] > tool
 
 
-def test_a_cost_is_unknown_without_a_verified_price_or_a_finite_sum(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "assistant_provider", "fake")
-    monkeypatch.setattr(settings, "assistant_price_model", "")
-    state = agent.State(model_cost_usd=0.01)
+def test_a_cost_is_unknown_without_a_verified_price_or_a_finite_sum() -> None:
+    state = agent.State(model_cost_usd=0.01, price_verified=True)
     assert completion.cost(state) == (0.01, "reported")
     state.receipts.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
     assert completion.cost(state) == (None, "unknown")
-    monkeypatch.setattr(service.Definition, "has_verified_price", lambda _self: False)
     assert completion.cost(agent.State(model_cost_usd=0.01)) == (None, "unknown")
+
+
+def test_a_live_route_change_leaves_a_running_answer_its_own_model_and_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The completion names the model that answered and the price check its loop started
+    under, not the route the settings name when it ends."""
+
+    def switched(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        monkeypatch.setattr(settings, "assistant_provider", "openai")
+        monkeypatch.setattr(settings, "assistant_model", "unpriced-1")
+        return {"results": []}
+
+    turns = [Turn(calls=[(SEARCH, {"query": "q"})]), ABSTAIN]
+    _, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=switched)
+    assert not service.current_definition().has_verified_price()
+    got = AssistantCompletion.model_validate(_done(events)["completion"])
+    assert (got.model, got.cost_usd, got.cost_status) == ("fake-echo-1", 0.0, "reported")
 
 
 def test_an_unknown_cost_is_never_a_number() -> None:
