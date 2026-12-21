@@ -458,7 +458,7 @@ def test_calls_json_sends_the_calls_as_written_in_one_request(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = [
-        {"id": "a", "op": ADDRESS, "params": {"service": "checkout"}, "reduce": {"top": 5}},
+        {"id": "a", "op": ADDRESS, "params": {"service": "checkout"}, "fields": ["service"]},
         {"id": "b", "op": ADDRESS, "params": {}, "estimate_only": True},
     ]
     estimated = _call(id="b", columns=None, rows=None, row_count=0)
@@ -563,6 +563,20 @@ def test_a_refusal_prints_the_servers_words_and_with_json_its_detail(
     assert code == 1 and json.loads(out)["code"] == "AUTH_INSUFFICIENT"
 
 
+def test_a_validation_refusal_names_each_field_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    errors = [{"loc": ["port"], "msg": "Input should be less than or equal to 65535"}]
+    detail = {"code": "VALIDATION_FAILED", "message": "Input validation failed", "errors": errors}
+    wired(ScriptedServer(live_source_add=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "add", "port:=99999")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live source add: VALIDATION_FAILED: Input validation failed",
+        "  port: Input should be less than or equal to 65535",
+    ]
+
+
 # ---- the wire names and the surfaces ----
 
 
@@ -602,11 +616,11 @@ def test_field_names_match_the_generated_ops() -> None:
     assert {"address", "probe_state"} <= _keys("LiveOperationCard")
     assert live.CALLS_FIELD in _body("live.query") and live.MAX_AGE_FIELD in _body("live.query")
     assert live.CALLS_FIELD in _output("live.query")
-    assert {"op", "params", "estimate_only"} <= _keys("LiveCallIn")
+    assert {"op", "params", "estimate_only", "max_rows", "format"} <= _keys("LiveCallIn")
     result = {"id", "status", "reason", "rewrite", "retry_after_s", "columns", "rows", "hint"}
-    assert result | {"estimate", "row_count", "rows_total_at_least", "truncated"} <= _keys(
-        "LiveCallResult"
-    )
+    read = {"estimate", "row_count", "rows_total_at_least", "truncated", "constants", "cut"}
+    assert result | read <= _keys("LiveCallResult")
+    assert "reason" in _keys("Cut")
     estimate = {"rows", "marks", "parts", "ceiling", "estimable", "counts_withheld"}
     assert estimate <= _keys("LiveCallEstimate")
     assert live.ROWS_FIELD in _output("live.source.list")

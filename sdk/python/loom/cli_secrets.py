@@ -3,13 +3,13 @@ input or a named environment variable, never from an argument: an argument stays
 shell history and in the process list, where any user of the machine reads it.
 
 `add_secret_options` declares `--<what>-file PATH` (`-` reads standard input) and
-`--<what>-env NAME`, and a `--<what>` option that refuses with exit 2 before anything is
-sent. `read_secret` reads the one given. A field token that would carry the secret
-(`credential=…`) and a leftover argument that might be it are refused before any token is
-typed (`leftover_refusal`, which `loom.cli` asks). No message names the value: a refusal
-and every `SecretError` name the option and not its argument, which may be the value
-given in place of a name, and a decoding error is raised without its cause, which holds
-the bytes.
+`--<what>-env NAME` on a `SecretParser`, and a `--<what>` option that refuses with exit 2
+before anything is sent. `read_secret` reads the one given. A field token that would carry
+the secret (`credential=…`) and a leftover argument that might be it are refused before
+any token is typed (`leftover_refusal`, which `loom.cli` asks), and so is an argument
+argparse itself refuses. No message names the value: a refusal and every `SecretError`
+name the option and not its argument, which may be the value given in place of a name, and
+a decoding error is raised without its cause, which holds the bytes.
 """
 
 from __future__ import annotations
@@ -19,12 +19,17 @@ import os
 import re
 import sys
 from collections.abc import Collection, Sequence
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 # The longest secret read, in bytes; a longer one is refused before it is decoded.
 SECRET_MAX_BYTES: Final = 65_536
 # A field token's name: its first segment is a body field, a later one a key inside it.
 _FIELD_TOKEN: Final = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\.[^.=]+)*:?=")
+# argparse's errors that name options and nothing else; any other may quote an argument.
+_OPTIONS_ONLY: Final = re.compile(
+    r"the following arguments are required: [-\w/, ]+"
+    r"|argument [-\w/]+: (?:expected one argument|not allowed with argument [-\w/]+)"
+)
 
 
 class SecretError(ValueError):
@@ -54,6 +59,21 @@ def stray_refusal(command: str, op: str, what: str) -> str:
     )
 
 
+class SecretParser(argparse.ArgumentParser):
+    """The parser of a command that may read a secret. argparse words some errors with the
+    argument it refuses, such as `--json=<value>` for an option that takes no value, and
+    that argument may be the secret: once `add_secret_options` declares one, every error
+    but one that names options alone gets `stray_refusal` instead. A parser that declares
+    no secret keeps argparse's words."""
+
+    def error(self, message: str) -> NoReturn:
+        secret = self.get_default("secret_fields")
+        if secret and not _OPTIONS_ONLY.fullmatch(message):
+            command = self.get_default("command") or self.prog
+            self.exit(2, stray_refusal(command, self.get_default("tokens_op"), secret[0]) + "\n")
+        super().error(message)
+
+
 class _RefuseInline(argparse.Action):
     """`--<what>`, with or without a value: exit 2 with the refusal, the value unread."""
 
@@ -76,12 +96,13 @@ class _RefuseInline(argparse.Action):
         parser.exit(2, refusal(command, self.what) + "\n")
 
 
-def add_secret_options(p: argparse.ArgumentParser, *, what: str) -> None:
+def add_secret_options(p: SecretParser, *, what: str) -> None:
     """`--<what>-file PATH|-` and `--<what>-env NAME`, one or the other, and `--<what>`,
     which always refuses. The parser's `secret_fields` names `what`, so a field token of
-    that name is refused too, and its `stdin_options` names `--<what>-file`, so a field
-    token does not read the standard input it reads; the parser declares the op its tokens
-    belong to (`tokens_op`), whose fields a leftover argument is checked against."""
+    that name is refused too, as is an argument argparse refuses, and its `stdin_options`
+    names `--<what>-file`, so a field token does not read the standard input it reads; the
+    parser declares the op its tokens belong to (`tokens_op`), whose fields a leftover
+    argument is checked against."""
     given = p.add_mutually_exclusive_group()
     given.add_argument(
         f"--{what}-file",

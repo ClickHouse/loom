@@ -31,7 +31,7 @@ from loom.cli_curator import _line, _session_options
 from loom.cli_docs import docs_session, positive
 from loom.cli_output import THEN_RETRY, utc_minute
 from loom.cli_proposals import _age
-from loom.cli_secrets import add_secret_options, hint, read_secret, secret_given
+from loom.cli_secrets import SecretParser, add_secret_options, hint, read_secret, secret_given
 from loom.cli_source_rules import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, _say
 from loom.errors import LoomError, NotAppliedError
 
@@ -187,7 +187,7 @@ def add_parser(sub: Any) -> None:
         description=_SOURCE_HELP,
         formatter_class=_RAW,
     )
-    verbs = source.add_subparsers(dest="source_cmd", required=True)
+    verbs = source.add_subparsers(dest="source_cmd", required=True, parser_class=SecretParser)
     add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
     add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
     add_secret_options(add, what=CREDENTIAL_FIELD)
@@ -210,13 +210,14 @@ def add_parser(sub: Any) -> None:
     _add_query(cmds)
 
 
-def _verb(verbs: Any, verb: str, help_text: str, description: str) -> argparse.ArgumentParser:
+def _verb(verbs: Any, verb: str, help_text: str, description: str) -> SecretParser:
     """One `loom live source` subcommand with the options every one takes. `add` and
-    `rotate`, which read a credential, take no abbreviated option and no short one: argparse
-    refuses `--cred=…` or `-h…` by printing the argument whole, so such an argument is left
-    over and refused unshown. `add`, `rotate`, `set-spec` and `list` take field tokens."""
+    `rotate`, which read a credential, take no abbreviated option and no short one, so a
+    misspelt option or any `-h…` is left over and refused unshown, never read as another
+    option or as help; their parser refuses argparse's own errors unshown too. `add`,
+    `rotate`, `set-spec` and `list` take field tokens."""
     secret = verb in ("add", "rotate")
-    p: argparse.ArgumentParser = verbs.add_parser(
+    p: SecretParser = verbs.add_parser(
         verb,
         help=help_text,
         description=description,
@@ -674,10 +675,9 @@ async def _query(
             return _refused(args, QUERY_OP, {}, e)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-    code = EXIT_OK
+    code, titled = EXIT_OK, args.calls_json is not None
     for call in answer.get(CALLS_FIELD) or []:
         if isinstance(call, Mapping):
-            titled = args.calls_json is not None
             code |= _print_call(args.command, call, titled=titled, text=not args.json)
     return _settled(code, answer, list(top), stands=False)
 

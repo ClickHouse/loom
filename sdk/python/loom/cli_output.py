@@ -298,7 +298,8 @@ def refused_call(
     """A refused call of `op`, and 1. A server without the op (a 404 with no code) gets the
     line that says it does not serve it, `what` naming whether the call read or changed.
     Otherwise standard output gets, with --json, the error's code and the server's detail,
-    else `lines`; then standard error gets the server's words."""
+    else `lines`; then standard error gets the server's words and each field the refusal
+    names (`refused_lines`)."""
     if isinstance(e, NotFound) and not e.detail.get("code"):
         not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
         print(f"{command}: {not_served}", file=sys.stderr)
@@ -311,4 +312,6 @@ def refused_call(
     sys.stdout.flush()
     message = e.detail.get("message") or e
     print(f"{command}: {_escaped(e.code)}: {_escaped(message)}", file=sys.stderr)
+    for line in refused_lines(e.detail):
+        print(line, file=sys.stderr)
     return 1

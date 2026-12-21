@@ -98,6 +98,9 @@ ON_THE_COMMAND_LINE = [
     # Not split into short options: argparse would refuse `-h` printing the rest.
     [f"-h{CANARY}"],
     [f"-h={CANARY}"],
+    # A value given to an option that takes none: argparse's error would quote it.
+    [f"--json={CANARY}"],
+    [f"--help={CANARY}"],
 ]
 
 
@@ -270,6 +273,26 @@ def test_a_misspelt_field_or_option_exits_2_saying_it_may_be_the_credential(
     op = ADD if verb == "add" else ROTATE
     assert err == cli_secrets.stray_refusal(f"loom live source {verb}", op, "credential") + "\n"
     assert given not in err
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize(
+    ("given", "words"),
+    [
+        (["--credential-env", "LIVE_PW"], "the following arguments are required: --name"),
+        (
+            ["--name", "ev", "--credential-file"],
+            "argument --credential-file: expected one argument",
+        ),
+    ],
+)
+def test_an_error_that_names_options_alone_keeps_argparses_words(
+    wired: Wire, capsys: pytest.CaptureFixture[str], given: list[str], words: str
+) -> None:
+    server = wired(_server(_row()))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["live", "source", "rotate", "--org", "acme", *given])
+    assert e.value.code == 2 and words in capsys.readouterr().err
     assert server.bodies == {}
 
 
