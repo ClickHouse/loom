@@ -88,8 +88,8 @@ class ValidationError(LoomServerError):
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
     was written; `delegation.consent_link` with `field` `return_url` and `reason`
-    `link_too_long` for a return URL and client state that make a link longer than a
-    sign-in carries.
+    `link_too_long` for a `platform_user_hint`, return URL and client state that make a
+    link longer than a sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
@@ -451,8 +451,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     may run, and `no_read` for a caller that cannot read the namespace.
     `delegation.consent_link` and `delegation.grant` answer it with `reason:
     delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
-    and with `reason: delegation_not_registered` for a bot that is gone, disabled or not
-    registered with `delegation: consented`.
+    and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
+    registered with `delegation: consented`, or that no longer registers the link's return
+    URL.
     """
 
     code = "AUTH_INSUFFICIENT"

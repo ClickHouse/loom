@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 import time
@@ -644,32 +645,32 @@ def bot_from(
     }
 
 
-_MAX_REDIRECT_URIS = 10
-_MAX_URI_CHARS = 2048
-
-
 def _delegation_checked(
     delegation: str, redirect_uris: list[str], *, has_key: bool, platform_admin: bool
 ) -> list[str]:
     """The bot's redirect URIs, once each, when `delegation` and they make a bot that may
-    ask people for consent; ValueError otherwise."""
+    ask people for consent; ValueError otherwise. Each is an OAuth redirect URI
+    (`oauth.valid_redirect_uri`), https with no user name, short enough for a consent link
+    to carry (`consent.RETURN_URL_MAX`)."""
+    from server.auth import consent, oauth
+
     if delegation not in ("", "consented"):
         raise ValueError(f"delegation is consented, or none; got {quoted_name(delegation)}")
     uris = list(dict.fromkeys(u.strip() for u in redirect_uris))
-    if len(uris) > _MAX_REDIRECT_URIS:
-        raise ValueError(f"a bot has at most {_MAX_REDIRECT_URIS} redirect URIs")
+    if len(uris) > oauth.MAX_REDIRECT_URIS:
+        raise ValueError(f"a bot has at most {oauth.MAX_REDIRECT_URIS} redirect URIs")
     for uri in uris:
-        parts = urlsplit(uri)
-        if (
-            len(uri) > _MAX_URI_CHARS
-            or parts.scheme != "https"
-            or not parts.hostname
-            or "#" in uri
-            or "@" in parts.netloc
-        ):
+        if len(uri) > consent.RETURN_URL_MAX:
             raise ValueError(
-                f"a redirect URI is https, at most {_MAX_URI_CHARS} characters, with no "
-                f"fragment and no user name; got {quoted_name(uri)}"
+                f"a redirect URI is at most {consent.RETURN_URL_MAX} characters: a consent "
+                f"link carries it, the person's address and the bot's state in "
+                f"{consent.STATE_MAX}; got {quoted_name(uri)}"
+            )
+        parts = urlsplit(uri)
+        if not oauth.valid_redirect_uri(uri) or parts.scheme != "https" or "@" in parts.netloc:
+            raise ValueError(
+                "a redirect URI is https, with no fragment, no user name and no white space; "
+                f"got {quoted_name(uri)}"
             )
     if not delegation:
         if uris:
@@ -687,10 +688,17 @@ def _delegation_checked(
     return uris
 
 
-def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
-    """Refuse a replace that would leave unset a flag or attribute the saved bot carries:
-    the caller passes it again, or clears it on purpose (`clear_flags`)."""
-    dropped = bot_flags.dropped(bot_flags.from_row(existing), bot_flags.from_row(bot))
+def _refuse_dropping_flags(
+    existing: machines.Machine, bot: machines.Machine, *, active: bool
+) -> None:
+    """Refuse a save that would leave unset a flag or attribute the saved bot carries: the
+    caller passes it again, or clears it on purpose (`clear_flags`). A disabled bot created
+    again may leave its delegation and redirect URIs out: that is how one bot stops reading
+    as people."""
+    held = bot_flags.from_row(existing)
+    if not active:
+        held = dataclasses.replace(held, delegation="", redirect_uris=())
+    dropped = bot_flags.dropped(held, bot_flags.from_row(bot))
     if dropped:
         raise ValueError(
             f"replacing bot {bot['name']!r} would drop {', '.join(dropped)}; "
@@ -885,7 +893,7 @@ async def _save_checked(
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
             if existing is not None and not clear_flags:
-                _refuse_dropping_flags(existing, bot)
+                _refuse_dropping_flags(existing, bot, active=live is not None)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:

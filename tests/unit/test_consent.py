@@ -302,6 +302,27 @@ async def test_a_bot_that_does_not_read_as_people_opens_nothing(
         await consent.opened_by(link, person="ada", org="acme", verified_email="", now=_now())
 
 
+async def test_a_link_whose_return_url_the_bot_dropped_is_refused_and_left_unspent(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replace that drops a redirect URI leaves the links naming it out
+    approving, so the code and the bot's state go to a URI the bot no longer registers."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    moved = _bot(redirect_uris=["https://helpdesk.example.com/elsewhere"])
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=moved))
+    shown = AsyncMock(return_value=["support"])
+    link = consent.read_link(_link(), now=_now())
+    with pytest.raises(consent.BotNotConsented, match="return URL"):
+        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    assert store.rows == [] and not shown.await_count
+    # The link was not spent: once the bot registers the URI again, it approves.
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    assert len(store.rows) == 1
+
+
 # -- what the page offers -------------------------------------------------------------------
 
 
@@ -539,6 +560,6 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         with pytest.raises(ValidationError) as raised:
             await delegation.handle_consent_link(asked)
         assert raised.value.extra == {"field": "return_url", "reason": "link_too_long"}
-        assert raised.value.message.startswith("return_url, client_state:")
+        assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))

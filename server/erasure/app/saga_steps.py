@@ -514,8 +514,9 @@ async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
-    """Every consent a version of which names the namespace, whole: the set the person
-    approved has changed. Each live one revoked, then every version deleted."""
+    """The consents that name the namespace: one whose newest version names it revoked if
+    live, then every version deleted; one narrowed since, whose newest version no longer
+    names it, keeps that version, and only its older versions that name it are deleted."""
     from server.erasure.store.predicates import CONSENT_NS
 
     scope = namespace if isinstance(namespace, str) else list(namespace)
@@ -523,11 +524,13 @@ async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
-    """Every consent with a version `where` matches: each live one revoked first
-    (`consent.revoke`: its tokens refused, then its tombstone with the restrictive record),
-    then every version of each deleted, so no older version is served as the consent
-    again. A consent revoked already is left as it is, so a resumed saga writes nothing
-    twice."""
+    """The consents with a version `where` matches. One whose newest version matches too
+    is ended: revoked first when live (`consent.revoke`: its tokens refused, then its
+    tombstone with the restrictive record), then every version deleted, so no older
+    version is served as the consent again. One whose newest version does not match stays
+    as that version, and only its older versions that match are deleted. A consent revoked
+    already is left as it is, so a resumed saga writes nothing twice. Returns the rows
+    deleted."""
     from server.auth import consent
     from server.memory.app.provenance import writer_actor
 
@@ -536,12 +539,15 @@ async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
     await bounded_gather(
         CONSENT_REVOKE_CONCURRENCY,
         [
-            consent.revoke(org, cid, by=by, reason="erasure")
-            for cid, live in matched.items()
-            if live
+            consent.revoke(org, c.consent_id, by=by, reason="erasure")
+            for c in matched
+            if c.named and c.live
         ],
     )
-    return await principal_steps.delete_consents(org, matched)
+    ended = [c.consent_id for c in matched if c.named]
+    narrowed = {c.consent_id: c.version for c in matched if not c.named}
+    deleted = await principal_steps.delete_consents(org, ended)
+    return deleted + await principal_steps.delete_older_versions(org, where, params, narrowed)
 
 
 async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:

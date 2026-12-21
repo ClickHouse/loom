@@ -101,8 +101,9 @@ def _wrong_account(shown: str) -> Response:
 
 def _bot_gone(shown: str) -> Response:
     return _said(
-        "This bot cannot read as people",
-        "It is no longer registered to ask for consent here.",
+        "This bot cannot read as you from this link",
+        "It is no longer registered to ask for consent here, or no longer at the address "
+        "this link returns to. Ask the bot for a new link.",
         403,
         shown=shown,
     )
@@ -147,15 +148,12 @@ async def delegate(request: Request, state: str = "") -> Response:
         return await oauth.start_oidc_login(
             KIND, client_address(request), connection=connection, link=state, org=link.org
         )
-    hidden = "".join(
-        f'<input type="hidden" name="{k}" value="{html.escape(v)}">'
-        for k, v in {"state": state, "org": link.org}.items()
-    )
     return oauth.html_page(
         _TITLE,
         f"""<h2>Sign in to answer <b>{html.escape(link.bot)}</b></h2>
 <p>The bot asks to read Loom as you. Sign in to see what it would read.</p>
-<form method="post" action="{PATH}">{hidden}
+<form method="post" action="{PATH}">
+<input type="hidden" name="state" value="{html.escape(state)}">
 <input name="identifier" placeholder="email or namespace" autocomplete="username" required>
 <input name="password" type="password" placeholder="password"
        autocomplete="current-password" required>
@@ -166,8 +164,8 @@ async def delegate(request: Request, state: str = "") -> Response:
 
 @router.post(PATH)
 async def delegate_password(request: Request) -> Response:
-    """The password form's post: sign the person in to the link's org, then the
-    authorization page."""
+    """The password form's post: sign the person in to the org the signed link names,
+    then the authorization page."""
     from server.auth.login import (
         LoginThrottled,
         SignInUnavailable,
@@ -182,7 +180,7 @@ async def delegate_password(request: Request) -> Response:
     link = await _open(state)
     if isinstance(link, Response):
         return link
-    org = password_org(f.get("org", ""))
+    org = password_org(link.org)
     if refusal := await sso_only_refusal(org):
         return _said("Sign in with SSO", refusal + ".", 404)
     try:
@@ -202,8 +200,9 @@ async def delegate_password(request: Request) -> Response:
 
 
 def _person(identity: Any, now: datetime) -> AuthInfo:
-    """The person's claims as a first-party sign-in would carry them, with no token: what
-    `consent.offered` reads the person's view with."""
+    """The person's claims as a first-party sign-in would carry them, with no token: bound
+    as the caller, so `consent.offered` reads the person's view and the consent's journal
+    records name them."""
     subject, org, namespaces, roles = identity
     return AuthInfo(
         subject=subject,
@@ -283,7 +282,7 @@ async def consent_page(
 <p>It reads for you only what you can read yourself.</p>
 <p>Audiences: only you</p>
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
-<p>Loom sends your answer to <b>{html.escape(oauth._destination(link.return_url))}</b>.</p>
+<p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
 <form method="post" action="{PATH}/decide">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -314,8 +313,11 @@ async def decide(request: Request) -> Response:
         return link
     if f.get("decision") != "approve":
         try:
+            await consent.returning_bot(link)  # never an answer to a URI the bot dropped
             taken = await oauth.store.take_pending(tid)
-        except claims.Busy:
+        except consent.BotNotConsented:
+            return _bot_gone(shown)
+        except (BackendUnavailableError, claims.Busy):
             return _unrecorded(rid, shown)
         if taken is None:
             return expired

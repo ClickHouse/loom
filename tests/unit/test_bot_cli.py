@@ -69,7 +69,8 @@ class _Saved:
         self.ended: list[tuple[str, str]] = []
 
     async def get(self, name: str, *, active_only: bool = True) -> Any:
-        return self.bots.get(name)
+        row = self.bots.get(name)
+        return None if row is None or (active_only and not row.get("active", True)) else row
 
     async def save(self, m: Any, *, by: str, active: bool = True) -> None:
         self.writes.append(m)
@@ -379,6 +380,8 @@ def _consented(key: Path) -> argparse.Namespace:
         ({"redirect_uri": ["http://helpdesk.example.com/cb"]}, "a redirect URI is https"),
         ({"redirect_uri": [f"{_CALLBACK}#frag"]}, "no fragment"),
         ({"redirect_uri": ["https://user@helpdesk.example.com/cb"]}, "no user name"),
+        ({"redirect_uri": ["https://helpdesk.example.com/a b"]}, "no white space"),
+        ({"redirect_uri": [f"{_CALLBACK}?{'a' * 512}"]}, "at most 512 characters"),
         ({"delegation": ""}, "give it with delegation consented"),
         ({"platform_admin": True, "namespace_role": []}, "cannot read as a person"),
     ],
@@ -433,6 +436,17 @@ def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(
     assert bots._cmd_create(again) == 0
     assert saved.writes[0]["delegation"] == "consented"
     assert saved.writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
+
+
+def test_a_disabled_delegating_bot_is_created_again_without_delegation(saved, tmp_path) -> None:
+    """Fails when only retiring the name turns delegation off: the refusal of a replace
+    that leaves it out holds over the active bot alone."""
+    held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
+    held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
+    held |= {"active": False}
+    saved.bots["triage"] = held
+    assert bots._cmd_create(_args(tmp_path / "bot.pem")) == 0
+    assert (saved.writes[0]["delegation"], saved.writes[0]["redirect_uris"]) == ("", [])
 
 
 def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> None:

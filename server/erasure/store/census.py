@@ -607,8 +607,9 @@ _CENSUS: tuple[Substrate, ...] = (
         sequential=True,
     ),
     # Who let which bot read as them, on which namespaces: identifiers, no memory content.
-    # Each live consent is revoked first, then every version deleted; a namespace erasure
-    # deletes every consent that names the namespace, since the set approved has changed.
+    # A consent whose newest version is in the scope is revoked first when live, then every
+    # version deleted; one narrowed out of a namespace since keeps its newest version, and
+    # only its older versions that name the namespace are deleted.
     Substrate(
         "loom.delegation_consents",
         CONSENT_PERSON,

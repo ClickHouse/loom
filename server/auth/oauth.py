@@ -308,7 +308,7 @@ async def prm_metadata(request: Request) -> JSONResponse:
     return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
-_MAX_REDIRECT_URIS = 10
+MAX_REDIRECT_URIS = 10
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
@@ -316,7 +316,7 @@ _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "abo
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _destination(redirect_uri: str) -> str:
+def destination(redirect_uri: str) -> str:
     """Where an authorization goes, as a consent page names it: the host, or
     the app scheme of a native client."""
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
@@ -388,7 +388,7 @@ async def register(request: Request) -> JSONResponse:
     redirect_uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if (
         not isinstance(redirect_uris, list)
-        or not 0 < len(redirect_uris) <= _MAX_REDIRECT_URIS
+        or not 0 < len(redirect_uris) <= MAX_REDIRECT_URIS
         or not all(isinstance(u, str) and valid_redirect_uri(u) for u in redirect_uris)
     ):
         raise OAuthError(
@@ -469,7 +469,7 @@ async def authorize_form(
     client_name = html.escape(client["client_name"])
     # Dynamic registration lets anyone name a client anything, so the page
     # also says where the authorization goes — the part a phisher cannot fake.
-    destination = html.escape(_destination(redirect_uri))
+    sent_to = html.escape(destination(redirect_uri))
     # Carry the OAuth params through the consent POST as hidden fields.
     hidden = "".join(
         f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
@@ -487,7 +487,7 @@ async def authorize_form(
         "Connect Loom",
         f"""<h2>Connect <b>{client_name}</b> to Loom</h2>
 <p>Sign in to authorize this client to access your memories.
-After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
+After you sign in, Loom sends the authorization to <b>{sent_to}</b>.</p>
 <form method="post" action="/oauth/authorize">{hidden}{org_field()}
 <input name="identifier" placeholder="email or namespace"
        autocomplete="username" required>
@@ -1592,13 +1592,13 @@ async def _connect_consent(
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
-    destination = _destination(pending["redirect_uri"])
+    sent_to = destination(pending["redirect_uri"])
     return html_page(
         "Connect Loom",
         f"""<h2>Connect <b>{html.escape(client["client_name"])}</b> to Loom?</h2>
 <p>Signed in as <b>{html.escape(subject)}</b> ({html.escape(org)}).</p>
 <p>Approving lets this client read and write your memories. Loom sends the
-authorization to <b>{html.escape(destination)}</b>.</p>
+authorization to <b>{html.escape(sent_to)}</b>.</p>
 <form method="post" action="/oauth/authorize/approve">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
