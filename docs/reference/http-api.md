@@ -498,16 +498,17 @@ error's kind only; the full text is in the server log.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.
-- A `builtin:local` rerank that scores fewer of its candidates than it read is listed as
+- A `builtin:local` rerank that scores fewer than the candidates it reads (the first 30,
+  or all of them when there are fewer) is listed as
   `rerank:local: partly_reranked (first K of N scored)` when its rerank timeout or a
   fixed cut set its end: a `code.search` fan-out's own timeout, the wall budget of
   memory search's re-read and retry, an assistant answer's end. In `code.search`, a head
   whose end its request's `deadline_ms` set is the budget working, named in
-  `partial_reason` and not listed. One request deadline's is listed all the same: the
-  share of a `context.pack`'s `deadline_ms` its sections get, when it shortens the
-  memories section's head, since memory search has no `partial` to name it in and the
-  section finishes, so nothing else would say the head is short. Either answer is kept
-  out of caches.
+  `partial_reason` and not listed. A head one request deadline shortened is still
+  listed: the share of a `context.pack`'s `deadline_ms` its sections get, when it
+  shortens the memories section's head, since memory search has no `partial` to name it
+  in and the section finishes, so nothing else would say the head is short. Either
+  answer is kept out of caches.
 - `answer: nesting_cut` marks an answer nested deeper than the encoder writes: every array
   and object below level 116 of the answer (the answer object is level 1) is served as
   `null`. Only a value stored without the [nesting bound](#request) is that deep. The

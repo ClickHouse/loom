@@ -1071,16 +1071,16 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     `code.search`, when its `deadline_ms` set the end, `partial_reason` names
     `rerank scored no candidate in the time left` instead. None of these counts a
     provider failure. A search whose earlier stages or fixed cut left it less time than
-    its first candidate takes at the rate starts all the same. When its caller cuts the search before the
-    inference ends (a `code.search` stage or fan-out, a `context.pack` section, memory
-    search's re-read and retry, an assistant tool call), the caller stops waiting with
-    no provider failure, and the inference runs on and holds the slot until it ends. A
-    search that finds the slot taken and fits none, before its wait or after it, keeps
-    its order as `busy`. It starts no inference, which would run past its end and hold
-    the slot from the next search. Before the wait, what is left counts from when the
-    running inference should end, so a search that would fit were the running inference
-    faster can still keep its order. Waiting on that chance, it would keep other
-    searches from the wait.
+    its first candidate takes at the rate starts all the same. When its caller cuts the
+    search before the inference ends (a `code.search` stage or fan-out, a `context.pack`
+    section, memory search's re-read and retry, an assistant tool call), the caller
+    stops waiting with no provider failure, and the inference runs on and holds the slot
+    until it ends. A search that finds the slot taken and fits none, before its wait or
+    after it, keeps its order as `busy`. It starts no inference, which would run past
+    its end and hold the slot from the next search. Before the wait, what is left counts
+    from when the running inference should end, so a search that would fit were the
+    running inference faster can still keep its order. Waiting on that chance, it would
+    keep other searches from the wait.
   - **The stop.** An inference can run slower than the last rate, as on denser text or a
     busier CPU, or have no rate, as the first after a load does. It stops between
     batches before one that would end later than 50 ms before its end, priced at the
