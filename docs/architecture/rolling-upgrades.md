@@ -13297,7 +13297,7 @@ in ClickHouse as before.
      `tests/unit/test_entity_records_store.py` check the gates; the mixed-version gate does
      not check this rule.
 
-604. **A person's consent to a bot reading as them** (`326_delegation_consents.sql`;
+606. **A person's consent to a bot reading as them** (`326_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers
      `delegation.consent_link` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
