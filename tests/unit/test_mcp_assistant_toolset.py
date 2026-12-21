@@ -16,7 +16,9 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.auth.jwt import AuthorizationClaims
 from server.core import request_work
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
@@ -411,6 +413,19 @@ def test_an_assistant_call_through_the_call_path_opens_no_session_run(
     assert seen == [(None, False)]
 
 
+def _caller() -> AuthorizationClaims:
+    """A writer token with no bot flags: the prompt route reads the token's flags."""
+    return AuthorizationClaims(
+        subject="caller",
+        org="o",
+        namespaces=("ns",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        issued_at=1,
+        expires_at=2,
+    )
+
+
 @pytest.mark.parametrize("method", ["initialize", "prompts/get"])
 def test_initialize_and_the_prompt_write_no_profile_read_row(
     monkeypatch: pytest.MonkeyPatch, method: str
@@ -429,11 +444,11 @@ def test_initialize_and_the_prompt_write_no_profile_read_row(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     params = {"name": "loom"} if method == "prompts/get" else {}
     req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    out = asyncio.run(handle_request(req, auth=object(), toolset="assistant"))
+    out = asyncio.run(handle_request(req, auth=_caller(), toolset="assistant"))
     assert out is not None and "result" in out
     assert emitted == []
     # Elsewhere the prompt is a profile read and leaves its row.
-    asyncio.run(handle_request(req, auth=object(), toolset="core"))
+    asyncio.run(handle_request(req, auth=_caller(), toolset="core"))
     assert emitted
 
 
