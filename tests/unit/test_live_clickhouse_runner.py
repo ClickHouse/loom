@@ -38,6 +38,7 @@ from tests.fixtures.live.clickhouse import (
     ch_operation,
     clickhouse_registration,
     compact,
+    serve,
     source_row,
 )
 from tests.fixtures.live.registrations import reach
@@ -51,25 +52,7 @@ HEADER = list(OP.columns)
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> ScriptedClient:
     """The client every leg gets, with the stored row and a vetted host behind it."""
-    held = ScriptedClient(compact(HEADER))
-    built: list[dict[str, Any]] = []
-
-    async def leg_row(_: Any) -> Any:
-        return ROW
-
-    async def pin(row: Any, host: str | None = None) -> Pinned:
-        return Pinned(host or row.host, "203.0.113.7", "")
-
-    async def build(target: Any, **kw: Any) -> ScriptedClient:
-        built.append({**target, **kw})
-        return held
-
-    monkeypatch.setattr(registrations, "leg_row", leg_row)
-    monkeypatch.setattr(registrations, "pin", pin)
-    monkeypatch.setattr(clickhouse.remote_clickhouse, "client", build)
-    monkeypatch.setattr(clickhouse, "unseal", lambda purpose, sealed: "secret")
-    held.built = built  # type: ignore[attr-defined]
-    return held
+    return serve(monkeypatch, ROW, ScriptedClient(compact(HEADER)))
 
 
 def _leg(leg_id: str = "c0", **kw: Any) -> Leg:
@@ -116,6 +99,12 @@ class Wire:
     readonly: set[str] = field(default_factory=set)
     status: int = 200
     body: bytes = b""
+    # What an estimate statement answers while `status` is 200.
+    estimate: bytes = b""
+
+    def runs(self) -> list[dict[str, Any]]:
+        """The run statements' requests."""
+        return [s for s in self.sent if dict(s["params"])["query_id"].endswith("_run")]
 
 
 class _Response:
@@ -157,6 +146,8 @@ async def wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wire]:
 
     async def request(session: Any, method: str, url: Any, **kw: Any) -> _Response:
         held.sent.append({"method": method, "url": str(url), **kw})
+        if held.status == 200 and dict(kw["params"])["query_id"].endswith("_estimate"):
+            return _Response(200, held.estimate)
         return _Response(held.status, held.body)
 
     async def leg_row(_: Any) -> Any:
@@ -241,7 +232,11 @@ async def test_statement_url_parameters_and_headers(wire: Wire) -> None:
     traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     answer = await _direct(_leg(), _ctx(traceparent=traceparent))
     assert answer.state == "searched"
-    [sent] = wire.sent
+    estimated, sent = wire.sent
+    # The estimate goes first, with the run's parameters and tags under its own query id.
+    assert dict(estimated["params"])["query_id"] == "loom_req-1_0a1b2c3d_2_0_estimate"
+    assert dict(estimated["params"])["param_service"] == "api"
+    assert estimated["data"].getvalue().decode().startswith("EXPLAIN ESTIMATE ")
     params = dict(sent["params"])
     # The query id and the quota key travel as URL parameters, where ClickHouse reads them.
     assert params.pop("query_id") == "loom_req-1_0a1b2c3d_2_0_run"
@@ -604,6 +599,8 @@ async def test_request_errors_leave_the_breaker_closed(
     """A statement's own answer (a limit, an unknown name, a drifted header) says nothing
     of the source's health; three timeouts open its breaker."""
     monkeypatch.setattr(settings, "live_breaker_failures", 3)
+    # Each run draws twice, its estimate and its statement: the default rate holds fewer.
+    monkeypatch.setattr(settings, "upstream_budget_unknown_rps", 1000.0)
     limit = DatabaseError("Code: 241. DB::Exception: Memory limit (for query) exceeded")
     unknown = DatabaseError("Code: 47. DB::Exception: Unknown expression identifier `service`")
     drifted = compact([("day", "Date"), ("n", "Float64")], ["2026-01-01", 1.5])

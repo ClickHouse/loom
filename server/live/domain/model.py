@@ -321,6 +321,39 @@ class LegStats:
     rows_read: int | None = None
     bytes_read: int | None = None
     remote_query_id: str = ""
+    # Whether the statement stopped at the leg's deadline was proven stopped on the
+    # upstream; None for a leg that sent no stop.
+    cancel_confirmed: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    """What an operation's statement would read, from the upstream's own estimate taken
+    before it runs. The counts are None unless every table the estimate names is one an
+    admin attested no row policy restricts: the estimate counts rows before any policy
+    filters them."""
+
+    rows: int | None
+    marks: int | None
+    parts: int | None
+    # The most rows the call may read; a larger estimate refuses it.
+    ceiling: int
+    # False when the upstream gave no estimate: a source with no marks, or an engine or
+    # operation kind that has none.
+    estimable: bool
+    counts_withheld: bool
+
+    @classmethod
+    def unestimated(cls, ceiling: int) -> Estimate:
+        """The estimate of an engine or operation kind that has none."""
+        return cls(
+            rows=None,
+            marks=None,
+            parts=None,
+            ceiling=ceiling,
+            estimable=False,
+            counts_withheld=False,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +398,10 @@ class EngineAnswer:
     detail: Mapping[str, str] = field(default_factory=dict)
     # When the upstream read the answer's data.
     as_of: datetime | None = None
+    # What the statement would read, taken before it ran.
+    estimate: Estimate | None = None
+    # How to fix a refusal: the fixed keys of its reason (`outcomes`).
+    rewrite: Mapping[str, Any] | None = None
 
     @classmethod
     def unavailable(cls, reason: str) -> EngineAnswer:
@@ -375,8 +412,22 @@ class EngineAnswer:
         return cls(state="skipped", reason=reason)
 
     @classmethod
-    def refused(cls, reason: str) -> EngineAnswer:
-        return cls(state="refused", reason=reason)
+    def refused(
+        cls,
+        reason: str,
+        *,
+        rewrite: Mapping[str, Any] | None = None,
+        estimate: Estimate | None = None,
+        stats: LegStats | None = None,
+    ) -> EngineAnswer:
+        return cls(state="refused", reason=reason, rewrite=rewrite, estimate=estimate, stats=stats)
+
+    @classmethod
+    def estimated(cls, estimate: Estimate, *, upstream_calls: int) -> EngineAnswer:
+        """The answer of a call that asks only for its estimate: no rows. With
+        `upstream_calls` 0 nothing reached the upstream, so the broker's breaker learns
+        nothing from it."""
+        return cls(estimate=estimate, stats=LegStats(elapsed_ms=0, upstream_calls=upstream_calls))
 
 
 class LegFailure(Exception):
@@ -403,6 +454,9 @@ class LegFailure(Exception):
         self.retry_after_s = retry_after_s
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}
+        # The leg's estimate, set when its estimate statement answered before this failure:
+        # the failed leg keeps it, and the broker counts that statement as an upstream call.
+        self.estimate: Estimate | None = None
 
 
 class Runner(Protocol):
@@ -443,6 +497,8 @@ class Leg:
     # The address of the one item a re-read leg reads, whatever its outcome; '' for any
     # other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""
+    # Answer the call's estimate and read no data; never answered from or kept in the cache.
+    estimate_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -479,3 +535,6 @@ class LegResult:
     detail: Mapping[str, str] = field(default_factory=dict)
     # When the upstream read the result's data; a cached result keeps its read's time.
     as_of: datetime | None = None
+    estimate: Estimate | None = None
+    # How to fix a refusal the runner answered.
+    rewrite: Mapping[str, Any] | None = None

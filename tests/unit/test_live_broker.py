@@ -484,6 +484,7 @@ _SUBJECT_KEYS = {
     "remote_query_id",
     "elapsed_ms",
     "from_cache",
+    "estimate",
 }
 
 

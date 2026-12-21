@@ -146,6 +146,7 @@ _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
 _upstream_headers_unparsed: Any = None
@@ -1057,7 +1058,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies
+    global _live_verifies, _live_cancels
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1115,6 +1116,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # A rising share of `confirmed="false"` says statements stopped at their deadline
+    # are not proven stopped on the source: the kill found nothing (the statement had
+    # ended), or the source refused it.
+    _live_cancels = meter.create_counter(
+        name="loom.live.cancel_total",
+        description=(
+            "Live statements Loom killed at their deadline, by whether the source confirmed"
+            " the kill"
         ),
         unit="1",
     )
@@ -1937,6 +1949,18 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         return
     try:
         _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_cancel(*, confirmed: bool) -> None:
+    """One tick of `loom.live.cancel_total`: a live statement killed at its deadline,
+    `confirmed` when its source proved it stopped. Never raises."""
+    if _live_cancels is None:
+        return
+    try:
+        _live_cancels.add(1, attributes={"confirmed": "true" if confirmed else "false"})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

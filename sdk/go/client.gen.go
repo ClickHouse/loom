@@ -3044,6 +3044,9 @@ type LinkedRun = wire.LinkedRun
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
 
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate = wire.LiveCallEstimate
+
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn = wire.LiveCallIn
 

@@ -61888,6 +61888,23 @@ pub struct LiveCallStats {
     pub rows_read: Option<Integer>,
     #[serde(default = "default_live_call_stats_bytes_read")]
     pub bytes_read: Option<Integer>,
+    #[serde(default = "default_live_call_stats_cancel_confirmed")]
+    pub cancel_confirmed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCallEstimate {
+    #[serde(default = "default_live_call_estimate_rows")]
+    pub rows: Option<Integer>,
+    #[serde(default = "default_live_call_estimate_marks")]
+    pub marks: Option<Integer>,
+    #[serde(default = "default_live_call_estimate_parts")]
+    pub parts: Option<Integer>,
+    pub ceiling: Integer,
+    pub estimable: bool,
+    #[serde(default = "default_live_call_estimate_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61916,8 +61933,16 @@ pub struct LiveCallResult {
     pub truncated: bool,
     #[serde(default = "default_live_call_result_as_of")]
     pub as_of: Option<String>,
+    #[serde(default = "default_live_call_result_complete_through")]
+    pub complete_through: Option<String>,
+    #[serde(default = "default_live_call_result_provisional")]
+    pub provisional: bool,
     #[serde(default = "default_live_call_result_stats")]
     pub stats: Option<LiveCallStats>,
+    #[serde(default = "default_live_call_result_estimate")]
+    pub estimate: Option<LiveCallEstimate>,
+    #[serde(default = "default_live_call_result_hint")]
+    pub hint: Option<String>,
     #[serde(default = "default_live_call_result_operation_digest")]
     pub operation_digest: Option<String>,
     #[serde(default = "default_live_call_result_rewrite")]
@@ -62031,6 +62056,12 @@ pub struct LiveCallIn {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub estimate_only: Option<bool>,
 }
 impl LiveCallIn {
     pub fn new(op: impl Into<String>) -> Self {
@@ -62039,6 +62070,7 @@ impl LiveCallIn {
             op: op.into(),
             params: None,
             fields: None,
+            estimate_only: None,
         }
     }
     pub fn id(mut self, id: impl Into<String>) -> Self {
@@ -62062,6 +62094,10 @@ impl LiveCallIn {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn estimate_only(mut self, estimate_only: bool) -> Self {
+        self.estimate_only = Some(estimate_only);
         self
     }
 }
@@ -123540,13 +123576,40 @@ fn default_live_call_result_truncated() -> bool {
 fn default_live_call_result_as_of() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_live_call_result_complete_through() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_provisional() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_live_call_stats_rows_read() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_stats_bytes_read() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_live_call_stats_cancel_confirmed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_call_result_stats() -> Option<LiveCallStats> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_estimate_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_estimate_marks() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_estimate_parts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_estimate_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_call_result_estimate() -> Option<LiveCallEstimate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_hint() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_operation_digest() -> Option<String> {

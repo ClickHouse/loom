@@ -12612,12 +12612,23 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate struct {
+	Rows           Optional[int64] `json:"rows,omitempty"`
+	Marks          Optional[int64] `json:"marks,omitempty"`
+	Parts          Optional[int64] `json:"parts,omitempty"`
+	Ceiling        int64           `json:"ceiling"`
+	Estimable      bool            `json:"estimable"`
+	CountsWithheld *bool           `json:"counts_withheld,omitempty"`
+}
+
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn struct {
-	ID     Optional[string]            `json:"id,omitempty"`
-	Op     string                      `json:"op"`
-	Params *map[string]json.RawMessage `json:"params,omitempty"`
-	Fields Optional[[]string]          `json:"fields,omitempty"`
+	ID           Optional[string]            `json:"id,omitempty"`
+	Op           string                      `json:"op"`
+	Params       *map[string]json.RawMessage `json:"params,omitempty"`
+	Fields       Optional[[]string]          `json:"fields,omitempty"`
+	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
 }
 
 // LiveCallResult is a model used by Loom operations.
@@ -12635,7 +12646,11 @@ type LiveCallResult struct {
 	RowsTotalAtLeast Optional[int64]                        `json:"rows_total_at_least,omitempty"`
 	Truncated        *bool                                  `json:"truncated,omitempty"`
 	AsOf             Optional[string]                       `json:"as_of,omitempty"`
+	CompleteThrough  Optional[string]                       `json:"complete_through,omitempty"`
+	Provisional      *bool                                  `json:"provisional,omitempty"`
 	Stats            Optional[LiveCallStats]                `json:"stats,omitempty"`
+	Estimate         Optional[LiveCallEstimate]             `json:"estimate,omitempty"`
+	Hint             Optional[string]                       `json:"hint,omitempty"`
 	OperationDigest  Optional[string]                       `json:"operation_digest,omitempty"`
 	Rewrite          Optional[map[string]json.RawMessage]   `json:"rewrite,omitempty"`
 }
@@ -12651,10 +12666,11 @@ type LiveCallSource struct {
 
 // LiveCallStats is a model used by Loom operations.
 type LiveCallStats struct {
-	ElapsedMs     int64           `json:"elapsed_ms"`
-	UpstreamCalls int64           `json:"upstream_calls"`
-	RowsRead      Optional[int64] `json:"rows_read,omitempty"`
-	BytesRead     Optional[int64] `json:"bytes_read,omitempty"`
+	ElapsedMs       int64           `json:"elapsed_ms"`
+	UpstreamCalls   int64           `json:"upstream_calls"`
+	RowsRead        Optional[int64] `json:"rows_read,omitempty"`
+	BytesRead       Optional[int64] `json:"bytes_read,omitempty"`
+	CancelConfirmed Optional[bool]  `json:"cancel_confirmed,omitempty"`
 }
 
 // LiveCheckItem is a model used by Loom operations.

@@ -24998,6 +24998,7 @@ class LiveCallIn(TypedDict, total=False):
         dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
     ]
     fields: NotRequired[Optional[list[str]]]
+    estimate_only: NotRequired[bool]
 
 
 class LiveQueryBody(TypedDict, total=False):
@@ -25047,7 +25048,11 @@ class LiveCallResult(TypedDict, total=False):
     rows_total_at_least: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
     as_of: NotRequired[Optional[str]]
+    complete_through: NotRequired[Optional[str]]
+    provisional: NotRequired[bool]
     stats: NotRequired[Optional["LiveCallStats"]]
+    estimate: NotRequired[Optional["LiveCallEstimate"]]
+    hint: NotRequired[Optional[str]]
     operation_digest: NotRequired[Optional[str]]
     rewrite: NotRequired[Optional[dict[str, Any]]]
 
@@ -25069,6 +25074,18 @@ class LiveCallStats(TypedDict, total=False):
     upstream_calls: Required[int]
     rows_read: NotRequired[Optional[int]]
     bytes_read: NotRequired[Optional[int]]
+    cancel_confirmed: NotRequired[Optional[bool]]
+
+
+class LiveCallEstimate(TypedDict, total=False):
+    "What a call would read, estimated by the source before it runs."
+
+    rows: NotRequired[Optional[int]]
+    marks: NotRequired[Optional[int]]
+    parts: NotRequired[Optional[int]]
+    ceiling: Required[int]
+    estimable: Required[bool]
+    counts_withheld: NotRequired[bool]
 
 
 class LiveSourceAddInput(TypedDict, total=False):

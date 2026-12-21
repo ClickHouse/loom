@@ -12683,6 +12683,7 @@ export interface LiveCallIn {
   op: string;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
+  estimate_only?: boolean;
 }
 
 export interface LiveQueryInput {
@@ -12707,7 +12708,11 @@ export interface LiveCallResult {
   rows_total_at_least?: number | null;
   truncated?: boolean;
   as_of?: string | null;
+  complete_through?: string | null;
+  provisional?: boolean;
   stats?: LiveCallStats | null;
+  estimate?: LiveCallEstimate | null;
+  hint?: string | null;
   operation_digest?: string | null;
   rewrite?: Record<string, unknown> | null;
 }
@@ -12725,6 +12730,16 @@ export interface LiveCallStats {
   upstream_calls: number;
   rows_read?: number | null;
   bytes_read?: number | null;
+  cancel_confirmed?: boolean | null;
+}
+
+export interface LiveCallEstimate {
+  rows?: number | null;
+  marks?: number | null;
+  parts?: number | null;
+  ceiling: number;
+  estimable: boolean;
+  counts_withheld?: boolean;
 }
 
 export interface LiveQueryOutput {

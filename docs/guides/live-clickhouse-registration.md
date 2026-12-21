@@ -75,6 +75,10 @@ CREATE ROW POLICY loom_live_own ON system.processes
   of `system.processes` a permissive policy too, or they read no rows.
 - A `readonly = 1` user cannot read a view whose definer reads a remote table: grant the
   underlying table, or use `readonly = 2`.
+- A statement still running at its call's deadline is killed by its query id
+  ([deadlines](../features/live-queries.md#deadlines-and-cancel)). From 26.10 a user may
+  kill its own statements with no grant; on an earlier server the kill needs the `SELECT`
+  on `system.processes` above, and without it each cancel reads unconfirmed.
 - Statement parameters are visible in the target's `system.query_log` and
   `system.processes` to anyone who can read them there.
 
@@ -119,7 +123,9 @@ run on the registration's host, never on Loom's own ClickHouse.
 A failing check answers 422 with `reason` `checklist` and `checks`, one entry for each
 item that ran, and stores nothing. The whole run is bounded at 40 seconds (`reason`
 `check_timeout`). A passing run stores each object's columns, keys and comments; a row
-count only for an object in `attested_objects`, since a row policy may hide rows.
+count only for an object in `attested_objects`, since a row policy may hide rows. The
+same list decides whether a call's [estimate](../features/live-queries.md#estimates-and-ceilings)
+shows its counts: for a view operation, list the view and each table it reads.
 
 A passing source reads `check_state: pending` until a namespace admin approves its spec.
 

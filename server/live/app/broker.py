@@ -531,7 +531,7 @@ async def run_service(
         operation=op,
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
     )
-    if isinstance(bound, spec_domain.ParamRefusal):
+    if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)
     [result] = await run_service_legs([leg], deadline)
     return result
@@ -659,10 +659,16 @@ async def _one(
 
 def _cache_key(leg: Leg, op: Operation, reach: LiveReach) -> tuple[Any, ...] | None:
     """The key of the leg's cached result, or None for a leg the cache never answers: a
-    search or re-read leg, an operation with no cache time, and Loom's own legs. It holds
+    search or re-read leg, an operation with no cache time, a call for its estimate alone,
+    which reads no rows, and Loom's own legs. It holds
     the registration's generation and spec, so a rotation or a new spec misses, and the
     call's columns and row bound, so a narrower result never answers a wider call."""
-    if not op.cache_ttl_s or leg.kind not in _CACHED_KINDS or reach is _SERVICE_REACH:
+    if (
+        not op.cache_ttl_s
+        or leg.kind not in _CACHED_KINDS
+        or leg.estimate_only
+        or reach is _SERVICE_REACH
+    ):
         return None
     reg = leg.registration
     return (
@@ -892,7 +898,7 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
                     and _transient(e)
                     and ctx.remaining_s() >= settings.live_leg_min_ms / 1000
                 ):
-                    retried = 1
+                    retried = _sent(e)
                     log.debug("live leg %s retried after %s", reg.source_id, type(e).__name__)
                     continue
                 out = _failed(leg, e, retried, budget)
@@ -918,16 +924,27 @@ def _transient(e: Exception) -> bool:
 
 
 def _answered(answer: EngineAnswer, retried: int) -> _Outcome:
-    """The outcome of a runner that answered, after `retried` calls of a failed attempt."""
+    """The outcome of a runner that answered, after `retried` calls of a failed attempt.
+    An answer that sent nothing upstream says nothing of its health: the breaker's probe
+    is freed."""
     detail = dict(answer.detail)
+    sent = answer.stats.upstream_calls if answer.stats is not None else 1
+    verdict = outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", ""))
     return _Outcome(
         answer.state,
         answer.reason,
-        outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", "")),
-        retried + (answer.stats.upstream_calls if answer.stats is not None else 1),
+        verdict if sent else "none",
+        retried + sent,
         answer=answer,
         detail=detail,
     )
+
+
+def _sent(e: Exception) -> int:
+    """The upstream calls of an attempt that raised `e`: its failed call unless its budget
+    refused it, and the estimate statement that answered before it."""
+    estimated = isinstance(e, LegFailure) and e.estimate is not None
+    return int(upstream_draw.denial(e) is None) + int(estimated)
 
 
 def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScope) -> _Outcome:
@@ -937,9 +954,7 @@ def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScop
     recorded ends and says nothing of the upstream's health."""
     if upstream_draw.raised_from(e, upstream_budget.Unavailable) is not None:
         return _Outcome("unavailable", None, "none", retried)
-    calls = retried
-    if upstream_draw.denial(e) is None:
-        calls += 1
+    calls = retried + _sent(e)
     if isinstance(e, LegFailure):
         detail = dict(e.detail)
         retry_after_s = e.retry_after_s
@@ -951,6 +966,8 @@ def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScop
             e.reason,
             "none" if e.breaker is False else verdict,
             calls,
+            # The estimate taken before the failure stays on the leg.
+            answer=EngineAnswer(estimate=e.estimate) if e.estimate is not None else None,
             retry_after_s=retry_after_s,
             detail=detail,
         )
@@ -1031,6 +1048,8 @@ def _ended(
         stats=stats,
         detail=detail or {},
         as_of=answer.as_of if answer is not None else None,
+        estimate=answer.estimate if answer is not None else None,
+        rewrite=answer.rewrite if answer is not None else None,
     )
 
 
@@ -1069,6 +1088,7 @@ def _subject(r: LegResult, *, private: bool) -> dict[str, Any]:
     if private:
         return {**named, "private": True}
     stats = r.stats
+    estimate = r.estimate
     return {
         **named,
         "params_digest": r.params_digest,
@@ -1081,6 +1101,12 @@ def _subject(r: LegResult, *, private: bool) -> dict[str, Any]:
         "remote_query_id": stats.remote_query_id if stats else "",
         "elapsed_ms": stats.elapsed_ms if stats else 0,
         "from_cache": r.from_cache,
+        # Null unless the counts were shown to the caller: every estimated table attested.
+        "estimate": (
+            {"rows": estimate.rows, "marks": estimate.marks, "parts": estimate.parts}
+            if estimate is not None
+            else None
+        ),
     }
 
 
