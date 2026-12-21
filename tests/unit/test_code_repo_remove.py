@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -101,6 +102,25 @@ async def test_mirror_outside_the_self_service_root_is_never_deleted(tmp_path, m
     mine.mkdir(parents=True)
     cfg2 = SimpleNamespace(org=ORG, namespace="code-w", git_dir=str(mine), label="w")
     assert await retire.remove_mirror_if_orphaned(cfg2, [cfg2]) is True and not mine.exists()
+
+
+def test_a_removed_entry_s_mirror_goes_while_another_org_keeps_its_own(
+    tmp_path, monkeypatch
+) -> None:
+    """A mirror is one org's: removing an entry removes its mirror when no other active
+    entry of that org and repository names it, and another org's mirror of the same
+    repository stays."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    mine, theirs = (
+        reg.row_to_config({"org": org, "namespace": "code-api", "repo": "acme/api"})
+        for org in ("org-a", "org-b")
+    )
+    for cfg in (mine, theirs):
+        os.makedirs(cfg.git_dir, exist_ok=True)
+    assert asyncio.run(retire.remove_mirror_if_orphaned(mine, [mine, theirs])) is True
+    assert not os.path.exists(mine.git_dir) and os.path.isdir(theirs.git_dir)
 
 
 @pytest.fixture

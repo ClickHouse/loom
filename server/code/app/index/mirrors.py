@@ -90,8 +90,9 @@ _DEFAULT_BRANCH: TtlCache[str, str] = TtlCache(600, name="code.mirror_default_br
 
 
 def _groups(cfgs: list[Any]) -> dict[str, list[Any]]:
-    """Entries by mirror: the branches of one repository share it. An entry another
-    Loom instance indexes has none, so no loop of the host sees it."""
+    """Entries by mirror: the branches of one repository share it, in one org for an
+    entry of the registry. An entry another Loom instance indexes has none, so no loop
+    of the host sees it."""
     out: dict[str, list[Any]] = {}
     for cfg in cfgs:
         if cfg.git_dir and not repos.externally_indexed(cfg):
@@ -619,7 +620,7 @@ async def _active_entries(label: str) -> tuple[list[Any], list[dict[str, Any]]] 
         return None
     gone = {shards.mirror_key(c) for c in await shards.long_unkept(cfgs)}
     cfgs = [c for c in cfgs if shards.mirror_key(c) not in gone]
-    rows = [r for r in rows if repo_registry.git_dir_for(str(r["repo"])) not in gone]
+    rows = [r for r in rows if repo_registry.row_git_dir(r) not in gone]
     return cfgs, rows
 
 
@@ -630,7 +631,7 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
     if active is None:
         return None
     cfgs, rows = active
-    mirrors = {c.git_dir for c in cfgs} | {repo_registry.git_dir_for(str(r["repo"])) for r in rows}
+    mirrors = {c.git_dir for c in cfgs} | {repo_registry.row_git_dir(r) for r in rows}
     # An entry naming no producer runs whichever tiers its tree calls for, so every
     # tier's tree is named; one naming its producer runs that tier and its extras.
     checkouts = {
@@ -643,7 +644,7 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
         )
     }
     for r in rows:
-        base = repo_registry.checkout_dir_for(str(r["namespace"]))
+        base = repo_registry.checkout_dir_for(str(r["org"]), str(r["namespace"]))
         checkouts |= {base, *(repos.sibling_checkout(base, p) for p in TIER_PRODUCERS)}
     return mirrors, checkouts
 
@@ -686,7 +687,9 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
             gone = _remove_under_lock(path, f"{mirror}.clone-lock")
         elif name.endswith(".git") and path not in mirrors:
             gone = _remove_under_lock(path, f"{path}.clone-lock")
-        elif name.startswith("checkout-") and path not in checkouts:
+        # A mirror's name starts with its repository's, which can start `checkout-`: a
+        # named mirror is no checkout.
+        elif name.startswith("checkout-") and path not in checkouts and path not in mirrors:
             shutil.rmtree(path, ignore_errors=True)
             gone = True
         else:

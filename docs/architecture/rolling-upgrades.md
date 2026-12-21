@@ -12315,6 +12315,35 @@ in ClickHouse as before.
      `tests/unit/test_source_worker_mirrored.py` check N's side; the mixed-version gate
      does not check this rule.
 
+575. **A registry entry's mirror and checkout are named for its org** (no migration, no
+     stored form): N keeps the mirror of an entry of the code registry (one added with
+     `code.repo.add` or `code.repo.add_branch`) at `<name>-<digest>.git` under
+     `LOOM_CODE_REPOS_ROOT`, the digest of the entry's org and the registry key of its
+     repository, and its compiler-tier checkout at `checkout-<namespace>-<digest>`, the
+     digest of its org and namespace. N-1, the build before this rule, keeps its own
+     names for both, and an operator entry keeps the directories its configuration
+     names on both builds. The names are derived at each read and stored nowhere. A
+     workers pod places an entry by its mirror's directory, so while pods of both
+     builds run, a registry entry can be run by a pod of each, each run taking the
+     entry's lease without waiting (rule 6), or by neither until the pods of N-1 are
+     replaced, when it is indexed again. Each host of N clones the mirror of every
+     registry entry under N's name, at its warm-up, at a read or at the ingest pass:
+     a history read of the entry answers `no_git_mirror: cloning <entry>` on a host
+     until its clone ends, and a compiler tier makes its checkout again at its next
+     pass. The host's sweep then removes the directories under N-1's names once they
+     are ten minutes old, with their lock files. The warm-up clones before the first
+     sweep, so a host needs room for both copies of every such mirror until then, and
+     a host that runs no sweep (`LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0`, or
+     `LOOM_GIT_HISTORY=none`) keeps N-1's directories until an operator removes them.
+     Two processes of the two builds on one `LOOM_CODE_REPOS_ROOT` each sweep the
+     other's directories and each clones again: a mirror is a cache of its remote, so
+     nothing is lost, and a read or a fetch of the other build that meets a removed
+     directory fails once and is retried. After a rollback N-1 clones under its own
+     names again and its sweep removes N's.
+     `tests/unit/test_code_repo_self_service.py`, `tests/unit/test_mirrors.py` and
+     `tests/unit/test_tier_checkout.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

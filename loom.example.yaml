@@ -1483,7 +1483,8 @@ settings:
   # code_self_service_platform_admin_only: false
 
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
-  # GitHub repository, shared by its branches). [restart]
+  # repository of an org, shared by its branches) and keeps its compiler-tier checkout
+  # (one per entry). [restart]
   # code_repos_root: "var/code_repos/self"
 
   # Numeric gid of the prepared var/code_repos: mirror and checkout directories in it

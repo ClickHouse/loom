@@ -22,10 +22,12 @@ is in [code index operations](../operations/code-index-operations.md).
 A code namespace is one repository branch at one commit. It has `kind='code'` in
 `loom.namespaces` (`code/app/index/registry.py`, `ensure_registered`), holds no
 memories, and keys every `code_*` row by `(org, namespace)`. Loom keeps one bare git
-mirror per repository, a cache of the remote recorded in ClickHouse: `code_ingest` clones
-a missing one (or `loom code init` does, ahead of time) and fetches it on every pass.
+mirror per repository, and per org for a repository added with `code.repo.add`, a cache
+of the remote recorded in ClickHouse: `code_ingest` clones a missing one (or
+`loom code init` does, ahead of time) and fetches it on every pass.
 `server/code/app/index/gitrepo.py` shells out to `git`; it has no working tree and writes
-nothing except `fetch`. Branches of one repository share the mirror.
+nothing except `fetch`. Branches of one repository share the mirror, within one org for
+a repository added with `code.repo.add`.
 
 CLI backfills resolve sibling imports and re-exports from the mirror at the pinned
 backfill commit, including their edge reconciliation pass. Search chunks can carry
@@ -167,7 +169,12 @@ can read.
 Every serving process can answer a history read (blame, bisect, citations, PR
 overlays, commit coverage), so every host keeps its own bare mirrors
 (`code/app/index/mirrors.py`). A mirror is a cache of its remote: ClickHouse names the
-remote, and any host can rebuild the mirror from it.
+remote, and any host can rebuild the mirror from it. For a repository added with
+`code.repo.add`, the mirror's directory is named for the org and the repository's registry
+key (`<name>-<digest>.git`) and the compiler-tier checkout's for the org and the namespace
+(`checkout-<namespace>-<digest>`), each digest the first 32 hex characters of the SHA-256
+of the JSON list of the two, written without spaces; an operator entry keeps the
+directories its configuration names.
 
 - **Warm-up.** At boot each process clones the mirrors of the indexed entries it lacks,
   `LOOM_CODE_MIRROR_WARMUP_CONCURRENCY` at a time, each after a random wait of up to
