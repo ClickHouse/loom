@@ -136,7 +136,11 @@ held = []  # the listener on the first port picked
 def taken(extractor, pick=lite._server_port):
     port = pick(extractor)
     if not held:  # the first one picked
-        held.append(socket.create_server(("127.0.0.1", port)))
+        # With no reuse option, so that no platform lets the server bind beside it.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        held.append(listener)
     return port
 
 
@@ -180,7 +184,7 @@ class _Run:
     """One test's scripts, home directory and temporary directory."""
 
     def __init__(self, tmp_path: Path, *, ready: bool = True) -> None:
-        self.root, self.home, self.tmp = tmp_path, tmp_path / "home", tmp_path / "tmp"
+        self.case_dir, self.home, self.tmp = tmp_path, tmp_path / "home", tmp_path / "tmp"
         self.home.mkdir()
         self.tmp.mkdir()
         self.log = tmp_path / "lite.log"
@@ -207,7 +211,7 @@ class _Run:
         """The file of the stand-in `name`: `body`, after the lines that record it
         unless what starts it does."""
         # Named apart from the packages they import: a script's directory is searched first.
-        file = self.root / f"stand_in_{name}.py"
+        file = self.case_dir / f"stand_in_{name}.py"
         file.write_text((_RECORD + body) if records else body)
         return str(file)
 
@@ -303,26 +307,24 @@ def _still_running(file: Path) -> list[int]:
 
 
 def _stop_recorded(file: Path) -> None:
-    """Kill every process `file` records, and wait until each is gone. One that starts
-    another is recorded before it, so it is killed before it can start one more.
+    """Kill the processes `file` records until none answers a signal. The file is read
+    at each look: between a look and its kills, a process can record one it just
+    started. A process is recorded before it starts another, so from its kill on it
+    starts no more.
 
-    A killed process answers a signal until its parent waits for it. For a process the
-    test run started, the parent is the run: the case that holds the process waits
-    (`_end`). An orphan's parent is the nearest ancestor that is a subreaper, else the
-    first process of the system. Where the parent does not wait, a case without `_end`
-    or a container whose first process is no init, the wait here runs to its deadline."""
-    pids = _recorded(file)
-    for pid in pids:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+    A dead process answers until its parent waits for it: the deadline message says who."""
     deadline = time.monotonic() + _WAIT_S
-    while left := [pid for pid in pids if _runs(pid)]:
+    while left := _still_running(file):
         assert time.monotonic() < deadline, (
             f"killed, and still answering a signal after {_WAIT_S:g} s: {left}. A dead "
             "process answers until its parent waits for it: the case, for one the test run "
             "started (`_end`); for an orphan, the nearest ancestor that is a subreaper, else "
-            "the first process of the system, which has to be an init"
+            "the first process of the PID namespace. That one has to wait for orphans: in a "
+            "container, run an init as its first process (`docker run --init`)"
         )
+        for pid in left:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
         time.sleep(0.05)
 
 
@@ -524,10 +526,9 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(
         assert _still_running(run.pids) == [lite.pid, known["server_pid"]]
         lite.kill()  # no stop of the server runs
         lite.wait()
-        os.kill(known["server_pid"], 0)  # still running
+        assert _runs(known["server_pid"])
         stop_stand_ins()
-        with pytest.raises(ProcessLookupError):
-            os.kill(known["server_pid"], 0)
+        assert not _runs(known["server_pid"])
     finally:
         _end(lite)
 
@@ -611,6 +612,6 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
         assert [p.name for p in run.tmp.glob("*/*")] == ["lite.log"]
         if forks:
             # Still running. The cleanup stops it, and checks that it did.
-            os.kill(forked, 0)
+            assert _runs(forked)
     finally:
         _end(holder)
