@@ -904,15 +904,15 @@ async def test_a_request_resolved_during_the_read_is_listed_or_not_never_half(
 
 @pytest.mark.slow
 @pytest.mark.asyncio
-@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's report statements")
 async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:
     """A namespace at the ceiling of the definitions one read compares, two of every
-    name, with two hundred open requests spread over their claims. Fails when a read
-    runs more or fewer than one statement over the report table, when that statement
-    returns more rows than the requests the claims hold, or when a request changes a
-    dispute. With `-s` the run prints the read's time with and without the requests."""
+    name, with two hundred open requests spread over their claims. Fails when the claims
+    do not list the two hundred requests or a request changes a dispute, and under
+    ClickHouse-only when a read runs more or fewer than one statement over the report
+    table or that statement returns more rows than the requests the claims hold. With
+    `-s` the run prints the read's time with and without the requests."""
     import time
 
     import httpx
@@ -971,9 +971,10 @@ async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_r
             claim["reports"] = []
         assert after == before, "a request changes no dispute, state, order or count"
 
-        # One statement over the report table for each read, inside its limits.
-        assert _report_reads(ch_client, f"{tag}-bare-") == [("QueryFinish", 0)] * READS
-        assert _report_reads(ch_client, f"{tag}-full-") == [("QueryFinish", 200)] * READS
+        # One statement over the ClickHouse report table for each read, inside its limits.
+        if not pg.enabled():
+            assert _report_reads(ch_client, f"{tag}-bare-") == [("QueryFinish", 0)] * READS
+            assert _report_reads(ch_client, f"{tag}-full-") == [("QueryFinish", 200)] * READS
 
         def p95(runs: list[tuple[float, dict[str, Any]]]) -> float:
             return sorted(took for took, _ in runs)[int(0.95 * READS) - 1] * 1000

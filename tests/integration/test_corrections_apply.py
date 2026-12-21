@@ -47,6 +47,7 @@ from server.knowledge.api.models_reports import (  # noqa: E402
 from server.knowledge.app import citations as citations_app  # noqa: E402
 from server.knowledge.app import corrections as corrections_app  # noqa: E402
 from server.knowledge.app import corrections_apply, record_writes  # noqa: E402
+from server.knowledge.store import corrections as corrections_store  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
 from server.memory.api.models_lifecycle import MemoryProvenanceInput  # noqa: E402
@@ -1795,8 +1796,8 @@ async def test_the_report_is_resolved_on_the_published_revision(team: _Team) -> 
     # The report's version is the reviewer's own write, and the lines live in `outcomes`.
     row = await reports_store.latest(team.org, team.ns, report)
     assert row is not None and team.name("bob") in row["written_by"]
-    head = (await _heads(team.org, team.ns))[cid]
-    assert json.loads(head["outcomes"])[-1] == resolved
+    head = await corrections_store.latest(team.org, team.ns, cid)
+    assert head is not None and json.loads(head["outcomes"])[-1] == resolved
     assert team.name("bob") in head["actor"]
 
 

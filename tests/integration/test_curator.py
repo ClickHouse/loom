@@ -2053,6 +2053,7 @@ async def test_a_reported_fact_gets_a_prepared_correction_that_names_the_documen
     assert LIMIT_PROBLEM in prompt and LIMIT_QUOTE in prompt
 
 
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's memory and learnings rows")
 async def test_nothing_but_a_person_accepts_the_curators_plan(
     org: _Org,  # noqa: F811 — the fixture
     ch_client: Any,

@@ -40,6 +40,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import suites as suite_rules
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
@@ -316,12 +317,12 @@ class _Tenant:
         )
 
     def reports(self, count: int, **columns: Any) -> list[str]:
-        """`count` waiting reports written directly in one write, each about its own
-        memory key and in the next of the three waiting states. Each is filed a second
-        after the one before and last changed a second before it: the oldest filed is
-        the newest changed. `columns` sets columns by name on every row; one left out
-        takes its default. Returns the ids, the oldest filed first; an id says nothing
-        of the order."""
+        """`count` waiting reports, stored together as the server's store holds them,
+        each about its own memory key and in the next of the three waiting states. Each
+        is filed a second after the one before and last changed a second before it: the
+        oldest filed is the newest changed. `columns` sets columns by name on every row;
+        one left out takes its default. Returns the ids, the oldest filed first; an id
+        says nothing of the order."""
         ids = [uuid.uuid4().hex for _ in range(count)]
         rows = [
             {
@@ -1369,6 +1370,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
         assert tenant.post("namespace.worklist", bad).status_code == 422, bad
 
 
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's memory and correction rows")
 def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
     seeded, readers, stewarded, drafted, reported = 200, 40, MAX_ITEMS, 200, 200
     stopped = 100

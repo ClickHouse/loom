@@ -38,14 +38,18 @@ async def held(
 
 async def insert(ch_client: Any, *rows: dict[str, Any]) -> None:
     """`rows`, each a report's first version with the columns it names set and every other
-    at its empty value, stored as the server's store holds them; every row names the same
-    columns. Under Postgres it closes this loop's pool after the write, as `held` does."""
+    at its empty value, stored as the server's store holds them; every row names the
+    columns the first names. No rows store nothing. Under Postgres it closes this loop's
+    pool after the write, as `held` does."""
     from server.knowledge.app.reports import blank_version
     from server.knowledge.store import pg_reports
 
+    if not rows:
+        return
     if not pg.enabled():
-        values = [list(row.values()) for row in rows]
-        ch_client.insert("loom.knowledge_reports", values, column_names=list(rows[0]))
+        columns = list(rows[0])
+        values = [[row[c] for c in columns] for row in rows]
+        ch_client.insert("loom.knowledge_reports", values, column_names=columns)
         return
     try:
         async with pg.transaction() as conn:
