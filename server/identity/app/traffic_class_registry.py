@@ -9,7 +9,8 @@ two views of the cache:
   transport's rate-limit check runs BEFORE authorization (an anonymous
   request must 401 without touching a tenant's bucket), so it may not read
   the registry; it takes what the cache holds, and the request's hint
-  otherwise. From the second request on the class is the row's.
+  otherwise. From a namespace's second request that carries a principal on, the
+  class is the row's; a request without one only reads the cache.
 * `registry_class(org, namespace)` — the point read, after authorization,
   filling the cache. Best-effort: a registry failure yields '' (no row) and
   is retried on the next request. Never raises.
