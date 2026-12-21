@@ -1019,9 +1019,10 @@ async def source_costs(
 async def mirror_costs_of(
     org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> SourceCosts:
-    """`source_costs` of the org's mirror rows (loom.agent_events_private, in the mirror
-    namespaces: the key's prefix leaves out the marked requests of the others): the spend
-    of mirrored sources' copies, which shows to platform admins alone."""
+    """`source_costs` of the org's mirror rows in loom.agent_events_private: the spend of
+    mirrored sources' copies, which shows to platform admins alone. The `source_id` filter
+    leaves out the table's marked requests, whose args carry no source id; the mirror
+    prefix bounds the read to the mirror namespaces' range of the sort key."""
     return await _costs(
         "loom.agent_events_private",
         "startsWith(namespace, {mirror:String})",

@@ -1,7 +1,7 @@
 // One catalogue card as the server answered it: its headline in words, its items (the
 // first ten, Show all, a mirrored item by name), the summary line that names it, its probe
-// for an admin and a viewer, the withheld description, and the admin block's spend and
-// rate, which show only when the answer carries them.
+// for an admin and a viewer, the withheld description, and the admin block's spend, rate
+// and lint, which show only when the answer carries them.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput } from "../api/catalog";
@@ -140,6 +140,24 @@ describe("CatalogueCard", () => {
     const viewer = show(VIEWER.sources[0]);
     expect(viewer).not.toHaveTextContent(/Last 30 days|Rate:/);
     expect(within(viewer).queryByRole("list", { name: "Lint findings" })).toBeNull();
+  });
+
+  // Fails when a paused rate does not name its time as the Library row does.
+  it("names a paused rate's time", () => {
+    const paused = { state: "paused", paused_until: "2026-12-01T10:00:00Z", rate_limited_24h: 3 };
+    const card = show({ ...RUNBOOKS, rate: { declared_rps: 2, learned_rps: null, rate_rps: null, ...paused } });
+    const line = within(card).getByText(/^Rate:/);
+    expect(line).toHaveTextContent(/^Rate: Paused until/);
+    expect(line.querySelector("time")).toHaveAttribute("datetime", "2026-12-01T10:00:00.000Z");
+  });
+
+  // Fails when a lint row does not say whether its finding refused the card or advises.
+  it("leads each lint finding with its action", () => {
+    const refusing = { rule: "agent_phrase", action: "refuse", field: "description", detail: "agents must" };
+    const card = show({ ...RUNBOOKS, card_lint: [refusing, ...(RUNBOOKS.card_lint ?? [])] });
+    const rows = within(within(card).getByRole("list", { name: "Lint findings" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent?.split(":")[0])).toEqual(["Refused", "Advice"]);
+    expect(rows[1]).toHaveTextContent("description · where it stops missing_limits");
   });
 
   // Fails when Edit card… shows without `onEdit`, or does not call it.

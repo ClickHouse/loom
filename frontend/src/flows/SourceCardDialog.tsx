@@ -281,7 +281,7 @@ export function SourceCardDialog({
           {!itemsAbsent && (
             <section className="space-y-2">
               <SectionHeading label="Items" level={3} count={items ? items.items.length : undefined} />
-              {!!itemsError && !itemsAbsent && <ReadFailure lead="Couldn't load the items." error={itemsError} />}
+              {!!itemsError && <ReadFailure lead="Couldn't load the items." error={itemsError} />}
               {!itemsError && !items && <Loading label="Loading the items" />}
               {items && items.items.length === 0 && <p className="text-sm text-text-muted">No item to describe.</p>}
               {items && items.items.length > 0 && (

@@ -1,6 +1,6 @@
-// Date / value formatters, and the parser of a comma-separated field, shared across views. The shell imports none of them, so they load
-// with the first view: what the shell reads is in lib/chTime.ts, lib/errors.ts and
-// lib/grantSubject.ts.
+// Date / value formatters, and the parser of a comma-separated field, shared across views.
+// The shell imports none of them, so they load with the first view: what the shell reads is
+// in lib/chTime.ts, lib/errors.ts and lib/grantSubject.ts.
 
 import { parseChTime } from "./chTime";
 

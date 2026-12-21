@@ -152,7 +152,7 @@ def _insert(table: str, *rows: str) -> str:
 # Fails when the statements do not run, count a row its source's turns or operations did
 # not book, count one outside the window or the namespace, split a row's spend otherwise
 # than by its model entries (a row with none by whether it called a model), or read a
-# marked request outside the mirrors.
+# private row outside the mirror namespaces.
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     ch = LocalCH(

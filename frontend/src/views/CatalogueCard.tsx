@@ -3,9 +3,10 @@ import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CatalogCard, CatalogItem } from "../api/catalog";
 import { CardClocks, Word } from "../components/CardClocks";
-import { Chip, ListTime, MetaList, MetaRow, Panel, SectionHeading, TipTarget } from "../components/ui";
+import { CardFindings } from "../components/CardFindings";
+import { ColumnValue } from "../components/ColumnValue";
+import { Chip, MetaList, MetaRow, Panel, SectionHeading } from "../components/ui";
 import {
-  adviceWords,
   cardHeadline,
   CLOCK_WORDS,
   costLine,
@@ -199,32 +200,10 @@ export function CatalogueCard({
           {rate && (
             <p>
               {"Rate: "}
-              {rate.tip ? (
-                <TipTarget tip={rate.tip} underline>
-                  {rate.time ? (
-                    <>
-                      {rate.lead && `${rate.lead} `}
-                      <ListTime time={rate.time} quiet />
-                    </>
-                  ) : (
-                    rate.text
-                  )}
-                </TipTarget>
-              ) : (
-                rate.text
-              )}
+              <ColumnValue value={rate} />
             </p>
           )}
-          {lint && lint.length > 0 && (
-            <ul aria-label="Lint findings">
-              {lint.map((f) => (
-                <li key={`${f.rule}/${f.field}/${f.detail}`}>
-                  {`${f.action === "refuse" ? "Refused" : "Advice"}: ${adviceWords(f.rule)} · ${f.field} · ${f.detail} `}
-                  <span className="font-mono text-xs text-text-muted">{f.rule}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          {lint && lint.length > 0 && <CardFindings findings={lint} label="Lint findings" actions />}
         </div>
       )}
       {onEdit && (
