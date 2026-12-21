@@ -32,7 +32,12 @@ from server.code.app.index import (
     store_sweep,
     tier_lags,
 )
-from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    entry_fenced,
+    entry_lease_ttl_s,
+    fencing,
+)
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -194,9 +199,17 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    if not pg.enabled() or (org and namespace):
-        # A code.refresh holds the entry's lease and a ClickHouse worker pass holds none: the
+    if not pg.enabled() and not (org and namespace):
+        # A ClickHouse worker pass holds no refresh lease, so a pin copying a shared branch
+        # would not meet it: the branch is served under the claim the pin takes, and the
         # registry that routes the writes is read again before they start, and read.
+        async with _shared_granted(repos, result) as serving:
+            if await _registry_read_again(serving, result):
+                await _serve(result, budget, serving, starts, None)
+        return
+    if not pg.enabled() or (org and namespace):
+        # A code.refresh holds the entry's lease: the registry that routes the writes is read
+        # again before they start, and read.
         if await _registry_read_again(repos, result):
             await _serve(result, budget, repos, starts, None)
         return
@@ -257,6 +270,55 @@ async def _refresh_leases(
         )
 
 
+@contextlib.asynccontextmanager
+async def _shared_granted(repos: list[Any], result: CodeIngestResult) -> AsyncIterator[list[Any]]:
+    """The entries a ClickHouse worker pass serves: those with rows of their own, and each
+    shared branch whose copy claim (`entry_lock.copy_lease_name`, the one a pin takes while it
+    copies the branch) the pass takes without waiting and keeps renewed until the block ends,
+    with the registry read strictly under it (`grants.granted`). A branch whose claim is held
+    waits for the next pass, as one whose refresh lease is held does; one whose registry
+    could not be read is an error of this pass and waits too."""
+    from server.code.app.index import grants
+    from server.code.app.index.entry_lock import copy_lease_name
+    from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.domain.index.repos import content_store_of
+
+    async def read() -> list[Any]:
+        return await refresh_db_repos(force=True, strict=True)
+
+    serving: list[Any] = []
+    async with contextlib.AsyncExitStack() as claims:
+        for cfg in repos:
+            if not content_store_of(cfg.org, cfg.namespace):
+                serving.append(cfg)
+                continue
+            try:
+                await claims.enter_async_context(
+                    grants.granted(
+                        cfg.org,
+                        cfg.namespace,
+                        copy_lease_name(cfg.org, cfg.namespace),
+                        read,
+                        renew=True,
+                    )
+                )
+            except EntryLockHeld:
+                logger.info("code_ingest: %s is being pinned or copied; skipped", cfg.label)
+                continue
+            except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
+                _unread(cfg, result, e)
+                continue
+            serving.append(cfg)
+        yield serving
+
+
+def _unread(cfg: Any, result: CodeIngestResult, e: Exception) -> None:
+    """An entry the pass could not make ready to serve: an error of this pass, and it waits."""
+    result.errors.append(f"{cfg.label}: registry unread: {caller_text(e)}")
+    pass_context.note_failure(e, cfg.namespace)
+    result.tier_failed(cfg, "ingest", caller_text(e))
+
+
 async def _registry_read_again(entries: list[Any], result: CodeIngestResult) -> bool:
     """Read the registry again, now, so that the snapshot that routes a write is not older
     than the lease the entries are held under. False when the read failed (the snapshot is
@@ -270,9 +332,7 @@ async def _registry_read_again(entries: list[Any], result: CodeIngestResult) -> 
     except Exception as e:  # noqa: BLE001 - the entries wait, as for a lease that cannot be taken
         logger.warning("code_ingest: the registry could not be read; %d entries wait", len(entries))
         for cfg in entries:
-            result.errors.append(f"{cfg.label}: registry unread: {caller_text(e)}")
-            pass_context.note_failure(e, cfg.namespace)
-            result.tier_failed(cfg, "ingest", caller_text(e))
+            _unread(cfg, result, e)
         return False
     return True
 

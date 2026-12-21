@@ -267,7 +267,9 @@ async def write_chunk_rows(
     member row names; it reads no clock of a writer. A DELETE changes only the parts that
     exist when it is submitted and reads the members as it runs: a store row it can take was
     inserted before it, so its member row was too; a row a writer inserts after it is not its
-    to take."""
+    to take. A new chunk's store row is written as it is: a row without a vector never wins over
+    one with a vector of the same chunk (`ranked_version`), so no read of the store before the
+    write is needed, and none could be protected from a write another branch has buffered."""
     src = chunk_source(org, ns)
     if not src.shared:
         await repo.insert_rows("code_chunks", [*new, *moved, *gone])
@@ -275,49 +277,24 @@ async def write_chunk_rows(
     members = [_member_row(r) for r in (*new, *moved, *gone)]
     if members:
         await repo.insert_rows("code_chunk_members", members)
-    kept = await _with_the_stores_vectors(repo, org, src.store, new)
-    await repo.insert_rows("code_chunks", [{**r, "namespace": src.store} for r in kept])
+    await repo.insert_rows("code_chunks", [{**r, "namespace": src.store} for r in new])
 
 
-async def _with_the_stores_vectors(
-    repo: Any, org: str, store: str, new: Sequence[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """`new`, where a chunk that came out without a vector (no embedder, a failed call) is the
-    store's own row of the chunk again, under the new version, when the store holds it embedded:
-    the row is written, as the freeing needs, and no branch loses the vector it names. A chunk
-    left unembedded on purpose is written as it is: the branch's rules decide, and where two
-    branches differ the last writer does. One read a file, and only when there is a stub."""
-    from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
-    from server.core.vectors.code_tables import code_vector_table
+# The bit of a store row's version that says it holds a vector. A clock version is far below it
+# (nanoseconds since 1970 are under 2**62), so the newest row with a vector is newer than any
+# row without one, and `FINAL` keeps it.
+VECTORED = 1 << 63
 
-    stubs: dict[str, list[dict[str, Any]]] = {}
-    for r in new:
-        if not r["embedding_dim"] and not str(r["embed_last_error"]).startswith(
-            UNEMBEDDED_BY_DESIGN
-        ):
-            stubs.setdefault(str(r["embedding_model"]), []).append(r)
-    held: dict[tuple[str, str], dict[str, Any]] = {}
-    for model, rows in stubs.items():
-        found = await repo._ch.query_all(
-            f"SELECT * FROM {code_vector_table(model)} FINAL WHERE org = {{org:String}}"
-            " AND namespace = {store:String} AND embedding_model = {model:String}"
-            " AND chunk_id IN {ids:Array(UUID)} AND embedding_dim > 0 AND tombstoned_at IS NULL",
-            {
-                "org": org,
-                "store": store,
-                "model": model,
-                "ids": sorted({str(r["chunk_id"]) for r in rows}),
-            },
-        )
-        held |= {(model, str(f["chunk_id"])): f for f in found}
-    return [
-        {**held[key], "version": r["version"]}
-        if (key := (str(r["embedding_model"]), str(r["chunk_id"]))) in held
-        and not r["embedding_dim"]
-        and not str(r["embed_last_error"]).startswith(UNEMBEDDED_BY_DESIGN)
-        else r
-        for r in new
-    ]
+
+def ranked_version(row: dict[str, Any]) -> int:
+    """The version a row of a store is written under: its clock version, with `VECTORED` set
+    when the row holds a vector or is a tombstone. A chunk id is a content id, so a row of it
+    with a vector is never worse than one without: a stub never wins over a vector, whatever the
+    order of the inserts or of the buffering that holds them back, and the newest of the rows
+    with a vector, or of those without, wins among them."""
+    clock = int(row["version"]) & (VECTORED - 1)
+    held = int(row.get("embedding_dim") or 0) > 0 or row.get("tombstoned_at") is not None
+    return clock | VECTORED if held else clock
 
 
 async def named_rows(repo: Any, org: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

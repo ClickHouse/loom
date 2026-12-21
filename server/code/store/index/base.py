@@ -27,6 +27,7 @@ from server.core import pg
 from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
+from server.core.naming import is_store_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
@@ -98,6 +99,13 @@ class CodeRepoBase:
                         f"{table}: row missing columns {sorted(missing)} — use build_row()"
                     )
         if table == "code_chunks":
+            # A row of a store goes in under the version that ranks a vector above a stub.
+            rows = [
+                {**r, "version": content_store.ranked_version(r)}
+                if is_store_name(str(r["namespace"]))
+                else r
+                for r in rows
+            ]
             # A label mapped to its own table (another vector width) is
             # written there; everything else keeps the one insert.
             from server.core.vectors.code_tables import code_vector_table

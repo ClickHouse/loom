@@ -5,19 +5,27 @@ in every chunk table, its prefix twins refilled from them, and then its registry
 `content_store`. One direction. A reader that has not heard of the change yet still reads
 the store through the branch's member rows, which stay until the next freeing
 (`store_sweep`) finds the branch no longer shares the store. The branch's passes are held
-off by its entry lock for the copy; the store's lease keeps the freeing from taking what the
-copy reads.
+off by its entry lock for the copy and its worker pass by the claim the pin holds
+(`grants`); the store's lease keeps the freeing from taking what the copy reads.
 """
 
 from __future__ import annotations
 
+import contextlib
 import time
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.grant_claims import account_change
+from server.code.app.index import grants
 from server.code.app.index import repo_registry as reg
-from server.code.app.index.entry_lock import copy_claim, entry_lock, pass_lease
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    copy_busy,
+    copy_lease_name,
+    entry_lock,
+    pass_lease,
+)
 from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.core import ch as ch_core
@@ -46,13 +54,21 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     twin_tables = {code_vector_table(label) for label in twins}
     copied = 0
     # The ingest pass of the entry holds `code_refresh` where a pass is leased: a pass that
-    # wrote through the old rows would not find its writes in the branch's own.
-    async with (
-        entry_lock(org, ns, wait=False),
-        pass_lease("code_refresh", org, ns),
-        copy_claim(org, ns),
-    ):
-        store = await _live_store(cfg, ch)
+    # wrote through the old rows would not find its writes in the branch's own. A ClickHouse
+    # worker pass holds no such lease and serves a shared branch under its copy claim
+    # (`ingest_pass._shared_granted`), which the pin takes, and reads the registry row under.
+    async with contextlib.AsyncExitStack() as held:
+        await held.enter_async_context(entry_lock(org, ns, wait=False))
+        await held.enter_async_context(pass_lease("code_refresh", org, ns))
+        try:
+            grant = await held.enter_async_context(
+                grants.granted(
+                    org, ns, copy_lease_name(org, ns), lambda: _live_store(cfg, ch), renew=True
+                )
+            )
+        except EntryLockHeld:
+            raise copy_busy(ns) from None
+        store = grant.values
         if not store:  # rows of its own: nothing to copy
             await _publish(cfg, ch, repo, store)
             return 0

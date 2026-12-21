@@ -5,16 +5,19 @@ pinned nor restricted is held in the store too, so that all the branches are pee
 and the index can switch to the store later without being removed and indexed again. The ingest
 pass of the index copies it in batches of files (`fill_when_owed`):
 
-1. The pass claims the index with a lease of its own (`entry_lock.copy_lease_name`) and, once,
-   reads its registry row: pinned, restricted, shared, gone or being erased, it is not copied.
-   While the claim is held `code.repo.remove`, `remove_all`, `set_access` and `pin` on the index
-   are refused with BUSY (`entry_lock.copy_claim`), and an erasure waits (`erasing`).
+1. The pass claims the index with a lease of its own (`entry_lock.copy_lease_name`) and reads,
+   under it, what the copy depends on: the marker and the registry row. Pinned, restricted,
+   shared, gone or being erased, it is not copied; the marker it copies from is the one read
+   under the claim (`grants.granted`), and what was read before it is a hint that nothing is
+   owed. While the claim is held `code.repo.remove`, `remove_all`, `set_access` and `pin` on the
+   index are refused with BUSY (`entry_lock.copy_claim`), the freeing leaves the index's marker
+   and member rows alone (`store_sweep`), and an erasure waits (`erasing`).
 2. A batch is the files whose newest chunk row (live or tombstoned, in every chunk table
    without the prefix twins) is newer than the marker, the oldest first; files of one version
    are not split. It writes as any write does: the member rows, with a tombstone for each chunk
    a file lost, then the store rows, copied inside ClickHouse per model under the id made from
-   the store's name. A row without a vector does not replace an embedded one
-   (`content_store._with_the_stores_vectors`).
+   the store's name. A row without a vector does not replace an embedded one: the version of a
+   store row says so (`content_store.ranked_version`).
 3. The claim is renewed and the batch copied, in groups of whole files, one `_page` each. A batch
    that finishes moves the marker to its newest version, kept in `loom.code_index_state`, and
    the size stays. The writes are fenced by the claim, which stops them half its TTL after the
@@ -30,15 +33,16 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
-from server.code.app.index import erasing
+from server.code.app.index import erasing, grants
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
+    copy_lease_name,
     fenced,
-    take_copy_claim,
 )
 from server.code.app.index.pass_budget import PassBudget
 from server.code.domain.index import content_stores, repos
@@ -46,7 +50,6 @@ from server.code.store.index import content_store
 from server.code.store.index.base import _fenced
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.code.store.index.rows import version_now
-from server.core import leases
 from server.core.datetimes import naive_utc_now
 from server.core.vectors.code_tables import code_vector_table, mapping
 
@@ -95,37 +98,50 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
         t for t in content_store.chunk_tables() if t not in {code_vector_table(x) for x in twins}
     ]
     try:
-        marker = int(await repo.get_state(org, ns, MARKER_KEY) or 0)
-        if not await repo.get_state(org, ns, "git_head") or marker >= await _newest(
-            repo, org, ns, tables
-        ):
+        # A hint, never an input: the copy starts from what the claim reads.
+        if not await repo.get_state(org, ns, "git_head") or int(
+            await repo.get_state(org, ns, MARKER_KEY) or 0
+        ) >= await _newest(repo, org, ns, tables):
             return
-        lease = await take_copy_claim(org, ns)
+        async with grants.granted(
+            org, ns, copy_lease_name(org, ns), lambda: _conditions(cfg, repo), _refusal
+        ) as grant:
+            await _copy(cfg, repo, grant.lease, budget, tables, twins, grant.values.marker)
     except EntryLockHeld:
         logger.info("%s/%s is being copied or changed elsewhere; the copy goes on later", org, ns)
-        return
+    except grants.Refused as refused:
+        logger.info("%s/%s is not copied: %s", org, ns, refused.reason)
     except Exception:
         logger.warning("copying %s/%s into its store failed", org, ns, exc_info=True)
-        return
-    try:
-        if await _claimable(cfg, repo):
-            await _copy(cfg, repo, lease, budget, tables, twins, marker)
-    except Exception:
-        logger.warning("copying %s/%s into its store failed", org, ns, exc_info=True)
-    finally:
-        await leases.release_shielded(lease)
 
 
-async def _claimable(cfg: Any, repo: Any) -> bool:
-    """Once, with the index claimed: active, with rows of its own, not pinned, restricted or
-    being erased."""
+@dataclass(frozen=True)
+class _Conditions:
+    """What the copy depends on, read with the index claimed: where it copies from, and the
+    registry row and erasure that say whether it may."""
+
+    marker: int
+    claimable: bool
+
+
+async def _conditions(cfg: Any, repo: Any) -> _Conditions:
+    """With the index claimed: the marker, and whether the index is active, with rows of its
+    own, not pinned, restricted or being erased."""
+    org, ns = cfg.org, cfg.namespace
     live = await reg.live_row(cfg, repo._ch) or {}
-    return not (
-        live.get("content_store")
-        or live.get("pinned")
-        or live.get("classification") == "restricted"
-        or await erasing.being_erased(cfg.org, cfg.namespace)
+    return _Conditions(
+        int(await repo.get_state(org, ns, MARKER_KEY) or 0),
+        not (
+            live.get("content_store")
+            or live.get("pinned")
+            or live.get("classification") == "restricted"
+            or await erasing.being_erased(org, ns)
+        ),
     )
+
+
+def _refusal(found: _Conditions) -> str:
+    return "" if found.claimable else "pinned, restricted, shared or being erased"
 
 
 async def _copy(
@@ -281,7 +297,7 @@ async def _page(
     await repo.insert_rows("code_chunk_members", [*write, *gone])
     copied = 0
     for (table, model), items in copies.items():
-        copied += await _copy_rows(repo, org, ns, store, table, model, paths, items, wanted)
+        copied += await _copy_rows(repo, org, ns, store, table, model, paths, items)
     return copied
 
 
@@ -294,31 +310,21 @@ async def _copy_rows(
     model: str,
     paths: list[str],
     items: list[tuple[str, str]],
-    wanted: dict[tuple[str, str, str], dict[str, Any]],
 ) -> int:
-    """The store rows of `items` (own id, store id) of `model`, always written: a chunk
-    without a vector, where the store holds it embedded, is the store's own row written
-    again (`content_store._with_the_stores_vectors`); the rest are copied inside ClickHouse.
+    """The store rows of `items` (own id, store id) of `model`, copied inside ClickHouse and
+    always written: a chunk without a vector, where the store holds it embedded, is written
+    under a version that ranks it below the store's own row (`content_store.ranked_version`).
     The chunks written."""
     ch, version = repo._ch, version_now()
-    stubs = [
-        {**r, "chunk_id": sid, "version": version}
-        for (m, _path, sid), r in wanted.items()
-        if m == model and not r["embedding_dim"]
-    ]
-    kept = await content_store._with_the_stores_vectors(repo, org, store, stubs)
-    again = [r for r, s in zip(kept, stubs, strict=True) if r is not s]
-    if again:
-        await repo.insert_rows("code_chunks", again)
-    skip = {str(r["chunk_id"]) for r in again}
-    todo = [(own, sid) for own, sid in items if sid not in skip]
-    for start in range(0, len(todo), _COPY):
-        part = todo[start : start + _COPY]
+    for start in range(0, len(items), _COPY):
+        part = items[start : start + _COPY]
         with _fenced():
             await ch.execute(
                 f"INSERT INTO {table} SELECT * REPLACE ({{store:String}} AS namespace,"
                 " toUUID(transform(toString(chunk_id), {src:Array(String)}, {dst:Array(String)},"
-                " toString(chunk_id))) AS chunk_id, {version:UInt64} AS version)"
+                " toString(chunk_id))) AS chunk_id,"
+                " if(embedding_dim > 0, bitOr({version:UInt64}, {vectored:UInt64}),"
+                " {version:UInt64}) AS version)"
                 f" FROM (SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND embedding_model = {model:String}"
                 " AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"
@@ -330,6 +336,7 @@ async def _copy_rows(
                     "model": model,
                     "paths": paths,
                     "version": version,
+                    "vectored": content_store.VECTORED,
                     "src": [own for own, _sid in part],
                     "dst": [sid for _own, sid in part],
                 },

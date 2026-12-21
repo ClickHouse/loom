@@ -7,7 +7,11 @@ branch is erased (`erasure` saga step `code_index.purge`, which a removal runs t
 a day (`sweep_when_due`, from the ingest pass).
 
 It holds the store's lease (`code_store:<org>/<store>`), which a pin holds too while it copies
-a branch's rows out of the store, and deletes the rows that no live member row names. No
+a branch's rows out of the store, and deletes the rows that no live member row names. The
+branches it lets go of are claimed first, each with the claim of a copy of it
+(`entry_lock.copy_lease_name`), and the registry is read again under it: a branch whose claim is
+held, or that is not one that lets go any more, counts as any other, and no copy of it runs
+while its marker and member rows are written here. No
 writer's clock is read. A writer puts its member rows in before its store rows
 (`content_store.write_chunk_rows`), always writes the store row of a chunk it names, also when
 the store has it, and both inserts are complete when it goes on. A DELETE changes only the
@@ -31,12 +35,18 @@ rows of any other index with rows of its own count: its repository holds it in t
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from typing import Any
 
-from server.code.app.index import retire
-from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.code.app.index import grants, retire
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    EntryLockUnavailable,
+    copy_lease_name,
+    pass_lease_name,
+)
 from server.code.domain.index import content_stores
 from server.code.store.index import CodeRepo, content_store
 from server.core import ch as ch_core
@@ -127,14 +137,62 @@ async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
     table; the rows freed. EntryLockHeld while a pin or another freeing holds the store:
     nothing is deleted, the next call frees."""
     ch = ch or ch_core.get_client()
-    async with pass_lease("code_store", org, store):
+    async with grants.granted(
+        org,
+        store,
+        pass_lease_name("code_store", org, store),
+        lambda: _dropped(ch, org, store),
+        fence=True,
+    ) as grant:
         with governance_journal.not_journalled("code.reindex"), sequential_reads():
-            freed = await _free(ch, org, store)
+            freed = await _free(ch, org, store, grant.values)
     return freed
 
 
-async def _free(ch: Any, org: str, store: str) -> int:
-    dropped = await _dropped(ch, org, store)
+async def _lets_go_now(ch: Any, org: str, namespace: str) -> bool:
+    """With the branch claimed: the registry, read now, says it is an active branch of `org`
+    that lets go of the store (`_lets_go`)."""
+    with sequential_reads():
+        rows = await CodeRepo(ch).registry_rows()
+    return any(
+        r["org"] == org and str(r["namespace"]) == namespace and r["active"] and _lets_go(r)
+        for r in rows
+    )
+
+
+async def _claimed(
+    stack: contextlib.AsyncExitStack, ch: Any, org: str, candidates: list[str]
+) -> list[str]:
+    """The `candidates` whose copy claim is taken (held until `stack` closes, renewed) and
+    that the registry, read under it, still says let go of the store; the others are left
+    to a later freeing."""
+    claimed: list[str] = []
+    for ns in candidates:
+        try:
+            await stack.enter_async_context(
+                grants.granted(
+                    org,
+                    ns,
+                    copy_lease_name(org, ns),
+                    lambda ns=ns: _lets_go_now(ch, org, ns),  # type: ignore[misc]
+                    lambda letting_go: "" if letting_go else "it does not let go of the store",
+                    renew=True,
+                )
+            )
+        except (EntryLockHeld, EntryLockUnavailable, grants.Refused) as e:
+            logger.info("%s/%s keeps its member rows for now: %s", org, ns, e)
+            continue
+        claimed.append(ns)
+    return claimed
+
+
+async def _free(ch: Any, org: str, store: str, candidates: list[str]) -> int:
+    async with contextlib.AsyncExitStack() as stack:
+        dropped = await _claimed(stack, ch, org, candidates)
+        return await _free_claimed(ch, org, store, dropped)
+
+
+async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> int:
     params = {"org": org, "store": store, "dropped": dropped}
     freed = 0
     for table in await store_tables(ch):

@@ -45,7 +45,7 @@ Once a repository has a store, an index with rows of its own is held there too, 
 
 The ingest pass of the existing index copies it there, and copies what changed since in every later pass. The marker is the newest chunk row version copied, kept in `loom.code_index_state`; without one, every file is to be copied.
 
-1. **Claim** the index (a lease, `server/core/leases.py`) and read its registry row. An index that is pinned, restricted, shared or being erased is not copied. If the claim is held by someone else, the next pass copies.
+1. **Claim** the index (a lease, `server/core/leases.py`) and, under the claim, read its marker and its registry row (`grants.granted`). The marker the copy starts from is the one read under the claim. An index that is pinned, restricted, shared or being erased is not copied. If the claim is held by someone else, the next pass copies.
 2. **Take the next batch** of files with a chunk row newer than the marker, oldest change first. If there are none, release the claim and stop.
 3. **Renew the claim and copy the batch.** Finished: move the marker and go to 2. Not finished after 90 seconds: set the batch size to 80% of the files that got done and go to 2; the marker stays, and a file copied again gives the same rows. If not even the first few files got done, release the claim and stop; the next pass goes on from the marker.
 
@@ -67,7 +67,7 @@ One function writes the chunks of a branch (`content_store.write_chunk_rows`). F
 
 1. A chunk new to the branch writes its member row first and then its store row, also when the store already holds it: the same key and content under a newer version. The vector comes from embedding reuse, as for any rewritten chunk.
 2. A chunk that moves in the file writes its member row alone. A chunk that is gone tombstones its member row.
-3. It keeps no list of what it intends to write. It reads the store only for a chunk that came out without a vector, and then writes the store's embedded row again, so no branch loses a vector it names.
+3. It keeps no list of what it intends to write and reads nothing of the store. A store row without a vector is written under a version that ranks below any row of the same chunk with one (a row with a vector has the top bit of its version set), so a stub never replaces a vector, whatever the order of the inserts or of the buffering that holds them back.
 
 A write that stops between the two leaves a member row without its store row. A read does not return such a chunk; the file's next reconcile writes both rows again, or retires the member row when the file no longer has the chunk.
 

@@ -137,26 +137,40 @@ def copy_lease_name(org: str, namespace: str) -> str:
     return f"code_store_copy:{_part(org)}/{_part(namespace)}"
 
 
+async def take_claim(org: str, namespace: str, name: str) -> leases.Lease:
+    """The lease `name`, without waiting and without renewal (`EntryLockHeld` while another
+    holds it, `EntryLockUnavailable` when it could not be asked): what `grants.granted` takes."""
+    return await _take_lease(org, namespace, wait=False, name=name)
+
+
 async def take_copy_claim(org: str, namespace: str) -> leases.Lease:
     """The claim on the index, without waiting and without renewal (`EntryLockHeld` while
     another holds it): its holder renews it after each batch, and its writes are fenced by it."""
-    return await _take_lease(org, namespace, wait=False, name=copy_lease_name(org, namespace))
+    return await take_claim(org, namespace, copy_lease_name(org, namespace))
+
+
+def copy_busy(namespace: str) -> Exception:
+    """The refusal of an operation that found the index's claim held."""
+    from server.core.errors import ValidationError
+
+    return ValidationError(
+        f"{quoted_name(namespace)} is being copied into its repository's store or served by a "
+        "pass over it; retry shortly",
+        code="BUSY",
+    )
 
 
 @contextlib.asynccontextmanager
 async def copy_claim(org: str, namespace: str) -> AsyncIterator[None]:
     """Hold the claim on the index for the block, the work of an operation that changes it
-    (`code.repo.remove`, `remove_all`, `set_access`, `pin`): refused with BUSY, before the
-    block runs, while a copy holds it, and a copy does not start under the block."""
-    from server.core.errors import ValidationError
-
+    (`code.repo.remove`, `remove_all`, `set_access`): refused with BUSY, before the block runs,
+    while a copy or a pass over a shared branch holds it, and none starts under the block. An
+    operation that reads conditions its work depends on takes the claim with
+    `grants.granted`."""
     try:
         lease = await take_copy_claim(org, namespace)
     except EntryLockHeld:
-        raise ValidationError(
-            f"{quoted_name(namespace)} is being copied into its repository's store; retry shortly",
-            code="BUSY",
-        ) from None
+        raise copy_busy(namespace) from None
     try:
         yield
     finally:
@@ -251,7 +265,7 @@ def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[
 
 
 @contextlib.asynccontextmanager
-async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
+async def holding(lease: leases.Lease) -> AsyncIterator[None]:
     """Hold `lease` renewed and fenced for the block, released after; `EntryLockLost` once
     it is lost."""
     try:
@@ -262,14 +276,20 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
         raise EntryLockLost(f"entry lease {lease.name} lost") from e
 
 
+def pass_lease_name(kind: str, org: str, namespace: str) -> str:
+    """The lease `pass_lease` takes for `kind`."""
+    return f"{kind}:{_part(org)}/{_part(namespace)}"
+
+
 @contextlib.asynccontextmanager
 async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]:
     """Hold the entry's `<kind>:<org>/<namespace>` lease for the block, renewed and fencing
     the code store's writes: without waiting and without the host's file, `EntryLockHeld`
     at once when another process holds it."""
-    name = f"{kind}:{_part(org)}/{_part(namespace)}"
-    lease = await _take_lease(org, namespace, wait=False, name=name)
-    async with _holding(lease):
+    lease = await _take_lease(
+        org, namespace, wait=False, name=pass_lease_name(kind, org, namespace)
+    )
+    async with holding(lease):
         yield
 
 
@@ -286,7 +306,7 @@ async def entry_lock(org: str, namespace: str, *, wait: bool) -> AsyncIterator[P
         raise EntryLockHeld(org, namespace, path)
     try:
         lease = await _take_lease(org, namespace, wait=wait)
-        async with _holding(lease):
+        async with holding(lease):
             yield path
     finally:
         os.close(fd)  # closing the only fd releases the flock

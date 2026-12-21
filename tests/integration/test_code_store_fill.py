@@ -346,8 +346,10 @@ async def test_nothing_is_compared_while_the_index_rows_are_as_they_were(
     async def never(*_: Any) -> None:
         raise AssertionError("a pass with nothing to do claims and writes nothing")
 
+    from server.code.app.index import entry_lock
+
     monkeypatch.setattr(store_fill, "_page", never)
-    monkeypatch.setattr(store_fill, "take_copy_claim", never)
+    monkeypatch.setattr(entry_lock, "take_claim", never)
     await store_fill.fill_when_owed(own, repo, pass_budget())
     assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
 
@@ -538,6 +540,7 @@ async def _files(repo: Any, org: str, n: int) -> None:
 async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_under_the_same_claim(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.app.index import entry_lock
     from server.code.app.index.entry_lock import EntryLockLost
     from server.core import leases
 
@@ -545,7 +548,7 @@ async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_unde
     await _files(repo, org, 10)
     monkeypatch.setattr(store_fill, "_FILES", 10)
     monkeypatch.setattr(store_fill, "_GROUP", 1)
-    page, next_batch, take = store_fill._page, store_fill._next_batch, store_fill.take_copy_claim
+    page, next_batch, take = store_fill._page, store_fill._next_batch, entry_lock.take_claim
     sizes: list[tuple[int, str]] = []
     taken: list[Any] = []
     renewals: list[bool] = []
@@ -581,8 +584,8 @@ async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_unde
 
     monkeypatch.setattr(store_fill, "_next_batch", sized)
     monkeypatch.setattr(store_fill, "_page", out_at_the_fifth)
-    monkeypatch.setattr(store_fill, "take_copy_claim", claim)
-    monkeypatch.setattr(store_fill.leases, "release_shielded", released_once)
+    monkeypatch.setattr(entry_lock, "take_claim", claim)
+    monkeypatch.setattr(leases, "release_shielded", released_once)
 
     await store_fill.fill_when_owed(own, repo, pass_budget())
 
@@ -778,3 +781,204 @@ async def test_the_member_row_of_a_copied_chunk_holds_its_symbol_ids_and_follows
     await repo.insert_rows("code_chunks", [{**row, "symbol_ids": ["s2"], "version": version_now()}])
     await store_fill.fill_when_owed(own, repo, pass_budget())  # the ids alone changed
     assert await member_ids() == [["s2"]]
+
+
+async def test_the_marker_is_read_again_under_the_claim(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restriction, a freeing and a widening between the marker read and the claim reset the
+    marker and drop the member rows: the copy starts from the marker read under the claim."""
+    from server.code.app.index import entry_lock
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    await repo.insert_rows("code_chunks", [_own(org, "b.py", "g", "beta", start=5)])
+    take = entry_lock.take_claim
+
+    async def freed_before_the_claim(org_: str, ns: str, name: str) -> Any:
+        await repo.set_state(org, "own", store_fill.MARKER_KEY, "0")
+        await repo._ch.execute(
+            "DELETE FROM loom.code_chunk_members WHERE org = {o:String} AND namespace = 'own'",
+            {"o": org},
+        )
+        return await take(org_, ns, name)
+
+    monkeypatch.setattr(entry_lock, "take_claim", freed_before_the_claim)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    monkeypatch.setattr(entry_lock, "take_claim", take)
+
+    assert await _members(repo, org, "own") == await _own_live(repo, org)
+    assert {p for p, *_ in await _members(repo, org, "own")} == {"a.py", "b.py"}
+    assert set(await _store_rows(repo, org, store)) == {"alpha", "beta"}
+
+
+async def test_a_freeing_leaves_the_branch_a_copy_holds_alone(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The freeing writes the marker and the member rows of a branch the registry says lets go
+    of the store: it takes the branch's claim first, as a copy does."""
+    from server.code.app.index.entry_lock import copy_claim
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    marker = await repo.get_state(org, "own", store_fill.MARKER_KEY)
+    _registry_of(monkeypatch, org, {"classification": "restricted"})
+
+    async with copy_claim(org, "own"):
+        await store_sweep.free_store(org, store)
+    assert await _members(repo, org, "own") != set()
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == marker
+
+    await store_sweep.free_store(org, store)
+    assert await _members(repo, org, "own") == set()
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == "0"
+
+
+async def test_a_branch_widened_since_the_freeing_chose_it_keeps_what_it_names(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry is read again under the branch's claim: a widening between the two reads
+    leaves its member rows counting, and the store rows only they name."""
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    row = {
+        "org": org,
+        "namespace": "own",
+        "repo": REPO,
+        "active": True,
+        "content_store": "",
+        "pinned": False,
+    }
+    reads = iter([{**row, "classification": "restricted"}])
+
+    async def registry_rows(self: Any) -> list[dict[str, Any]]:
+        return [next(reads, {**row, "classification": "standard"})]
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+
+    await store_sweep.free_store(org, store)
+
+    assert await _members(repo, org, "own") != set()
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+
+def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[list[str]]:
+    """`ingest_pass._run` over `entries` with a ClickHouse worker's wiring; the namespaces its
+    `_serve` is handed, one list a pass."""
+    from server.code.app.index import ingest_pass, repo_registry
+    from server.core import org_registry
+
+    served: list[list[str]] = []
+
+    async def serve(result: Any, budget: Any, repos_: list[Any], *_: Any) -> None:
+        served.append([c.namespace for c in repos_])
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def no_refusal() -> Any:
+        return None
+
+    async def same(repos_: list[Any], **__: Any) -> list[Any]:
+        return repos_
+
+    monkeypatch.setattr(ingest_pass, "_serve", serve)
+    monkeypatch.setattr(ingest_pass, "selected_repos", lambda *_: list(entries))
+    monkeypatch.setattr(ingest_pass, "_inactive_namespaces", lambda: _async(set()))
+    monkeypatch.setattr(ingest_pass, "_without_indexed_elsewhere", same)
+    monkeypatch.setattr(ingest_pass, "_without_unsandboxed", lambda repos_, _r: repos_)
+    monkeypatch.setattr(ingest_pass.shards, "owned", same)
+    monkeypatch.setattr(ingest_pass.pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
+    monkeypatch.setattr(org_registry, "work_refused", no_refusal)
+    monkeypatch.setattr(org_registry, "taken", lambda repos_, *_: repos_)
+    monkeypatch.setattr("server.code.app.index.maintainers.sync_restricted_page_branches", nothing)
+    return served
+
+
+async def _async(value: Any) -> Any:
+    return value
+
+
+async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse worker pass holds no refresh lease: it takes the claim a pin holds while it
+    copies, and a branch whose claim is held waits for the next pass."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    _repo, org, _store, own, entries = env
+    served = _worker_pass(monkeypatch, entries)
+
+    async with copy_claim(org, "shared"):  # the pin's hold
+        await ingest_pass._run(CodeIngestResult())
+    await ingest_pass._run(CodeIngestResult())
+
+    assert served == [["own"], ["own", "shared"]]
+
+
+async def test_a_worker_pass_holds_the_claim_of_a_shared_branch_while_it_serves_it(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.entry_lock import copy_claim, copy_lease_name
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core import leases
+    from server.core.errors import ValidationError
+
+    _repo, org, _store, _own_cfg, entries = env
+    _worker_pass(monkeypatch, entries)
+    during: list[bool] = []
+
+    async def serve(*_: Any) -> None:
+        during.append(await leases.has_live_holder(copy_lease_name(org, "shared")))
+        with pytest.raises(ValidationError):  # a pin is refused while the pass serves it
+            async with copy_claim(org, "shared"):
+                raise AssertionError("refused")
+
+    monkeypatch.setattr(ingest_pass, "_serve", serve)
+    await ingest_pass._run(CodeIngestResult())
+
+    assert during == [True]
+    assert not await leases.has_live_holder(copy_lease_name(org, "shared"))
+
+
+async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_branch(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import ingest_pass, repo_registry
+    from server.code.app.index.entry_lock import copy_lease_name
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core import leases
+
+    _repo, org, _store, _own_cfg, entries = env
+    served = _worker_pass(monkeypatch, entries)
+    seen: list[tuple[bool, bool]] = []
+
+    async def read(*_: Any, **kw: Any) -> list[Any]:
+        seen.append(
+            (await leases.has_live_holder(copy_lease_name(org, "shared")), kw.get("strict", False))
+        )
+        return []
+
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", read)
+    result = CodeIngestResult()
+    await ingest_pass._run(result)
+    assert (True, True) in seen, "read strictly, with the claim held"
+    assert served == [["own", "shared"]]
+
+    async def unread(*_: Any, **kw: Any) -> list[Any]:
+        if kw.get("strict"):
+            raise RuntimeError("registry unread")
+        return []
+
+    seen.clear()
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", unread)
+    await ingest_pass._run(result)
+    assert served == [["own", "shared"]], "a registry that cannot be read serves nothing"
+    assert any("shared" in e and "registry unread" in e for e in result.errors)

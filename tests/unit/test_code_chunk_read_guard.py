@@ -65,7 +65,6 @@ _CLASSIFIED: dict[str, str] = {
         "fills the twin of the namespace it is given: the command names the store of a shared "
         "branch, the pin its own namespace after the copy"
     ),
-    "server/code/store/index/content_store.py:_with_the_stores_vectors": "reads the store's own rows",
     "server/code/store/index/content_store.py:own_chunk_rows": "binds the branch's view itself",
     "server/code/store/index/content_store.py:drop_chunk_rows": _OWN,
     "server/code/store/index/content_store.py:write_chunk_rows": (
@@ -80,7 +79,7 @@ _CLASSIFIED: dict[str, str] = {
     ),
     "server/code/store/index/base.py:_fenced_insert": "the insert itself: routes rows to their table",
     "server/code/app/index/scip_delta.py:_publish": "writes symbols and edges, never chunks",
-    "server/code/app/index/store_sweep.py:_free": "frees the store's own rows",
+    "server/code/app/index/store_sweep.py:_free_claimed": "frees the store's own rows",
     "server/code/app/index/store_sweep.py:held_stores": "lists the stores themselves",
     "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
     "server/code/app/index/store_fill.py:_next_batch": (

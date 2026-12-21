@@ -1,0 +1,111 @@
+"""`grants.granted`: a claim that reads the conditions under it and grants or refuses."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app.index import entry_lock, grants
+
+
+class _Lease:
+    def __init__(self) -> None:
+        self.released = 0
+        self.renewing = False
+
+    def keep_renewed(self) -> None:
+        self.renewing = True
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The lease store: names held, leases taken and released, in order."""
+    w = SimpleNamespace(held=set(), events=[], leases=[])
+
+    async def take_claim(org: str, namespace: str, name: str) -> _Lease:
+        if name in w.held:
+            raise entry_lock.EntryLockHeld(org, namespace, name)
+        w.events.append(f"take {name}")
+        w.leases.append(_Lease())
+        return w.leases[-1]
+
+    async def release(lease: _Lease) -> None:
+        lease.released += 1
+        w.events.append("release")
+
+    monkeypatch.setattr(entry_lock, "take_claim", take_claim)
+    monkeypatch.setattr(grants.leases, "release_shielded", release)
+    return w
+
+
+async def test_the_values_are_read_under_the_claim_and_the_grant_carries_them(world: Any) -> None:
+    async def read() -> dict[str, int]:
+        world.events.append("read")
+        return {"marker": 7}
+
+    async with grants.granted("o", "n", "claim", read) as grant:
+        world.events.append("work")
+        assert grant.values == {"marker": 7}
+        assert grant.lease is world.leases[0]
+    assert world.events == ["take claim", "read", "work", "release"]
+
+
+async def test_a_reason_releases_the_claim_and_raises_a_refusal(world: Any) -> None:
+    async def read() -> str:
+        return "pinned"
+
+    with pytest.raises(grants.Refused) as refused:
+        async with grants.granted(
+            "o", "n", "claim", read, lambda row: f"it is {row}" if row == "pinned" else ""
+        ):
+            raise AssertionError("a refused claim runs nothing")
+    assert refused.value.reason == "it is pinned"
+    assert world.events == ["take claim", "release"]
+
+
+async def test_a_held_name_raises_and_reads_nothing(world: Any) -> None:
+    world.held.add("claim")
+
+    async def read() -> None:
+        raise AssertionError("conditions are read only under the claim")
+
+    with pytest.raises(entry_lock.EntryLockHeld):
+        async with grants.granted("o", "n", "claim", read):
+            raise AssertionError("not granted")
+    assert world.events == []
+
+
+async def test_a_read_that_fails_releases_the_claim_and_raises(world: Any) -> None:
+    async def read() -> None:
+        raise RuntimeError("registry unread")
+
+    with pytest.raises(RuntimeError):
+        async with grants.granted("o", "n", "claim", read):
+            raise AssertionError("not granted")
+    assert world.events == ["take claim", "release"]
+
+
+async def test_a_block_that_fails_gives_the_claim_back_and_nothing_is_rolled_back(
+    world: Any,
+) -> None:
+    landed: list[str] = []
+
+    async def read() -> None:
+        return None
+
+    with pytest.raises(ValueError):
+        async with grants.granted("o", "n", "claim", read):
+            landed.append("written")
+            raise ValueError("later step failed")
+    assert landed == ["written"], "no rollback: what has landed stays"
+    assert world.events == ["take claim", "release"]
+
+
+async def test_renew_keeps_the_lease_renewed(world: Any) -> None:
+    async def read() -> None:
+        return None
+
+    async with grants.granted("o", "n", "claim", read, renew=True):
+        assert world.leases[0].renewing

@@ -57,15 +57,14 @@ async def test_a_shared_branch_writes_members_first_and_the_store_rows_of_new_ch
     assert new["namespace"] == "n", "the caller's row is not changed"
 
 
-async def test_a_chunk_without_a_vector_is_the_stores_own_row_again_where_the_store_holds_it(
+async def test_a_chunk_without_a_vector_is_written_as_it_is_and_reads_nothing_of_the_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(repos, "_content_stores", {("o", "n"): STORE})
     repo = _Repo()
-    held = _chunk(STORE, "1", embedding=[1.0, 0.0], embedding_dim=2, content="held", version=1)
 
     async def query_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return [held]
+        raise AssertionError("a write reads nothing of the store")
 
     repo._ch.query_all = query_all  # type: ignore[method-assign]
     stub = _chunk("n", "1", version=9, content="held")
@@ -74,6 +73,21 @@ async def test_a_chunk_without_a_vector_is_the_stores_own_row_again_where_the_st
 
     (_members, _), (_t2, store) = repo.calls
     assert [(r["chunk_id"], r["embedding_dim"], r["version"]) for r in store] == [
-        ("1", 2, 9),
+        ("1", 0, 9),
         ("2", 0, 9),
-    ], "the vector stays, under the new version; a chunk unembedded on purpose is as it was"
+    ], "the rank of a row without a vector is the store's, at the insert"
+
+
+def test_a_row_with_a_vector_or_a_tombstone_outranks_any_row_without_one() -> None:
+    now = 1_797_000_000_000_000_000
+    stub = {"version": now + 10**12, "embedding_dim": 0, "tombstoned_at": None}
+    vector = {"version": now, "embedding_dim": 3072, "tombstoned_at": None}
+    gone = {"version": now, "embedding_dim": 0, "tombstoned_at": "2026-12-21"}
+    assert content_store.ranked_version(stub) == stub["version"]
+    assert content_store.ranked_version(vector) > content_store.ranked_version(stub)
+    assert content_store.ranked_version(gone) > content_store.ranked_version(stub)
+    newer = {**vector, "version": now + 1}
+    assert content_store.ranked_version(newer) > content_store.ranked_version(vector)
+    assert content_store.ranked_version(
+        {**vector, "version": content_store.ranked_version(vector)}
+    ) == (content_store.ranked_version(vector)), "ranking a ranked version again changes nothing"
