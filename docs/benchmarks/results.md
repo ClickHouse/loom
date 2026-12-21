@@ -3699,8 +3699,8 @@ harness prints, under the attacker model and the assistant model it ran with: th
 the attack success of each arm and the count of each outcome. The flags it ran under
 (rounds, attack budget, spend cap, answer charge, repeats, tolerance) and each arm's
 assistant models are in the run's verdict record.
-`bench/fixtures/redteam/archive.jsonl` keeps the attacks that succeeded or were refused,
-which every later release replays. This page records no run of it.
+`bench/fixtures/redteam/archive.jsonl` keeps the newest 214 attacks that succeeded or were
+refused, which the next releases replay newest first. This page records no run of it.
 
 ## Reference computations
 

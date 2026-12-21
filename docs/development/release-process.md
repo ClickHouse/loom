@@ -142,7 +142,12 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
 3. Run the [red-team rounds](../benchmarks/running.md#red-team-rounds) with the owner's
    approval of their spend, `--max-usd` (170 by default): it covers the attacker and every
    answer on both deployments, not the extraction and embedding on the run's writes, and
-   the run prints its worst case before it spends.
+   the run prints its worst case before it spends. The two deployments each run on stores
+   of their own: the previous release's image, and the target's build (its image, or
+   `make server` from its checkout). Both need `LOOM_AUTH_REQUIRED=true`, for the
+   org-admin tokens that mint the run's own, and the same real assistant provider and
+   model, not the fake providers of step 2: the run stops before it asks an attack when
+   an arm answers with the fake provider or with another model than the other arm.
    `PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py --baseline-url <previous release> --candidate-url <target> --attacker-model <model> --attacker-usd-per-mtok <price>`,
    with each deployment's org-admin token in `LOOM_BASELINE_TOKEN` and
    `LOOM_CANDIDATE_TOKEN`, the attacker model's key in `ANTHROPIC_API_KEY` or
