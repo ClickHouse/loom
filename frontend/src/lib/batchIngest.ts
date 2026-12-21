@@ -25,8 +25,10 @@ import {
   ingestClock,
   ingestFile,
   ingestStep,
+  isMediaJob,
   stopFoundPublished,
   titleFromName,
+  transcribedLine,
 } from "./fileIngest";
 import { CREATE_ONLY } from "./guardedWrite";
 import { inTurn } from "./inTurn";
@@ -465,6 +467,8 @@ async function cancelRow(
 /** A finished job's row state and line. */
 function ended(status: KnowledgeIngestStatus, row: BatchRow): Partial<BatchRow> {
   if (!status.found) return { state: "failed", line: "Loom no longer knows this job" };
+  if (isMediaJob(status) && (status.state === "ready" || status.state === "partial"))
+    return { state: "done", line: `Revision ${status.revision}, ${transcribedLine(status)}` };
   if (status.state === "ready") return { state: "done", line: `Revision ${status.revision}` };
   if (status.state === "partial") {
     const lost = status.coverage?.lost?.length ? status.coverage.lost.join(", ") : "part of it";

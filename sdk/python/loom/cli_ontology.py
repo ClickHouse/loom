@@ -8,11 +8,23 @@ refs and, for a relation, whether it is transitive.
       --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
   loom ontology retire customer --namespace billing --apply
   loom ontology restore customer --namespace billing --apply
+  loom ontology closure depends_on --from checkout --namespace billing
+  loom ontology stale --namespace billing
+  loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \\
+      --namespace billing
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
-pending, retired, or rejected for a retired term that was never accepted) and REFS, the
-code refs you can read with the others counted as hidden. Without --status it lists
-every status.
+pending, retired, or rejected for a retired term that was never accepted), REFS, the
+code refs you can read with the others counted as hidden, and STATE: possibly stale when
+code a ref points at was renamed, changed or removed since the term was accepted or last
+confirmed, waiting while a new ref waits for its first check, else current (not resolved
+is added, for an admin, while a ref's code could not be found). Without --status it lists
+every status; --stale lists the possibly stale terms only.
+
+`stale` prints each possibly stale term with what changed and the `confirm` command that
+records it still holds, with a --seen for each commit you read the change at. `confirm`
+re-baselines the changed refs at those commits; the server refuses it while a ref is
+Missing or changed at a commit you did not pass, and a namespace admin runs it.
 
 A term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and
 plurals folded, so `show Customers` finds `customer`. Where
@@ -34,12 +46,20 @@ and --remove-... change the stored one, and --no-code-refs and --no-aliases clea
 and `restore` brings a rejected term back as pending and any other retired term back as
 accepted.
 
-`--json` prints the operation's answer: the term as listed for `show`, and for a run
-without --apply `{"register_ontology": <the body --apply sends>}`, with `preview` and
-`new` for `set`.
+`closure` follows one relation the namespace marks transitive from an entity, in one
+direction, through the facts recorded in memories, and prints each entity reached with
+the chain of facts behind it.
+
+`--json` prints the operation's answer: the term as listed for `show`, for a run without
+--apply `{"register_ontology": <the body --apply sends>}`, with `preview` and `new` for
+`set`, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with its
+`confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
+it.
 
 Exit 0 when the command did what it printed, a run without --apply included; 1 when the
-server refused or did not apply the call, or no term has the name; 2 for a usage error.
+server refused or did not apply the call, no term has the name, or the listing could not
+read every code ref a code ref change sends back, a run without --apply included; 2 for a
+usage error.
 """
 
 from __future__ import annotations
@@ -56,10 +76,13 @@ from typing import Any
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
-from loom.errors import ValidationError
+from loom.cli_docs_marks import known_roles
+from loom.errors import NotAppliedError, NotFound, Overloaded, PreconditionFailed, ValidationError
 
 LIST_OP = "namespace.list_ontology"
 REGISTER_OP = "namespace.register_ontology"
+CONFIRM_OP = "namespace.confirm_ontology"
+TRAVERSE_OP = "facts.traverse"
 KINDS = ("entity_type", "relation_verb", "attribute")
 # A kind as a person reads it, with its article.
 KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
@@ -68,9 +91,52 @@ _ARTICLE = {"entity_type": "an", "relation_verb": "a", "attribute": "an"}
 _WIRE_STATUS = {"accepted": "accepted", "pending": "pending", "retired": "tombstoned"}
 # The characters of a description the extraction prompt shows.
 _DESCRIPTION_SHOWN = 160
-_HEADER = ("KIND", "NAME", "STATUS", "REFS")
+_HEADER = ("KIND", "NAME", "STATUS", "REFS", "STATE")
+_REFS_UNREAD = (
+    "the server could not read every code ref the term stores, so a code ref change "
+    "could drop the ones it hid; try again when it can"
+)
+# A ref's state and change as a person reads them, the dashboard's words.
+STATE_WORD = {
+    "pending": "waiting for a check",
+    "current": "current",
+    "renamed": "renamed",
+    "changed": "changed",
+    "missing": "missing",
+    "unresolved": "not resolved",
+}
+CHANGE_WORD = {
+    "signature": "signature change",
+    "members": "member change",
+    "columns": "column change",
+}
+_STALE = ("renamed", "changed", "missing")
+ONTOLOGY_TEXT = {
+    "cli.ontology_needs_admin": "confirming this needs admin on {namespace}; ask an admin of it",
+    "cli.ontology_missing": (
+        "Code ref {ref} is Missing; remove or replace it first: edit it in Structure, or run "
+        "`{command}`."
+    ),
+    "cli.ontology_hidden": (
+        "A changed ref is in a repository you cannot read; an admin who can read it confirms it."
+    ),
+    "cli.ontology_still_stale": (
+        "{name} is still possibly stale: editing keeps a Changed ref's flag; read the change "
+        "with `{show}` and confirm it."
+    ),
+}
+# Seconds a confirm waits before its one retry when the server names none.
+_BUSY_WAIT_S = 10.0
 _OLDER_SERVER_ALIASES = (
     "this server cannot store an entity type's aliases yet; try again after the upgrade"
+)
+_OLDER_SERVER_CLOSURE = "this server cannot follow one relation yet"
+_OLDER_SERVER_CONFIRM = "this server cannot confirm a term yet; try again after the upgrade"
+# facts.traverse's bound on max_nodes.
+_NODES_MAX = 5000
+_CLOSURE_HELP = (
+    "Follows one transitive relation through the facts recorded in memories, not code\n"
+    "imports: for code dependencies use code.impact or code.callers."
 )
 
 
@@ -105,12 +171,26 @@ def add_parser(sub: Any) -> None:
         const="retired",
         help="only retired and rejected terms: --status retired",
     )
+    listing.add_argument("--stale", action="store_true", help="only the possibly stale terms")
     show = _action(actions, "show", "every field of one term")
     _name_arguments(show, "the term, or KIND/NAME")
     setting = _action(actions, "set", "add a term or change its fields; a dry run without --apply")
     _name_arguments(setting, "the term; a name no term has adds one")
     _set_arguments(setting)
     add_apply_flags(setting, sends="register the term")
+    _action(actions, "stale", "each possibly stale term, what changed and how to confirm it")
+    confirm = _action(actions, "confirm", "record that a possibly stale term still holds")
+    _name_arguments(confirm, "the term")
+    confirm.add_argument(
+        "--seen",
+        action="append",
+        required=True,
+        metavar="COMMIT",
+        help="a commit you read a change at, as `stale` prints it; one per changed ref",
+    )
+    confirm.add_argument(
+        "--note", default="", metavar="TEXT", help="why it still holds, at most 300 characters"
+    )
     for verb, help, sends in (
         ("retire", "retire a term, or reject a pending one", "retire the term"),
         ("restore", "bring a retired or rejected term back", "restore the term"),
@@ -118,6 +198,14 @@ def add_parser(sub: Any) -> None:
         action = _action(actions, verb, f"{help}; a dry run without --apply")
         _name_arguments(action, "the term")
         add_apply_flags(action, sends=sends)
+    _closure_arguments(
+        _action(
+            actions,
+            "closure",
+            "what one transitive relation reaches from an entity, with the facts behind each",
+            description=f"{_CLOSURE_HELP}\n\n{__doc__}",
+        )
+    )
 
 
 _KIND_HELP = "the term's kind as KIND prints it: entity_type, relation_verb or attribute"
@@ -127,9 +215,14 @@ _STATUS_HELP = (
 )
 
 
-def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
+def _action(
+    actions: Any, name: str, help: str, *, description: str | None = __doc__
+) -> argparse.ArgumentParser:
     p: argparse.ArgumentParser = actions.add_parser(
-        name, help=help, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        name,
+        help=help,
+        description=description,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", metavar="NS", help="the namespace (default: the session's)")
     p.add_argument("--json", action="store_true", help="print the operation's answer")
@@ -187,6 +280,36 @@ def _set_arguments(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _nodes_max(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= _NODES_MAX:
+        raise argparse.ArgumentTypeError(f"between 1 and {_NODES_MAX}")
+    return value
+
+
+def _closure_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
+    )
+    p.add_argument(
+        "--direction",
+        choices=("out", "in"),
+        default="out",
+        help="out: what ENTITY reaches; in: what reaches ENTITY (default: out)",
+    )
+    p.add_argument(
+        "--max-hops", type=int, choices=range(1, 5), metavar="H", help="1 to 4 (default: 4)"
+    )
+    p.add_argument(
+        "--max-nodes",
+        type=_nodes_max,
+        metavar="N",
+        help=f"the most entities listed, up to {_NODES_MAX} (default: 400)",
+    )
+    p.add_argument("--as-of", metavar="TIME", help="follow only the facts valid at that time")
+
+
 def status_word(entry: Mapping[str, Any]) -> str:
     """The status a person reads: a tombstoned term is retired, or rejected when it was
     never accepted."""
@@ -207,12 +330,39 @@ def _refs_cell(entry: Mapping[str, Any]) -> str:
     return f"{shown} (+{hidden} hidden)" if hidden else str(shown)
 
 
-def render_list(answer: Mapping[str, Any]) -> str:
+def _state_cell(entry: Mapping[str, Any]) -> str:
+    """possibly stale, else waiting while a ref waits for its first check, else current;
+    not resolved added where a ref's code could not be found; - with no ref you can read
+    and none stale."""
+    states = {str(r.get("state")) for r in entry.get("refs") or () if isinstance(r, Mapping)}
+    words = []
+    if entry.get("possibly_stale"):
+        words.append("possibly stale")
+    elif "pending" in states:
+        words.append("waiting")
+    elif states - {"unresolved"}:
+        words.append("current")
+    if "unresolved" in states:
+        words.append("not resolved")
+    return ", ".join(words) or "-"
+
+
+def render_list(answer: Mapping[str, Any], *, stale: bool = False) -> str:
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
+    if stale:
+        entries = [e for e in entries if e.get("possibly_stale")]
     if not entries:
-        return f"No term in {_line(answer.get('namespace'))}."
+        what = "possibly stale term" if stale else "term"
+        return f"No {what} in {_line(answer.get('namespace'))}."
     cells = [_HEADER] + [
-        (_line(e.get("kind")), _line(e.get("name")), status_word(e), _refs_cell(e)) for e in entries
+        (
+            _line(e.get("kind")),
+            _line(e.get("name")),
+            status_word(e),
+            _refs_cell(e),
+            _state_cell(e),
+        )
+        for e in entries
     ]
     widths = [max(len(row[i]) for row in cells) for i in range(len(_HEADER))]
     return "\n".join(
@@ -221,8 +371,10 @@ def render_list(answer: Mapping[str, Any]) -> str:
     )
 
 
-def render_show(entry: Mapping[str, Any]) -> str:
-    """Every field of a term that holds a value, one per line under its heading line."""
+def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
+    """Every field of a term that holds a value, one per line under its heading line; each
+    code ref with its state and what changed, the last confirmation, and `confirm`, the
+    confirm line of a possibly stale term."""
     lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
 
     def field(label: str, value: object) -> None:
@@ -232,10 +384,18 @@ def render_show(entry: Mapping[str, Any]) -> str:
     field("description", entry.get("description"))
     field("usage notes", entry.get("usage_notes"))
     field("aliases", ", ".join(entry.get("aliases") or ()))
-    refs = ", ".join(entry.get("code_refs") or ())
-    if hidden := int(entry.get("code_refs_hidden") or 0):
-        refs = f"{refs} (+{hidden} in repositories you cannot read)".lstrip()
-    field("code refs", refs)
+    hidden = int(entry.get("code_refs_hidden") or 0)
+    if refs := [r for r in entry.get("refs") or () if isinstance(r, Mapping)]:
+        lines.append("  code refs:")
+        lines += [f"    {line}" for r in refs for line in _ref_lines(r)]
+        if hidden:
+            lines.append(f"    +{hidden} in repositories you cannot read")
+    else:
+        shown = ", ".join(entry.get("code_refs") or ())
+        if hidden:
+            shown = f"{shown} (+{hidden} in repositories you cannot read)".lstrip()
+        field("code refs", shown)
+    field("last confirmed", _confirmation(refs))
     field("cardinality", entry.get("cardinality"))
     if entry.get("kind") == "relation_verb":
         field("transitive", "yes" if entry.get("transitive") else "")
@@ -250,7 +410,91 @@ def render_show(entry: Mapping[str, Any]) -> str:
         lines.append("  origin: Loom's seed vocabulary, not registered in this namespace")
     else:
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
+    if confirm:
+        lines.append(f"  {confirm}")
     return "\n".join(lines)
+
+
+def _ref_lines(ref: Mapping[str, Any]) -> list[str]:
+    """A ref with its state and change words, then what changed: where it is now, the
+    commit, the signatures or the members before and after."""
+    state = str(ref.get("state") or "")
+    words = STATE_WORD.get(state, state)
+    if change := CHANGE_WORD.get(str(ref.get("change") or "")):
+        words += f", {change}"
+    lines = [f"{_line(ref.get('ref'))} ({words})"]
+    if ref.get("now"):
+        lines.append(f"  now: {_line(ref['now'])}")
+    if ref.get("commit"):
+        lines.append(f"  at commit {_line(str(ref['commit'])[:12])}")
+    before, after = ref.get("signature_before") or "", ref.get("signature_now") or ""
+    if before != after:
+        lines += [f"  - {_line(before)}", f"  + {_line(after)}"]
+    was, now = list(ref.get("members_before") or ()), list(ref.get("members_now") or ())
+    lines += [f"  - {_line(m)}" for m in was if m not in now]
+    lines += [f"  + {_line(m)}" for m in now if m not in was]
+    return lines
+
+
+def _confirmation(refs: Sequence[Mapping[str, Any]]) -> str:
+    """The newest confirmation among `refs`: by whom, when, and its note."""
+    confirmed = [r for r in refs if r.get("confirmed_at")]
+    if not confirmed:
+        return ""
+    newest = max(confirmed, key=lambda r: str(r["confirmed_at"]))
+    said = f"by {newest.get('confirmed_by') or '-'} at {newest['confirmed_at']}"
+    return f"{said}: {newest['confirmed_note']}" if newest.get("confirmed_note") else said
+
+
+def _confirm_argv(entry: Mapping[str, Any], namespace: str) -> list[str] | None:
+    """The `loom ontology confirm` words of a possibly stale term, a --seen for each commit
+    a readable ref changed at; None where the server would refuse it (`_refusal`)."""
+    if _refusal(entry, namespace, []):
+        return None
+    refs = [r for r in entry.get("refs") or () if r.get("state") in _STALE and r.get("commit")]
+    words = ["loom", "ontology", "confirm", str(entry["name"]), "--kind", str(entry["kind"])]
+    for commit in dict.fromkeys(str(r["commit"])[:12] for r in refs):
+        words += ["--seen", commit]
+    return [*words, "--namespace", namespace]
+
+
+def _refusal(entry: Mapping[str, Any], namespace: str, session: Sequence[str]) -> str:
+    """Why the server would refuse to confirm the term: a Missing ref, whose remedy it
+    names, or a changed ref in a repository the caller cannot read; "" otherwise."""
+    for ref in entry.get("refs") or ():
+        if ref.get("state") == "missing":
+            remove = ["loom", "ontology", "set", str(entry["name"]), "--kind", str(entry["kind"])]
+            remove += ["--remove-code-ref", str(ref["ref"])]
+            command = cli_output.printed_command(remove, session, ["--namespace", namespace])
+            return ONTOLOGY_TEXT["cli.ontology_missing"].format(
+                ref=_line(ref["ref"]), command=command
+            )
+    if entry.get("stale_hidden"):
+        return ONTOLOGY_TEXT["cli.ontology_hidden"]
+    return ""
+
+
+def confirm_line(
+    entry: Mapping[str, Any], namespace: str, session: Sequence[str], role: str | None
+) -> str:
+    """What a reader of a possibly stale term can do: why a confirm would be refused, that
+    it needs an admin when the reader's role is known and is not admin, else the confirm
+    command; "" for a term that is not possibly stale."""
+    if not entry.get("possibly_stale"):
+        return ""
+    if refused := _refusal(entry, namespace, session):
+        return refused
+    if role is not None and role != "admin":
+        return ONTOLOGY_TEXT["cli.ontology_needs_admin"].format(namespace=_line(namespace))
+    argv = _confirm_argv(entry, namespace)
+    assert argv is not None  # no refusal
+    return cli_output.printed_command(argv[:-2], session, argv[-2:])
+
+
+async def _role(agent: Any) -> str | None:
+    """The caller's role on the agent's namespace when known: None under an admin claim or
+    for a role the grants do not show, where the server decides."""
+    return (await known_roles(agent, None)).get(agent.namespace)
 
 
 def _dump(value: object) -> str:
@@ -265,15 +509,6 @@ def _words(name: str) -> str:
     """`name` lower-cased with its separators as spaces: close enough to the server's fold
     to find a typo, which the `names` filter, comparing folded names, does not."""
     return " ".join(re.findall(r"[^\W_]+", name.lower()))
-
-
-async def _terms(agent: Any, name: str, kind: str | None) -> list[Mapping[str, Any]]:
-    """Every term, of any status, that `name` names, of `kind` when given."""
-    body: dict[str, Any] = {"names": [name], "status": None}
-    if kind:
-        body["kind"] = kind
-    answer = await agent.call(LIST_OP, body)
-    return [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
 
 
 def _kind_of(name: str, given: str | None, terms: Sequence[Mapping[str, Any]]) -> str | None:
@@ -306,17 +541,22 @@ def _chosen(name: str, terms: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] 
 
 async def _resolved(
     agent: Any, name: str, kind: str | None
-) -> tuple[str | None, Mapping[str, Any] | None]:
-    """(kind, term) that `name` reaches: the term None when none has the name."""
-    terms = await _terms(agent, name, kind)
+) -> tuple[str | None, Mapping[str, Any] | None, Mapping[str, Any]]:
+    """(kind, term) that `name` reaches, the term None when none has the name, and the
+    listing of every term, of any status, that `name` names, of `kind` when given."""
+    body: dict[str, Any] = {"names": [name], "status": None}
+    if kind:
+        body["kind"] = kind
+    answer: dict[str, Any] = await agent.call(LIST_OP, body)
+    terms = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     kind = _kind_of(name, kind, terms)
-    return kind, _chosen(name, [t for t in terms if t.get("kind") == kind])
+    return kind, _chosen(name, [t for t in terms if t.get("kind") == kind]), answer
 
 
 async def _existing(agent: Any, args: argparse.Namespace) -> tuple[str, Mapping[str, Any]]:
     """The kind and term `args.name` reaches, said first when the name differs; a stop
     when no term has it."""
-    kind, term = await _resolved(agent, args.name, args.kind)
+    kind, term, _answer = await _resolved(agent, args.name, args.kind)
     if kind is None or term is None:
         raise _Stop(1, f"no term {_line(args.name)} in {_line(agent.namespace)}")
     _using(args, term)
@@ -338,7 +578,13 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
     if args.kind:
         body["kind"] = args.kind
     answer = await agent.call(LIST_OP, body)
-    print(_dump(answer) if args.json else render_list(answer))
+    if args.json:
+        if args.stale:
+            entries = answer.get("entries") or []
+            answer = {**answer, "entries": [e for e in entries if e.get("possibly_stale")]}
+        print(_dump(answer))
+    else:
+        print(render_list(answer, stale=args.stale))
     cli_output.print_notes(answer)
     return 0
 
@@ -348,10 +594,104 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
     prefix, slash, rest = name.partition("/")
     if not kind and slash and prefix in KINDS:
         name, kind = rest, prefix
-    _kind, term = await _resolved(agent, name, kind)
+    _kind, term, answer = await _resolved(agent, name, kind)
     if term is None:
         raise _Stop(1, f"no term {_line(name)} in {_line(agent.namespace)}")
-    print(_dump(term) if args.json else render_show(term))
+    if args.json:
+        print(_dump(term))
+    else:
+        role = await _role(agent) if term.get("possibly_stale") else None
+        session = cli_output.session_words(args)
+        print(render_show(term, confirm_line(term, agent.namespace, session, role)))
+    cli_output.print_notes(answer)
+    return 0
+
+
+async def _stale(args: argparse.Namespace, agent: Any) -> int:
+    """Each possibly stale accepted term: its last confirmation, the refs that changed and
+    its confirm line."""
+    answer = await agent.call(LIST_OP, {"status": "accepted"})
+    terms = [e for e in answer.get("entries") or () if e.get("possibly_stale")]
+    session = cli_output.session_words(args)
+    if args.json:  # no confirm line is printed, so no role is read
+        listed = []
+        for t in terms:
+            argv = _confirm_argv(t, agent.namespace)
+            command = cli_output.shell_command(argv[:-2], session, argv[-2:]) if argv else None
+            refusal = _refusal(t, agent.namespace, session) or None
+            listed.append({**t, "confirm_command": command, "confirm_refusal": refusal})
+        print(_dump({"namespace": agent.namespace, "terms": listed}))
+    elif not terms:
+        print(f"No possibly stale term in {_line(agent.namespace)}.")
+    else:
+        print(_stale_blocks(agent.namespace, terms, session, await _role(agent)))
+    cli_output.print_notes(answer)
+    return 0
+
+
+def _stale_blocks(
+    namespace: str,
+    terms: Sequence[Mapping[str, Any]],
+    session: Sequence[str],
+    role: str | None,
+) -> str:
+    """One block a possibly stale term: its last confirmation, the refs that changed and
+    its confirm line."""
+    blocks = []
+    for t in terms:
+        refs = [r for r in t.get("refs") or () if r.get("state") in _STALE]
+        lines = [f"{_kind_word(t.get('kind'))} {_line(t.get('name'))}"]
+        if confirmed := _confirmation(t.get("refs") or []):
+            lines.append(f"  last confirmed {confirmed}")
+        lines += [f"  {line}" for r in refs for line in _ref_lines(r)]
+        if t.get("stale_hidden"):
+            lines.append("  a changed ref is in a repository you cannot read")
+        lines.append(f"  {confirm_line(t, namespace, session, role)}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+async def _confirm(args: argparse.Namespace, agent: Any) -> int:
+    """Confirm the term at the commits given, retrying once while a check of one of its
+    repositories holds it. A refusal prints the server's message and each change not
+    read."""
+    kind, term = await _existing(agent, args)
+    name = str(term["name"])
+    body = {"kind": kind, "name": name, "seen_commits": args.seen, "note": args.note}
+    for attempt in (1, 2):
+        try:
+            # one retry of its own, after saying so: not the transport's silent ones
+            answer = await agent.call(CONFIRM_OP, body, retry={"max_attempts": 1})
+            break
+        except Overloaded as e:
+            if attempt == 2 or (e.detail or {}).get("reason") != "repository_busy":
+                raise
+            repo = (e.detail or {}).get("repo") or "a repository this term refers to"
+            wait = float(e.retry_after_s or _BUSY_WAIT_S)
+            print(
+                f"A check of {_line(repo)} is running; trying again in {wait:g} s.", file=sys.stderr
+            )
+            await asyncio.sleep(wait)
+        except NotFound as e:
+            if e.code == "UNKNOWN_OP":  # a server a release behind
+                raise _Stop(1, _OLDER_SERVER_CONFIRM) from e
+            raise
+        except PreconditionFailed as e:
+            unseen = (e.detail or {}).get("unseen") or []
+            lines = [
+                str((e.detail or {}).get("message") or e),
+                *(f"  {_line(u.get('ref'))} at {_line(u.get('commit'))}" for u in unseen),
+            ]
+            raise _Stop(1, "\n".join(lines)) from e
+    if args.json:
+        print(_dump(answer))
+    elif not answer.get("confirmed"):
+        print(f"{_line(name)} is not flagged; nothing to confirm.")
+    else:
+        commits = ", ".join(_line(str(c)[:12]) for c in answer.get("commits") or ())
+        n = int(answer.get("cleared") or 0)
+        print(f"Confirmed {_line(name)} at {commits} ({n} {'ref' if n == 1 else 'refs'}).")
+    cli_output.print_notes(answer)
     return 0
 
 
@@ -474,26 +814,41 @@ async def _new_term_lines(args: argparse.Namespace, agent: Any, kind: str) -> li
 
 async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     """The register's answer. An older server refuses an entity type's aliases as it does
-    a relation's fields on another kind: said as what it is."""
+    a relation's fields on another kind: said as what it is. A refused code ref is named
+    as sent: its position counts the stored refs too, and a long ref is not quoted."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except ValidationError as e:
-        older = (e.detail or {}).get("reason") == "relation_fields_on_kind"
-        if older and body.get("kind") == "entity_type" and "aliases" in body:
-            raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        detail = e.detail or {}
+        reason, index = str(detail.get("reason") or ""), detail.get("index")
+        refs = body.get("code_refs") or []
+        if reason == "relation_fields_on_kind":
+            if body.get("kind") == "entity_type" and "aliases" in body:
+                raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
+            e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         raise
     return answer
 
 
 async def _set(args: argparse.Namespace, agent: Any) -> int:
-    kind, term = await _resolved(agent, args.name, args.kind)
+    kind, term, listing = await _resolved(agent, args.name, args.kind)
     kind = kind or "entity_type"
     if term is not None:
         _using(args, term)
+    edits_refs = args.code_ref is not None or args.no_code_refs
+    edits_refs = edits_refs or args.add_code_ref or args.remove_code_ref
+    hid = term is not None and term.get("code_refs_hidden") and listing.get("degraded")
+    if hid and edits_refs:
+        # A hidden ref may be one the register reads, and drops when it is not sent back;
+        # the dry run could not show that either.
+        cli_output.print_notes(listing)
+        raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)
     if args.dry_run:
         if args.json:
             print(_dump({"register_ontology": body, "preview": None, "new": term is None}))
+            cli_output.print_notes(listing)
             return 0
         lines = await _new_term_lines(args, agent, kind) if term is None else []
         lines += _changes(term, body) or ["no change"]
@@ -505,6 +860,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
                 "put operational detail in --usage-notes"
             )
         print("\n".join([*lines, APPLY_HINT]))
+        cli_output.print_notes(listing)
         return 0
     answer = await _registered(agent, body)
     if args.json:
@@ -513,11 +869,32 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         entry = answer.get("entry") or answer
         verb = "Added" if term is None else "Registered"
         line = f"{verb} {_kind_word(kind)} {_line(body['name'])} ({status_word(entry)})."
-        if refs := entry.get("code_refs"):
+        if states := entry.get("refs"):
+            shown = (
+                f"{_line(r.get('ref'))} ({STATE_WORD.get(r.get('state'), '')})" for r in states
+            )
+            line += f" Code: {', '.join(shown)}"
+        elif refs := entry.get("code_refs"):
             line += f" Code: {', '.join(map(_line, refs))}"
         print(line)
-    cli_output.print_notes(answer)
+        if entry.get("possibly_stale"):
+            print(_still_stale(args, agent, entry, await _role(agent)))
+    cli_output.print_notes(listing, answer)
     return 0
+
+
+def _still_stale(
+    args: argparse.Namespace, agent: Any, entry: Mapping[str, Any], role: str | None
+) -> str:
+    """What `set --apply` says of a term the edit left possibly stale, and its confirm
+    line."""
+    session = cli_output.session_words(args)
+    show = ["loom", "ontology", "show", str(entry["name"]), "--kind", str(entry["kind"])]
+    show_cmd = cli_output.printed_command(show, session, ["--namespace", agent.namespace])
+    said = ONTOLOGY_TEXT["cli.ontology_still_stale"].format(
+        name=_line(entry["name"]), show=show_cmd
+    )
+    return f"{said}\n{confirm_line(entry, agent.namespace, session, role)}"
 
 
 async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
@@ -560,12 +937,82 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
+def render_closure(answer: Mapping[str, Any], seed: str, relation: str, direction: str) -> str:
+    """What a closure reached, as a tree: each entity under the one it was reached from,
+    with the chain of facts behind it, written in the facts' own direction."""
+    seed, relation = _line(seed), _line(relation)
+    nodes = [n for n in answer.get("nodes") or () if isinstance(n, Mapping)]
+    if not nodes:
+        if direction == "out":
+            return f"{seed} reaches nothing by {relation}."
+        return f"Nothing reaches {seed} by {relation}."
+    head = f"What {seed} reaches" if direction == "out" else f"What reaches {seed}"
+    lines = [f"{head} by {relation} (facts recorded in memories):"]
+    arrow = f" -{relation}-> "
+    for node in _tree(nodes):
+        path = [_line(name) for name in node.get("path") or ()]
+        chain = arrow.join(path if direction == "out" else reversed(path))
+        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {chain}")
+    if answer.get("truncated"):
+        lines.append(f"Stopped at {len(nodes)} nodes; raise --max-nodes (up to {_NODES_MAX}).")
+    return "\n".join(lines)
+
+
+def _tree(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """`nodes` depth first: each after the node its path reaches it from (`path[-2]`), a
+    first hop after the seed."""
+    children: dict[str, list[Mapping[str, Any]]] = {}
+    for node in nodes:
+        path: Sequence[Any] = node.get("path") or ()
+        parent = str(path[-2]) if int(node.get("hop") or 1) > 1 and len(path) > 1 else ""
+        children.setdefault(parent, []).append(node)
+    ordered: list[Mapping[str, Any]] = []
+
+    def visit(parent: str) -> None:
+        for node in children.pop(parent, ()):
+            ordered.append(node)
+            visit(str(node.get("entity")))
+
+    visit("")
+    # A node whose parent is not listed still prints, after the tree.
+    return ordered + [n for rest in children.values() for n in rest]
+
+
+async def _closure(args: argparse.Namespace, agent: Any) -> int:
+    body: dict[str, Any] = {
+        "seed_entity": args.seed,
+        "relations": [args.relation],
+        "closure": args.direction,
+    }
+    # Sent only when given: a closure walks 4 hops and lists 400 nodes by default.
+    for field, value in (
+        ("max_hops", args.max_hops),
+        ("max_nodes", args.max_nodes),
+        ("as_of", args.as_of),
+    ):
+        if value is not None:
+            body[field] = value
+    try:
+        answer = await agent.call(TRAVERSE_OP, body)
+    except NotAppliedError as e:
+        raise _Stop(1, _OLDER_SERVER_CLOSURE) from e
+    if args.json:
+        print(_dump(answer))
+    else:
+        print(render_closure(answer, args.seed, args.relation, args.direction))
+    cli_output.print_notes(answer)
+    return 0
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]]] = {
     "list": _list,
     "show": _show,
     "set": _set,
+    "stale": _stale,
+    "confirm": _confirm,
     "retire": _retire_or_restore,
     "restore": _retire_or_restore,
+    "closure": _closure,
 }
 
 

@@ -81,8 +81,11 @@ class ValidationError(LoomServerError):
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
     or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
-    written. The assistant answers it with `reason` `question_too_long` for a question
-    over 20,000 characters.
+    written. `facts.traverse` with `closure` answers it with `reason`
+    `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
+    `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
+    entry that is not accepted. The assistant answers it with `reason` `question_too_long`
+    for a question over 20,000 characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
@@ -113,6 +116,9 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `live.query` answers it with `reason` `limit_exceeded`, `setting`
+    `live_query_max_calls` and `limit` for a request with more calls than that setting
+    allows; nothing was run.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -453,8 +459,9 @@ class SessionProtectionRequiredError(LoomServerError):
 
 class IdentityIncompleteError(LoomServerError):
     """A scoped token was presented without org+namespace in the request
-    body. NOT a permissions failure — the token may be perfectly
-    authorized; the request just didn't say for which namespace. Distinct
+    body, or a call without a token named a namespace but no org on a server
+    that is not single-user. NOT a permissions failure — the caller may be
+    authorized; the request did not say where. Distinct
     from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
     the real fix is 'put org/namespace in the body'."""
 
@@ -730,6 +737,12 @@ class PreconditionFailedError(LoomServerError):
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
+    repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
+    reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
+    or replace it first), and a stale ref that changed at a commit not among
+    `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
+    commit}`: read those changes and confirm again).
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1484,7 +1497,10 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 1); a document write whose text the secret screen's detector failed on
     while a live replica runs a build that cannot read a held passage (`reason:
     "screen_failed"`, `retry_after_s` 30; nothing was written: once every replica can, the
-    retry holds the text).
+    retry holds the text); a `namespace.confirm_ontology` while a check of one of the
+    entry's repositories held its refs lease past the 10 s wait (`reason:
+    "repository_busy"`, `retry_after_s` 10, `repo` when the caller reads the repository;
+    nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1609,6 +1625,9 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
+    repository registry or a grant that decides whether the caller reads a stale ref's
+    repository could not be read: nothing was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable: nothing was changed, so resend the call.

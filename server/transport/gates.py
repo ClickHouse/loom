@@ -183,9 +183,10 @@ class Target:
 def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
     """The authorization target of a call whose request carries `org` /
     `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
-    resolvable org: an authenticated one, and one without a token on a server without
-    sign-in whose identity provider is not `single-user`, the one mode that fills the org
-    of such a call (`with_single_user_identity`), so that no row is written under none."""
+    resolvable org: an authenticated one, and one without a token on a server whose
+    identity provider is not `single-user` (sign-in off under another provider, or MCP in
+    open mode), where `caller_org` gives none and a `code.*` call takes only
+    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
     from server.settings import settings
 
     named_ns = present(namespace)
@@ -890,16 +891,13 @@ async def traffic_class(
     op: Operation, auth: AuthInfo | None, target: Target, args: Any
 ) -> tuple[str, str]:
     """The call's traffic class and where it came from, published on the
-    request context. An anonymous call reads only the process cache, never
-    the namespace registry. Fails open to `interactive`."""
-    from server.identity.app.traffic_class_registry import classify, classify_cached
+    request context. A call without a principal is classed by its hint, never
+    by the namespace registry (`classify`). Fails open to `interactive`."""
+    from server.identity.app.traffic_class_registry import classify
     from server.observability.traffic_class import set_current_traffic_class
 
     try:
-        if auth is None:
-            cls, source = classify_cached(auth, target.org, target.namespace, args)
-        else:
-            cls, source = await classify(auth, target.org, target.namespace, args)
+        cls, source = await classify(auth, target.org, target.namespace, args)
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", op.name, e)
         cls, source = "interactive", "default"

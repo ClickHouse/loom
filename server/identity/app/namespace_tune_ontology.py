@@ -97,18 +97,28 @@ class _DraftTypes(BaseModel):
     types: list[_DraftType] = Field(default_factory=list)
 
 
-def _register(run: TuneRun, kind: str, name: str, description: str, status: str) -> TuneApply:
+def _register(
+    run: TuneRun,
+    kind: str,
+    name: str,
+    description: str,
+    status: str,
+    code_refs: list[str] | None,
+) -> TuneApply:
     i = run.inp
+    args: dict[str, Any] = {
+        "org": i.org,
+        "namespace": i.namespace,
+        "kind": kind,
+        "name": name,
+        "description": description,
+        "status": status,
+    }
+    if code_refs is not None:
+        args["code_refs"] = code_refs
     return TuneApply(
         op="namespace.register_ontology",
-        args={
-            "org": i.org,
-            "namespace": i.namespace,
-            "kind": kind,
-            "name": name,
-            "description": description,
-            "status": status,
-        },
+        args=args,
         required_role="admin",
         guard=(
             "None: registering a name again replaces its entry, including a decision made "
@@ -117,7 +127,7 @@ def _register(run: TuneRun, kind: str, name: str, description: str, status: str)
     )
 
 
-def _draft(
+def ontology_draft(
     run: TuneRun,
     kind: str,
     name: str,
@@ -128,7 +138,11 @@ def _draft(
     evidence: TuneEvidence,
     limits: str,
     refs: list[str],
+    code_refs: list[str] | None = None,
 ) -> TuneProposal:
+    """One ontology draft: its `apply` registers the name accepted and its `reject`
+    tombstoned, both with the drafted description and code refs, so a rejected draft a
+    person restores comes back as it was drafted."""
     i = run.inp
     return TuneProposal(
         id=proposal_id("namespace.ontology", f"{kind}:{name}"),
@@ -140,8 +154,8 @@ def _draft(
             "Accepting changes no stored row: entities and facts already written keep their "
             "labels and relations, and only memories written after it are extracted with it."
         ),
-        apply=_register(run, kind, name, description, "accepted"),
-        reject=_register(run, kind, name, "", "tombstoned"),
+        apply=_register(run, kind, name, description, "accepted", code_refs),
+        reject=_register(run, kind, name, description, "tombstoned", code_refs),
         refs=refs,
         title=title,
         rationale=rationale,
@@ -190,13 +204,13 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
             list[TuneProposal](),
         )
     if drafts:
-        agents, total = await _extraction_agents(run)
+        agents, total = await extraction_agents(run)
         for d in drafts:
             d.affected_agents, d.affected_agents_total = agents, total
     return drafts
 
 
-async def _extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
+async def extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
     """The agents whose live rows memory.set_from_messages' extraction wrote, most rows
     first, and how many there are; ([], None) when the read failed."""
     writers = await run.extraction_writers()
@@ -255,7 +269,7 @@ async def _verb_drafts(
             [dict(zip(IDENTITY, who[s], strict=True)) for s in r["sample_ids"] if s in who],
         )
         out.append(
-            _draft(
+            ontology_draft(
                 run,
                 "relation_verb",
                 verb,
@@ -419,7 +433,7 @@ def _types_from_reply(
         if len(grouped) > len(members):
             named = f"the first {len(members)}, {named}"
         out.append(
-            _draft(
+            ontology_draft(
                 run,
                 "entity_type",
                 name,

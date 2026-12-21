@@ -529,6 +529,19 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["getSubcolumnNameForStream(subpath,"],
     )
     await repo.caller_counts(ORG, NS, {"s1": "s1", "s2": "s1"})
+    # namespace.tune's drafts from code: the domain types, their uses, the chosen ones by key
+    await repo.type_candidates(
+        ORG,
+        NS,
+        kinds=["table", "struct", "class"],
+        schema_kinds=["table"],
+        schema_paths=r"\.sql$",
+        record_kinds=["struct"],
+        excluded_paths=r"(^|/)tests?/",
+        limit=20_001,
+    )
+    await repo.use_counts(ORG, NS, ["s1", "s2"], excluded_paths=r"(^|/)tests?/")
+    await repo.type_rows_by_key(ORG, NS, [("pkg::Customer", "s1"), ("pkg::Order", "s2")])
     # code.test_gate's file neighbours: the test files calling a file's other definitions
     await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)

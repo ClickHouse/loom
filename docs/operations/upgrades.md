@@ -1129,6 +1129,17 @@ Upgrading to the first release after 1.4 does not roll: it is
     namespace set to `brute_force`; `SELECT count() FROM loom.memory_vectors` then
     answers 0.
 
+27. Moving to a build that follows vocabulary code refs (`ontology_code_refs` and
+    `ontology_code_refs_reconcile`, on by default with `LOOM_ONTOLOGY_CODE_REFS_ENABLED`;
+    migration `316_ontology_code_refs.sql`): within an hour of the first replica serving
+    it, the reconcile pass resolves each code ref an accepted entry stores at its
+    repository's indexed head and writes its row, and the next slice of the follow takes
+    its baseline there. A change made to the code before the upgrade flags nothing; one
+    made after flags the entry as possibly stale in `loom ontology stale` and the
+    `stale_term` worklist kind. Until every live replica runs the migration, a register
+    that sends `code_refs` answers 503 `rollout_incomplete`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).

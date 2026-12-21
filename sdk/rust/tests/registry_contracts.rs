@@ -4809,6 +4809,36 @@ fn knowledge_get() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:namespace"
+    );
+    assert_eq!(
+        encoded["body_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:body_total"
+    );
+    assert_eq!(
+        encoded["line_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:line_count"
+    );
+    assert_eq!(
+        encoded["range"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:range"
+    );
+    assert_eq!(
+        encoded["complete"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:complete"
+    );
+    assert_eq!(
+        encoded["evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:evidence"
+    );
+    assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:title"
@@ -4822,11 +4852,6 @@ fn knowledge_get() {
         encoded["content"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content"
-    );
-    assert_eq!(
-        encoded["line_count"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:line_count"
     );
     assert_eq!(
         encoded["tags"],
@@ -4872,6 +4897,11 @@ fn knowledge_get() {
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:coverage"
+    );
+    assert_eq!(
+        encoded["extraction"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:extraction"
     );
     assert_eq!(
         encoded["content_sha256"],
@@ -5037,6 +5067,21 @@ fn knowledge_get() {
         encoded["discussion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:discussion"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.get:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:cut"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:set_changed"
     );
     assert_eq!(
         encoded["on_hold"],
@@ -7921,6 +7966,52 @@ fn live_source_approve() {
     let value: clickhouse_loom::LiveSourceRow = serde_json::from_str("{\"name\":\"sample\",\"source_id\":\"sample\",\"engine\":\"sample\",\"credential_mode\":\"sample\",\"generation\":1,\"check_state\":\"pending\",\"serving\":\"ready\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn live_query() {
+    let value: clickhouse_loom::LiveQueryInput =
+        serde_json::from_str("{\"org\":\"sample\",\"calls\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveQueryOutput =
+        serde_json::from_str("{\"request_id\":\"sample\",\"calls\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.query:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.query:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "live.query:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.query:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.query:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.query:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.query:set_changed"
+    );
 }
 #[test]
 fn help_search() {
@@ -11111,6 +11202,11 @@ fn namespace_tune() {
         "namespace.tune:skipped"
     );
     assert_eq!(
+        encoded["code_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.tune:code_skipped"
+    );
+    assert_eq!(
         encoded["model_used"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.tune:model_used"
@@ -11335,6 +11431,32 @@ fn namespace_findings_history() {
     let value: clickhouse_loom::NamespaceFindingsHistoryOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"window_days\":1,\"scheduled\":false,\"cadence_seconds\":1,\"codes\":[],\"days\":[],\"not_shown\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn namespace_confirm_ontology() {
+    let value: clickhouse_loom::NamespaceConfirmOntologyInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\",\"seen_commits\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceConfirmOntologyOutput =
+        serde_json::from_str("{\"confirmed\":false,\"kind\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["commits"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.confirm_ontology:commits"
+    );
+    assert_eq!(
+        encoded["cleared"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.confirm_ontology:cleared"
+    );
+    assert_eq!(
+        encoded["refs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.confirm_ontology:refs"
+    );
 }
 #[test]
 fn mentor_brief() {

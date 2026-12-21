@@ -784,15 +784,17 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected, a call without one acts as the single user, and so
-  # does the dashboard. identity_provider=single-user forces auth off regardless.
+  # missing tokens are not rejected, and the dashboard acts as the single user. An op
+  # call without one acts as the single user under the single-user identity provider,
+  # which auth off infers; under another, it names its org, and a code call takes
+  # code_org when that is set. identity_provider=single-user forces auth off regardless.
   # [restart]
   # auth_required: true
 
-  # Where an auth-off call that names no namespace lands, and the namespace the
-  # dashboard opens by default (provisioned at boot). Ignored when auth is required;
-  # `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex
-  # digits) are reserved and rejected. [restart]
+  # Where a call without a token that names no namespace lands on a single-user server,
+  # and the namespace the dashboard opens by default (provisioned at boot). Ignored when
+  # auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+  # and 24 hex digits) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -1609,10 +1611,13 @@ settings:
 
   # True lets a host without the sandbox add and fetch a self-service entry with a
   # network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it
-  # gets no compiler tier. Refused at load without
-  # code_self_service_platform_admin_only, where a request can carry no principal (auth
-  # off, or mcp_auth_mode open), and with code_sandbox_required. False: such an entry
-  # needs the sandbox. [restart]
+  # gets no compiler tier. It also lets that host add a branch of an operator entry
+  # whose remote is a path on the server; what such a branch runs there, under either
+  # value, is in "Without the sandbox" in code-index-operations.md. Refused at load
+  # without code_self_service_platform_admin_only, where a request can carry no
+  # principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False:
+  # an entry with a network remote needs the sandbox, and so does adding any entry.
+  # [restart]
   # code_self_service_git_unsandboxed: false
 
   # Largest file one process of a sandboxed repository job may write, in MiB (a pack or
@@ -2370,6 +2375,26 @@ settings:
   # Seconds between decision-link passes, which mark documents resting on a decision
   # that changed (enabled with code_doc_anchors_enabled). [restart]
   # code_doc_decision_links_interval_seconds: 20
+
+  # --- vocabulary code refs (the ontology_code_refs worker) ---
+
+  # Follow vocabulary entries' code refs as their repositories' indexed heads move, and
+  # flag an entry whose code was renamed, changed or removed. Off stops the follow and
+  # the reconcile pass: refs keep their last state and owed entries wait; registers and
+  # confirms still write their rows. Memory code links do not read it. [restart]
+  # ontology_code_refs_enabled: true
+
+  # Seconds between ref follow passes. [restart]
+  # ontology_code_refs_interval_seconds: 60
+
+  # Seconds a follow pass may run before it stops and resumes from its cursors. Each
+  # repository is held for at most 20 s of it at a time. [restart]
+  # ontology_code_refs_max_pass_seconds: 120.0
+
+  # Seconds between reconcile passes, which make the ref rows match the entries' stored
+  # refs after a crash, a register an older replica served, or a deferral whose owed
+  # item could not be written. [restart]
+  # ontology_code_refs_reconcile_interval_seconds: 3600
 
   # --- dependents, closure repair and call guards ---
 
@@ -4293,6 +4318,25 @@ settings:
   # Live results one process keeps cached at most; the least recently used leaves first.
   # [live]
   # live_cache_max_entries: 10000
+
+  # Seconds a live.query request waits for its calls when it names no deadline_ms. At
+  # most live_query_deadline_max_s. [live]
+  # live_query_deadline_s: 30.0
+
+  # Most seconds a live.query request may wait; a longer deadline_ms is lowered to this
+  # and named in applied. At most 600, the shipped proxy's read timeout, which is also
+  # the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK
+  # timeout raised. [live]
+  # live_query_deadline_max_s: 120.0
+
+  # Most calls one live.query request may hold; more is refused with 422 naming this
+  # setting. At most 256, the wire bound of calls. [live]
+  # live_query_max_calls: 16
+
+  # Most bytes of row JSON Loom reads for one live call; reading stops there and the
+  # call reads cut_off: bytes. A call also stops at its process's bound on the live rows
+  # it holds, a 32nd of the process's memory share. [live]
+  # live_result_max_bytes: 67108864
 
   # Run the live_registration_check worker, which runs each live source's checklist
   # again. Off, no source is checked again, so each stops serving at its check's maximum
@@ -6674,8 +6718,8 @@ settings:
 
   # JSON {class: fraction}: a traffic class carved into its own bucket of the base cap ×
   # fraction, so a bench sweep never spends production's budget. Class = token
-  # `traffic_class` claim, else namespace row, else request hint, else interactive.
-  # Absent class = 1.0 (base bucket). [restart]
+  # `traffic_class` claim, else namespace row (for a call with a token), else request
+  # hint, else interactive. Absent class = 1.0 (base bucket). [restart]
   # ratelimit_class_fractions: '{"bench": 0.5}'
 
   # Requests one org may have in flight at once, deployment-wide. Each process holds its

@@ -420,8 +420,9 @@ the pool's share, where the review brief's stored sections wait
 ### Traffic classes
 
 Every call has a class: `production`, `interactive` (default), `bench` or `background`
-(set by the supervisor, never by a request). It comes from the token claim, else the
-namespace registry, else the request hint. It changes scheduling, never results:
+(what workers and operator CLIs run under; a request takes it only when one of the
+sources below names it). It comes from the token claim, else, for a call with a token,
+the namespace registry, else the request hint. It changes scheduling, never results:
 
 - ClickHouse read settings per class (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`): `production`
   priority 1, `interactive` 2, `background` 5 with 3 threads, `bench` 10 with 4 threads.

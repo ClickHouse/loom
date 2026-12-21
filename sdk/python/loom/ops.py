@@ -333,6 +333,7 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -449,6 +450,7 @@ OpName = Literal[
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
+    "namespace.confirm_ontology",
     "namespace.delete",
     "namespace.findings_history",
     "namespace.get",
@@ -904,6 +906,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -1020,6 +1023,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
+    "namespace.confirm_ontology",
     "namespace.delete",
     "namespace.findings_history",
     "namespace.get",
@@ -4603,6 +4607,19 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "live.query": OpSpec(
+        "live.query",
+        "LiveQueryInput",
+        "LiveQueryBody",
+        "LiveQueryOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+        client_timeout_s=130,
+    ),
     "live.source.add": OpSpec(
         "live.source.add",
         "LiveSourceAddInput",
@@ -6003,6 +6020,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         80,
+        True,
+        False,
+    ),
+    "namespace.confirm_ontology": OpSpec(
+        "namespace.confirm_ontology",
+        "NamespaceConfirmOntologyInput",
+        "NamespaceConfirmOntologyBody",
+        "NamespaceConfirmOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        150,
         True,
         False,
     ),
@@ -8182,6 +8211,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
+    "facts.traverse": {"closure": ""},
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -8198,6 +8228,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list_mine": {"include_review_counts": ""},
     "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
     "namespace.list_ontology": {"names": ""},
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -8247,11 +8278,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {
+        "chars": "",
         "draft": "",
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "reply_offset": "",
         "turns_cursor": "",
     },
     "knowledge.citations.check": {"include_turns": ""},
@@ -16495,6 +16528,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
 
     code: Required[str]
     sources: Required[list[str]]
+    retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
 
 
@@ -16959,6 +16993,7 @@ class FactsTraverseInput(TypedDict, total=False):
     hub_degree: NotRequired[Optional[int]]
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
+    closure: NotRequired[Optional[Literal["out", "in"]]]
 
 
 class FactsTraverseBody(TypedDict, total=False):
@@ -16978,6 +17013,7 @@ class FactsTraverseBody(TypedDict, total=False):
     hub_degree: NotRequired[Optional[int]]
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
+    closure: NotRequired[Optional[Literal["out", "in"]]]
 
 
 class FactsTraverseOutput(TypedDict, total=False):
@@ -17005,6 +17041,7 @@ class TraversalNode(TypedDict, total=False):
     valid_to: NotRequired[str]
     community_id: NotRequired[Optional[int]]
     path: NotRequired[list[str]]
+    chain: NotRequired[list["PathEdge"]]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -19535,6 +19572,9 @@ class KnowledgeGetInput(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
@@ -19542,6 +19582,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
+    chars: NotRequired[Optional["CharRange"]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -19556,10 +19597,20 @@ class LineRange(TypedDict, total=False):
     end: Required[int]
 
 
+class CharRange(TypedDict, total=False):
+    "A span of a document's text in characters, counted from 0, `end` exclusive."
+
+    start: Required[int]
+    end: NotRequired[Optional[int]]
+
+
 class KnowledgeGetBody(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     source_uri: Required[str]
@@ -19567,6 +19618,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
+    chars: NotRequired[Optional["CharRange"]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -19575,12 +19627,17 @@ class KnowledgeGetBody(TypedDict, total=False):
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
+    namespace: NotRequired[Optional[str]]
+    body_total: NotRequired[Optional[int]]
+    line_count: NotRequired[Optional[int]]
+    range: NotRequired[Optional["TextRange"]]
+    complete: NotRequired[Optional[bool]]
+    evidence: NotRequired[Optional[Literal["complete", "partial"]]]
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
-    line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]
     metadata: NotRequired[Optional[dict[str, Any]]]
     ingested_at: NotRequired[Optional[str]]
@@ -19590,6 +19647,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
+    extraction: NotRequired[Optional[dict[str, Any]]]
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
@@ -19623,8 +19681,20 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+
+
+class TextRange(TypedDict, total=False):
+    "A span of the text `knowledge.get` serves of a document: where a hit's text sits,"
+
+    char_start: Required[int]
+    char_end: Required[int]
+    line_start: NotRequired[Optional[int]]
+    line_end: NotRequired[Optional[int]]
 
 
 class RestsOnOut(TypedDict, total=False):
@@ -21957,15 +22027,6 @@ class SearchHit(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     hidden: NotRequired[str]
-
-
-class TextRange(TypedDict, total=False):
-    "Where a hit's text sits in the text a default read serves of its document."
-
-    char_start: Required[int]
-    char_end: Required[int]
-    line_start: NotRequired[Optional[int]]
-    line_end: NotRequired[Optional[int]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -24933,6 +24994,113 @@ class LearningsReviewOutput(TypedDict, total=False):
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
     report_id: NotRequired[str]
+
+
+class LiveQueryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveCallIn(TypedDict, total=False):
+    "One call of an approved operation."
+
+    id: NotRequired[Optional[str]]
+    op: Required[str]
+    params: NotRequired[
+        dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
+    ]
+    fields: NotRequired[Optional[list[str]]]
+    estimate_only: NotRequired[bool]
+
+
+class LiveQueryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveQueryOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    request_id: Required[str]
+    calls: Required[list["LiveCallResult"]]
+
+
+class LiveCallResult(TypedDict, total=False):
+    "One call's answer, in the request's order."
+
+    id: Required[str]
+    op: Required[str]
+    source: NotRequired[Optional["LiveCallSource"]]
+    status: Required[
+        Literal[
+            "ok",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "refused",
+            "unavailable",
+            "not_found",
+            "skipped",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    retry_after_s: NotRequired[Optional[float]]
+    columns: NotRequired[Optional[list[tuple[str, str]]]]
+    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    row_count: NotRequired[int]
+    rows_total: NotRequired[Optional[int]]
+    rows_total_at_least: NotRequired[Optional[int]]
+    truncated: NotRequired[bool]
+    as_of: NotRequired[Optional[str]]
+    complete_through: NotRequired[Optional[str]]
+    provisional: NotRequired[bool]
+    stats: NotRequired[Optional["LiveCallStats"]]
+    estimate: NotRequired[Optional["LiveCallEstimate"]]
+    hint: NotRequired[Optional[str]]
+    operation_digest: NotRequired[Optional[str]]
+    rewrite: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCallSource(TypedDict, total=False):
+    "The live source a call read."
+
+    namespace: Required[str]
+    name: Required[str]
+    engine: Required[str]
+    credential_mode: Required[str]
+    mode: NotRequired[Literal["live"]]
+
+
+class LiveCallStats(TypedDict, total=False):
+    "What a call cost."
+
+    elapsed_ms: Required[int]
+    upstream_calls: Required[int]
+    rows_read: NotRequired[Optional[int]]
+    bytes_read: NotRequired[Optional[int]]
+    cancel_confirmed: NotRequired[Optional[bool]]
+
+
+class LiveCallEstimate(TypedDict, total=False):
+    "What a call would read, estimated by the source before it runs."
+
+    rows: NotRequired[Optional[int]]
+    marks: NotRequired[Optional[int]]
+    parts: NotRequired[Optional[int]]
+    ceiling: Required[int]
+    estimable: Required[bool]
+    counts_withheld: NotRequired[bool]
 
 
 class LiveSourceAddInput(TypedDict, total=False):
@@ -31921,6 +32089,54 @@ class NamespaceCancelRequestOutput(TypedDict, total=False):
     cancelled_at: NotRequired[Optional[str]]
 
 
+class NamespaceConfirmOntologyInput(TypedDict, total=False):
+    "Record that a possibly stale vocabulary entry still matches its code: its changed"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    seen_commits: Required[list[str]]
+    note: NotRequired[str]
+
+
+class NamespaceConfirmOntologyBody(TypedDict, total=False):
+    "Record that a possibly stale vocabulary entry still matches its code: its changed"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    seen_commits: Required[list[str]]
+    note: NotRequired[str]
+
+
+class NamespaceConfirmOntologyOutput(TypedDict, total=False):
+    confirmed: Required[bool]
+    kind: Required[str]
+    name: Required[str]
+    commits: NotRequired[list[str]]
+    cleared: NotRequired[int]
+    refs: NotRequired[list["OntologyRef"]]
+
+
+class OntologyRef(TypedDict, total=False):
+    ref: Required[str]
+    declared: Required[str]
+    state: Required[Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]]
+    now: NotRequired[str]
+    change: NotRequired[Literal["", "signature", "members", "columns"]]
+    commit: NotRequired[str]
+    signature_before: NotRequired[str]
+    signature_now: NotRequired[str]
+    members_before: NotRequired[list[str]]
+    members_now: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    confirmed_by: NotRequired[str]
+    confirmed_at: NotRequired[Optional[str]]
+    confirmed_note: NotRequired[str]
+
+
 class NamespaceDeleteInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -32466,6 +32682,9 @@ class OntologyEntry(TypedDict, total=False):
     code_refs_declared: NotRequired[list[str]]
     code_refs_hidden: NotRequired[int]
     transitive: NotRequired[bool]
+    refs: NotRequired[list["OntologyRef"]]
+    possibly_stale: NotRequired[bool]
+    stale_hidden: NotRequired[bool]
     rejected: NotRequired[bool]
 
 
@@ -33055,6 +33274,9 @@ class NamespaceTuneInput(TypedDict, total=False):
     max_category_proposals: NotRequired[int]
     max_ontology_proposals: NotRequired[int]
     draft_entity_types: NotRequired[bool]
+    sources: NotRequired[list[Literal["memories", "code"]]]
+    max_code_proposals: NotRequired[int]
+    code_repos: NotRequired[list[str]]
 
 
 class NamespaceTuneBody(TypedDict, total=False):
@@ -33069,6 +33291,9 @@ class NamespaceTuneBody(TypedDict, total=False):
     max_category_proposals: NotRequired[int]
     max_ontology_proposals: NotRequired[int]
     draft_entity_types: NotRequired[bool]
+    sources: NotRequired[list[Literal["memories", "code"]]]
+    max_code_proposals: NotRequired[int]
+    code_repos: NotRequired[list[str]]
 
 
 class NamespaceTuneOutput(TypedDict, total=False):
@@ -33082,6 +33307,7 @@ class NamespaceTuneOutput(TypedDict, total=False):
     extraction_policy_unavailable: NotRequired[str]
     chunking: NotRequired[Optional["ChunkingSample"]]
     skipped: NotRequired[list[str]]
+    code_skipped: NotRequired[list["TuneCodeSkip"]]
     model_used: NotRequired[bool]
 
 
@@ -33124,6 +33350,18 @@ class TuneEvidence(TypedDict, total=False):
     supporting: NotRequired[list["FindingEvidence"]]
     counter_count: NotRequired[Optional[int]]
     documents: NotRequired[list[str]]
+    code_symbols: NotRequired[list["TuneCodeSymbol"]]
+    code_only: NotRequired[bool]
+
+
+class TuneCodeSymbol(TypedDict, total=False):
+    "One definition a draft from code names, which its code refs point at."
+
+    repo: Required[str]
+    path: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    uses: Required[int]
 
 
 class ChunkingPreview(TypedDict, total=False):
@@ -33161,6 +33399,20 @@ class ChunkingSample(TypedDict, total=False):
     input_token_limit: NotRequired[Optional[int]]
     classes: NotRequired[dict[str, int]]
     current: Required["ChunkStats"]
+
+
+class TuneCodeSkip(TypedDict, total=False):
+    reason: Required[
+        Literal[
+            "rollout_incomplete",
+            "no_repository",
+            "repository_unknown",
+            "not_indexed",
+            "all_taken",
+            "none_qualify",
+        ]
+    ]
+    repo: NotRequired[str]
 
 
 class NamespaceTuneApplyInput(TypedDict, total=False):

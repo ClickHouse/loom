@@ -9,7 +9,7 @@ conversation snippets.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -184,7 +185,7 @@ class OutOfDateItem(BaseModel):
     memory_id: str
     # 'Out of date: project/auth-refactor "Auth refactor in progress; …" — PR #4127 merged
     # 2026-12-09.', at most 128 characters.
-    line: str
+    line: Annotated[str, CONTENT]
     event: EventFlag
 
 
@@ -214,7 +215,7 @@ class OutOfDateSlot(BaseModel):
 class ContextBlock(BaseModel):
     label: str
     section: str
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     tokens_estimate: int
     citations: list[str] = Field(default_factory=list)
     priority: int = 0
@@ -264,9 +265,9 @@ class ContextPackOutput(BaseModel):
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
     # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order; sections that rendered nothing are absent.
-    sections: dict[str, str]
+    sections: Annotated[dict[str, str], CONTENT]
     # One entry per non-empty section: label, body, token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)

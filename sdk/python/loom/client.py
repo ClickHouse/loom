@@ -2713,6 +2713,12 @@ class LiveOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def query(
+        self, body: _ops.LiveQueryBody | None = None, /, **options: Any
+    ) -> _ops.LiveQueryOutput:
+        """`live.query`."""
+        return cast("_ops.LiveQueryOutput", await self._agent.call("live.query", body, **options))
+
     async def source_add(
         self, body: _ops.LiveSourceAddBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:
@@ -3721,6 +3727,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceCancelRequestOutput",
             await self._agent.call("namespace.cancel_request", body, **options),
+        )
+
+    async def confirm_ontology(
+        self, body: _ops.NamespaceConfirmOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceConfirmOntologyOutput:
+        """`namespace.confirm_ontology`."""
+        return cast(
+            "_ops.NamespaceConfirmOntologyOutput",
+            await self._agent.call("namespace.confirm_ontology", body, **options),
         )
 
     async def delete(

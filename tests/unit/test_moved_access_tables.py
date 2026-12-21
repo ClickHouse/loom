@@ -67,6 +67,7 @@ GOVERNANCE_SITES = {
         f"server/core/governance_journal.py::{name}": _INVENTORY
         for name in (
             "_check",
+            "_count",
             "_entered",
             "_named",
             "_pg_targets",

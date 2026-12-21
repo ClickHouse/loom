@@ -1532,6 +1532,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "query": [
+              "body",
+              "options"
+            ],
             "source_add": [
               "body",
               "options"
@@ -2013,6 +2017,10 @@
               "options"
             ],
             "cancel_request": [
+              "body",
+              "options"
+            ],
+            "confirm_ontology": [
               "body",
               "options"
             ],
@@ -3647,7 +3655,8 @@
           "relations",
           "hub_degree",
           "hub_share",
-          "rank_by"
+          "rank_by",
+          "closure"
         ]
       }
     },
@@ -3734,6 +3743,8 @@
           "source_uri",
           "include_superseded",
           "lines",
+          "chars",
+          "reply_chars",
           "known_as_of",
           "revision",
           "include_hidden",
@@ -3741,6 +3752,14 @@
           "turns_cursor",
           "draft",
           "draft_id"
+        ],
+        "get_pages": [
+          "source_uri",
+          "chars",
+          "lines",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded"
         ],
         "grep": [
           "pattern",
@@ -3776,6 +3795,10 @@
           "source_uri",
           "wait",
           "timeout_s",
+          "language",
+          "diarize",
+          "vocabulary",
+          "participants",
           "ingest_args"
         ],
         "ingest_status": [
@@ -3891,7 +3914,8 @@
         "wait_for_ingest": [
           "ingestion_id",
           "timeout_s",
-          "poll_s"
+          "poll_s",
+          "max_poll_s"
         ]
       }
     },

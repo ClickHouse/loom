@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import hashlib
 import json
 import logging
 import time
@@ -23,6 +22,7 @@ from server.core.ch import write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
 from server.erasure.store.predicates import NS_EQ, NS_IN
@@ -249,8 +249,7 @@ def mutation_tag(
         return f"erasure:{uuid.uuid4().hex}"
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
-    digest = hashlib.sha1(statement.encode()).hexdigest()[:12]
-    return f"{prefix}{digest}"
+    return f"{prefix}{sha256_text(statement)}"
 
 
 def _saga_tags() -> str:
@@ -478,6 +477,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.decision_sources",
         "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
+        # Copies of a code namespace's declaration heads and member lines: every version
+        # goes at once, and the table has no projection.
+        "loom.ontology_code_refs",
     }
 )
 

@@ -343,7 +343,12 @@ through them (`server/knowledge/app/anchor_baselines.py`).
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
 `loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
 anchors are the subject `anchor_subject.DocumentAnchors` over `loom.document_anchors`,
-one per repository pass; it writes a move's marks before its anchor rows.
+one per repository pass; it writes a move's marks before its anchor rows. Team
+vocabulary refs are the subject `ontology_refs_follow.OntologyRefs` over
+`loom.ontology_code_refs`, one per repository slice, followed by their own worker under
+the lease `ontology-refs:{org}:{code namespace}`; it takes its owed baselines through
+the same helpers and flags a change only when it is material
+([team vocabulary internals](team-vocabulary.md#the-follow)).
 
 ### Passes and cursors
 
@@ -376,6 +381,8 @@ paths of the chunks it did not reach parked, with those that still do not parse,
 records the last path it reached; the next call starts after that path and wraps round,
 so paths that stay parked at the front of the order do not take every call's time.
 Memories' links and documents' anchors pass no deadline: each call runs to the end.
+Vocabulary refs pass the end of a 20-second slice, so a writer waiting on the
+repository's lease gets it between two slices.
 
 Each subject names the `loom.code_index_state` namespace of its cursors and the state key
 of its checked head, so two subjects never share a cursor:
@@ -390,7 +397,8 @@ of its checked head, so two subjects never share a cursor:
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
 checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
-and `doc_anchors_checked`.
+and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
+`ontology_refs_checked`.
 
 ### Repository reads
 
@@ -405,8 +413,9 @@ Its mirror searches are bounded by the subject's `MirrorLimits`: how many files 
 may change for the mirror to be searched, and how many files may name a lost name for
 the mirror's answer to be used. Memories' links read
 `LOOM_MEMORY_CODE_LINKS_MIRROR_CHANGED_FILES` and
-`LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` when their pass starts. The log lines of
-`RepoReads` start with its subject's label (`memory links`).
+`LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` when their pass starts; vocabulary refs
+keep those settings' defaults as fixed limits (`ontology_refs_follow.MIRROR_LIMITS`). The
+log lines of `RepoReads` start with its subject's label (`memory links`).
 
 ## Marks: episodes, states and the fetch unit
 
@@ -2668,8 +2677,8 @@ not be read.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
-  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`,
-  `LineIndex`.
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `line_span`,
+  `LineIndex`; `server/knowledge/domain/fetch_page.py`: `plan_page`, one page of a read.
 - `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
   `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
   `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.

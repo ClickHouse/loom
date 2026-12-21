@@ -434,13 +434,14 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 # about those that previewing it again at once does not change.
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
-    "namespaces, when its chats store more than 100 Slack member ids beside the emails, when "
-    "more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack "
-    "member ids found for the emails there, with those of the namespaces checked before it, "
-    "would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: "
-    "preview again then. One still unchecked when previewed alone holds more member ids for "
-    "the emails than one erasure takes: preview it by --slack-user-id or --speaker-name "
-    "without --email, which leaves out what matches only by the email."
+    "namespaces, past the first 200 mirrors whose copies it counts, when its chats store "
+    "more than 100 Slack member ids beside the emails, when more than 1,000 of its documents "
+    "wait for delivery to ClickHouse, or when the Slack member ids found for the emails "
+    "there, with those of the namespaces checked before it, would pass the 20 one erasure "
+    "takes. Documents waiting for delivery land in a moment: preview again then. One still "
+    "unchecked when previewed alone holds more member ids for the emails than one erasure "
+    "takes: preview it by --slack-user-id or --speaker-name without --email, which leaves "
+    "out what matches only by the email."
 )
 
 
@@ -591,15 +592,35 @@ def _code_lines(block: Mapping[str, Any], limit: int) -> list[str]:
     return lines + _capped(listed, limit, "rows")
 
 
+def mirror_sources(m: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """A mirror line's sources, escaped: those whose per-item copies it keeps, and those no
+    longer mirrored, whose copies the switch is retiring."""
+    retiring = set(m.get("retiring") or [])
+    names = m.get("sources") or []
+    return (
+        [_escaped(n) for n in names if n not in retiring],
+        [_escaped(n) for n in names if n in retiring],
+    )
+
+
 def _mirror_line(block: Mapping[str, Any], m: Mapping[str, Any]) -> str:
-    names = ", ".join(_escaped(n) for n in m.get("sources") or [])
+    kept, retiring = mirror_sources(m)
     count = m.get("count")
     there = "" if count is None else f" ({_plural(int(count), 'document', 'documents')} of theirs)"
-    return (
-        f"{_line(block.get('namespace'))}: mirror {_escaped(m.get('code'))}{there} keeps "
-        f"per-item copies of {names}: a person erasure leaves them; removing the source or "
-        "erasing the namespace removes them."
-    )
+    said: list[str] = []
+    if kept:
+        said.append(
+            f"keeps per-item copies of {', '.join(kept)}: a person erasure leaves them; "
+            "removing the source or erasing the namespace removes them."
+        )
+    if retiring:
+        which = "which is" if len(retiring) == 1 else "which are"
+        said.append(
+            f"{'It also holds' if kept else 'holds'} copies of {', '.join(retiring)}, {which} "
+            "no longer mirrored: they are being retired by the switch and need no action."
+        )
+    head = f"{_line(block.get('namespace'))}: mirror {_escaped(m.get('code'))}{there}"
+    return f"{head} {' '.join(said)}"
 
 
 def _no_match(blocks: Sequence[Mapping[str, Any]]) -> str:
@@ -745,6 +766,7 @@ def _saved_lines(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[st
 __all__ = [
     "add_parser",
     "build_request",
+    "mirror_sources",
     "ordered_documents",
     "render",
     "run",

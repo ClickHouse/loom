@@ -40,9 +40,13 @@ PG_SITES: dict[tuple[str, str], str] = {
         "the pre-copy's document heads and catalog rows, inserted by copy_scope: covered by "
         "the recount"
     ),
+    ("cli/authority_mover.py", "_copy_memory"): (
+        "the pre-copy's memory heads, inserted by copy_scope: covered by the recount"
+    ),
     ("core/authority_copy.py", "_forget"): (
         "covered by the recount: the pre-copy Postgres serves no write"
     ),
+    ("core/authority_copy.py", "forget_summaries"): "the journal floor, no head table",
     ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"

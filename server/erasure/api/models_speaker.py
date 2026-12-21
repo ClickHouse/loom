@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
@@ -247,10 +248,14 @@ class SpeakerMirrorLine(BaseModel):
     """A mirror that keeps copies of a namespace's per-item sources.
 
     Answered whether or not the person has items there. A person erasure leaves the
-    copies; removing the source or erasing the namespace removes them."""
+    copies; removing the source or erasing the namespace removes them. The copies of a
+    source no longer at `mirrored` access are being retired by the switch and need no
+    action."""
 
     code: str  # the mirror's namespace
     sources: list[str]  # the namespace's sources whose copies it holds
+    # Of `sources`, those no longer at `mirrored` access, whose copies the switch is retiring.
+    retiring: list[str] = Field(default_factory=list)
     count: int | None = None  # the person's live documents there: for a platform admin only
 
 
@@ -272,15 +277,15 @@ class SpeakerSuggestionSource(BaseModel):
 
 
 class SpeakerNameSuggestion(BaseModel):
-    label: str
+    label: Annotated[str, CONTENT]
     sources: list[SpeakerSuggestionSource]
-    sample_turn: str
+    sample_turn: Annotated[str, CONTENT]
 
 
 class SpeakerTitle(BaseModel):
     source_uri: str
     title: str
-    matched_text: str
+    matched_text: Annotated[str, CONTENT]
     can_retitle: bool  # False for Slack: Slack owns the channel name
     decisions_citing: int = 0
 
@@ -294,7 +299,7 @@ class SpeakerQuotingDecision(BaseModel):
     memory_id: str
     namespace: str
     memory_key: str
-    outcome: str  # its first 200 characters
+    outcome: Annotated[str, CONTENT]  # its first 200 characters
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
@@ -303,7 +308,7 @@ class SpeakerQuotingDecision(BaseModel):
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
-    outcome: str
+    outcome: Annotated[str, CONTENT]
 
 
 class SpeakerPreviewNamespace(BaseModel):
@@ -322,7 +327,7 @@ class SpeakerPreviewNamespace(BaseModel):
     # administer: counted, never listed.
     decisions_outside_scope: int = 0
     mentions: int
-    changes: list[str]
+    changes: Annotated[list[str], CONTENT]
     matched_ids: list[SpeakerMatchedId] = Field(default_factory=list)
     # The person's rows of this repository's change history, newest first, by the matched
     # logins; past MAX_PREVIEW_DOCUMENTS the rest are counted in code_rows_more.
@@ -344,7 +349,8 @@ class ErasureSpeakerPreviewOutput(BaseModel):
     truncated: bool = False  # more matches than listed, or namespaces left unchecked
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
-    # holding more documents waiting for delivery to ClickHouse than one read lists, or
+    # holding more documents waiting for delivery to ClickHouse than one read lists,
+    # holding a mirror past the 200 whose copies one preview counts, or
     # whose chat member ids would take the person's past the 20 an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search

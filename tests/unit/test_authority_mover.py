@@ -12,7 +12,7 @@ import contextlib
 import json
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +23,7 @@ from server.cli import authority_mover as mover
 from server.core import authority_copy, cell_ch, governance_journal, pg
 from server.core.errors import ValidationError
 from server.core.paths import DOCS_DIR, MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.knowledge.store.documents import build_document_row
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
 from server.settings import settings
@@ -81,23 +82,32 @@ def test_the_design_page_classes_every_table_as_the_mover_does() -> None:
 
 def test_an_erasure_reaches_every_table_the_pre_copy_fills_but_the_refusals() -> None:
     """A refusal outlives an erasure under the Postgres authority too."""
-    assert set(authority_copy.SCOPE_TABLES) == {
+    scope_tables, summaries = authority_copy.SCOPE_TABLES, authority_copy.SUMMARY_TABLES
+    assert summaries == ("memory_journal_floor",)
+    assert set(scope_tables) | set(summaries) == {
         t
         for t, c in authority_copy.TABLE_CLASSES.items()
         if c.startswith("copied") and "window" not in c
     } - {"memory_refusals"}
-    # Each is removed by namespace and found by user.
-    for table in authority_copy.SCOPE_TABLES:
-        sql = "\n".join(p.read_text() for p in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
+    # Each is removed by namespace, and a scope table's rows are found by user.
+    sql = "\n".join(p.read_text() for p in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
+    for table in (*scope_tables, *summaries):
         body = sql.split(f"CREATE TABLE IF NOT EXISTS loom.{table} (", 1)[1].split(");", 1)[0]
-        assert "namespace text" in body and "user_id text" in body, table
+        assert "namespace text" in body, table
+        assert ("user_id text" in body) == (table in scope_tables), table
 
 
 def test_the_move_rule_names_every_table_a_scope_copy_replaces() -> None:
     """The mover deletes a scope's rows of each copied table before its copy, under the
-    `authority.move` removal path, which must name exactly those tables."""
+    `authority.move` removal path, which must name exactly the tables holding content: the
+    floor holds none."""
     rule = governance_journal.REMOVAL_PATHS["authority.move"]
     assert rule.tables == {f"pg:loom.{t}" for t in authority_copy.SCOPE_TABLES}
+
+
+def test_the_capacity_estimate_counts_no_version_postgres_will_not_hold() -> None:
+    assert mover.GROWTH["memory_versions"] == 0
+    assert set(mover.GROWTH) == set(mover.FINGERPRINTED)
 
 
 def _writer_row(**over: Any) -> dict[str, Any]:
@@ -167,36 +177,35 @@ def test_a_value_postgres_cannot_store_is_refused_naming_its_scope_and_key() -> 
         mover.stored_row(_ch_row(value="a\x00b"))
 
 
-def test_a_revision_keeps_only_a_profile_payload_and_always_its_metadata() -> None:
-    fact = mover.revision(mover.stored_row(_ch_row()))
-    assert fact["row"] is None
-    assert (fact["agent"], fact["memory_key"], fact["status"]) == ("a", "k", "active")
-    assert fact["committed_at"] == datetime(2030, 3, 17, 17, 46, 40, 123456, tzinfo=UTC)
-    assert fact["audit"] == {"migrated": True}
-    assert set(fact) == set(mover.REVISION_COLUMNS)
-    profile = mover.revision(mover.stored_row(_ch_row(agent="-", memory_type="profile")))
-    assert profile["row"] is not None and profile["row"]["memory_type"] == "profile"
-    # An agent's own `profile` row is cleared: only a user's profile keeps its payload.
-    agents = mover.revision(mover.stored_row(_ch_row(agent="a", memory_type="profile")))
-    assert agents["row"] is None
-
-
 def test_the_copy_and_its_read_back_hash_alike() -> None:
     """Postgres reads a timestamptz back aware in its session's zone, a uuid as a UUID,
     and jsonb through JSON; the copy built them naive or aware, as text, and as dicts."""
-    stored = mover.stored_row(_ch_row(agent="-", memory_type="profile"))
-    built = mover.revision(stored)
-    naive = dict(built) | {"committed_at": built["committed_at"].replace(tzinfo=None)}
-    read_back = dict(built) | {
+    built = mover.head(mover.stored_row(_ch_row(agent="-", memory_type="profile")))
+    read_back = built | {
         "memory_id": UUID(built["memory_id"]),
-        "committed_at": built["committed_at"].astimezone(datetime.now().astimezone().tzinfo),
         "row": json.loads(json.dumps(built["row"])),
-        "audit": json.loads(json.dumps(built["audit"])),
     }
-    assert mover.digest(built) == mover.digest(read_back) == mover.digest(naive)
-    assert mover.digest(built) != mover.digest(built | {"status": "deleted"})
-    assert mover.digest(mover.head(stored)) != mover.digest(
+    assert mover.digest(built) == mover.digest(read_back)
+    assert mover.digest(built) != mover.digest(built | {"version": 1})
+    assert mover.digest(built) != mover.digest(
         mover.head(mover.stored_row(_ch_row(redacted_at=NOW)))
+    )
+    # A document head carries the copy's one commit time.
+    document = mover.knowledge_head(
+        mover.document_row(
+            build_document_row(
+                prior=None, org="o", namespace="n", source_uri="a.md", content="t", version=7
+            )
+        )
+    )
+    naive = document | {"committed_at": document["committed_at"].replace(tzinfo=None)}
+    read_back = document | {
+        "committed_at": document["committed_at"].astimezone(timezone(timedelta(hours=5))),
+        "row": json.loads(json.dumps(document["row"])),
+    }
+    assert mover.digest(document) == mover.digest(read_back) == mover.digest(naive)
+    assert mover.digest(document) != mover.digest(
+        document | {"committed_at": mover.committed_at(8_000)}
     )
 
 
@@ -283,7 +292,7 @@ async def test_pages_read_every_row_once_across_tied_leading_keys(
         seen = [
             (r["agent"], r["memory_key"], int(r["version"]))
             async for page in mover._pages(
-                ch, "memory_versions", ("o", "n"), mover.REVISION_ORDER, 1, mover.ServerPin()
+                ch, "memory_versions", ("o", "n"), mover.VERSION_ORDER, 1, mover.ServerPin()
             )
             for r in page
         ]
@@ -463,6 +472,199 @@ async def test_a_later_page_reads_a_range_of_the_index_not_the_scope(
         )
     ]
     assert sizes == [10_000] * 5
+
+
+# ---- a scope's memory on clickhouse-local: heads, their own versions, the floor ---------
+
+# Every statement that names the revisions or the journal, but not the journal's floor.
+_REVISIONS_OR_JOURNAL = re.compile(r"loom\.memory_(?:revisions|journal)\b")
+
+
+def _version(key: str, version: int, memory_id: int, **over: Any) -> dict[str, Any]:
+    return _row(key, version, memory_id=str(UUID(int=memory_id)), **over)
+
+
+def _scope(heads: list[dict[str, Any]], versions: list[dict[str, Any]]) -> list[str]:
+    """The setup of a scope holding `heads` in `loom.memory` and `versions` in
+    `loom.memory_versions`."""
+    setup = ["USE loom", ddl("memory"), ddl("memory_versions"), ddl("memory_usage_totals")]
+    if heads:
+        setup.append(_insert(*heads))
+    if versions:
+        setup.append(_insert(*versions).replace("loom.memory ", "loom.memory_versions "))
+    return setup
+
+
+class _LocalCopy(LocalCH):
+    """clickhouse-local, keeping each read's statement."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.sql: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sql.append(sql)
+        return await super().query_all(sql, params)
+
+
+class _Staging:
+    """A copy's Postgres transaction: each statement, the heads staged and the floor
+    written."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+        self.staged: list[dict[str, Any]] = []
+        self.floor: tuple[Any, ...] | None = None
+
+    def transaction(self) -> Any:
+        return contextlib.nullcontext()
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sql.append(sql)
+        if sql.startswith("INSERT INTO mover_heads"):
+            columns = mover.HEAD_COLUMNS
+            self.staged += [dict(zip(columns, r, strict=True)) for r in zip(*args, strict=True)]
+        if sql.startswith("INSERT INTO loom.memory_journal_floor"):
+            self.floor = args
+        return "OK"
+
+
+async def _copy_memory(
+    monkeypatch: pytest.MonkeyPatch, ch: LocalCH
+) -> tuple[mover.Copied, _Staging]:
+    """`copy_scope` of scope o/n over `ch`, its documents and catalog left out."""
+    conn = _Staging()
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> Any:
+        yield conn
+
+    async def nothing(*_: Any) -> None:
+        pass
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1000)
+    monkeypatch.setattr(mover, "_copy_documents", nothing)
+    monkeypatch.setattr(mover, "_copy_datasets", nothing)
+    copied = await mover.copy_scope(ch, ("o", "n"), {}, 1, mover.ServerPin())
+    return copied, conn
+
+
+TOMBSTONED = {"tombstoned_at": "2026-01-06 00:00:00"}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_copy_stages_each_head_with_its_own_version_and_writes_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy writes a revision or a journal row, copies a head without its own
+    version (a tombstoned head whose version an erasure deleted, though an older one of its
+    key stays), leaves out a tombstoned head that has its version, or writes a floor other
+    than its copied heads' count and its newest version's commit time."""
+    heads = [
+        _version("k1", 20_000, 1),
+        _version("k2", 10_000, 2),
+        _version("k3", 40_000, 3, **TOMBSTONED),
+        _version("k4", 30_000, 4, **TOMBSTONED),
+    ]
+    versions = [
+        _version("k1", 10_000, 1),
+        _version("k1", 20_000, 1),
+        _version("k2", 10_000, 2),
+        _version("k3", 35_000, 3),  # the erased head's older version
+        _version("k4", 30_000, 4),
+        _version("k9", 50_000, 9),  # a key with no head
+    ]
+    ch = _LocalCopy(*_scope(heads, versions))
+    copied, conn = await _copy_memory(monkeypatch, ch)
+    assert [(h["memory_key"], h["version"]) for h in conn.staged] == [
+        ("k1", 20_000),
+        ("k2", 10_000),
+        ("k4", 30_000),
+    ]
+    assert (copied.heads, copied.versions) == (3, 6)
+    assert copied.head_digest == sum(mover.digest(h) for h in conn.staged)
+    assert copied.newest == mover.committed_at(50_000)
+    assert conn.floor == ("o", "n", 3, mover.committed_at(50_000))
+    assert mover._INSERT_HEADS in conn.sql
+    # The scope's earlier floor goes with its other rows before the copy writes its own.
+    assert conn.sql.index(
+        "DELETE FROM loom.memory_journal_floor WHERE org = $1 AND namespace = ANY($2::text[])"
+    ) < conn.sql.index(mover._WRITE_FLOOR)
+    assert [s for s in conn.sql if _REVISIONS_OR_JOURNAL.search(s)] == []
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_copy_reads_no_versions_content_and_no_version_beyond_the_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy reads a version's value or any column it does not use, when a NUL
+    in an old version's value, which Postgres never stores, stops the copy, when the read of
+    a page's versions reads the scope's other versions rather than the heads' own, or when
+    the scope's count folds its whole history FINAL in one statement."""
+    other = [
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, version, created_at) SELECT 'o', 'n', 'a', 'u', '-', "
+        "concat('x', leftPad(toString(number), 6, '0')), 1, '2026-01-05' FROM numbers(50_000)",
+    ]
+    setup = _scope(
+        [_version("k1", 20_000, 1)],
+        [_version("k1", 10_000, 1, value="a\x00b"), _version("k1", 20_000, 1)],
+    )
+    ch = _LocalCopy(*setup, *other)
+    copied, conn = await _copy_memory(monkeypatch, ch)
+    assert [h["memory_key"] for h in conn.staged] == ["k1"]
+    assert copied.versions == 50_002
+    versions = [s for s in ch.sql if "FROM loom.memory_versions" in s]
+    assert len(versions) == 2  # the page's own versions, then the scope's count
+    page_read, count_read = versions
+    assert "memory_versions FINAL" in page_read and "memory_versions FINAL" not in count_read
+    for sql in versions:
+        selected = sql.split("FROM (SELECT ", 1)[1].split(" FROM loom.memory_versions")[0]
+        assert "*" not in selected and "value" not in selected, selected
+    # The page's own versions read the granules of its heads alone (128 rows each).
+    capped = _LocalCopy(*setup, *other, "SET max_rows_to_read = 1000")
+    own = await mover._own_versions(capped, ("o", "n"), conn.staged, 1, mover.ServerPin())
+    assert own == {("a", "u", "-", "k1", 20_000): str(UUID(int=1))}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_live_head_without_its_own_version_is_a_torn_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a live head whose own version the copy did not read is copied or left
+    out: an older version of its key, or its version under another memory id, is not its
+    own."""
+    for heads, versions, torn in (
+        ([_version("k5", 20_000, 5)], [_version("k5", 10_000, 5)], "k5"),
+        ([_version("k6", 20_000, 6)], [_version("k6", 20_000, 7)], "k6"),
+    ):
+        ch = _LocalCopy(
+            *_scope([_version("k1", 10_000, 1), *heads], [_version("k1", 10_000, 1), *versions])
+        )
+        with pytest.raises(
+            mover.Torn, match=rf"heads read without their version, keys \['{torn}'\]"
+        ):
+            await _copy_memory(monkeypatch, ch)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_floor_is_written_for_a_scope_with_versions_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope whose every head was left out writes no floor (a reconcile reads
+    its newest version's time there), or a scope with no version writes one."""
+    erased = _scope([_version("k3", 40_000, 3, **TOMBSTONED)], [_version("k3", 35_000, 3)])
+    copied, conn = await _copy_memory(monkeypatch, _LocalCopy(*erased))
+    assert (copied.heads, conn.staged) == (0, [])
+    assert conn.floor == ("o", "n", 0, mover.committed_at(35_000))
+    copied, conn = await _copy_memory(monkeypatch, _LocalCopy(*_scope([], [])))
+    assert (copied.heads, copied.versions, copied.newest, conn.floor) == (0, 0, None, None)
+    assert mover._INSERT_HEADS in conn.sql
 
 
 class _Reads:
@@ -912,7 +1114,7 @@ def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any], forgotten: bool 
         if isinstance(outcome, Exception):
             raise outcome
         calls.problems = outcome  # type: ignore[attr-defined]
-        return mover.Copied(heads=1, revisions=2)
+        return mover.Copied(heads=1, versions=2)
 
     async def verify_scope(scope: Any, copied: Any) -> list[str]:
         return calls.problems  # type: ignore[attr-defined,no-any-return]
@@ -941,10 +1143,10 @@ async def test_a_scope_verifying_on_a_later_try_is_recorded_verified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a scope verifying on a later try is not recorded, or when a torn read,
-    which a replica's fetch of the revision's part may end, is tried again at once."""
+    which a replica's fetch of the version's part may end, is tried again at once."""
     calls = _loop(monkeypatch, [["hashes differ"], mover.Torn("torn"), []])
     copied = await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
-    assert (copied.heads, copied.revisions, calls.verified) == (1, 2, 1)
+    assert (copied.heads, copied.versions, calls.verified) == (1, 2, 1)
     assert calls.waits == [mover.TORN_WAIT_S]
 
 
@@ -952,12 +1154,12 @@ async def test_a_scope_verifying_on_a_later_try_is_recorded_verified(
 async def test_three_failures_stop_the_run_naming_the_scope_its_rows_left_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _loop(monkeypatch, [["a"], mover.Torn("heads read without their revision"), ["c"]])
+    calls = _loop(monkeypatch, [["a"], mover.Torn("heads read without their version"), ["c"]])
     with pytest.raises(mover.Refused, match=r"scope o/n failed verification 3 times: c"):
         await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert calls.verified == 0 and not calls.outcomes
     # A torn last try refuses without a wait after it.
-    calls = _loop(monkeypatch, [["a"], ["b"], mover.Torn("heads read without their revision")])
+    calls = _loop(monkeypatch, [["a"], ["b"], mover.Torn("heads read without their version")])
     with pytest.raises(mover.Refused, match="3 times: heads read without"):
         await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert calls.waits == []
@@ -2174,7 +2376,11 @@ class _EmptyCH:
         if "loom.memory_usage_totals" in sql:
             self.events.append(("ch", "loom.memory_usage_totals"))
             return []
-        self.events.append(("ch", sql.split(" FINAL")[0].rsplit(" ", 1)[1]))
+        table = re.search(r"FROM (loom\.\w+)", sql)
+        assert table, sql
+        self.events.append(("ch", table[1]))
+        if "count() AS n" in sql:  # the scope's versions, an aggregate's one row
+            return [{"n": 0, "newest": 0, "mover_host": "h", "mover_row": 1}]
         return [{"mover_host": "h", "mover_row": 0}]
 
 
@@ -2185,9 +2391,9 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
     """Fails when a copy deletes or reads before it holds the lock an erasure's removal from
     the copy takes, reads before the mutation check under that lock, holds the pool's idle
     timeout or none instead of one covering a ClickHouse read with its retries twice over,
-    reads the revisions before the heads, deletes other than the scope's rows of the tables
-    it replaces and its own mover rows, or deletes the scope's rows outside a journal path
-    naming exactly those tables, as `authority.move` does."""
+    reads the versions before the heads, deletes other than the scope's rows of the tables
+    it replaces, its floor and its own mover rows, or deletes the scope's rows outside a
+    journal path naming exactly those tables, as `authority.move` does."""
     from contextlib import asynccontextmanager
 
     events: list[Any] = []
@@ -2209,9 +2415,9 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
         ("pg", "SELECT pg_advisory_xact_lock($1, hashtext($2))", (authority_copy.ORG_LOCK, "o")),
         ("ch", "mutations"),
         ("pg", "DELETE FROM loom.memory_current", ("o", "n")),
-        ("pg", "DELETE FROM loom.memory_revisions", ("o", "n")),
         ("pg", "DELETE FROM loom.knowledge_heads", ("o", "n")),
         ("pg", "DELETE FROM loom.knowledge_datasets", ("o", "n")),
+        ("pg", "DELETE FROM loom.memory_journal_floor", ("o", ["n"])),
     ]
     assert [e[1] for e in events if e[0] == "ch"][1:] == [
         "loom.memory_usage_totals",
@@ -2237,18 +2443,18 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
         ["f1:3:3:9", ""],
     )
     # Every delete of the copy: the scope's rows of the tables it replaces, which the
-    # `authority.move` rule names, and its own mover rows.
+    # `authority.move` rule names, its floor and its own mover rows.
     assert [e[1].split()[2] for e in events if e[0] == "pg" and e[1].startswith("DELETE")] == [
         "loom.memory_current",
-        "loom.memory_revisions",
         "loom.knowledge_heads",
         "loom.knowledge_datasets",
+        "loom.memory_journal_floor",
         "loom.authority_mover_scopes",
     ]
     # The scope's deletes run inside a journal path naming exactly the tables deleted, as
-    # `authority.move` does; the mover rows hold no content.
+    # `authority.move` does; the floor and the mover rows hold no content.
     rule = governance_journal.REMOVAL_PATHS["authority.move"]
-    assert conns[-1].delete_scopes == [rule.tables] * 4 + [frozenset()]
+    assert conns[-1].delete_scopes == [rule.tables] * 3 + [frozenset()] * 2
     # Only the partitions this pass read again: a skipped partition keeps the scope's
     # verified row, so the next pass skips it too.
     deleted = next(q for q in conns[-1].sql if q.startswith("DELETE FROM loom.authority_mover"))
@@ -2310,7 +2516,7 @@ async def test_no_two_reads_of_a_copy_leave_its_transaction_idle_between_them(
     await mover.copy_scope(_EmptyCH(events), ("o", "n"), {}, 1, mover.ServerPin())
     kinds = [e[0] for e in events]
     reads = [i for i, k in enumerate(kinds) if k == "ch"][1:]  # after the mutation check
-    assert len(reads) >= 4  # heads, revisions, documents, datasets
+    assert len(reads) >= 4  # heads, versions, documents, datasets
     assert all(kinds[i + 1] == "pg" for i in reads)
 
 
@@ -2361,10 +2567,14 @@ async def test_a_copy_meeting_a_mutation_under_its_lock_is_deferred_having_writt
 
 
 class _ReadBack:
-    """A Postgres copy holding nothing, on whichever connection reads it."""
+    """A Postgres copy holding nothing but `floor`, the scope's floor row, and `above` heads
+    numbered above it, on whichever connection reads it."""
 
-    def __init__(self, events: list[Any]) -> None:
+    def __init__(
+        self, events: list[Any], floor: dict[str, Any] | None = None, above: int = 0
+    ) -> None:
         self.events = events
+        self.floor, self.above = floor, above
 
     def transaction(self) -> Any:
         from contextlib import nullcontext
@@ -2377,8 +2587,12 @@ class _ReadBack:
         for row in rows:
             yield row
 
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        self.events.append(("read", sql.split(" FROM ")[1].split(" ")[0]))
+        return self.floor
+
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        return 0
+        return self.above if "seq > $3" in sql else 0
 
 
 @pytest.mark.asyncio
@@ -2405,11 +2619,42 @@ async def test_verification_reads_on_a_dedicated_connection(
     assert await mover.verify_scope(("o", "n"), mover.Copied()) == []
     assert events == [
         ("dedicated",),
-        ("read", "loom.memory_revisions"),
+        ("read", "loom.memory_journal_floor"),
         ("read", "loom.memory_current"),
         ("read", "loom.knowledge_heads"),
         ("read", "loom.knowledge_datasets"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_verification_holds_the_floor_to_the_copy_and_every_head_below_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `verify_scope` passes a floor row other than the one its copy wrote (its
+    copied heads' count and newest version's time, none for a scope without versions), or a
+    head numbered above the floor, whose versions a reader would not serve from
+    ClickHouse."""
+    from contextlib import asynccontextmanager
+
+    newest = mover.committed_at(50_000)
+    copied = mover.Copied(versions=4, newest=newest)
+    wrote = {"through_seq": 0, "through_committed_at": newest}
+
+    async def problems(floor: dict[str, Any] | None, above: int = 0, of: Any = copied) -> Any:
+        @asynccontextmanager
+        async def dedicated(**_: Any) -> Any:
+            yield _ReadBack([], floor, above)
+
+        monkeypatch.setattr(pg, "dedicated", dedicated)
+        return await mover.verify_scope(("o", "n"), of)
+
+    assert await problems(wrote) == []
+    assert await problems(None, of=mover.Copied()) == []
+    later = {"through_seq": 0, "through_committed_at": mover.committed_at(60_000)}
+    for floor in (None, {"through_seq": 2, "through_committed_at": newest}, later):
+        [problem] = await problems(floor)
+        assert problem.startswith("the floor holds "), problem
+    assert await problems(wrote, above=3) == ["3 heads are numbered above the floor"]
 
 
 def test_a_pass_refuses_scopes_postgres_cannot_store_before_any_copy() -> None:
@@ -2485,7 +2730,7 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set_of_its_par
         calls.append(scope)
         if scope == ("o", "a"):
             raise mover.Deferred("mutation 1 is applying")
-        return mover.Copied(heads=2, revisions=3)
+        return mover.Copied(heads=2, versions=3)
 
     async def settle(passes: Any, left: Any) -> None:
         calls.append(("settle", set(left)))
@@ -2650,11 +2895,11 @@ def test_no_copy_rate_predicts_no_window() -> None:
     )
 
 
-def test_the_staged_text_sorts_as_the_revisions_do() -> None:
-    """Fails when a staging table's text column takes the database's default collation: a
-    recopy on a database whose default is not "C" could number a version's revisions in
-    another order than `loom.memory_revisions` sorts them."""
-    for create, _insert in (mover._STAGE_HEADS, mover._STAGE_REVISIONS):
-        columns = create.split("(", 1)[1].rsplit(")", 1)[0].split(", ")
-        text = [c for c in columns if " text" in c]
-        assert text and all(c.endswith(' text COLLATE "C"') for c in text), create
+def test_the_staged_text_sorts_in_byte_order() -> None:
+    """Fails when the staged heads' text columns take the database's default collation: a
+    recopy on a database whose default is not "C" could number the heads in another
+    order."""
+    create = mover._CREATE_STAGING
+    columns = create.split("(", 1)[1].rsplit(")", 1)[0].split(", ")
+    text = [c for c in columns if " text" in c]
+    assert text and all(c.endswith(' text COLLATE "C"') for c in text), create

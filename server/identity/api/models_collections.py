@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
+from server.core.content_tag import CONTENT
 from server.identity.api.models import (
     ArchivedOnField,
     DownRankFactorField,
@@ -255,7 +256,7 @@ class _CollectionEntry(BaseModel):
     parent: str
     personal: bool
     role: str  # the caller's role there: viewer, writer or admin
-    description: str = ""  # what it holds, as `collection.create` was given it
+    description: Annotated[str, CONTENT] = ""  # what it holds, as `collection.create` was given it
     title: str = ""  # what it is called on screen; '' for none (then its name)
     document_count: int | None = Field(
         default=None,

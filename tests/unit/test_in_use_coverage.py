@@ -184,6 +184,11 @@ EXEMPT: dict[str, str] = {
     "loom.extraction_policies": _CONFIG,
     "loom.namespace_policies": _CONFIG,
     "loom.namespace_ontology": _CONFIG,
+    "loom.ontology_code_refs": (
+        "the follow state of the code refs loom.namespace_ontology stores: every read keeps "
+        "a row only while an accepted entry of the name still stores its ref, so a row "
+        "goes with the configuration it follows"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
@@ -227,8 +232,9 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
-        "the highest seq and newest commit time of a namespace's dropped journal partitions, "
-        "and the latest time the journal may lack a commit or a late delivery of"
+        "the highest seq and newest commit time a namespace's journal lacks (its dropped "
+        "partitions', or its authority migration's), and the latest time the journal may "
+        "lack a commit or a late delivery of"
     ),
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",

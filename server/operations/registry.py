@@ -28,6 +28,7 @@ from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
+from server.identity.api import ops_ontology as ontology
 from server.identity.api import ops_org as org_admin
 from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
@@ -70,6 +71,7 @@ from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
+from server.live.api import ops as live
 from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -128,6 +130,7 @@ _OPERATION_MODULES = (
     query_history,
     schema_checks,
     live_sources,
+    live,
     help_docs,
     conversations,
     context,
@@ -149,6 +152,7 @@ _OPERATION_MODULES = (
     demonstrate,
     audit,
     namespace,
+    ontology,
     mentor,
     ops,
     grants,

@@ -11,6 +11,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.live.domain.model import (
     COLUMN_PATTERN,
@@ -223,7 +224,7 @@ class LiveCheckItem(BaseModel):
     code: str
     ok: bool
     # The item's title when it passed, its refusal when it failed.
-    sentence: str
+    sentence: Annotated[str, CONTENT]
     # The statement or setting the owner runs to fix it; "" when none.
     statement: str = ""
     # The approved operation a golden check failed on.
@@ -240,7 +241,7 @@ class LiveOperationCard(BaseModel):
     address: str
     kind: OpKind
     title: str
-    description: str
+    description: Annotated[str, CONTENT]
     tags: list[str] = Field(default_factory=list)
     params: list[LiveParamIn] = Field(default_factory=list)
     columns: list[LiveColumnIn] = Field(default_factory=list)

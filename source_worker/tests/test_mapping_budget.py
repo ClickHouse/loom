@@ -8,8 +8,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from loom_source_worker._syntax import WrittenTwice
 from loom_source_worker.mapping import load
-from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused
+from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused, NestedTooDeep
 from test_mapping_v2 import _LIVE_OP, json_fetch, v2
 
 # A value planted in every mapping below: no refusal may echo it.
@@ -291,15 +292,23 @@ def test_a_key_written_twice_is_refused_at_its_key_path(version: int) -> None:
         (text.replace(filtered, f'"filter": 1, {filtered}'), "list.arguments.data.filter"),
         ('{"x": [{"a": 1}, {"b": 2, "b": "' + _CANARY + '"}]}', "x[1].b"),
     ):
-        with pytest.raises(ValueError) as refused:
+        with pytest.raises(WrittenTwice) as refused:
             load(twice.encode())
-        assert not isinstance(refused.value, MappingRefused)
+        assert refused.value.where == where
         assert str(refused.value) == f"a key written twice at {where}"
         assert _CANARY not in str(refused.value)
 
 
 def test_a_deep_file_is_refused() -> None:
-    nested = '{"version": 2, "x": ' + "[" * 20_000 + "]" * 20_000 + "}"
-    with pytest.raises(ValueError) as too_deep:
-        load(nested.encode())
-    assert not isinstance(too_deep.value, MappingRefused)
+    """Fails when a mapping nested deeper than the parser reads is admitted or refused
+    by a budget rule, or when one that writes a key twice after a value nested deeper
+    than the walk naming the key reads is refused otherwise than as nested too deep."""
+    deep = "[" * 20_000 + "]" * 20_000
+    with pytest.raises(ValueError) as refused:
+        load(f'{{"version": 2, "x": {deep}}}'.encode())
+    assert not isinstance(refused.value, MappingRefused)
+    deep = "[" * 2_000 + "]" * 2_000
+    twice = f'{{"version": 2, "x": {deep}, "y": {{"a": 1, "a": 1}}}}'
+    with pytest.raises(NestedTooDeep) as too_deep:
+        load(twice.encode())
+    assert str(too_deep.value) == "a mapping nests too deep"

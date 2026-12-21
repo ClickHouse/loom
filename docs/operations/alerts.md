@@ -315,6 +315,36 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomTranscriberQueueOld
+
+The oldest job of an audio or video format waiting for its transcript was queued more than
+an hour ago, and no route the format can go to declares it, for 10 minutes (gauge
+`loom.knowledge.stt.queue_age_seconds`, `route="down"`; the alert's `format` label names
+the format). The `knowledge_transcribe` pass reads both for each format at most once a
+minute, at its next turn (`knowledge_transcribe_idle_interval_seconds` apart while it is
+idle), behind the rollout gate too, and also when no audio or video route is set, so jobs
+queued before their route was removed page. A reading is reported until two of the pass's
+longest gaps between readings have passed, ten minutes at least, so the series stays up
+between readings. Jobs in a mirror are left out. A job that waits is
+never dropped: it runs once a transcriber answers. A job of a namespace past its daily
+audio quota or its spend share waits on purpose, and keeps that wait while the route is
+down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
+the org. Neither is in the age, so a short route restart beside them pages no one.
+
+First steps:
+
+- The route: the format's key (`audio` or `video`) of `document_extractors_json`, or the
+  keys of its media types (`audio/mpeg`), name the transcriber, and it must declare the
+  format in `/v1/capabilities`.
+- The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
+  for it.
+- `knowledge.formats` reads the format's own key alone: it answers the format with
+  `available` null while that route cannot be read, and false while it does not declare
+  the format or no such key is set. A route set by media type alone is read at its own
+  `/v1/capabilities`.
+- `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
+  try in `next_attempt_at`.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge

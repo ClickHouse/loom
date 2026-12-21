@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.core.request_ids import CALLER_REQUEST_ID
@@ -194,7 +195,7 @@ class ResolutionActionWire(ClosedModel):
         description="The rule id (r_<n>) for rule_added and, optionally, deleted_for_good;"
         " the erasure id for speaker_erasure; empty otherwise.",
     )
-    reason: str = Field(
+    reason: Annotated[str, CONTENT] = Field(
         default="", max_length=500, description="For declined: why, shown to the requester."
     )
 
@@ -272,12 +273,12 @@ class KnowledgeReportSearchServed(BaseModel):
 class KnowledgeReportDetail(KnowledgeReport):
     # True when the target changed or was deleted since the report was filed.
     target_changed: bool = False
-    problem: str
-    suggested_correction: str = ""
+    problem: Annotated[str, CONTENT]
+    suggested_correction: Annotated[str, CONTENT] = ""
     run_id: str = ""
-    evidence: list[str] = Field(default_factory=list)
+    evidence: Annotated[list[str], CONTENT] = Field(default_factory=list)
     related: list[str] = Field(default_factory=list)
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     resolution_revision: str = Field(
         default="",
         description="The revision the report was resolved with: the target's, or the one"

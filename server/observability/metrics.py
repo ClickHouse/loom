@@ -86,7 +86,10 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_stt_jobs: Any = None
+_stt_audio_seconds: Any = None
 _document_purge: Any = None
+_ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -144,6 +147,7 @@ _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
 _upstream_headers_unparsed: Any = None
@@ -224,8 +228,10 @@ def init_domain_metrics(meter: Any) -> None:
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
+        _init_stt_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -591,6 +597,19 @@ def _init_document_purge_instruments(meter: Any) -> None:
     )
 
 
+def _init_ontology_refs_instruments(meter: Any) -> None:
+    """The instrument of the code-ref rows a register could not write under the refs
+    lease and left to the follow."""
+    global _ontology_refs_owed
+    _ontology_refs_owed = meter.create_counter(
+        name="loom.ontology_refs.owed",
+        description="Vocabulary entries whose code-ref rows a register left owed, by result: "
+        "written (its owed item stored), failed (not stored: the hourly reconcile writes "
+        "the rows), settled (a follow pass wrote the rows)",
+        unit="1",
+    )
+
+
 def _init_lineage_instruments(meter: Any) -> None:
     """The instrument of the decision cascade."""
     global _decision_cascade
@@ -659,6 +678,25 @@ def _init_discussion_instruments(meter: Any) -> None:
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
         "written, or deferred when the map insert failed after the document's row",
         unit="1",
+    )
+
+
+def _init_stt_instruments(meter: Any) -> None:
+    """The instruments of the transcribe stage of audio and video jobs."""
+    global _stt_jobs, _stt_audio_seconds
+    _stt_jobs = meter.create_counter(
+        name="loom.knowledge.stt.jobs",
+        description="Transcribe-stage runs of audio and video jobs, by how each ended "
+        "(transcribed: handed to the ingest queue; waiting: back to pending, the attempt "
+        "refunded; retried; failed; cut: erased or cancelled while it ran) and by the "
+        "route's backend (none when no route was read); a job in a mirror is not counted",
+        unit="1",
+    )
+    _stt_audio_seconds = meter.create_counter(
+        name="loom.knowledge.stt.audio_seconds",
+        description="Seconds of audio or video the transcriber's answered calls measured, by "
+        "backend; a job in a mirror is not counted",
+        unit="s",
     )
 
 
@@ -1035,7 +1073,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies
+    global _live_verifies, _live_cancels
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1093,6 +1131,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # A rising share of `confirmed="false"` says statements stopped at their deadline
+    # are not proven stopped on the source: the kill found nothing (the statement had
+    # ended), or the source refused it.
+    _live_cancels = meter.create_counter(
+        name="loom.live.cancel_total",
+        description=(
+            "Live statements Loom killed at their deadline, by whether the source confirmed"
+            " the kill"
         ),
         unit="1",
     )
@@ -1920,6 +1969,18 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
 
 
 @public_only
+def record_live_cancel(*, confirmed: bool) -> None:
+    """One tick of `loom.live.cancel_total`: a live statement killed at its deadline,
+    `confirmed` when its source proved it stopped. Never raises."""
+    if _live_cancels is None:
+        return
+    try:
+        _live_cancels.add(1, attributes={"confirmed": "true" if confirmed else "false"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
     if _memory_drops is None:
@@ -2161,6 +2222,16 @@ def record_document_purge(*, purged: int, left: int) -> None:
         pass
 
 
+def record_ontology_refs_owed(result: str, n: int = 1) -> None:
+    """Count `n` owed vocabulary entries by `result`: written, failed or settled."""
+    if _ontology_refs_owed is None or n <= 0:
+        return
+    try:
+        _ontology_refs_owed.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_decision_cascade(action: str, n: int) -> None:
     """Count `n` decisions the cascade acted on with `action`. Never raises."""
     if _decision_cascade is None or n <= 0:
@@ -2211,6 +2282,29 @@ def record_hidden_recheck(*, outcome: str) -> None:
         return
     try:
         _hidden_recheck.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_stt_job(*, state: str, backend: str) -> None:
+    """One transcribe-stage run ended as `state`: transcribed, waiting, retried, failed or
+    cut."""
+    if _stt_jobs is None:
+        return
+    try:
+        _stt_jobs.add(1, attributes={"state": str(state)[:16], "backend": str(backend)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_stt_seconds(*, seconds: float, backend: str) -> None:
+    """The seconds of media an answered transcription call measured."""
+    if _stt_audio_seconds is None:
+        return
+    try:
+        _stt_audio_seconds.add(max(0.0, float(seconds)), attributes={"backend": str(backend)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

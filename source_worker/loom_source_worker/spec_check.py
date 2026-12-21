@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from . import service_backend
 from ._startup import read_file
-from ._syntax import canonical
+from ._syntax import WrittenTwice, canonical, key_path, walk
 from .conformance.spec import Conformance
 from .mapping import Mapping, digest, load
 from .mapping_budget import (
@@ -35,17 +35,20 @@ from .mapping_budget import (
     MAX_LISTING_LEVELS,
     MAX_SPEC_BYTES,
     MappingRefused,
-    key_path,
+    NestedTooDeep,
+    is_number,
+    param_values,
+    sent_values,
 )
 from .mapping_budget import Rule as BudgetRule
-from .service_backend import PROFILE_BYTES, Profile, ProfileRefused, parse_profile
+from .service_backend import PROFILE_BYTES, PROFILE_OWN_KEYS, Profile, ProfileRefused, parse_profile
 
 PROG: Final = "loom-source-sync spec-check"
 _DESCRIPTION: Final = (
-    "Check a read mapping, and the service profile beside it, offline: the format, the "
-    "complexity budget, and no credential written in either; either may be checked alone. "
-    "Reads no settings file and opens no connection. Exit 0 with each file's digest, 1 with "
-    "a line a finding, 2 for a usage error or a file that cannot be read."
+    "Check a read mapping, a service profile or both, offline: the format, the complexity "
+    "budget, and no credential written in either. Reads no settings file and opens no "
+    "connection. Exit 0 with each file's digest, 1 with a line a finding, 2 for a usage "
+    "error or a file that cannot be read."
 )
 # What each rule of the complexity budget asks of the key it names.
 BUDGET: Final[dict[BudgetRule, str]] = {
@@ -79,9 +82,16 @@ _SECRET_NAMES: Final = (
     "credential",
     "credentials",
 )
-# The start of a value that is a credential under any key, in any case: an HTTP
-# authorization scheme and its token, or a PEM block.
-_SECRET_VALUE: Final = re.compile(r"(?:bearer|basic)\s+\S|-----begin", re.IGNORECASE)
+# The start of a PEM block, in any case. It is looked for in every value of a document:
+# no free text the format defines starts with one.
+_PEM: Final = re.compile(r"-----begin", re.IGNORECASE)
+# The start of an HTTP authorization scheme and its token, in any case. It is looked for
+# under any key, but only in a value a request may carry: free text, such as a matcher's
+# `text_prefix` or a live operation's `description`, may start with the scheme's name.
+_SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
+# A reader key whose text the reader matches against a page it read, and that no
+# request carries.
+_MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
 
 
@@ -97,15 +107,27 @@ class Finding(NamedTuple):
         return f"{self.path}: {self.message} ({self.code})"
 
 
+_TOO_DEEP: Final = Finding("$", "the document nests too deep", "invalid")
+
+
+def _json_path(where: str) -> str:
+    """The JSON path of a key path: `$` at the root, which a key path leaves empty and
+    a budget names `$`."""
+    if where in ("", "$"):
+        return "$"
+    return f"${where}" if where.startswith("[") else f"$.{where}"
+
+
 def _written(value: Any) -> bool:
     """Whether a value is written in the file: a string or a number, and no object."""
     if isinstance(value, str):
         return value != ""
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    return is_number(value)
 
 
 def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
-    """Each key or value of a document that holds a credential written in it."""
+    """Each key of a document named like a credential that holds a value written in it,
+    and each value that starts a PEM block."""
     if isinstance(value, dict):
         for key, inner in value.items():
             at = key_path(path, key)
@@ -117,22 +139,56 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
     elif isinstance(value, list):
         for n, inner in enumerate(value):
             yield from _inline_credentials(inner, f"{path}[{n}]")
-    elif isinstance(value, str) and _SECRET_VALUE.match(value):
+    elif isinstance(value, str) and _PEM.match(value):
         yield Finding(path, _INLINE, "credential_inline")
 
 
-def _document(raw: bytes) -> tuple[Any, list[Finding]]:
+def _call_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """Each value a mapping's calls send upstream, with its JSON path: a value inside a
+    call's template members, and a value the file writes for a live operation's `$param`
+    placeholders."""
+    for where, _kind, value in sent_values(document):
+        yield _json_path(where), value
+    for where, value in param_values(document):
+        yield _json_path(where), value
+
+
+def _reader_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """Each value of a profile's reader keys, with its JSON path: the reader may send
+    any of them upstream, except the text it matches against a page."""
+    for key, value in document.items():
+        if key not in PROFILE_OWN_KEYS and key not in _MATCHED_TEXT:
+            yield from walk(value, key_path("$", key))
+
+
+# The values of a document that a request may carry, by JSON path.
+_Sent = Callable[[dict[str, Any]], Iterator[tuple[str, Any]]]
+
+
+def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
     """The JSON document `raw` holds with its credential findings, or None and why
-    there is none. A position is named, never the text at it."""
+    there is none. A finding is a key named like a credential that holds a value written
+    in it, a value that starts a PEM block, or a value a request may carry, as `sent`
+    answers them, that starts with an authorization scheme and its token. A position is
+    named, never the text at it. A key written twice is read in its copy written last,
+    as `json` reads it: the file fails on that key, and the copy the operator keeps is
+    checked on the next run."""
     try:
         document = json.loads(raw.decode("utf-8"))
-        return document, list(_inline_credentials(document, "$"))
+        findings = list(_inline_credentials(document, "$"))
+        if isinstance(document, dict):
+            findings += [
+                Finding(where, _INLINE, "credential_inline")
+                for where, value in sent(document)
+                if isinstance(value, str) and _SCHEME.match(value)
+            ]
+        return document, findings
     except UnicodeDecodeError:
         return None, [Finding("$", "the file is not UTF-8 text", "invalid")]
     except json.JSONDecodeError as e:
         return None, [Finding("$", f"not JSON: {e.msg} at line {e.lineno}", "invalid")]
     except RecursionError:
-        return None, [Finding("$", "the document nests too deep", "invalid")]
+        return None, [_TOO_DEEP]
 
 
 def _located(
@@ -176,6 +232,11 @@ def _validation_findings(error: ValidationError, document: Any, at: str = "$") -
     ]
 
 
+def _written_twice(e: WrittenTwice) -> Finding:
+    """A key written twice, at its JSON path."""
+    return Finding(_json_path(e.where), "a key written twice", "invalid")
+
+
 def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
     """The read mapping `raw` holds and every key of it that the format, the complexity
     budget or the credential rule refuses, by path: the mapping when there is none,
@@ -183,20 +244,22 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
     is parsed."""
     if len(raw) > MAX_SPEC_BYTES:
         return None, [Finding("$", BUDGET["size"], "too_large")]
-    document, findings = _document(raw)
+    document, findings = _document(raw, _call_values)
     if document is None:
         return None, findings
     mapping = None
     try:
         mapping = load(raw)
     except MappingRefused as e:
-        # A budget's key path starts at a top-level key the format names.
-        where = "$" if e.where == "$" else f"$.{e.where}"
-        findings.append(Finding(where, BUDGET[e.rule], f"budget:{e.rule}"))
+        findings.append(Finding(_json_path(e.where), BUDGET[e.rule], f"budget:{e.rule}"))
+    except WrittenTwice as e:
+        findings.append(_written_twice(e))
     except ValidationError as e:
         findings += _validation_findings(e, document)
+    except NestedTooDeep:
+        findings.append(_TOO_DEEP)
     except ValueError as e:
-        # A key written twice, named by its key path, or a document nested too deep.
+        # Any other refusal of the format, which names no value.
         findings.append(Finding("$", str(e), "invalid"))
     return (None, sorted(set(findings))) if findings else (mapping, [])
 
@@ -220,7 +283,7 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
     names is opened."""
     if len(raw) > PROFILE_BYTES:
         return None, [Finding("$", f"a profile holds at most {PROFILE_BYTES:,} bytes", "too_large")]
-    document, findings = _document(raw)
+    document, findings = _document(raw, _reader_values)
     if document is None:
         return None, findings
     readers = service_backend.READERS
@@ -236,12 +299,16 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
     except ProfileRefused as e:
         block = _conformance_findings(document["conformance"]) if e.where == "$.conformance" else []
         findings += block or [Finding(e.where, str(e), "invalid")]
+    except WrittenTwice as e:
+        findings.append(_written_twice(e))
     except ValidationError as e:
         # The reader's keys sit at the profile's top level.
         findings += _validation_findings(e, document)
     except ValueError as e:
-        # A key written twice, or a rule of the reader over more than one key.
+        # A rule of the reader over more than one key.
         findings.append(Finding("$", str(e), "invalid"))
+    except RecursionError:
+        findings.append(_TOO_DEEP)
     return (None, sorted(set(findings))) if findings else (profile, [])
 
 
@@ -260,12 +327,12 @@ def read(path: Path, maximum: int) -> bytes:
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register `spec-check` on the entry point's subcommands."""
     parser = sub.add_parser(
-        "spec-check", help="check a read mapping and its profile offline", description=_DESCRIPTION
+        "spec-check",
+        help="check a read mapping, a service profile or both offline",
+        description=_DESCRIPTION,
     )
     parser.add_argument("mapping", type=Path, nargs="?", metavar="MAPPING", help="a read mapping")
-    parser.add_argument(
-        "--profile", type=Path, metavar="FILE", help="the service profile beside the mapping"
-    )
+    parser.add_argument("--profile", type=Path, metavar="FILE", help="a service profile")
     parser.set_defaults(run=run)
 
 

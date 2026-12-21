@@ -918,7 +918,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
-        "cite the route, not just the endpoint."
+        "cite the route, not just the endpoint. "
+        "`closure` follows one transitive relation from the seed in one "
+        "direction, out (what it reaches) or in (what reaches it), with the "
+        "chain of stored facts behind each node; it walks facts recorded in "
+        "memories, not code imports: for code dependencies use code.impact or "
+        "code.callers."
     ),
     "entity.history": (
         "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
@@ -1447,8 +1452,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
-        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` "
-        "returns only those lines and `line_count`.\n"
+        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` or "
+        "`chars: {start, end}` returns only that span. A text past the reply budget comes "
+        "a page at a time: call `cut.next` to read on.\n"
         "WHEN: loom_search returned a document hit, or the user named a "
         "document, and the task needs its full text.\n"
         "WHEN NOT: Finding documents by topic is loom_search. For a long "
@@ -2615,6 +2621,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Register an entity type or relation verb for a namespace's graph, with usage notes, "
         "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
     ),
+    "namespace.confirm_ontology": (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."
@@ -3092,7 +3102,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
         "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
         "and quote the passage you rely on. "
-        "`lines: {start, end}` returns only those lines and `line_count`."
+        "`lines: {start, end}` or `chars: {start, end}` returns only that span; a long "
+        "text comes a page at a time, and `cut.next` reads on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "
@@ -3107,12 +3118,19 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# The assistant listing has no facts.related and no ingest ops, so these drop the
-# pointers the shared texts give (derived, so the rest cannot drift).
-ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = TOOL_DESCRIPTIONS["facts.traverse"].replace(
-    "Heavier than facts.related, which is single-hop only;",
-    "Heavier than a one-hop lookup;",
-    1,
+# The assistant listing has no facts.related, no code.impact or code.callers and no ingest
+# ops, so these drop the pointers the shared texts give (derived, so the rest cannot
+# drift).
+ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = (
+    TOOL_DESCRIPTIONS["facts.traverse"]
+    .replace(
+        "Heavier than facts.related, which is single-hop only;",
+        "Heavier than a one-hop lookup;",
+        1,
+    )
+    .replace(
+        "use code.impact or code.callers.", "use code.symbol, which leads with the callers.", 1
+    )
 )
 ASSISTANT_TOOL_DESCRIPTIONS["facts.path"] = TOOL_DESCRIPTIONS["facts.path"].replace(
     " and facts.related (one hop)", "", 1
@@ -3126,6 +3144,17 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "meaning, how to read the table correctly (one live row per key, or one row "
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
+)
+TOOL_DESCRIPTIONS["live.query"] = (
+    "Run approved live operations and get current rows from a namespace's live "
+    "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
+    "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
+    "(relative times such as `now-1h` are accepted). Calls in one request run in "
+    "parallel and answer in request order, each with its own `status`. A refused call "
+    "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
+    "close matches you can read, and `param_invalid` names the parameter, its schema "
+    "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
+    "operation and `as_of` with any figure you report."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "

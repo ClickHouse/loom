@@ -15,9 +15,10 @@ deleted, which ClickHouse's TTL drops at a later merge.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
@@ -131,3 +132,28 @@ async def running_in_lane(
     return await ingestions.running_in_lane(
         org, namespace, lane=lane, stale_after_s=stale_after_s, other_than=other_than
     )
+
+
+async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
+    """How many of the namespaces' audio and video jobs wait for or run their transcription
+    (the transcribe lane's open jobs), from the store that holds the jobs."""
+    if pg.enabled():
+        return await pg_jobs.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+    return await ingestions.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+
+
+async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[str, datetime]:
+    """When the oldest open job of `lane` of each format that a run could take was queued
+    (naive UTC; a format with none absent), from the store that holds the jobs: mirrors, a
+    job its namespace's quota or spend share holds back while that wait lasts, and the jobs
+    of an org a pass takes no work of (`org_registry.takes_work` over `refused`, as the
+    fill asks: suspended, being deleted or deleted) are left out."""
+    if pg.enabled():
+        by_org = await pg_jobs.oldest_open(lane, refused=refused)
+    else:
+        by_org = await ingestions.oldest_open(lane)
+    oldest: dict[str, datetime] = {}
+    for (fmt, org), at in by_org.items():
+        if org_registry.takes_work(org, refused) and (fmt not in oldest or at < oldest[fmt]):
+            oldest[fmt] = at
+    return oldest

@@ -5,6 +5,7 @@ export default {
     "knowledge",
     "living-documents",
     "document-vector-search",
+    "live-queries",
     "conversations-and-sessions",
     "entity-graph",
     "team-vocabulary",

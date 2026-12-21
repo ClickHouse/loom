@@ -247,9 +247,10 @@ which counts a write to a governance table outside `governed_write`, a removal f
 content table outside its removal path, and a field the inventory does not classify (one
 missing from both lists, a write-once column changed in place, or a `per_value` field given
 a value its rule does not list, which the entry names). It never refuses in
-production, since a refused revocation would leave access open: it logs the first of each
-at ERROR with the code site that wrote it, and `ops.health` reports them to a platform
-admin as the `governance_journal_bypass` check. The count is the answering process's own,
+production, since a refused revocation would leave access open. It logs the first of each
+at ERROR with the code site, request ID and a registered table name or `<unknown>`.
+The `governance_journal_bypass` check in `ops.health` gives a platform admin the full
+entries, including unclassified fields and values. The count is the answering process's own,
 since it started: a bypass in a separate workers process or on another replica shows in
 that process's answer alone. The integration suite fails when the server reports any, or
 does not answer the check (`governance_bypass_none`), and the unit suite fails a

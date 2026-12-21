@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import (
@@ -429,7 +430,7 @@ class MemorySetFromMessagesOutput(BaseModel):
     cached_tokens_in: int = 0
     # Extracted entity types / relation verbs outside the namespace's ontology
     # (loom.namespace_ontology). Never blocks the write. Empty on cold namespaces.
-    ontology_warnings: list[str] = Field(default_factory=list)
+    ontology_warnings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Evidence-first provenance: set when raw source evidence was persisted before
     # extraction and linked to the written memories.
     evidence_ids: list[str] = Field(default_factory=list)
@@ -685,7 +686,7 @@ class MemoryImportCuratedInput(BaseModel):
 
 class MemoryImportCuratedRow(BaseModel):
     memory_key: str
-    section_heading: str
+    section_heading: Annotated[str, CONTENT]
     bytes_written: int
     # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
     # "rejected_checks_required" (a required regression suite holds the section's text;

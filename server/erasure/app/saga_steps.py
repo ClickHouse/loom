@@ -63,8 +63,9 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.identity.app import ontology_refs
+from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
-from server.knowledge.app import source_claims
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
@@ -141,6 +142,19 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
         code_tables=code_tables_keyed_by_namespace,
         refresh_views=refresh_code_views,
     )
+
+
+async def _step_purge_ontology_code_refs_by_ns(org: str, namespace: _NS) -> int:
+    """The vocabulary refs anchored in the code namespaces, and their owed items, leave
+    with the index, under the refs leases: no follow slice, register or confirm writes
+    there while they go, and one that starts after sees the erasure in the ledger. A
+    lease held past the wait raises, and the saga runs the step again."""
+    async with ontology_refs.purge_leases(org, namespaces_of(namespace)) as holding:
+        if not holding:
+            return 0
+        n = await memory_steps.delete_ontology_code_refs_by_namespace(org, holding)
+        await ontology_refs.forget_owed(org, holding)
+    return n
 
 
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer
@@ -573,6 +587,15 @@ async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> i
     names = namespaces_of(namespace)
     retired = await retire_sources_of(org, names, wait_s=_SOURCE_RETIRE_WAIT_S)
     return retired + await pg_steps.retire_pg_sources_by_namespace(org, names)
+
+
+async def _step_count_media_jobs_by_ns(org: str, namespace: _NS) -> int:
+    """The scope's audio and video jobs that wait for or run their transcription, in the
+    store that holds the jobs: the calls the step that deletes the jobs cuts or keeps from
+    starting (`JOB_DELETE_STEPS`), as a running call's watch reads its job gone. After the
+    sources' retirement, so no turn queues another. It changes nothing, so a resumed saga
+    that skips it loses only the count."""
+    return await ingest_jobs.open_transcriptions(org, namespaces_of(namespace))
 
 
 async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int:
@@ -1297,6 +1320,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
     ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
     ("code_index.purge", _step_purge_code_index_by_ns),
+    ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),
@@ -1375,6 +1399,12 @@ PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered", "worker_crede
 # The steps only a ClickHouse-authority saga runs: the removal from a `loom authority
 # migrate` pre-copy, which under the Postgres authority is the authority itself.
 CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
+
+# The namespace step that counts the transcriptions an erasure cuts, and the steps that
+# delete the jobs it counts. Run after one of those, the count reads none: a saga resumed
+# past one (started by a build without the count) records no count, not a false 0.
+MEDIA_JOBS_CUT = "media_jobs.cut"
+JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", "documents.tombstone"})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
@@ -1557,6 +1587,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # ClickHouse; the push setup likewise.
     ("pg_knowledge_sources.retire", _step_retire_pg_knowledge_sources_by_ns),
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
+    # Before the first step that deletes jobs in either store (`JOB_DELETE_STEPS`).
+    (MEDIA_JOBS_CUT, _step_count_media_jobs_by_ns),
     # After the sources' retirement, so no further turn writes a job row.
     ("archive_imports.delete", _step_delete_archive_imports_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),

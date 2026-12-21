@@ -254,6 +254,9 @@ _UNPROBED_READS: dict[str, str] = {
     # Connects to the host, port and credentials named in the body; a probe
     # would be an outbound connection attempt, not a read of tenant rows.
     "tracker.source.inspect": "dials a caller-named external host",
+    # Reads a registered ClickHouse the walk's deployment holds none of; its probe as
+    # another namespace's reader is test_live_query_out_of_reach_answers_as_missing.
+    "live.query": "reads a registered ClickHouse, probed in tests/integration/test_live_query.py",
 }
 # Read ops that answer a token carrying a role per namespace 400 IDENTITY_INCOMPLETE at
 # the gate, which has no namespace to check for them and no `row_scoped` or
@@ -7148,6 +7151,149 @@ def test_set_pr_decisions_needs_admin_on_the_trunk(
     assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
 
 
+# ---- a vocabulary term's code refs: told only to the readers of their repository ----
+
+_CHANGED_REF, _UNRESOLVED_REF = "models/customer.py#Customer", "models/plan.py#Plan"
+
+
+async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> None:
+    """An accepted term `customer` of `ns` with two refs into `r`: one the follow found
+    changed at `commit`, one it could not resolve. Written as the register and the follow
+    leave them; the reads under test are the list, the worklist and the confirm."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.identity.domain.code_refs import ref_key
+    from server.identity.store import ontology as ontology_store
+    from server.identity.store import ontology_refs as refs_store
+    from server.identity.store.ontology_refs import ref_row
+
+    changed, unresolved = f"{r.rid}:{_CHANGED_REF}", f"{r.rid}:{_UNRESOLVED_REF}"
+    at = naive_utc_now_ms()
+    await ontology_store.insert_entry(
+        {
+            "org": r.org,
+            "namespace": ns,
+            "kind": "entity_type",
+            "name": "customer",
+            "status": "accepted",
+            "description": "A paying account.",
+            "cardinality": "",
+            "created_by": "leakage-suite",
+            "created_at": at,
+            "updated_at": at,
+            "inverse": "",
+            "direction": "",
+            "authority_class": "",
+            "from_types": [],
+            "to_types": [],
+            "attributes": "[]",
+            "aliases": [],
+            "usage_notes": "",
+            "code_refs": [changed, unresolved],
+            "transitive": 0,
+            "ever_accepted": 1,
+        }
+    )
+    entry = {
+        "org": r.org,
+        "code_namespace": r.code_ns,
+        "namespace": ns,
+        "kind": "entity_type",
+        "name": "customer",
+        "repo_id": r.rid,
+        "actor": "leakage-suite",
+        "fingerprint_version": "1",
+        "checked_commit": commit,
+    }
+    await refs_store.insert(
+        [
+            ref_row(
+                entry,
+                declared=changed,
+                ref_key=ref_key(changed),
+                path="models/customer.py",
+                qualified_name="models.customer::Customer",
+                state="changed",
+                shown_state="changed",
+                change_kind="signature",
+                last_change_commit=commit,
+                baseline_signature="class Customer:",
+                checked_signature="class Customer(Account):",
+            ),
+            ref_row(
+                entry,
+                declared=unresolved,
+                ref_key=ref_key(unresolved),
+                path="models/plan.py",
+                qualified_name="models.plan::Plan",
+                state="unresolved",
+                shown_state="unresolved",
+            ),
+        ]
+    )
+
+
+def test_a_vocabulary_terms_code_refs_are_told_only_to_readers_of_their_repository(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """An admin of the vocabulary's namespace who cannot read the repository is served
+    no ref, state, path or commit of it by `namespace.list_ontology`, only the count of
+    hidden refs and `stale_hidden`; the worklist's `stale_term` entry names the term
+    alone; and `namespace.confirm_ontology` refuses without naming the ref. A reader of
+    the repository is told each ref (the positive control), `unresolved` only as an admin
+    of the namespace: a viewer reads `current`."""
+    r, base = anchored_repo, control_plane_url
+    ns, commit = f"vocab-{uuid.uuid4().hex[:6]}", uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    _in_process.run(lambda: _stale_vocabulary_entry(r, ns, commit))
+    at = {"org": r.org, "namespace": ns}
+    reader = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["admin"])
+    viewer = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["viewer"])
+    blind = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"])
+    confirm = {**at, "kind": "entity_type", "name": "customer", "seen_commits": ["0" * 12]}
+
+    def listed(token: str) -> tuple[dict[str, Any], str]:
+        answer = _post(base, token, "namespace.list_ontology", {**at, "names": ["customer"]})
+        assert answer.status_code == 200, answer.text[:300]
+        [entry] = answer.json()["entries"]
+        return entry, answer.text
+
+    def names_the_repository(text: str) -> list[str]:
+        return [s for s in (r.name, r.rid, "models/", "Customer", commit[:12]) if s in text]
+
+    told, _ = listed(reader)
+    assert [(ref["ref"], ref["state"]) for ref in told["refs"]] == [
+        (f"{r.name}:{_CHANGED_REF}", "changed"),
+        (f"{r.name}:{_UNRESOLVED_REF}", "unresolved"),
+    ]
+    assert (told["refs"][0]["commit"], told["possibly_stale"], told["stale_hidden"]) == (
+        commit,
+        True,
+        False,
+    )
+    shown, _ = listed(viewer)
+    assert [ref["state"] for ref in shown["refs"]] == ["changed", "current"]
+    named = _post(base, reader, "namespace.confirm_ontology", confirm)
+    assert named.status_code == 409, named.text[:300]
+    assert named.json()["detail"]["reason"] == "ontology_changed_since_seen", named.text
+    assert f"{r.name}:{_CHANGED_REF}" in named.text
+
+    hidden, text = listed(blind)
+    refs = (hidden["refs"], hidden["code_refs"], hidden["code_refs_declared"])
+    assert (refs, hidden["code_refs_hidden"]) == (([], [], []), 2)
+    assert (hidden["possibly_stale"], hidden["stale_hidden"]) == (True, True)
+    assert names_the_repository(text) == []
+    worklist = _post(base, blind, "namespace.worklist", {**at, "kinds": ["stale_term"]})
+    assert worklist.status_code == 200, worklist.text[:300]
+    entries = worklist.json()["entries"]
+    assert [(e["kind"], e["target_key"], e["state"]) for e in entries] == [
+        ("stale_term", "entity_type/customer", "changed")
+    ]
+    assert names_the_repository(worklist.text) == []
+    refused = _post(base, blind, "namespace.confirm_ontology", confirm)
+    assert refused.status_code == 409, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "ontology_ref_unreadable", refused.text
+    assert names_the_repository(refused.text) == []
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"
@@ -11040,6 +11186,64 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+async def test_a_character_range_tells_nothing_to_a_caller_who_cannot_read_the_document(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when `knowledge.get` with `chars` tells a caller anything of a document it may
+    not read: a viewer the copy's access list leaves out gets the answer an address never
+    written gets, with no `body_total` or `range`, and a caller of another namespace the
+    namespace's refusal, as without `chars`. The control: the person the list admits
+    reads the range, with the text's `body_total`, and reads the copy's search hit back
+    by its `text_range`, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-chars"), f"team-{uuid.uuid4().hex[:6]}"
+    other = f"lab-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    stranger = mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="stranger")
+    span = {"chars": {"start": 0, "end": 12}}
+
+    def get(token: str, uri: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, "source_uri": uri, **body}
+        return _post(control_plane_url, token, "knowledge.get", payload)
+
+    served = get(owner, copy.public_uri, **span).json()
+    assert served["found"] is True and served["content"] == nonce[:12], served
+    assert served["body_total"] > 12 and served["range"]["char_end"] == 12, served
+    search = {"org": org, "namespace": ns, "query": text}
+    found = _post(control_plane_url, owner, "knowledge.search", search).json()["results"]
+    (hit,) = [h for h in found if h["source_uri"] == copy.public_uri]
+    place = hit["text_range"]
+    back = get(
+        owner, copy.public_uri, chars={"start": place["char_start"], "end": place["char_end"]}
+    )
+    assert back.json()["content"] == hit["content"], (hit, back.text[:300])
+    held, never = (get(outsider, uri, **span).json() for uri in (copy.public_uri, "gdrive:never"))
+    assert held["found"] is False and nonce not in json.dumps(held), held
+    assert {**held, "source_uri": ""} == {**never, "source_uri": ""}, (held, never)
+    assert held.get("body_total") is None and held.get("range") is None, held
+    plain, ranged = get(stranger, copy.public_uri), get(stranger, copy.public_uri, **span)
+    assert ranged.status_code in (403, 404) and nonce not in ranged.text, ranged.text[:300]
+    assert (ranged.status_code, ranged.json()["detail"].get("code")) == (
+        plain.status_code,
+        plain.json()["detail"].get("code"),
+    )
+
+
 async def test_a_copy_s_origin_reaches_only_a_caller_its_access_list_admits(
     control_plane_url, mint_test_token
 ) -> None:
@@ -14201,7 +14405,8 @@ async def test_a_speaker_previews_accounts_rows_and_mirrors_show_nothing_past_th
     every namespace by the email and a code-host login: A's member id and mirror line are
     answered (the positive control) with no change-history row, and none of R's or B's
     member ids, threads or mirrors is in any field. R's admin reads R's and B's admin B's
-    (the positive controls). The change-history rows of a repository are the next case's."""
+    (the positive controls). A repository's change-history rows are checked by
+    `test_a_speaker_previews_change_history_rows_only_in_the_repositorys_org`."""
     from server.knowledge.domain.access_list import AccessList
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _mirrored_copy, _speakers

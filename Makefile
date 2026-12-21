@@ -514,6 +514,7 @@ lint:
 	$(PYTHON) scripts/codegen/settings_example.py --check
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
+	$(PYTHON) scripts/codegen/content_census.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(PYTHON) scripts/codegen/coverage_words.py --check

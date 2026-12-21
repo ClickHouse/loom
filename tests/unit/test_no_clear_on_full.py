@@ -194,9 +194,9 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
+    "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
-    "server/llm/traits.py::_TRAITS": _CODE_KEYED,
     "server/memory/app/after_write.py::_SCOPES": _IN_FLIGHT,
     "server/memory/app/after_write.py::_TASKS": _IN_FLIGHT,
     "server/memory/app/blacklist_guard.py::_cache": "per-org: the patterns of an org that holds some, or whose patterns changed",
@@ -236,6 +236,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
@@ -293,6 +294,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
+    ),
+    "server/live/app/engines/clickhouse.py::self._held": (
+        "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"
+        " and closes once no read still holds it"
     ),
 }
 

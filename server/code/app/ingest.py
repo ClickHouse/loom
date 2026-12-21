@@ -110,10 +110,12 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:
-    """Follow the namespace's memory links and document anchors to the head the pass
-    indexed, together, until loop time `by`, so their state is current when the refresh
-    answers, not a worker interval later. Never raises."""
-    await asyncio.gather(_settle_memory(org, ns, by), _settle_documents(org, ns, by))
+    """Follow the namespace's memory links, document anchors and vocabulary refs to the
+    head the pass indexed, together, until loop time `by`, so their state is current when
+    the refresh answers, not a worker interval later. Never raises."""
+    await asyncio.gather(
+        _settle_memory(org, ns, by), _settle_documents(org, ns, by), _settle_vocabulary(org, ns, by)
+    )
 
 
 async def _settle_memory(org: str, ns: str, by: float) -> None:
@@ -132,6 +134,16 @@ async def _settle_documents(org: str, ns: str, by: float) -> None:
     from server.knowledge.app import anchor_pass
 
     await _settled("document anchors", org, ns, by, lambda: anchor_pass.follow_repository(org, ns))
+
+
+async def _settle_vocabulary(org: str, ns: str, by: float) -> None:
+    """One slice of the vocabulary refs follow until `by`, left to its worker as the other
+    legs leave theirs."""
+    from server.identity.app import ontology_refs_pass
+
+    await _settled(
+        "vocabulary refs", org, ns, by, lambda: ontology_refs_pass.follow_repository(org, ns)
+    )
 
 
 async def _settled(

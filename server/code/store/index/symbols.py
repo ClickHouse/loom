@@ -41,6 +41,12 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_wi
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
+# latency budget counts
+TYPE_READ_S = 10
+# not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
+# size for the same reason
+TYPE_ROW_KEYS_MAX = 800
 
 # The callers note names three marked paths; a bounded read returns one more, so the
 # note can tell whether there are others.
@@ -1639,6 +1645,88 @@ class SymbolsMixin(CodeRepoBase):
         # In line order across statements: a file's rows are few.
         found.sort(key=lambda r: int(r["start_line"]))
         return found
+
+    async def type_candidates(
+        self,
+        org: str,
+        ns: str,
+        *,
+        kinds: Sequence[str],
+        schema_kinds: Sequence[str],
+        schema_paths: str,
+        record_kinds: Sequence[str],
+        excluded_paths: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """The live tree-sitter definitions of `kinds` with a name, outside the paths the
+        regular expression `excluded_paths` matches: their key, `name`, `kind` and `path`,
+        at most `limit`. Past `limit` the kept rows are those of `schema_kinds` or under
+        `schema_paths` first, then those of `record_kinds`, then the rest in a hash order
+        of the key: the same rows on every read, favouring no part of the alphabet.
+
+        No FINAL: under FINAL a filter on kind or path, which are not in the sort key,
+        re-expands to the namespace's every row. The newest version of each key wins
+        through `argMax`, as in `symbol_names_for_paths`, and kind, name and path are
+        filtered before the grouping, so only the type rows are aggregated. A key whose
+        kind or path changed can pass on an older version: `type_rows_by_key` reads it
+        again under FINAL."""
+        return await self._ch.query_all(
+            """
+            SELECT qualified_name, symbol_id, last_name AS name, last_kind AS kind,
+                   last_path AS path
+            FROM (
+                -- Aliases apart from the columns: one named `kind` would put the
+                -- aggregate in the WHERE below.
+                SELECT qualified_name, symbol_id,
+                       argMax(name, version) AS last_name, argMax(kind, version) AS last_kind,
+                       argMax(path, version) AS last_path,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_symbols
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+                  AND kind IN {kinds:Array(String)} AND name != ''
+                  AND NOT match(path, {excluded:String})
+                GROUP BY qualified_name, symbol_id
+                HAVING is_live = 1
+            )
+            ORDER BY (kind IN {schema_kinds:Array(String)} OR match(path, {schema:String})) DESC,
+                     kind IN {record_kinds:Array(String)} DESC,
+                     cityHash64(qualified_name, symbol_id)
+            LIMIT {lim:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "kinds": list(kinds),
+                "schema_kinds": list(schema_kinds),
+                "schema": schema_paths,
+                "record_kinds": list(record_kinds),
+                "excluded": excluded_paths,
+                "lim": int(limit),
+            },
+            settings={"max_execution_time": TYPE_READ_S},
+        )
+
+    async def type_rows_by_key(
+        self, org: str, ns: str, keys: Sequence[tuple[str, str]]
+    ) -> list[dict[str, Any]]:
+        """The live tree-sitter rows of `keys` (qualified name, symbol id) as they are now:
+        `kind`, `path` and the first 600 characters of `doc`. FINAL by key: every
+        predicate ahead of the tombstone is a sort-key column, so FINAL merges only these
+        keys' rows. A key whose newest version is tombstoned is absent."""
+        out: list[dict[str, Any]] = []
+        for batch in _batched(list(keys), TYPE_ROW_KEYS_MAX):
+            key_match, key_params = _reconcile_key_match(batch)
+            out += await self._ch.query_all(
+                f"""
+                SELECT qualified_name, symbol_id, kind, path, leftUTF8(doc_comment, 600) AS doc
+                FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'treesitter' AND {key_match}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+        return out
 
     async def symbols_by_ids(
         self, org: str, ns: str, symbol_ids: list[str]

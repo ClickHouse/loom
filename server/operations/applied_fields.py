@@ -52,6 +52,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers a closure with a plain walk of the relation, both
+    # directions, trimmed per parent, with no chains, and names `closure` in
+    # `ignored_args`.
+    "facts.traverse": {"closure": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
@@ -78,6 +82,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every entry, unfiltered, and names `names` in
     # `ignored_args`.
     "namespace.list_ontology": {"names": ""},
+    # A server a release behind drafts from the namespace's memories alone, none from
+    # code, and names the three fields in `ignored_args`.
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {
@@ -137,13 +144,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied, a document without hidden
     # passages answers alike with or without `include_hidden`, and a document that is no
-    # meeting or chat answers no turns with or without `include_turns`.
+    # meeting or chat answers no turns with or without `include_turns`. A server a
+    # release behind serves the whole text for `chars`, and the first page again for a
+    # continuation's `reply_offset`.
     "knowledge.get": {
+        "chars": "",
         "draft": "",
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "reply_offset": "",
         "turns_cursor": "",
     },
     "knowledge.citations.check": {"include_turns": ""},

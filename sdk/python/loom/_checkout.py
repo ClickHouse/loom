@@ -125,12 +125,12 @@ def without_user_info(reference: str) -> str:
     server/code/domain/index/remote.py). An option of this package's commands that takes
     a repository reference declares this as its `type`, so what a command reduces and
     compares is the value read here; what it sends and prints is what names the
-    repository in that value (`repo_reference`, or the `canonical_remote` or `owner_name`
-    a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
+    repository in that value (`repo_sent`, or the host and path or the `owner_name` a
+    lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
     a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the machine.
-    `loom holds`, whose operations derive a repository id from the value alone, sends
-    and prints the value read here in place of a reduction the server reads as another
-    repository, or as none (`cli_holds._repository`)."""
+    A command whose operation resolves the repository from the value alone sends and
+    prints the value read here in place of a reduction that holds a `:` after its
+    host, or that the server reads as another repository, or as none (`repo_sent`)."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -144,8 +144,9 @@ def without_user_info(reference: str) -> str:
 
 def origin_repo(cwd: str | None = None) -> str:
     """The URL of the checkout's `origin` remote as `without_user_info` reads it; ''
-    outside a checkout or without that remote. A command sends and prints what it names
-    (`repo_reference`, `owner_name`), never the URL."""
+    outside a checkout or without that remote. A command sends and prints what
+    `repo_sent` gives for it, or the host and path or the `owner_name` a lookup asks
+    by."""
     return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
@@ -228,18 +229,37 @@ def _address(reference: str) -> str:
     return HELPERS.sub("", without_user_info(reference), count=1)
 
 
+def _unhosted(first: str) -> bool:
+    """Whether `first`, the first part of a reduction, holds a `:` outside a host in
+    brackets that it starts with. The reduction replaces the `:` that ends the host
+    part, so one is left in the first part only where no host stands before that `:`,
+    or where brackets follow other text. Read again, such a part is a host and a port,
+    or a host and a path: with no identity for it, no `:` of the parts a reference has
+    ends a host when they are read again."""
+    rest = first[first.find("]") + 1 :] if first.startswith("[") else first
+    return ":" in rest
+
+
 def _identity_parts(reference: str) -> list[str]:
     """The parts of a remote URL or a repository reference that has a repository
     identity: read by `without_user_info`, lowercased, with the remote-helper prefixes
     it starts with, the scheme, the login of `login@host:path`, a port and `.git`
     dropped, and split at `/`. The prefixes name the program git hands the address to,
-    and the address names the repository. A port stands after the host of a URL with a
+    and the address names the repository. A scheme is a name of letters, digits, `+`,
+    `.` and `-` before `://` that starts with a letter, a digit or a `+`. A port stands
+    after the host of a URL with a
     scheme, of a `host:port/path` written with none, and of a value with no scheme
     whose text before the `@` holds a `:`; in `login@host:path` the digits after the
-    `:` are a part of the path, as git reads them. A host written in brackets is one
-    part, with the `:` it holds. The host part is read after its last `@`: a host holds
+    `:` are a part of the path, as git reads them. A `:` ends the host only before the
+    first `/` that follows the host: one after that `/` stays in the owner or the name
+    it stands in, and is read there again in the host and path a command sends. A URL
+    that ends with its port has the host alone; with no scheme and no `/`,
+    `host:digits` is a host and a path, as git reads it. A host written in brackets is
+    one part, with the `:` it holds. The host part is read after its last `@`: a host holds
     no `@`, so what stands before it is a login. [] for a reference with no identity:
-    a path on the machine (`LOCAL_PATH`), one with an empty host, or one with an `@`, a
+    a path on the machine (`LOCAL_PATH`), one with an empty host, one whose first part
+    holds a `:` outside a host in brackets that it starts with (`_unhosted`), or one
+    with an `@`, a
     `?` or a `#`, written or percent-encoded (`ESCAPED`), or a `\\` in any part, the
     first three or one past them. The folders of a path are no host, owner or name, and
     a `\\` stands between them where the reduction splits at `/` alone. The reader cuts
@@ -250,7 +270,9 @@ def _identity_parts(reference: str) -> list[str]:
     read = _address(reference)
     if LOCAL_PATH.match(read):
         return []
-    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
+    # git hands a URL to the program its scheme names, whatever the name: a letter, a
+    # digit or a `+`, then any of those, `.` and `-`.
+    u, schemes = re.subn(r"^[a-z0-9+][a-z0-9+.-]*://", "", read, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
@@ -258,15 +280,24 @@ def _identity_parts(reference: str) -> list[str]:
     # without its scheme, where a port can follow the host.
     portless = not schemes and login is not None and ":" not in login.group()
     host = BRACKETED.match(u)
-    at = host.end() if host else 0
-    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    # The host ends at the first `/` after a host in brackets, or after the slashes the
+    # value starts with. A `:` ends it only in that text: one after the `/` is a
+    # character of the owner or the name it stands in, as git keeps it in the path.
+    at = host.end() if host else len(u) - len(u.lstrip("/"))
+    head, slash, tail = u[at:].partition("/")
+    # A port ends that text, in a URL with a scheme or before the `/`. With neither,
+    # the `:` stands between a host and a path, digits alone included.
+    ported = not portless and bool(schemes or slash)
+    head = re.sub(r":\d*\Z|:" if ported else r":", "/", head, count=1)
+    u = u[:at] + head + slash + tail
+    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
     if parts:
         parts[0] = parts[0].rpartition("@")[2]
     if (
         not parts
         or not parts[0]
+        or _unhosted(parts[0])
         or any(c in part for part in parts for c in "@?#\\")
         or any(ESCAPED.search(part) for part in parts)
     ):
@@ -285,7 +316,7 @@ def canonical_remote(url: str) -> str:
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
-def _host_and_path(reference: str) -> str:
+def host_and_path(reference: str) -> str:
     """The host and path of a remote URL or a host/owner/name reference: every part of
     its reduction (`_identity_parts`) joined; '' for one that names no host, owner and
     name (`canonical_remote`). Every part, not the first three: the server derives the
@@ -300,14 +331,17 @@ class Checkout:
     """The checkout a command runs in."""
 
     root: str
-    # Its origin as a command sends a `--repo` that names it (`repo_reference`), the host
-    # and every part of the path, never the URL itself, which can hold a credential; ''
-    # without an origin that names a host, owner and name, and for an origin with no
-    # repository identity.
+    # The host and every part of the path of its origin (`repo_reference`), which a
+    # `--repo` that names the checkout is compared with (`reads_checkout`); '' without
+    # an origin that names a host, owner and name, and for an origin with no repository
+    # identity.
     remote: str
     head_sha: str
     # HEAD's branch; 'HEAD' when detached.
     branch: str
+    # Its origin as `origin_repo` reads it, which a command that reads the checkout
+    # names it from (`checkout_sent`); '' without one.
+    origin: str
 
 
 def find(cwd: str | None = None) -> Checkout | None:
@@ -318,7 +352,8 @@ def find(cwd: str | None = None) -> Checkout | None:
     if root is None or not head:
         return None
     branch = git(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
-    return Checkout(root, _host_and_path(origin_repo(root)), head, branch)
+    origin = origin_repo(root)
+    return Checkout(root, host_and_path(origin), head, branch, origin)
 
 
 def relative_path(checkout: Checkout, path: str, *, cwd: str | None = None) -> str:
@@ -357,10 +392,11 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
     """Whether a command's paths and commit come from `checkout`: `repo` names the
     checkout's origin, or neither `repo` nor `namespace` is given. A `repo` that names a
-    host names the origin when a command sends one text for both (`repo_reference`,
+    host names the origin when both have one host and path (`host_and_path`,
     `Checkout.remote`): the same host and the same parts of the path, in the same
     number. One that names none, an owner/name, names it when it is the last two parts
-    of the origin's path. A code namespace, named by either, or another repository is
+    of the origin's path, unless its owner holds a `:`, which written alone reads as a
+    host and a path. A code namespace, named by either, or another repository is
     read as outside a checkout: the server resolves its repository. So is a value
     `repo_reference` refuses (`unnamed`), whose reduction can be the origin's owner and
     name: the command ends with that refusal."""
@@ -368,7 +404,7 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
         return not namespace
     if not checkout.remote or unnamed(repo):
         return False
-    named = _host_and_path(repo)
+    named = host_and_path(repo)
     if named:
         return named == checkout.remote
     return owner_name(repo) == owner_name(checkout.remote)
@@ -405,17 +441,70 @@ def unnamed(repo: str) -> bool:
 
 
 def repo_reference(repo: str, *, option: str = "--repo") -> str:
-    """The repository the value of a command's `option` names, as the command sends and
-    prints it: the host and path of a remote URL or a host/owner/name reference, every
-    part of it (`_host_and_path`), so read without the user info of a URL; else the
-    value itself (an owner/name, a code namespace or a `repo:<id>`); '' for none. A
-    checkout is named the same way (`Checkout.remote`). ValueError(`NOT_NAMED`, which
-    names `option`) for a value that is `unnamed`: a URL that names no repository, a
-    path on the machine, and any value with an `@`, a `?` or a `#`, written or
-    percent-encoded, or a `\\` that names none."""
+    """The repository the value of a command's `option` names: the host and path of a
+    remote URL or a host/owner/name reference, every part of it (`host_and_path`), so
+    read without the user info of a URL; else the value itself (an owner/name, a code
+    namespace or a `repo:<id>`); '' for none. A checkout's remote is the same text
+    (`Checkout.remote`). A command sends it where the server reads it as the value
+    (`repo_sent`), and stores or compares it where nothing resolves it.
+    ValueError(`NOT_NAMED`, which names `option`) for a value that is `unnamed`: a URL
+    that names no repository, a path on the machine, and any value with an `@`, a `?`
+    or a `#`, written or percent-encoded, or a `\\` that names none."""
     if unnamed(repo):
         raise ValueError(NOT_NAMED.format(option=option))
-    return _host_and_path(repo) or repo
+    return host_and_path(repo) or repo
+
+
+def repo_sent(repo: str, *, option: str = "--repo") -> str:
+    """What a command sends and prints for `repo`, the value of its `option` or a
+    checkout's origin, where the server resolves the repository: what names the
+    repository in it (`repo_reference`), the host and path of a remote or a
+    host/owner/name, and a `repo:<id>`, a code namespace or another name as given. The
+    server resolves the repository from the text it is sent alone, so that reduction
+    goes only where the server reads in it the host/owner/name and the owner/name it
+    reads in the value (`canonical_remote`, `owner_name`) and it holds no `:` after its
+    host: the two builds that serve during an upgrade read a `:` there as two
+    repositories (the rule "A remote names its host, owner and name whatever its scheme
+    is called, and a `:` ends the host only before the first `/`" of
+    docs/architecture/rolling-upgrades.md). Where the reduction holds one, or the
+    server reads another repository in it (a name that ends in `.git` twice, after any
+    number of path parts) or none (a name of `.git` alone, which it cuts), the value
+    goes as read (`without_user_info`), and each build resolves the repository it
+    reads in that value. ValueError(`NOT_NAMED`, which names `option`) for a value that
+    names no repository (`unnamed`), and for one that would go as read and holds an
+    `@`, since what stands before it can be a login."""
+    named = repo_reference(repo, option=option)
+    # The host of a reduction holds no `/`, in brackets or not.
+    alike = ":" not in named.partition("/")[2]
+    # The first three parts and the last two: a path of more than two parts has both.
+    hosted = canonical_remote(named) == canonical_remote(repo)
+    if alike and hosted and owner_name(named) == owner_name(repo):
+        return named
+    read = without_user_info(repo)
+    if "@" in read:
+        raise ValueError(NOT_NAMED.format(option=option))
+    return read
+
+
+# What a command that reads a checkout says when it sends nothing for its origin
+# (`checkout_sent`): the two names that are read as outside the checkout, and none of
+# the origin.
+ORIGIN_NOT_SENT = (
+    "this checkout's origin names no repository: pass --repo with repo:<id> or a code namespace"
+)
+
+
+def checkout_sent(checkout: Checkout) -> str:
+    """What a command that reads `checkout` sends and prints for its repository: its
+    origin by the rule of a `--repo` (`repo_sent`), never the `--repo` that names the
+    checkout; '' without an origin that names a host, owner and name.
+    ValueError(`ORIGIN_NOT_SENT`) for an origin nothing is sent for."""
+    if not checkout.remote:
+        return ""
+    try:
+        return repo_sent(checkout.origin)
+    except ValueError:
+        raise ValueError(ORIGIN_NOT_SENT) from None
 
 
 def no_repository(checkout: Checkout | None) -> str:
