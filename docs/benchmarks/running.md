@@ -556,8 +556,8 @@ other one a pass of the treatment. It prints every report's metrics, overall and
 kind, and with a treatment the mean of the treatments minus the baseline per query, with
 its paired bootstrap interval over the fixture's clusters
 ([the bootstrap](./methodology.md#paired-clustered-bootstrap)). One report prints its
-metrics and no interval. Reports that differ in corpus, query set, chunk count or embedder
-are refused. The committed reports and their comparison are in
+metrics and no interval. Reports that differ in corpus, query set, chunk count, embedder
+or the op searched are refused. The committed reports and their comparison are in
 [results](./results.md#document-search-with-and-without-a-model-reranker).
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
@@ -594,6 +594,9 @@ the reranked answers in `reranked`. A default of `search.query`, such as `litera
 judged on two such reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --namespace beir-scifact --phase ingest
 for arm in off auto; do
   PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
     --namespace beir-scifact --phase search --op search.query --param literal=$arm \

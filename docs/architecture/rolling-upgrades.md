@@ -11825,8 +11825,8 @@ in ClickHouse as before.
      filtered on N-1 and unfiltered on N, and one with `contains` the other way round; the
      op is experimental and the release notes name the break. A `page` call N-1 answered
      under a literal filter, which it ignored, reads on N with the memory section skipped.
-     A `knowledge.search` cursor's digest holds no `literal`, which a search ordered by
-     date, the only one a cursor pages, does not apply, so a cursor either build issued
+     A `knowledge.search` cursor's digest holds no `literal`: only a search ordered by
+     date issues a cursor, and it runs no literal passes, so a cursor either build issued
      reads on the other whatever `literal` its page sends. After a rollback
      N-1 ignores the fields again and reads `phrase`. `tests/unit/test_loom_search_literal.py`
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version

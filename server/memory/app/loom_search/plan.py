@@ -290,6 +290,12 @@ def knowledge_input(
     filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
+    order = served_order(input)[0]
+    # A search ordered by date runs no literal passes: only a `literal` the request sent
+    # is named in `applied` as served `off`, never the default.
+    literal = (
+        input.literal if order == "relevance" or "literal" in input.model_fields_set else "off"
+    )
     return KnowledgeSearchInput(
         org=input.org,
         namespace=input.namespace,
@@ -307,7 +313,7 @@ def knowledge_input(
         contains_whole=input.contains_whole,
         match=input.match,
         uri_prefix=list(input.uri_prefix),
-        literal=input.literal,
+        literal=literal,
         sources=list(input.sources),
         kinds=list(input.kinds),
         date=input.date,

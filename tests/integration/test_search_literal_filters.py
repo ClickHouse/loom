@@ -2,10 +2,10 @@
 knowledge section serves the hits `knowledge.search` serves under the same filters, in the
 same order, the sections that cannot apply a filter are skipped and the answer stays
 complete, a literal match is served under any similarity floor, and by default a word
-match too, `literal: "auto"` ranks the document that holds the query's identifier first,
-its conversations under `contains` are the turns `conversation.search` finds by the same
-phrase, `phrase` is named in `ignored_args`, and another organization's documents are
-never returned or counted.
+match too, by default it ranks the document that holds the query's identifier first, as
+`knowledge.search` does under `literal: "auto"`, its conversations under `contains` are
+the turns `conversation.search` finds by the same phrase, `phrase` is named in
+`ignored_args`, and another organization's documents are never returned or counted.
 
 Each test writes its documents fresh, so they sit in a part that still has its text
 index, and the index prunes that part by what the statement asks of it."""
@@ -143,9 +143,10 @@ async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str)
 async def test_auto_ranks_the_document_holding_the_identifier_first(
     control_plane_url: str,
 ) -> None:
-    """Fails when `literal: "auto"` serves a document the query's meaning ranks higher
-    ahead of the one holding the identifier it names, or when the coverage leg does not
-    say a literal match leads."""
+    """Fails when `search.query` by default, or `knowledge.search` under `literal:
+    "auto"`, serves a document the query's meaning ranks higher ahead of the one holding
+    the identifier it names, or when the coverage leg does not say a literal match
+    leads."""
     org = unique_org("search-literal-auto")
     query = "why does the deploy pipeline fail on x-ab-12"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
@@ -158,22 +159,21 @@ async def test_auto_ranks_the_document_holding_the_identifier_first(
                 "decoy": "ticket x-ab-123 is closed",
             },
         )
+        body = {"query": query, "top_k": 5, "namespace_scope": "this"}
         for op in ("search.query", "knowledge.search"):
-            body = {"query": query, "top_k": 5, "literal": "auto", "namespace_scope": "this"}
             if op == "search.query":
+                # No `literal`: `search.query` runs the passes by default.
                 answer = await _search(c, org, sections=["knowledge"], min_similarity=0, **body)
                 hits, legs = answer["knowledge"]["results"], answer["coverage"]["legs"]
             else:
-                answer = await _post(c, op, org, **body)
+                answer = await _post(c, op, org, literal="auto", **body)
                 hits, legs = answer["results"], answer["coverage"]["legs"]
             assert hits[0]["source_uri"] == "holder", (op, [h["source_uri"] for h in hits])
             assert "literal" in hits[0]["matched_by"], op
             assert all("literal" not in h["matched_by"] for h in hits[1:]), op
             (knowledge,) = [leg for leg in legs if leg["leg"] == "knowledge"]
             assert knowledge["literal"] == "first", op
-        plain = await _post(
-            c, "knowledge.search", org, query=query, top_k=5, namespace_scope="this"
-        )
+        plain = await _post(c, "knowledge.search", org, **body)
         assert all("literal" not in h["matched_by"] for h in plain["results"])
 
 

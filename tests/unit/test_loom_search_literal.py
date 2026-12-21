@@ -263,6 +263,29 @@ def test_the_literal_passes_run_unless_the_request_turns_them_off(
 
 
 @pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"query": "", "contains": WHOLE_ID_NEEDLE}, False),
+        ({"order": "recent"}, False),
+        ({"order": "recent", "literal": "auto"}, True),
+        ({}, False),
+    ],
+)
+def test_applied_names_literal_only_when_the_request_sent_it(
+    fields: dict[str, Any], named: bool
+) -> None:
+    """A search ordered by date runs no literal passes: fails when `applied` names the
+    `literal` default a listing never sent as served `off`, or leaves out an `auto` the
+    listing sent."""
+    asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
+    knowledge = loom_plan.knowledge_input(asked, "this")
+    applied = knowledge_search._literal_applied(knowledge)
+    assert [(a.field, a.requested, a.served) for a in applied] == (
+        [("literal", "auto", "off")] if named else []
+    )
+
+
+@pytest.mark.parametrize(
     ("served", "literal"), [(["lit", "far"], "first"), (["far"], "none"), ([], "none")]
 )
 def test_the_documents_leg_names_the_literal_of_the_hit_served_first(

@@ -71,7 +71,7 @@ fixture's: the queries whose results move together, one question asked of each
 product and the queries that share a gold chunk), and how many treatment scores
 are below the baseline's. The lower bound is what a change ships on. Reports pair
 by query `id`, only when their `instrument` names the same corpus, queries, chunk
-count and embedder (`PAIRED_BY`).
+count, embedder and op (`PAIRED_BY`).
 """
 
 from __future__ import annotations
@@ -469,9 +469,16 @@ def search(
     }
 
 
-# What makes two reports one measurement: the corpus, the query set, the chunking and
-# the embedder.
-PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim")
+# What makes two reports one measurement: the corpus, the query set, the chunking, the
+# embedder and the op searched.
+PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim", "op")
+
+
+def _paired_by(report: dict) -> dict[str, Any]:
+    """The `PAIRED_BY` fields of `report`; one written before the op was recorded
+    searched `knowledge.search`."""
+    instrument = {"op": OPS[0], **report["instrument"]}
+    return {k: instrument[k] for k in PAIRED_BY}
 
 
 def compare(baseline: dict, treatments: list[dict]) -> dict[str, dict]:
@@ -482,8 +489,9 @@ def compare(baseline: dict, treatments: list[dict]) -> dict[str, dict]:
     under the baseline's (a query that drops in one treatment and gains in another
     shows there, not in the mean). Reports that differ on a `PAIRED_BY` field are
     refused; those that agree scored the same queries."""
+    paired = _paired_by(baseline)
     for treatment in treatments:
-        differ = [k for k in PAIRED_BY if treatment["instrument"][k] != baseline["instrument"][k]]
+        differ = [k for k, value in _paired_by(treatment).items() if value != paired[k]]
         if differ:
             raise SystemExit(f"the reports are not one measurement: they differ on {differ}")
     # By id: the bootstrap draws clusters by position, so its bounds follow the order of
