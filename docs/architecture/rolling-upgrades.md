@@ -12742,8 +12742,8 @@ in ClickHouse as before.
 
 586. **`code.repo.add` keeps the brackets of a host written in brackets** (no
      migration; the stored form is a registry entry's name and remote): N stores the
-     name and the remote of a repository whose URL names its host in brackets with
-     the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
+     name and the remote of a repository whose URL names its host, an IPv6 address,
+     in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
      `ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written and named
      `[2001:db8::1]/owner/name`. N-1, the build before this rule, registers no
      repository on such a host: its `code.repo.add` and its
@@ -12761,7 +12761,20 @@ in ClickHouse as before.
      (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
      entry whose remote is such a URL, and N-1 writes it without them. Each build
      compares the keys it derives itself, in the duplicate check of an add and where
-     it groups the branches of one repository, so a replica agrees with itself.
+     it groups the branches of one repository, so a replica agrees with itself. The
+     mirror of a registry entry is named from its org and that key, so the mirror of
+     an entry whose remote is such a URL has another name on N than on N-1. N-1 can
+     hold one such entry: a branch `code.repo.add_branch` added from an operator's
+     entry whose remote is such a URL. Each host of N clones the mirror of such an
+     entry again under N's name, and its sweep then removes the directory under
+     N-1's name; a row N stored is cloned by each build under its own name. The rule
+     "A registry entry's mirror and checkout are named for its org" says what
+     follows from two names for one mirror, and holds for these entries: the room
+     for a second copy until the sweep, the answer of a history read while the clone
+     runs, where a workers pod places the entry, a host that runs no sweep, two
+     builds on one `LOOM_CODE_REPOS_ROOT`, and a rollback, after which N-1 clones
+     under its own name again and its sweep removes N's. The compiler-tier checkout
+     of such an entry, named for its org and namespace, keeps its name.
      `code.repos` answers a row's `repo_key` as the build that serves the call
      derives it. The coding-agent plugins compare it with the host and path of the
      checkout's origin: they take the entry as the checkout's own repository from an
@@ -12774,12 +12787,23 @@ in ClickHouse as before.
      plugin without it reads the text before the first `:` of that form as its host,
      and answers such a checkout as one this server does not index; it reads the
      address of a URL in its shortest form, and finds the entry of a checkout whose
-     origin is a URL only where the entry's remote spells the address that way. A URL
-     whose port is
-     no number, or whose host in brackets is no address, is refused by both builds
-     with the code `BAD_REPO`: N answers it in the fixed words it answers a value
-     that is no remote with. No fleet gate. After a rollback N-1 reads the rows N
-     stored as above and registers no further repository on such a host.
+     origin is a URL only where the entry's remote spells the address that way. An
+     operator's Forgejo entry on such a host, and a branch added from it, has its
+     pull requests read, and its pull request and issue links answered, by a replica
+     of N alone until every replica runs N: N-1 writes the URL of the Forgejo API
+     and of those pages without the brackets, which is no URL. The host a coverage
+     sentence names, and the key a shown reference states, follow the build that
+     serves the call. A URL whose port is no number, or whose brackets hold anything
+     but an IPv6 address, is refused by N with the code `BAD_REPO`, in the fixed
+     words it answers a value that is no remote with, and an operator's entry whose
+     remote is such a URL takes no branch on N (`REMOTE_REFUSED`). N-1 refuses the
+     same URLs but one kind: brackets that hold `v`, hex digits, a `.` and more
+     text, which N-1 reads as a host name and stores without the brackets
+     (`https://[v1.host]/owner/name.git` as `https://v1.host/owner/name.git`), a
+     port written inside them as a part of the name. Such a row names a host with no
+     brackets, and both builds read it alike. No fleet gate. After a rollback N-1
+     reads the rows N stored as above and registers no further repository on such a
+     host.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`
      and `tests/unit/test_code_repo_remote_branches.py` check N's side, and
      `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
