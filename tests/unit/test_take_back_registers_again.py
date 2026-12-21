@@ -295,6 +295,10 @@ async def test_an_add_cut_short_once_its_writes_began_keeps_the_name(
     task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
+    # A cancel that waits for the write cannot end the add while the case holds the write up:
+    # an add found cancelled after this wait did not wait for it.
+    await asyncio.wait({task}, timeout=0.05)
+    assert not task.cancelled()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -326,8 +330,7 @@ async def test_a_put_back_cut_short_writes_every_name_back(
     task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
-    # A cancel that waits for the write cannot end the put-back while the case holds the write
-    # up: a put-back found cancelled after this wait did not wait for it.
+    # As for the add above: a put-back found cancelled after this wait did not wait for its write.
     await asyncio.wait({task}, timeout=0.05)
     assert not task.cancelled()
     release.set()
