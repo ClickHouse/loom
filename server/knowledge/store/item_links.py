@@ -163,7 +163,10 @@ def alias_row(
 ) -> dict[str, Any]:
     """One version of the alias `alias_address` -> `canonical_address` that `item`
     asserts, a tombstone with `removed_at`; `address_alias_owners` gets its copy through
-    its view."""
+    its view. ValueError for a `canonical_address` that is not canonical: a user erasure
+    finds a mapping to the user's person entity by its exact address."""
+    if canonical(canonical_address) != canonical_address:
+        raise ValueError("address_not_canonical")
     return {
         "org": item.org,
         "alias_key": key(item.org, alias_address),
@@ -193,7 +196,8 @@ def derivation_row(
     counts: DerivationCounts,
     version: int,
 ) -> dict[str, Any]:
-    """The derivation record of `item` at its revision."""
+    """The derivation record of `item` at its revision, with `writer`'s identity tuple
+    and `actor`; the record stores no `source_class`."""
     return {
         "org": item.org,
         "namespace": item.namespace,

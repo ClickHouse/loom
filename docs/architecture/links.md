@@ -425,7 +425,8 @@ A version is nanoseconds and a removal is a tombstone row (`removed = 1`) of the
 key, so every version of a key shares the key's columns. Each table is a
 `ReplacingMergeTree(version)` with no partition key, no TTL and no projection: an
 erasure deletes their rows with a lightweight delete, which a projection would refuse.
-A view carries no delete, so every delete runs on a view's target before its source,
+A view carries no delete, so every delete reaches both tables of a pair, the
+owner-keyed one (`item_links`, `address_alias_owners`, `document_facet_items`) last,
 from one key list read from both. A link's `owner_uri` is the stored address of the
 owner, a mirrored copy's `#<source id>` suffix kept, so a copy's links are its own; its
 two addresses are canonical, with no suffix. `link_row` refuses an end address that is
@@ -440,6 +441,7 @@ thing:
 - the address is trimmed, and refused when empty, over 2,048 characters, or holding a
   control character (`address_invalid`);
 - a mirrored copy's `#<source id>` suffix goes: a link names the item, never the copy;
+  every such suffix at the end goes, with the blanks before it;
 - an `http` or `https` address loses its fragment and has its scheme and host
   lower-cased; its user info, path and query are kept byte for byte, with no parse and
   rebuild;
@@ -448,6 +450,9 @@ thing:
   principal is (`person_address`), and then at most 512 characters, with no leading `/`
   and no mirror suffix, so an entity address is its own canonical form;
 - any other address is kept as stored, a `?` or `#` in it too.
+
+Each cut trims what it leaves, so a canonical address is its own canonical form and has
+the key of every spelling of it.
 
 An entity key holding a contact, such as an email address, is refused
 (`contact_in_clear`): no entity address holds a contact in clear. The contact rule is
@@ -489,8 +494,11 @@ owner no longer asserts. The person's link ends, aliases, person facet values an
 A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
 asserts it, so its hold kind is `owner_doc`, which names the row by
 `cityHash64(namespace, owner_uri)`; the facet and derivation tables use `doc`
-([legal holds](legal-holds.md)). The held addresses of a user are read from the
-`owner_doc` tables too, so the release runner deletes their rows once the hold ends.
+([legal holds](legal-holds.md)). The held addresses of a scope are read from the
+owner-keyed tables too, so the release runner deletes their rows once the hold ends. The
+end, alias and facet tables that hold the same rows in another order are read through
+them: their sort keys put an address key or a field before the owner, and every delete
+reaches the owner-keyed table last, so a stopped run leaves its rows there.
 
 A privacy purge (`server/knowledge/store/document_purge.py`) deletes every row a whole
 address owns in all eight tables. Below a live head's revision it keeps the derivation
@@ -549,7 +557,7 @@ is erased by this one.
 - `normalise` answers a relation's name, never an inverse or an alias.
 - A link's addresses are canonical, and its keys are their keys; no entity address
   holds a contact in clear.
-- A view's target is deleted before its source, by whole key.
+- Each pair's owner-keyed table is deleted after its other table, by whole key.
 - A held owner keeps its links, aliases and facet values.
 
 ## Related

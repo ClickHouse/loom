@@ -1,10 +1,13 @@
 """The row builders of `server.knowledge.store.item_links`: every column, the keys of the
 canonical addresses, the writer's identity, and a round trip through clickhouse-local
-where each view writes its copy (two end rows per link, the alias keyed by owner, a
-facet value keyed by item)."""
+where every column of each row reads back as built and each view's copy holds its
+source row's columns (two end rows per link, the alias keyed by owner, a facet value
+keyed by item)."""
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +16,13 @@ import pytest
 
 from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import (
+    ALIAS_OWNERS_TABLE,
+    ALIAS_TABLE,
+    DERIVATION_TABLE,
+    ENDS_TABLE,
+    FACET_ITEMS_TABLE,
+    FACET_TABLE,
+    LINK_TABLE,
     AliasReason,
     Authority,
     Basis,
@@ -31,6 +41,7 @@ from server.knowledge.store.item_links import (
     link_row,
 )
 from tests.unit import clickhouse_local, item_link_rows
+from tests.unit.schema_ddl import columns
 
 SID = "0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d09"
 ITEM = ItemRef("acme", "pub", f"kb://docs/a.md#{SID}", revision=4, source_name=SID)
@@ -86,6 +97,20 @@ def _fields(a: LinkAssertion) -> dict[str, Any]:
     return {name: getattr(a, name) for name in a.__dataclass_fields__}
 
 
+@pytest.mark.parametrize("address", ["entity:person/Ada", f"kb://docs/a.md#{SID}", " kb://a"])
+def test_an_alias_to_an_address_that_is_not_canonical_is_refused(address: str) -> None:
+    with pytest.raises(ValueError, match="^address_not_canonical$"):
+        alias_row(
+            ITEM,
+            WRITER,
+            alias_address="kb://docs/old-a.md",
+            canonical_address=address,
+            reason=AliasReason.MOVED,
+            asserted_at=AT,
+            version=1,
+        )
+
+
 def test_alias_and_derivation_rows() -> None:
     alias = alias_row(
         ITEM,
@@ -122,57 +147,91 @@ def test_alias_and_derivation_rows() -> None:
     assert record["counts"] == {"self_link": 1} and "source_class" not in record
 
 
-@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_rows_land_and_each_view_writes_its_copy(tmp_path: Path) -> None:
-    ch = item_link_rows.kept(tmp_path)
-    link = link_row(ITEM, LINK, WRITER, asserted_at=AT, version=10)
-    await item_link_rows.insert(ch, "loom.item_links", [link])
-    ends = await ch.query_all(
-        "SELECT toString(end_key) AS e, toString(direction) AS d, toString(other_key) AS o,"
-        " end_address, owner_uri, user_id, actor FROM loom.item_link_ends ORDER BY direction"
-    )
-    f, t = str(link["from_key"]), str(link["to_key"])
-    assert [(r["e"], r["d"], r["o"], r["end_address"]) for r in ends] == [
-        (f, "out", t, "kb://docs/a.md"),
-        (t, "in", f, "entity:person/ada"),
-    ]
-    assert {(r["owner_uri"], r["user_id"], r["actor"]) for r in ends} == {
-        (ITEM.owner_uri, "ada", "process:sync")
+# Every column set apart from its default, to the millisecond a DateTime64(3) keeps.
+STAMP = datetime(2026, 12, 1, 12, 0, 5, 250000)
+FULL_LINK = dataclasses.replace(
+    LINK,
+    attributes={"since": "2026-12-01T00:00:00.000Z", "role": "reviewer"},
+    valid_from=datetime(2026, 1, 1, 0, 0, 0, 1000),
+    valid_to=datetime(2027, 1, 1),
+    authority_rule="relation:closes",
+)
+# A UInt64 read back as a number, not as JSON text.
+_UNQUOTED = {"output_format_json_quote_64bit_integers": 0}
+# The columns an end row has of its own; it copies the rest from its link.
+_END_OWN = ("end_key", "direction", "other_key", "end_address", "other_address")
+
+
+def _as_read(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """`row` as a read answers it: a time given as text is a datetime."""
+    types = columns(table.removeprefix("loom."))
+    return {
+        c: datetime.fromisoformat(v)
+        if isinstance(v, str) and types[c].startswith("DateTime")
+        else v
+        for c, v in row.items()
     }
+
+
+async def _final(ch: Any, table: str, order: str = "") -> list[dict[str, Any]]:
+    return await ch.query_all(f"SELECT * FROM {table} FINAL{order}", settings=_UNQUOTED)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_every_column_reads_back_and_each_view_copies_its_row(tmp_path: Path) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    link = link_row(ITEM, FULL_LINK, WRITER, asserted_at=AT, version=10, removed_at=STAMP)
     alias = alias_row(
         ITEM,
         WRITER,
         alias_address="kb://docs/old-a.md",
         canonical_address="kb://docs/a.md",
-        reason=AliasReason.MOVED,
-        asserted_at=AT,
-        version=10,
+        reason=AliasReason.EXTERNAL_KEY,
+        asserted_at=STAMP,
+        version=11,
+        removed_at=STAMP,
     )
-    await item_link_rows.insert(ch, "loom.address_aliases", [alias])
-    owners = await ch.query_all(
-        "SELECT owner_uri, toString(alias_key) AS k, toString(reason) AS r"
-        " FROM loom.address_alias_owners"
+    facet = item_link_rows.facet(
+        "kb://docs/a.md", "owner", "entity:person/ada", value_type="person", version=12
     )
-    assert owners == [{"owner_uri": ITEM.owner_uri, "k": str(alias["alias_key"]), "r": "moved"}]
-    await item_link_rows.insert(
-        ch,
-        "loom.document_facets",
-        [item_link_rows.facet("kb://docs/a.md", "owner", "entity:person/ada")],
-    )
-    items = await ch.query_all("SELECT source_uri, field, value FROM loom.document_facet_items")
-    assert items == [
-        {"source_uri": "kb://docs/a.md", "field": "owner", "value": "entity:person/ada"}
-    ]
     record = derivation_row(
         ITEM,
         WRITER,
         content_sha256="ab" * 32,
-        profile_version=0,
-        profile_digest="",
+        profile_version=2,
+        profile_digest="d1",
         state="pending",
-        counts=DerivationCounts(),
-        version=10,
+        counts=DerivationCounts(
+            links_written=3,
+            links_retracted=1,
+            links_invalid=2,
+            links_refused=4,
+            links_capped=5,
+            matches_dropped=6,
+            facets_written=7,
+            facets_dropped=8,
+            counts={"self_link": 1, "contact_dropped": 2},
+        ),
+        version=13,
     )
-    await item_link_rows.insert(ch, "loom.item_derivations", [record])
-    [stored] = await ch.query_all("SELECT toString(state) AS s FROM loom.item_derivations")
-    assert stored == {"s": "pending"}
+    for table, row in (
+        (LINK_TABLE, link),
+        (ALIAS_TABLE, alias),
+        (FACET_TABLE, facet),
+        (DERIVATION_TABLE, record),
+    ):
+        await item_link_rows.insert(ch, table, [row])
+        assert await _final(ch, table) == [_as_read(table, row)], table
+    stored = _as_read(LINK_TABLE, link)
+    ends = await _final(ch, ENDS_TABLE, " ORDER BY direction")
+    for end in ends:
+        assert {c: v for c, v in end.items() if c not in _END_OWN} == {
+            c: stored[c] for c in end if c not in _END_OWN
+        }
+    assert [tuple(end[c] for c in _END_OWN) for end in ends] == [
+        (link["from_key"], "out", link["to_key"], link["from_address"], link["to_address"]),
+        (link["to_key"], "in", link["from_key"], link["to_address"], link["from_address"]),
+    ]
+    # a view target holds its source's columns in another order: the same row
+    assert await _final(ch, ALIAS_OWNERS_TABLE) == await _final(ch, ALIAS_TABLE)
+    assert await _final(ch, FACET_ITEMS_TABLE) == await _final(ch, FACET_TABLE)

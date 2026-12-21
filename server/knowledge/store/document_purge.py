@@ -56,6 +56,7 @@ from server.knowledge.domain.item_links import (
     AUDIT_TABLE,
     DERIVATION_TABLE,
     END_AS_LINK,
+    END_KEY_IN,
     ENDS_TABLE,
     FACET_ITEMS_TABLE,
     FACET_KEY,
@@ -63,6 +64,7 @@ from server.knowledge.domain.item_links import (
     LINK_KEY,
     LINK_TABLE,
     TableKey,
+    link_ends,
 )
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
@@ -183,10 +185,10 @@ PURGED_TABLES: Final = (
     "loom.decision_proposals",
     "loom.item_link_ends",
     "loom.item_links",
-    "loom.address_alias_owners",
     "loom.address_aliases",
-    "loom.document_facet_items",
+    "loom.address_alias_owners",
     "loom.document_facets",
+    "loom.document_facet_items",
     "loom.item_derivations",
     "loom.link_audit_labels",
     "loom.document_blobs",
@@ -231,7 +233,8 @@ _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # quotes the address, one mined from a purged revision too: a proposal stores no
 # revision. The tables of RETRACTED_BELOW also lose, below a floor, the keys their owner
 # no longer asserts, and `loom.item_derivations`, which holds digests and counts and no
-# text, is kept below a head. A view's target comes before its source.
+# text, is kept below a head. Each owner-keyed table comes after the table holding its
+# rows in another order, as in RETRACTED_BELOW.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",
@@ -243,10 +246,10 @@ WHOLE_ONLY: Final = (
     "loom.decision_proposals",
     ENDS_TABLE,
     LINK_TABLE,
-    ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
-    FACET_ITEMS_TABLE,
+    ALIAS_OWNERS_TABLE,
     FACET_TABLE,
+    FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
 )
 # The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a link
@@ -779,16 +782,21 @@ async def _purge_retracted(
             rows = await ch.query_all(_retracted_sql(owned), bound)
         sent += 1
         pairs = [(owned.key.typed(r["k"]), int(r["top"])) for r in rows]
+        keys = f"{{keys:{owned.key.array_type}}}"
         for part in ch_params.chunks_multi(pairs, widths=ch_params.pair_widths):
-            keyed = {**bound, "keys": [k for k, _ in part], "tops": [t for _, t in part]}
+            cut = [k for k, _ in part]
+            keyed = {**bound, "keys": cut, "tops": [t for _, t in part]}
             for table, expr in (*owned.partners, (owned.table, "")):
                 expr = expr or owned.key.sql
-                keys = f"{{keys:{owned.key.array_type}}}"
+                where = f"{_NS} AND {owned.owner} IN {{uris:Array(String)}} AND {expr} IN {keys}"
+                params = keyed
+                if table == ENDS_TABLE:  # ordered by end_key: the links' own keys prune it
+                    where += f" AND {END_KEY_IN}"
+                    params = {**keyed, "ends": link_ends(cut)}
                 await ch.execute(
-                    f"DELETE FROM {table} WHERE {_NS} AND {owned.owner} IN {{uris:Array(String)}}"
-                    f" AND {expr} IN {keys}"
+                    f"DELETE FROM {table} WHERE {where}"
                     f" AND version <= {{tops:Array(UInt64)}}[indexOf({keys}, {expr})]{_SYNC}",
-                    keyed,
+                    params,
                 )
                 sent += 1
     return sent

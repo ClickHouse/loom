@@ -195,15 +195,15 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
-# The tables derived from one item, each view's target before its source, lightweight; a
-# user's rows by whole key, every version.
+# The tables derived from one item, each owner-keyed table after the one holding its rows
+# in another order, lightweight; a user's rows by whole key, every version.
 _LINK_TABLES = (
     (L, "loom.item_link_ends"),
     (L, "loom.item_links"),
-    (L, "loom.address_alias_owners"),
     (L, "loom.address_aliases"),
+    (L, "loom.address_alias_owners"),
 )
-_FACET_TABLES = ((L, "loom.document_facet_items"), (L, "loom.document_facets"))
+_FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
 _ITEM_LINKS = (
     ("item_links.delete", _LINK_TABLES),
     ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),

@@ -1512,6 +1512,12 @@ async def test_many_retracted_keys_are_cut_to_fit_each_field(world: _World) -> N
     for s in ends + links:
         assert ch_params.fits(s.params["keys"]) and ch_params.fits(s.params["tops"])
         assert len(s.params["keys"]) == len(s.params["tops"])
+    # the end rows are ordered by end_key: each delete binds its links' two address keys
+    for s in ends:
+        assert "end_key IN {ends:Array(UInt64)}" in s.sql
+        bound = {end for *_, to_key, from_key in s.params["keys"] for end in (to_key, from_key)}
+        assert s.params["ends"] == sorted(bound)
+        assert ch_params.fits(s.params["ends"])
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

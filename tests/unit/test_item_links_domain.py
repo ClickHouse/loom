@@ -89,6 +89,12 @@ def test_end_as_link_reads_a_link_key_off_both_end_rows() -> None:
     assert [r["k"] for r in rows] == ['["n","o","a","r",2,1]'] * 2
 
 
+def test_link_ends_are_both_address_keys_of_each_link() -> None:
+    keys = [("n", "o", "a", "r", 2, 1), ("n", "o", "a", "s", 3, 2)]  # (..., to_key, from_key)
+    assert item_links.link_ends(keys) == [1, 2, 3]
+    assert item_links.link_ends([]) == []
+
+
 def test_typed_binds_a_key_as_read() -> None:
     assert item_links.LINK_KEY.typed(["n", "o", "a", "r", "18446744073709551615", 7]) == (
         "n",

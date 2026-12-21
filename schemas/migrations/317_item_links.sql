@@ -13,11 +13,12 @@
 -- of sha256(org \0 canonical address), never 0 (server/knowledge/domain/addresses.py).
 -- A namespace erasure deletes every table's rows of the namespace. A user erasure deletes
 -- every version of each key holding a row the user wrote, a link or alias naming the
--- user's person entity, and a person assertion the user made, whoever owns it. Each MV
--- target is deleted before its source, since an MV carries no delete.
--- No build writes these tables yet: link writes wait until every live process runs a
--- later migration of their own, so a build of this file alone, which has no writer to
--- retract or alias what it stores, never sees a row.
+-- user's person entity, and a person assertion the user made, whoever owns it. An MV
+-- carries no delete, so an erasure deletes both tables of each pair, the one keyed by
+-- owner last.
+-- A build of this file alone writes no row: link writes wait until every live process
+-- runs a later migration of their own, so a build with no writer to retract or alias
+-- what it stores never sees a row.
 CREATE TABLE IF NOT EXISTS loom.item_links
 (
     `org` LowCardinality(String),
@@ -66,7 +67,8 @@ ORDER BY (org, namespace, owner_uri, asserter, relation, to_key, from_key)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- Two rows per link, one per end: every directional read is one keyed read. Only its MV
--- writes it, so no column has a default a writer could leave out.
+-- writes it, so `valid_from`, `valid_to`, `removed`, `removed_at` and `version` take no
+-- default here.
 CREATE TABLE IF NOT EXISTS loom.item_link_ends
 (
     `org` LowCardinality(String),

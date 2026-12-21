@@ -26,6 +26,7 @@ from server.knowledge.domain.addresses import (
 from tests.unit import clickhouse_local
 
 SID = "0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d09"
+OTHER_SID = "7d1e9c40-2b5a-4f3e-9a61-0c8d7e6f5a43"
 
 
 @pytest.mark.parametrize(
@@ -36,6 +37,11 @@ SID = "0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d09"
         (f"kb://docs/a.md#{SID}", "kb://docs/a.md"),
         # only the lower-case id a mirror writes is a suffix
         (f"kb://docs/a.md#{SID.upper()}", f"kb://docs/a.md#{SID.upper()}"),
+        # a cut leaves no blank and no second suffix behind: the result is its own form
+        (f"kb://docs/a.md #{SID}", "kb://docs/a.md"),
+        (f"kb://docs/a.md#{OTHER_SID}#{SID}", "kb://docs/a.md"),
+        (f"kb://docs/a.md #{OTHER_SID} #{SID}", "kb://docs/a.md"),
+        ("https://example.com/p #setup", "https://example.com/p"),
         ("kb://docs/a.md#intro", "kb://docs/a.md#intro"),
         ("s3://bucket/key?versionId=3", "s3://bucket/key?versionId=3"),
         (
@@ -57,6 +63,7 @@ SID = "0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d09"
 def test_canonical(given: str, want: str) -> None:
     assert canonical(given) == want
     assert canonical(want) == want
+    assert key("acme", given) == key("acme", want)
 
 
 @pytest.mark.parametrize(

@@ -19,8 +19,9 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 The source key is the source's name for a namespace source and its id for a mirrored
 one, so `(owner namespace, asserter)` names one rule version of one source.
 
-The table names and `END_AS_LINK` are here, not in the store, so the erasure's store
-layer, which may import another plane's domain layer only, shares them.
+The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_IN`) are
+here, not in the store, so the erasure's store layer, which may import another plane's
+domain layer only, shares them.
 
 Pure: no I/O.
 """
@@ -28,7 +29,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -36,7 +37,8 @@ from typing import Any, Final, Literal
 
 from server.memory.domain.trust import fold_principal
 
-# schemas/migrations/317_item_links.sql: the tables. No build writes them yet.
+# schemas/migrations/317_item_links.sql: the tables. Link writes gate on a later
+# migration of their own.
 LINK_STORE_MIGRATION: Final = 317
 ASSERTER_CHARS_MAX: Final = 256  # not a setting: the stored asserter bound
 LINK_TABLE: Final = "loom.item_links"
@@ -102,6 +104,10 @@ END_AS_LINK: Final = (
     "(namespace, owner_uri, asserter, relation, "
     "if(direction = 'out', other_key, end_key), if(direction = 'out', end_key, other_key))"
 )
+# The end rows' sort key starts with end_key, so a statement on the end rows of some links
+# binds their address keys too (`link_ends`), beside END_AS_LINK: what prunes its read.
+END_KEY_IN: Final = "end_key IN {ends:Array(UInt64)}"
+_END_KEYS_AT: Final = (LINK_KEY.columns.index("to_key"), LINK_KEY.columns.index("from_key"))
 
 
 class Basis(StrEnum):
@@ -169,9 +175,11 @@ class ItemRef:
 
 @dataclass(frozen=True, slots=True)
 class Writer:
-    """The identity tuple every written row carries: `actor` from
-    `provenance.writer_actor()` (or the worker's), `source_class` from
-    `provenance.source_class_for(...)`."""
+    """The identity tuple every written row carries, with `actor` from
+    `provenance.writer_actor()` (or the worker's) and `source_class` from
+    `provenance.source_class_for(...)`. A derivation record stores no `source_class`:
+    `loom.item_derivations` has no such column, so its row keeps the identity tuple and
+    `actor` only."""
 
     actor: str
     source_class: str
@@ -205,6 +213,12 @@ def owns(asserter: str, cls: AsserterClass) -> bool:
     return any(
         asserter.startswith(e) if e.endswith(_PREFIX_ENDS) else asserter == e for e in entries
     )
+
+
+def link_ends(keys: Iterable[Sequence[Any]]) -> list[int]:
+    """The address keys at both ends of each link key (LINK_KEY) of `keys`, which
+    END_KEY_IN binds."""
+    return sorted({k[i] for k in keys for i in _END_KEYS_AT})
 
 
 def _asserter(kind: str, *parts: str, exact: bool = False) -> str:

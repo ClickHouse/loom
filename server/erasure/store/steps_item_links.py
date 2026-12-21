@@ -11,9 +11,11 @@ shares its key, so deleting only the versions the user wrote would let FINAL ser
 older one again. A user's rows are those the user wrote, those naming the user's person
 entity (a link end, an alias, a person facet value, an audit sample's end) and the
 `person:` assertions the user made, whoever owns them. A materialized view carries no
-delete, so each step deletes a view's target first, then its source, from one key list
-read from both: a run that stopped between the two finds the rows left in the later one
-on its retry. A held owner keeps its rows (the `owner_doc` and `doc` hold filters);
+delete, so each step deletes both tables of a pair, the owner-keyed one last
+(`loom.item_links`, `loom.address_alias_owners`, `loom.document_facet_items`), from one
+key list read from both: a run that stopped between the two leaves rows in the table
+the reads by owner find (the held addresses, the purge below a floor), and its retry
+finds them too. A held owner keeps its rows (the `owner_doc` and `doc` hold filters);
 another item's rows that name an erased address stay, since that item's own text states
 them.
 
@@ -40,6 +42,7 @@ from server.knowledge.domain.item_links import (
     DERIVATION_KEY,
     DERIVATION_TABLE,
     END_AS_LINK,
+    END_KEY_IN,
     ENDS_TABLE,
     FACET_ITEMS_TABLE,
     FACET_KEY,
@@ -47,6 +50,7 @@ from server.knowledge.domain.item_links import (
     LINK_KEY,
     LINK_TABLE,
     TableKey,
+    link_ends,
 )
 
 # `spellings`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the
@@ -75,18 +79,16 @@ LABEL_NS: Final = "(namespace = {ns:String} OR owner_namespace = {ns:String})"
 
 _LINK_KEY_IN: Final = f"{LINK_KEY.sql} IN {{keys:{LINK_KEY.array_type}}}"
 # The same key read off an end row, whose two key columns prune the read.
-_END_KEY_IN: Final = (
-    f"end_key IN {{ends:Array(UInt64)}} AND {END_AS_LINK} IN {{keys:{LINK_KEY.array_type}}}"
-)
+_ENDS_OF_KEYS: Final = f"{END_KEY_IN} AND {END_AS_LINK} IN {{keys:{LINK_KEY.array_type}}}"
 
 
 async def delete_links_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every link, end row and alias of the namespace (or namespaces), view targets
-    first."""
+    """Every link, end row and alias of the namespace (or namespaces), each owner-keyed
+    table after the table holding its rows in another order."""
     n = 0
-    for table in (ENDS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE):
+    for table in (ENDS_TABLE, LINK_TABLE, ALIAS_TABLE, ALIAS_OWNERS_TABLE):
         n += await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
     return n
 
@@ -94,9 +96,10 @@ async def delete_links_by_namespace(
 async def delete_facets_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every facet value and derivation record of the namespace (or namespaces)."""
+    """Every facet value and derivation record of the namespace (or namespaces), the
+    values keyed by item after those keyed by field."""
     n = 0
-    for table in (FACET_ITEMS_TABLE, FACET_TABLE, DERIVATION_TABLE):
+    for table in (FACET_TABLE, FACET_ITEMS_TABLE, DERIVATION_TABLE):
         n += await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
     return n
 
@@ -141,10 +144,9 @@ async def delete_links_by_user(
     keys = sorted({LINK_KEY.typed(r["k"]) for r in found})
     n = 0
     for part in chunks(keys):
-        ends = sorted({k[4] for k in part} | {k[5] for k in part})
-        keyed = params | {"keys": part, "ends": ends}
+        keyed = params | {"keys": part, "ends": link_ends(part)}
         n += await delete_counted(
-            ch, ENDS_TABLE, f"org = {{org:String}} AND {_END_KEY_IN}{kept}", keyed
+            ch, ENDS_TABLE, f"org = {{org:String}} AND {_ENDS_OF_KEYS}{kept}", keyed
         )
         n += await delete_counted(
             ch, LINK_TABLE, f"org = {{org:String}} AND {_LINK_KEY_IN}{kept}", keyed
@@ -152,7 +154,7 @@ async def delete_links_by_user(
     # address_alias_owners holds the same rows keyed by owner: one key list deletes both.
     return n + await delete_whole_keys(
         ch,
-        (ALIAS_OWNERS_TABLE, ALIAS_TABLE),
+        (ALIAS_TABLE, ALIAS_OWNERS_TABLE),
         ALIAS_KEY,
         ALIAS_USER,
         params,
@@ -169,7 +171,7 @@ async def delete_facets_by_user(
     params = _user_params(org, spellings)
     n = await delete_whole_keys(
         ch,
-        (FACET_ITEMS_TABLE, FACET_TABLE),
+        (FACET_TABLE, FACET_ITEMS_TABLE),
         FACET_KEY,
         FACET_USER,
         params,
@@ -213,8 +215,8 @@ async def delete_whole_keys(
 ) -> int:
     """Delete every row of each key a row of `tables` matching `user_where` holds: the
     keys read from every table (a run that stopped between two deletes left rows in a
-    later one), then deleted from each table in the order given, a view's target before
-    its source. `kept` is the hold filter's `(fragment, parameters)` (`doc_filter_sql`),
+    later one), then deleted from each table in the order given, the owner-keyed table
+    last. `kept` is the hold filter's `(fragment, parameters)` (`doc_filter_sql`),
     ANDed into every read and delete; `("", {})` binds none. The tables of one call share
     one hold kind and its column. The rows deleted."""
     frag, kept_params = kept

@@ -164,7 +164,8 @@ def completed() -> datetime | None:
 
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
-# `source_uri` column is here or in DOC_FILTER_EXEMPT (tests/unit/test_doc_filter_coverage.py).
+# `source_uri` or `owner_uri` column is here or in DOC_FILTER_EXEMPT
+# (tests/unit/test_doc_filter_coverage.py).
 DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
@@ -201,7 +202,8 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.knowledge_ingestions": "pending",
     "loom.knowledge_ingest_cancels": "pending",
 }
-# Census tables with a `source_uri` column the hold filter does not apply to, and why.
+# Census tables with a `source_uri` or `owner_uri` column the hold filter does not apply
+# to, and why.
 DOC_FILTER_EXEMPT: dict[str, str] = {
     "loom.decision_sources": (
         "lineage of memory rows, which holds never cover; a decision mined from a held "
@@ -209,6 +211,10 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
     ),
     "loom.decision_proposals": (
         "versions of memory rows awaiting review, which holds never cover, as their lineage edges"
+    ),
+    "loom.link_audit_labels": (
+        "audit samples of a source's reference extractor: a sample is no document a hold "
+        "keeps, it names its item's addresses and a span of its text, not the text"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(

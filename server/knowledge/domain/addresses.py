@@ -6,8 +6,10 @@ A canonical address changes a stored one only where two spellings name one thing
 mirrored copy's `#<source id>` suffix goes (a link names the item, never the copy), and a
 web address drops its fragment and lower-cases its scheme and host. Every other address
 is kept as stored, a `?` or `#` in it too, so the canonical form of an address a Loom
-writer stores is that address without its mirror suffix. The key carries no namespace,
-since an address names none: a link resolves to whichever namespace holds the item.
+writer stores is that address without its mirror suffix. A canonical address is its own
+canonical form, so its key is the key of every spelling of it. The key carries no
+namespace, since an address names none: a link resolves to whichever namespace holds the
+item.
 
 Pure: no I/O.
 """
@@ -49,17 +51,20 @@ class EntityRef:
 
 
 def canonical(address: str) -> str:
-    """The canonical form of `address`, trimmed: its mirror suffix stripped, an entity
-    address in the form `entity_address` builds, a web address without its fragment and
-    with its scheme and host lower-cased; any other address as given. ValueError for an
-    empty address, one over ADDRESS_CHARS_MAX, one holding a control character, and an
-    entity address `entity_address` refuses (`contact_in_clear` for a contact in its key).
-    The path and query of a web address are kept byte for byte: no parse and rebuild,
-    which would drop an empty `?` and re-encode."""
+    """The canonical form of `address`, trimmed: each mirror suffix at its end stripped,
+    an entity address in the form `entity_address` builds, a web address without its
+    fragment and with its scheme and host lower-cased; any other address as given.
+    ValueError for an empty address, one over ADDRESS_CHARS_MAX, one holding a control
+    character, and an entity address `entity_address` refuses (`contact_in_clear` for a
+    contact in its key). The path and query of a web address are kept byte for byte: no
+    parse and rebuild, which would drop an empty `?` and re-encode. Each cut trims what
+    it leaves, so the result is its own canonical form."""
     a = address.strip()
     if not a or len(a) > ADDRESS_CHARS_MAX or _CONTROL.search(a):
         raise ValueError("address_invalid")
-    a = _MIRROR_SUFFIX.sub("", a)
+    # every suffix at the end goes: `#<id>#<id>` would leave one that a second call strips
+    while m := _MIRROR_SUFFIX.search(a):
+        a = a[: m.start()].rstrip()
     if not a:
         raise ValueError("address_invalid")
     if a[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME:
@@ -70,7 +75,7 @@ def canonical(address: str) -> str:
     scheme, sep, rest = a.partition("://")
     if not sep or scheme.lower() not in _WEB_SCHEMES:
         return a
-    rest = rest.split("#", 1)[0]
+    rest = rest.split("#", 1)[0].rstrip()
     end = m.start() if (m := _HOST_END.search(rest)) else len(rest)
     userinfo, at, host = rest[:end].rpartition("@")
     return f"{scheme.lower()}://{userinfo}{at}{host.lower()}{rest[end:]}"

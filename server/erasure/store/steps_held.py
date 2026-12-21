@@ -29,13 +29,7 @@ from server.erasure.domain.held_scope import (
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, person_ends
-from server.erasure.store.steps_item_links import (
-    ALIAS_USER,
-    END_USER,
-    FACET_USER,
-    LINK_USER,
-    SPELLED,
-)
+from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.legal_holds import (
     HELD_DOCUMENTS_SQL,
     HeldSet,
@@ -50,7 +44,10 @@ from server.knowledge.domain.legal_holds import (
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
 # less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
 # its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
-# its owner (`owner_uri`).
+# its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
+# (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
+# table, which every delete reaches after it, so a stopped run leaves its rows there: its
+# sort key puts an address key or a field before the owner, which no page read prunes.
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
     "loom.chunks",
@@ -67,12 +64,9 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.knowledge_held_items",
     "loom.discussion_turns",
     "loom.document_drafts",
-    "loom.document_facets",
     "loom.document_facet_items",
     "loom.item_derivations",
     "loom.item_links",
-    "loom.item_link_ends",
-    "loom.address_aliases",
     "loom.address_alias_owners",
 )
 _HELD_NS = "{held_ns:Array(String)}"
@@ -90,10 +84,7 @@ _USER_ROWS = {
     "loom.document_drafts": DRAFT_PERSON,
     "loom.documents": f"({_UIDS} OR {DOCUMENT_PERSON})",
     "loom.item_links": LINK_USER,
-    "loom.item_link_ends": END_USER,
-    "loom.address_aliases": ALIAS_USER,
     "loom.address_alias_owners": ALIAS_USER,
-    "loom.document_facets": FACET_USER,
     "loom.document_facet_items": FACET_USER,
     "loom.item_derivations": SPELLED,
 }

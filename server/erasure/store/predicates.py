@@ -13,7 +13,7 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
@@ -525,7 +525,7 @@ def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:
     blank one binds nothing either."""
     named = [s for s in spellings if s.strip()]
     keyed = dict(end for s in named if (end := _person_end(org, s)))
-    asserters = {a for p in label_actors(named) if (a := _or_blank(person_asserter, p))}
+    asserters = {a for p in label_actors(named) if (a := _person_asserter(p))}
     return {
         "person_addresses": sorted(keyed),
         "person_keys": sorted(set(keyed.values())),
@@ -543,12 +543,13 @@ def _person_end(org: str, spelling: str) -> tuple[str, int] | None:
         return None
 
 
-def _or_blank(build: Callable[[str], str], value: str) -> str:
-    """`build(value)`, or "" for a value it refuses."""
+def _person_asserter(principal: str) -> str | None:
+    """The person asserter `principal` stamps, or None for one the asserter rule
+    refuses."""
     try:
-        return build(value)
+        return person_asserter(principal)
     except ValueError:
-        return ""
+        return None
 
 
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
