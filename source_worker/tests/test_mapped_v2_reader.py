@@ -20,9 +20,11 @@ _NOW = datetime(2026, 3, 5, 12, tzinfo=UTC)
 
 
 class _Upstream:
-    """A scripted server: one page of `items`, and a fetch that answers `pages[id]`."""
+    """A scripted server: one page of `items`, and a fetch that answers `pages[id]`.
+    `listed` holds the arguments of each listing call."""
 
     def __init__(self) -> None:
+        self.listed: list[dict[str, Any]] = []
         self.items: list[dict[str, Any]] = [
             {
                 "id": "d1",
@@ -56,6 +58,7 @@ class _Upstream:
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult:
         if name == "list":
+            self.listed.append(arguments)
             return ToolResult({"items": copy.deepcopy(self.items)}, [], False)
         return ToolResult(copy.deepcopy(self.pages[arguments["id"]]), [], False)
 
@@ -144,6 +147,19 @@ async def test_an_epoch_listing_reads_its_dates_in_utc() -> None:
     assert listed["d1"].created_at == listed["d2"].created_at == ""
 
 
+async def test_a_listed_creation_time_or_author_that_does_not_read_is_empty() -> None:
+    """Fails when a listed creation time or author that does not read fails the listing,
+    which would end every turn of the source, or when the fetch's own values do not
+    stand."""
+    upstream = _Upstream()
+    upstream.items[0].update(created="2025-01-10", owner={"name": "Bo Example"})
+    reader = _reader(upstream, _raw(created_path="$.created", author_path="$.owner"))
+    listed, _ = await _listed(reader)
+    assert (listed["d1"].created_at, listed["d1"].author) == ("", "")
+    document = await reader.fetch("d1", deadline=_deadline())
+    assert (document.created_at, document.author) == ("2025-01-10T08:00:00+01:00", "Ana Example")
+
+
 async def test_a_fetch_without_a_date_falls_back_on_the_listing() -> None:
     upstream = _Upstream()
     upstream.items[0].update(created="2025-02-01T00:00:00Z", owner="Bo Example")
@@ -214,6 +230,32 @@ async def test_the_next_listing_starts_lag_s_before_the_newest_time(lag_s: int, 
     newest modified time the listing saw: `lag_s: 0` starts at that time itself."""
     _, checkpoint = await _listed(_reader(_Upstream(), _raw(lag_s=lag_s)))
     assert json.loads(checkpoint)["since"] == since
+
+
+@pytest.mark.parametrize(
+    ("date_format", "edited", "since"),
+    [
+        ("iso8601", "2026-03-02T09:30:00Z", "2026-03-02T09:29:00Z"),
+        ("epoch_s", 1772443800, "1772443740"),
+        ("epoch_ms", 1772443800000, "1772443740000"),
+    ],
+)
+async def test_since_is_sent_as_the_listing_writes_its_dates(
+    date_format: str, edited: str | int, since: str
+) -> None:
+    """Fails when a listing by time sends `since` in another form than the listing's
+    `date_format`, so an upstream that writes epoch numbers is sent a filter it cannot
+    read, or when the checkpoint stops holding it in ISO 8601."""
+    upstream = _Upstream()
+    for item in upstream.items:
+        item["edited"] = edited
+    reader = _reader(upstream, _raw(date_format=date_format))
+    _, checkpoint = await _listed(reader)
+    assert json.loads(checkpoint)["since"] == "2026-03-02T09:29:00Z"
+    assert "since" not in upstream.listed[-1]
+    pages = reader.list_since(checkpoint, full=False, deadline=_deadline())
+    assert [page.complete async for page in pages] == [False]
+    assert upstream.listed[-1]["since"] == since
 
 
 def test_a_mapping_with_a_feature_the_reader_does_not_run_is_refused() -> None:

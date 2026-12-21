@@ -147,6 +147,16 @@ _CASES: dict[str, tuple[Callable[[dict[str, Any]], None], str, str]] = {
         "read_only",
         "list.http.body.query",
     ),
+    "a mutation after a comment a carriage return ends": (
+        _graphql("#\rmutation { delete(id: 1) { ok } }"),
+        "read_only",
+        "list.http.body.query",
+    ),
+    "a mutation after a comment a CR LF ends": (
+        _graphql("# note\r\nmutation { delete(id: 1) { ok } }"),
+        "read_only",
+        "list.http.body.query",
+    ),
     "an unpinned follow-up tool": (
         _unpinned,
         "pinned_tools",
@@ -200,6 +210,7 @@ def test_a_file_past_the_size_bound_is_refused_in_any_version() -> None:
     [
         'query { items(filter: "mutation") { id } }',
         "# mutation\nquery { items { id } }",
+        "# mutation\rquery { items { id } }",
         '"""mutation { x }""" query Named { items { id } }',
         "{ items { mutation } }",
     ],

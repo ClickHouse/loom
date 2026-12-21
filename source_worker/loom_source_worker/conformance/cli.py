@@ -2,18 +2,20 @@
 fixtures (`--offline`) and then against its upstream (`--live`), or print the digest a
 spec pins its fixtures by (`--fixtures-digest`).
 
-    loom-source-sync qualify (--offline | --live) --profile FILE [--namespace NS]
+    loom-source-sync qualify --offline (--profile FILE | --mapping FILE) [--namespace NS]
         [--item ID] [--json]
+    loom-source-sync qualify --live --profile FILE [--namespace NS] [--item ID] [--json]
     loom-source-sync qualify --fixtures-digest DIR
 
-The profile is read as the source it serves: `--namespace` and `--item` name what its
+The spec is read as the source it serves: `--namespace` and `--item` name what its
 assignment names, which a reader that serves only the namespaces and items its profile
 lists checks (the `table` reader). A recording whose manifest names its own `scope` is
-read as that item. It reads no settings file, calls no Loom op and prints no fixture or
+read as that item. A read mapping is qualified on its recording alone, since its live
+stage runs on its host's turn, and one over the complexity budget is refused with the
+budget's text. It reads no settings file, calls no Loom op and prints no fixture or
 upstream text: a reason is a code. Exit 0 when every claimed word is proven, 1 when one
-failed, 2 for a usage error, a profile that cannot be read or one with no `conformance`
-block. The command reads a service profile; a read mapping's `conformance` block is
-qualified by the worker that holds the mapping, in its turn.
+failed, 2 for a usage error, a spec that cannot be read or one with no `conformance`
+block.
 """
 
 from __future__ import annotations
@@ -24,18 +26,24 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 
 from .._startup import read_file
+from ..host_backend import READER, HostBackend
+from ..mapping import Mapping, digest, load
+from ..mapping_budget import MAX_SPEC_BYTES, MappingRefused
+from ..mapping_read import unsupported
 from ..service_backend import PROFILE_BYTES, ServiceBackend, parse_profile
 from ..sync_binding import SyncBinding
+from ..sync_types import ReaderError
 from .fixtures import FixtureRefused, fixtures_digest
-from .harness import QUALIFY_BUDGET_S, CapabilityResult, Stage, qualify
+from .harness import QUALIFY_BUDGET_S, CapabilityResult, Stage, Subject, qualify
 
 PROG = "loom-source-sync qualify"
 _DESCRIPTION = (
-    "Prove the capability words a profile's conformance block claims: --offline on its "
+    "Prove the capability words a spec's conformance block claims: --offline on its "
     "recorded fixtures, --live on them and then against its upstream. Exit 0 when every "
-    "claimed word is proven, 1 when one failed, 2 for a usage error or a profile with no "
+    "claimed word is proven, 1 when one failed, 2 for a usage error or a spec with no "
     "conformance block."
 )
 
@@ -51,7 +59,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     stage.add_argument(
         "--fixtures-digest", type=Path, metavar="DIR", help="print a fixtures directory's digest"
     )
-    parser.add_argument("--profile", type=Path, metavar="FILE", help="a service reader profile")
+    spec = parser.add_mutually_exclusive_group()
+    spec.add_argument("--profile", type=Path, metavar="FILE", help="a service reader profile")
+    spec.add_argument("--mapping", type=Path, metavar="FILE", help="a read mapping, offline only")
     parser.add_argument(
         "--namespace", default="", metavar="NS", help="the namespace the source is assigned in"
     )
@@ -76,7 +86,30 @@ def _printed(result: CapabilityResult, as_json: bool) -> None:
             print(f"{line}  ({word.fixture})" if word.fixture else line)
 
 
-async def _qualified(args: argparse.Namespace, stage: Stage) -> CapabilityResult | str:
+def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBinding:
+    """A turn's binding names its source; one qualified here names only the namespace
+    and item its assignment will."""
+    return SyncBinding(
+        org="",
+        namespace=args.namespace,
+        name="",
+        source_id="",
+        reader=reader,
+        profile_digest=spec_digest,
+        ref="",
+        generation=1,
+        selection="listed",
+        changed_since=False,
+        items=(args.item,) if args.item else (),
+    )
+
+
+async def _report(subject: Subject, stage: Stage) -> CapabilityResult:
+    deadline = asyncio.get_running_loop().time() + QUALIFY_BUDGET_S
+    return await qualify(subject, stage=stage, deadline=deadline, now=lambda: datetime.now(UTC))
+
+
+async def _profile_report(args: argparse.Namespace, stage: Stage) -> CapabilityResult | str:
     """The report of the profile, or why it cannot be qualified."""
     try:
         profile = parse_profile(read_file(args.profile, PROFILE_BYTES))
@@ -84,28 +117,55 @@ async def _qualified(args: argparse.Namespace, stage: Stage) -> CapabilityResult
     except (OSError, ValueError, TypeError, RecursionError):
         return "the profile cannot be read"
     try:
-        # A turn's binding names its source; one qualified here names only the namespace
-        # and item its assignment will.
-        binding = SyncBinding(
-            org="",
-            namespace=args.namespace,
-            name="",
-            source_id="",
-            reader=profile.reader,
-            profile_digest=profile.digest,
-            ref="",
-            generation=1,
-            selection="listed",
-            changed_since=False,
-            items=(args.item,) if args.item else (),
-        )
-        subject = backend.qualification_plan(binding)
+        subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
         if subject is None:
             return "the profile holds no conformance block, or its reader does not run here"
-        deadline = asyncio.get_running_loop().time() + QUALIFY_BUDGET_S
-        return await qualify(subject, stage=stage, deadline=deadline, now=lambda: datetime.now(UTC))
+        return await _report(subject, stage)
     finally:
         await backend.aclose()
+
+
+def _read_mapping(path: Path) -> Mapping:
+    """The mapping at `path`; a file past the budget's size is refused by its rule
+    before it is read."""
+    try:
+        raw = read_file(path, MAX_SPEC_BYTES)
+    except OSError:
+        if path.is_file() and path.stat().st_size > MAX_SPEC_BYTES:
+            raise MappingRefused("size", "$") from None
+        raise
+    return load(raw)
+
+
+async def _offline(*_: object) -> NoReturn:
+    """A host function of a backend that allows no connection: never called."""
+    raise ReaderError("tool_not_allowed")
+
+
+async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | str:
+    """The offline report of the mapping, or why it cannot be qualified. A host backend
+    that holds the mapping and allows no connection builds the subject a host's turn
+    qualifies, so only the recording is read."""
+    try:
+        mapping = _read_mapping(args.mapping)
+    except MappingRefused as e:
+        return str(e)
+    except (OSError, ValueError, RecursionError):
+        return "the mapping cannot be read"
+    if missing := unsupported(mapping):
+        return f"this worker does not run {', '.join(missing)}"
+    spec_digest = digest(mapping)
+    backend = HostBackend(
+        _offline,
+        _offline,
+        mappings={spec_digest: mapping},
+        allowed_refs=frozenset(),
+        home_namespace=args.namespace,
+    )
+    subject = backend.qualification_plan(_binding(args, READER, spec_digest))
+    if subject is None:
+        return "the mapping holds no conformance block"
+    return await _report(subject, "offline")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -115,10 +175,15 @@ def run(args: argparse.Namespace) -> int:
         except FixtureRefused as e:
             return _usage(f"fixtures refused: {e.rule}")
         return 0
-    if args.profile is None:
-        return _usage("name the profile: --profile FILE")
     stage: Stage = "live" if args.live else "offline"
-    result = asyncio.run(_qualified(args, stage))
+    if args.mapping is not None:
+        if stage == "live":
+            return _usage("a read mapping qualifies live on its host's turn")
+        result = asyncio.run(_mapping_report(args))
+    elif args.profile is not None:
+        result = asyncio.run(_profile_report(args, stage))
+    else:
+        return _usage("name the spec: --profile FILE or --mapping FILE")
     if isinstance(result, str):
         return _usage(result)
     _printed(result, args.json)

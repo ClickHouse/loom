@@ -68,8 +68,9 @@ _RESULT_KEYS: Final = frozenset(
         "maxItems",
     }
 )
-# GraphQL text the scan drops first: block strings, strings and comments.
-_GRAPHQL_INERT: Final = re.compile(r'"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*')
+# GraphQL text the scan drops first: block strings, strings and comments. A comment ends
+# at a line feed or a carriage return, as GraphQL's lexer ends it.
+_GRAPHQL_INERT: Final = re.compile(r'"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\r\n]*')
 _GRAPHQL_TOKEN: Final = re.compile(r"[{}]|[_A-Za-z][_0-9A-Za-z]*")
 
 

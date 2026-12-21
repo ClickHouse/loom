@@ -197,6 +197,15 @@ def date_at(value: Any, path: PathSpec | None, fmt: DateFormat) -> str:
     return date_of(found(value, path), fmt)
 
 
+def written(stamp: str, fmt: DateFormat) -> str:
+    """A UTC time with its offset, as a mapping in `fmt` writes a date: as it is for
+    `iso8601`, else its epoch seconds or milliseconds as digits."""
+    if fmt == "iso8601":
+        return stamp
+    seconds = int(utc(stamp).timestamp())
+    return str(seconds * 1000 if fmt == "epoch_ms" else seconds)
+
+
 def effective_revision(base: str, link: str) -> str:
     """`base` with the listed link folded in, so a document whose link moved has another
     revision: `base~<16 hex of the link's SHA-256>`. `base` alone when either is empty;

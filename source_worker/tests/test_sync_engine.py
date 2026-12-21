@@ -1147,10 +1147,10 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
 async def test_a_put_carries_dates_and_an_author_only_to_a_server_that_stores_them(
     features: list[str] | None,
 ) -> None:
-    """Fails when a put sends `created_at` or `author` to a server whose claim does not
-    list `put_dates`, which would drop them, or leaves them out for one that does; when
-    a creation time past the put's bound is sent; or when an author is not cut to the
-    put's bound."""
+    """Fails when a put sends `created_at` or `source_author` to a server whose claim
+    does not list `put_dates`, which would drop them, or leaves them out for one that
+    does; when a creation time past the put's bound is sent; or when an author is not
+    cut to the put's bound."""
     upstream, server = _four(), _Server()
     server.features = features
     upstream.dates = {

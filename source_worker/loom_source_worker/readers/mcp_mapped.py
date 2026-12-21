@@ -19,9 +19,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
-from .._syntax import MAX_METADATA_BYTES, canonical
+from .._syntax import MAX_METADATA_BYTES, canonical, link_origin
 from ..conformance.fake_upstream import Recorded
-from ..direct_backend import _link_origin
 from ..mapping import (
     PARAM,
     Fetch,
@@ -45,6 +44,7 @@ from ..mapping_read import (
     strings,
     unsupported,
     utc,
+    written,
 )
 from ..sync_types import (
     Listed,
@@ -79,6 +79,14 @@ def _access(value: Any, fetch: Fetch, checked_at: datetime) -> SyncAccess | None
         anyone=everyone,
         checked_at=checked_at.astimezone(UTC).isoformat(),
     )
+
+
+def _lenient[**P](read: Callable[P, str], *args: P.args, **kwargs: P.kwargs) -> str:
+    """What `read` reads, or '' where it refuses."""
+    try:
+        return read(*args, **kwargs)
+    except ReaderError:
+        return ""
 
 
 def _identity(value: Any) -> str:
@@ -282,7 +290,7 @@ class MappedReader:
 
     def _link(self, link: str) -> str:
         """The link when it is https on an approved origin, else no link."""
-        return link if link and _link_origin(link) in self._mapping.link_origins else ""
+        return link if link and link_origin(link) in self._mapping.link_origins else ""
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -307,8 +315,11 @@ class MappedReader:
             began = utc(started)
         else:
             began = self._now().astimezone(UTC)
+        # The filter is sent as the listing writes its dates; the checkpoint keeps it in
+        # ISO 8601.
+        sent_since = None if since is None else written(since, listing.date_format)
         for _ in range(limits.max_pages_per_turn):
-            values = {"scope": self._scope, "since": since, "cursor": cursor}
+            values = {"scope": self._scope, "since": sent_since, "cursor": cursor}
             arguments = fill(listing.arguments, values)
             result = await self._call(_tool(listing), arguments, deadline)
             _refuse_error(self._mapping.denied, result)
@@ -346,7 +357,9 @@ class MappedReader:
 
     def _item(self, item: Any, listing: Listing) -> Listed:
         """One listed item. Under version 2 its times are read in the listing's
-        `date_format`, and its revision carries its link when the listing maps one."""
+        `date_format`, and its revision carries its link when the listing maps one. A
+        creation time or an author that does not read is empty: neither drives the
+        walk, so one item's value never fails the listing."""
         if self._v2:
             modified = date_at(item, listing.modified_path, listing.date_format)
         else:
@@ -359,8 +372,8 @@ class MappedReader:
             modified_at=modified,
             title=optional(item, listing.title_path),
             link=link,
-            created_at=date_at(item, listing.created_path, listing.date_format),
-            author=optional(item, listing.author_path),
+            created_at=_lenient(date_at, item, listing.created_path, listing.date_format),
+            author=_lenient(optional, item, listing.author_path),
         )
 
     def _revision(self, revision: str, listed: Listed | None, text: str) -> str:

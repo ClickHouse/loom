@@ -171,7 +171,8 @@ one text block, which is the document). A listing is never `text`.
 
 A version 2 mapping (`"version": 2`) needs a worker of the release that added it: an
 earlier worker refuses the file, and a host that holds it stops its run. Every version 1
-mapping loads as before and keeps its digest. Version 2 adds these keys:
+mapping keeps its digest, and loads as before unless it is over 65,536 bytes or writes a
+key twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
 
 | Key                                                                                                       | Value                                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -211,14 +212,18 @@ well, so no document is read in part. A file the budget or the format refuses st
 host's run, and the error names the file.
 
 A mapping's `conformance` block is qualified by the host backend, over the recording the
-block pins, with a reader of the mapping and the credential mode `connected`. The golden
-run of a live operation fills its parameters into the call's `{"$param": name}`
-placeholders, and calls the tool only while the upstream advertises it read-only under
-the definition the operation pins: otherwise the `live_ops` word fails
-`reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
-operation names one (a `text` result names none), under the mapping's `limits` and
-`denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
-the turn's share, as each call of a live reader is.
+block pins, with a reader of the mapping and the credential mode `connected`.
+`loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
+recording alone, before a host loads the file: it prints the budget's refusal for a file
+over it and exits 2, as it does for a file with no block or with a feature this build
+does not run. `--live` takes no mapping, since a mapping qualifies live on its host's
+turn. The golden run of a live operation fills its parameters into the call's
+`{"$param": name}` placeholders, and calls the tool only while the upstream advertises
+it read-only under the definition the operation pins: otherwise the `live_ops` word
+fails `reader:mapping_changed`. The result is read as `result` says, at `result_path`
+when the operation names one (a `text` result names none), under the mapping's `limits`
+and `denied`, and `result_schema` checks it. In a turn's live stage each run is a step
+of the turn's share, as each call of a live reader is.
 
 ## The complexity budget
 
@@ -238,10 +243,11 @@ pasted by mistake.
 | `follow_up_hops`  | A follow-up whose `$from` names a call other than `fetch` or `listing`                                                                                                                                                                                                                                                                                                                     |
 | `listing_levels`  | More than three listing levels: the listing and two `levels`                                                                                                                                                                                                                                                                                                                               |
 
-The rules after `version` hold a version 2 file only, so every version 1 file loads as
-it did. The GraphQL rule reads the keyword of each operation the document defines at its
-top level, after it drops strings, block strings and comments: `query { items(filter:
-"mutation") { id } }` is a read. A key written twice is refused as invalid input. This
+A version 1 file is held only to `size`, `version` and unique keys, and the rules after
+`version` hold a version 2 file only. A key written twice is refused as invalid input.
+The GraphQL rule reads the keyword of each operation the document defines at its top
+level, after it drops strings, block strings and comments, a comment ending at a line
+feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This
 listing is refused:
 
 ```json
@@ -275,14 +281,14 @@ as before.
 
 `link_pattern` is the reverse of `link_template`: a link with one `{id}` that names the
 document a link points at. Its rules, in order: at most 512 characters (`size`); an
-`http://` or `https://` scheme (`scheme`); exactly one `{id}`, which does not open the
-host (`id`); a host and no user name (`host`); no other brace (`brace`); no `#`
-(`fragment`). A link names an id when its scheme and host match in any case and the rest
-starts with what the pattern holds before `{id}` and ends with what it holds after. The
-link's fragment is dropped, and so is its query when the pattern has no `?`. When `{id}`
-follows the host directly, the id is the link's path and query.
-`source_worker/tests/fixtures/link_pattern_cases.json` holds the cases every copy of
-these rules is held to.
+`http://` or `https://` scheme (`scheme`); exactly one `{id}`, outside the host and its
+port, which it may follow directly (`id`); a host and no user name (`host`); no other
+brace (`brace`); no `#` (`fragment`). A link names an id when its scheme and host match
+in any case and the rest starts with what the pattern holds before `{id}` and ends with
+what it holds after. The link's fragment is dropped, and so is its query when the
+pattern has no `?`. When `{id}` follows the host directly, the id is the link's path and
+query. `source_worker/tests/fixtures/link_pattern_cases.json` holds the cases every copy
+of these rules is held to.
 
 ## Dates and authors
 
@@ -292,8 +298,10 @@ fills another, and an absent one stays empty. Under version 2 the fetch reads
 values. `date_format` says how a date is written: an `iso8601` date is kept as sent and
 must carry an offset; `epoch_s` and `epoch_ms` take a whole number, or a string of
 digits, and read as ISO 8601 in UTC with `Z`. An absent value, `null`, `""`, `0` and the
-epoch instant are no date, and any other value that is not a date refuses the document
-with `protocol`.
+epoch instant are no date. A fetched value that is not a date refuses the document with
+`protocol`, and a listed modified time that is not one fails the listing, since `since`
+is read from it. A listed creation time or author that does not read is empty, since
+neither drives the walk, and the fetch's own value stands.
 
 A `put` carries the creation time as `created_at` and the author as `source_author`,
 and only to a server whose claim answer lists `put_dates` in `server_features`. The
@@ -334,7 +342,9 @@ A newest modified time with no `lag_s` before it, such as a zero time sent for a
 that is not set, refuses with `protocol`. Under version 2 a listed time is read in the
 listing's `date_format`, and the epoch instant is no time.
 
-A call with `full` false sends `since` through the `since` placeholder. A listing
+A call with `full` false sends `since` through the `since` placeholder, written in the
+listing's `date_format`: ISO 8601 in UTC to the second, or the epoch seconds or
+milliseconds as a string of digits. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 

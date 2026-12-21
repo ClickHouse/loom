@@ -33,6 +33,26 @@
       "rule": "id"
     },
     {
+      "pattern": "https://docs.{id}.example.com/",
+      "rule": "id"
+    },
+    {
+      "pattern": "https://docs{id}.example.com/",
+      "rule": "id"
+    },
+    {
+      "pattern": "https://docs-{id}/pages",
+      "rule": "id"
+    },
+    {
+      "pattern": "https://docs.example.com:{id}/x",
+      "rule": "id"
+    },
+    {
+      "pattern": "https://reader{id}@docs.example.com/",
+      "rule": "id"
+    },
+    {
       "pattern": "https:///{id}",
       "rule": "host"
     },
@@ -143,6 +163,11 @@
       "pattern": "https://site.example.com{id}",
       "link": "https://site.example.com/#top",
       "id": "/"
+    },
+    {
+      "pattern": "https://site.example.com:8443{id}",
+      "link": "https://site.example.com:8443/docs/a",
+      "id": "/docs/a"
     }
   ]
 }

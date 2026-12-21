@@ -1,8 +1,8 @@
-"""`knowledge.source.worker.put`'s `tags`, `modified_at`, `created_at` and `author`: a
-reader's tags are stored after the three tags that mark a copy as its source's and can
-forge none of them, a source date outside the range a document stores is left out while
-the copy is written, and a creation time and an author are stored apart from it. The
-registry, the lease table and the documents are in memory."""
+"""`knowledge.source.worker.put`'s `tags`, `modified_at`, `created_at` and
+`source_author`: a reader's tags are stored after the three tags that mark a copy as its
+source's and can forge none of them, a source date outside the range a document stores
+is left out while the copy is written, and a creation time and an author are stored
+apart from it. The registry, the lease table and the documents are in memory."""
 
 from __future__ import annotations
 
@@ -131,9 +131,9 @@ def _metadata(library: ops._Library, src: Any, document_id: str) -> dict[str, An
 def test_a_creation_time_and_an_author_are_stored_apart_from_the_source_date(
     world: ops._World, library: ops._Library
 ) -> None:
-    """Fails when a put's `created_at` or `author` is not stored under its own key, one
-    fills the source date, or a put with neither stores anything but what a put stored
-    before both existed."""
+    """Fails when a put's `created_at` or `source_author` is not stored under its own
+    key, one fills the source date, or a put with neither stores anything but what a put
+    stored before both existed."""
     src = world.assign()
     claim = ops._claim().claim
     sent = ops._upload(

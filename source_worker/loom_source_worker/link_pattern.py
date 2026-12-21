@@ -24,12 +24,24 @@ def _authority_end(rest: str) -> int:
     return min(ends, default=len(rest))
 
 
+def _inside_authority(rest: str) -> bool:
+    """Whether the one `{id}` of `rest`, a pattern after its `://`, falls inside the
+    authority. It may follow a whole host, with its port, when a path, a query, a
+    fragment or nothing comes after it; anywhere else in the authority it is part of
+    a name, as in `https://docs.{id}.example/` and `https://docs.example:{id}/`."""
+    end = _authority_end(rest)
+    if rest.find(_ID) != end:
+        return False
+    host, after = rest[:end], rest[end + len(_ID) :]
+    return not host or host.endswith((".", "-", ":")) or after[:1] not in ("", "/", "?", "#")
+
+
 def check(pattern: str) -> Rule | None:
     """The first rule `pattern` breaks, checked in this order, or None:
     - `size`: over LINK_PATTERN_MAX characters;
     - `scheme`: no `http://` or `https://` (a `{id}` inside the scheme breaks it too);
-    - `id`: not exactly one `{id}`, or `{id}` opening the authority, as
-      `https://{id}.example/` and `https://{id}`;
+    - `id`: not exactly one `{id}`, or `{id}` inside the authority, as
+      `https://{id}.example/`, `https://docs.{id}.example/` and `https://{id}`;
     - `host`: no host, or a user name;
     - `brace`: another `{` or `}`;
     - `fragment`: a `#`.
@@ -40,7 +52,7 @@ def check(pattern: str) -> Rule | None:
     scheme, separator, rest = pattern.partition("://")
     if not separator or scheme.lower() not in _SCHEMES:
         return "scheme"
-    if pattern.count(_ID) != 1 or rest.startswith(_ID):
+    if pattern.count(_ID) != 1 or _inside_authority(rest):
         return "id"
     authority = rest[: _authority_end(rest)]
     if not authority or "@" in authority:
