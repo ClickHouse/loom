@@ -194,14 +194,15 @@ short head is named and the sizing are in
 
 - **The end.** A search's deadline is its rerank timeout counted from the rerank's call,
   so the checks it makes before the inference count against it. In `code.search` it is
-  what `deadline_ms` leaves the rerank stage when that ends first, and that stage's cut
-  names a cut rerank in `partial_reason`. A caller that cancels the search on a timer of
-  its own declares that cut (`cut_deadline`). A search stops waiting the reserve, 500 ms
-  (`CUT_RESERVE_S`), before its caller's cut, fixed or moving, so the steps after the
-  rerank still finish before the cut. A fixed cut also bounds a search's end: its end is
-  its deadline, or the fixed cut less the reserve when that comes first
-  (`inference_end`). Its head is fitted to that end, its inference stops before it, and
-  a waiting search is judged by it. A moving cut bounds only the wait.
+  what `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when the request sends none) leaves
+  the rerank stage when that ends first, and that stage's cut names a cut rerank in
+  `partial_reason`. A caller that cancels the search on a timer of its own declares that
+  cut (`cut_deadline`). A search stops waiting the reserve, 500 ms (`CUT_RESERVE_S`),
+  before its caller's cut, fixed or moving, so the steps after the rerank still finish
+  before the cut. A fixed cut also bounds a search's end: its end is its deadline, or
+  the fixed cut less the reserve when that comes first (`inference_end`). Its head is
+  fitted to that end, its inference stops before it, and a waiting search is judged by
+  it. A moving cut bounds only the wait.
 - **Declared cuts.** Fixed: a `code.search` over several namespaces or a repository
   group at its fan-out timeout (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`) when that ends
   before the request's `deadline_ms`, a `context.pack`'s sections at three quarters of
@@ -247,12 +248,12 @@ short head is named and the sizing are in
   whose earlier stages or fixed cut left it less time than its first candidate takes at
   the rate starts all the same. It starts none when its caller's cut is already due
   (`busy`), or when the checks before the inference left none fitting where the time
-  from the rerank's call to its end less the hand-off would fit it (`Spent`), and then
-  names what the checks spent:
+  from the rerank's call to its end less the hand-off would fit it (`Spent`). A `Spent`
+  search names the end its checks spent:
   `rerank:local: input_order_kept (timeout spent before inference)` or
-  `cut spent before inference` as its rerank timeout or its caller's cut set its end,
-  and in `code.search`, when its `deadline_ms` set it,
-  `rerank scored no candidate in the time left` in `partial_reason`. A search whose
+  `cut spent before inference` in `degraded`, as its rerank timeout or its caller's cut
+  set it; in `code.search`, when what `deadline_ms` leaves the stage set it, the stage's
+  cut `rerank scored no candidate in the time left` in `partial_reason`. A search whose
   deadline passes during those checks, before it asks for the slot, starts none and is
   named the same way.
 - **The stop.** An inference can run slower than the last rate, as on denser text or a

@@ -1029,39 +1029,44 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 - **Local reranker turns.** A process runs one inference at a time over at most the
   first 30 candidates, on its share of the CPUs (the CPUs divided by
   `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search from another org
-  than the running inference's takes the wait from a waiter of the running org. Once the
-  alias has run in the process, a search scores only as many of its first candidates as
-  the last inference's speed says will finish in time, and an inference that runs slower
-  stops between batches with the scores it has. A search that finds the slot taken keeps
-  its fused order and names `busy` in `degraded` at once when another search holds the
-  wait and it may not take it, or when the last inference's rate says not even its first
-  candidate would finish, after the running one, before its rerank timeout or a fixed
-  cut of its caller's less 500 ms, or, for a search of another org than the running
+  than the running inference's takes the wait from a waiter of the running org. A
+  search's deadline is its rerank timeout counted from the rerank's call, or, in
+  `code.search`, what the request's `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when
+  it sends none) leaves the rerank stage when that is sooner. Once the alias has run in
+  the process, a search scores only as many of its first candidates as the last
+  inference's speed says will finish in time, and an inference that runs slower stops
+  between batches with the scores it has. A search that finds the slot taken keeps its
+  fused order and names `busy` in `degraded` at once when another search holds the wait
+  and it may not take it, or when the last inference's rate says not even its first
+  candidate would finish, after the running one, before its deadline or a fixed cut of
+  its caller's less 500 ms, or, for a search of another org than the running
   inference's, when its wait would end before the running inference should; a waiting
   search does the same when its time runs out. A search that finds the slot free scores
   at least its first candidate, unless the time spent before it, such as a store read,
   left too little for even that, where the time from the rerank's call to its end would
   have been enough; it then names
   `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
-  `cut spent before inference` when its caller's cut set the end, and in `code.search`,
-  when its `deadline_ms` set the end, `rerank scored no candidate in the time left` in
+  `cut spent before inference` when its caller's cut set the end, and, when
+  `code.search`'s deadline set the end, `rerank scored no candidate in the time left` in
   `partial_reason`. None of these counts a provider failure. To have searches score more
   of their candidates, give each web process more CPUs (memory and CPU, above), or raise
   `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
   `knowledge.search`) or, for a `code.search` over several namespaces,
-  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. The rules for each check are in
+  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. A `code.search` that names its rerank in
+  `partial_reason` needs a longer `deadline_ms`, or `LOOM_CODE_SEARCH_DEADLINE_MS`, and
+  not a longer rerank timeout. The rules for each check are in
   [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
   - **A short head.** A search that scores fewer than the candidates it reads keeps the
     rest in fused order and names `rerank:local: partly_reranked (first K of N scored)`
     in `degraded`, whether its rerank timeout or a caller's fixed cut, such as a
     fan-out's timeout, set its end. One exception is a `code.search` head that its
-    request's `deadline_ms` shortened, the end it set coming before the rerank timeout
-    and any fixed cut, in one namespace or several. That head is the request's budget at
-    work, named in `partial_reason` (`rerank first 12 of 30 scored`) and not in
-    `degraded`. A `context.pack` section's share of the pack's `deadline_ms` is a
-    request deadline too, but a head it shortens is `partly_reranked`: memory search has
-    no `partial` to name it in, and the section finishes, so nothing else would say the
-    head is short. No answer with a short head is cached.
+    deadline shortened, the end it set coming before the rerank timeout and any fixed
+    cut, in one namespace or several. That head is the request's budget at work, named
+    in `partial_reason` (`rerank first 12 of 30 scored`) and not in `degraded`. A
+    `context.pack` section's share of the pack's `deadline_ms` is a request deadline
+    too, but a head it shortens is `partly_reranked`: memory search has no `partial` to
+    name it in, and the section finishes, so nothing else would say the head is short.
+    No answer with a short head is cached.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

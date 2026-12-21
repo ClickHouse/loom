@@ -405,7 +405,7 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
 # A kept order's reason when the rerank timeout set the inference's end and the checks
 # before the inference took the time it needed.
-_SPENT_BEFORE_INFERENCE = "timeout spent before inference"
+_TIMEOUT_SPENT_BEFORE_INFERENCE = "timeout spent before inference"
 # the same when the caller's cut set that end
 _CUT_SPENT_BEFORE_INFERENCE = "cut spent before inference"
 # what code.search's budget names when the time its deadline leaves fits no candidate
@@ -535,7 +535,9 @@ def _budget_cut_and_spent(
 
     end = local_rerank.inference_end(deadline)
     budget = budget_cut if left_s is not None and left_s < timeout and end == deadline else None
-    spent = _SPENT_BEFORE_INFERENCE if end == called + timeout else _CUT_SPENT_BEFORE_INFERENCE
+    spent = (
+        _TIMEOUT_SPENT_BEFORE_INFERENCE if end == called + timeout else _CUT_SPENT_BEFORE_INFERENCE
+    )
     return budget, spent
 
 
