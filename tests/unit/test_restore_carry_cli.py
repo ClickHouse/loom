@@ -2611,6 +2611,45 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     assert copy.audits == [] and copy.issued == []
 
 
+def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy holds neither v4 of key a nor v6 of key b, two versions of other memories
+    the store redacted, and one cached answer whose window names both. a's entry deletes
+    it, or in a dry run counts it; b's entry then finds none, in the dry run as in the
+    apply."""
+    import server.memory.store as memory_repo
+
+    windows = [{"a", "b"}]  # the copy's cached answers
+    deletes = ("delete_code_answers_by_key", "delete_ask_precedents_by_key")
+
+    async def answers(
+        org: str, memory_key: str, *, apply: bool, besides: list[str], **_: Any
+    ) -> int:
+        hit = [w for w in windows if memory_key in w and not w & set(besides)]
+        if apply:
+            windows[:] = [w for w in windows if w not in hit]
+        return len(hit)
+
+    async def none(org: str, memory_key: str, **_: Any) -> int:
+        return 0
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+    monkeypatch.setattr(memory_repo, "delete_llm_response_cache_by_key", answers)
+    for name in deletes:
+        monkeypatch.setattr(memory_repo, name, none)
+    other = {"memory_id": "00000000-0000-0000-0000-0000000000b2", "version": 6, "memory_key": "b"}
+    path = _record(tmp_path, _redaction(AFTER) | {"memory_key": "a"}, _redaction(AFTER) | other)
+    only = "only its key's cached answers and precedents: the copy does not hold the version"
+    a, b = f"v4 at {_iso(AFTER)}: ", f"v6 at {_iso(AFTER)}: "
+    skipped = "skipped: the copy does not hold the version\n"
+    for apply, status in ((False, "would issue"), (True, "issued")):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        assert f"{a}{status}, {only}\n" in out and f"{b}{skipped}" in out, out
+        assert windows == ([] if apply else [{"a", "b"}])
+
+
 @pytest.mark.parametrize("first", ["beside", "redacted"])
 def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy_lacks(
     monkeypatch: pytest.MonkeyPatch,

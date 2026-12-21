@@ -286,32 +286,51 @@ async def delete_by_key(
     return counts[table]
 
 
+def _by_key(
+    org: str, memory_key: str, keys: str, besides: Sequence[str]
+) -> tuple[str, dict[str, Any]]:
+    """The rows whose `keys` hold `memory_key`, but those that also hold one of
+    `besides`."""
+    where = f"org = {{org:String}} AND has({keys}, {{key:String}})"
+    params: dict[str, Any] = {"org": org, "key": memory_key}
+    if besides:
+        where += f" AND NOT hasAny({keys}, {{besides:Array(String)}})"
+        params["besides"] = list(besides)
+    return where, params
+
+
 async def delete_llm_response_cache_by_key(
-    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every cached answer whose window held the redacted
-    key leaves with the value it quoted (without `apply`, counted)."""
-    return await delete_by_key(
-        "loom.llm_response_cache",
-        "org = {org:String} AND has(window_keys, {key:String})",
-        {"org": org, "key": memory_key},
-        apply=apply,
-        ch=ch,
-    )
+    key leaves with the value it quoted (without `apply`, counted). `besides`: keys whose
+    answers a delete before this one took, or would, so the answers that also hold one of
+    them are not counted again."""
+    where, params = _by_key(org, memory_key, "window_keys", besides)
+    return await delete_by_key("loom.llm_response_cache", where, params, apply=apply, ch=ch)
 
 
 async def delete_code_answers_by_key(
-    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every cached code.ask answer whose memory excerpts held the
-    redacted key, its tombstone versions included (without `apply`, counted). The count
-    that decides whether to delete reads sequentially, so it sees an answer another
-    replica just stored. A lightweight delete, gone from every replica's reads when this
-    returns: the table carries a vector column a mutation would rewrite."""
-    where = "org = {org:String} AND has(memory_keys, {key:String})"
-    scrub = Scrub(
-        "loom.code_answers", "DELETE FROM loom.code_answers", where, {"org": org, "key": memory_key}
-    )
+    redacted key, its tombstone versions included (without `apply`, counted; `besides` as
+    `delete_llm_response_cache_by_key`'s). The count that decides whether to delete reads
+    sequentially, so it sees an answer another replica just stored. A lightweight delete,
+    gone from every replica's reads when this returns: the table carries a vector column a
+    mutation would rewrite."""
+    where, params = _by_key(org, memory_key, "memory_keys", besides)
+    scrub = Scrub("loom.code_answers", "DELETE FROM loom.code_answers", where, params)
     with sequential_reads():
         counts = await run_scrubs([scrub], apply=apply, ch=ch)
     return counts["loom.code_answers"]
@@ -347,17 +366,19 @@ async def keys_redacted(
 
 
 async def delete_ask_precedents_by_key(
-    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every precedent whose window or citations held the
-    redacted key (without `apply`, counted)."""
-    return await delete_by_key(
-        "loom.memory_ask_precedents",
-        "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
-        {"org": org, "key": memory_key},
-        apply=apply,
-        ch=ch,
-    )
+    redacted key (without `apply`, counted; `besides` as
+    `delete_llm_response_cache_by_key`'s)."""
+    keys = "arrayConcat(window_keys, cited_keys)"
+    where, params = _by_key(org, memory_key, keys, besides)
+    return await delete_by_key("loom.memory_ask_precedents", where, params, apply=apply, ch=ch)
 
 
 async def scrub_beside_value(

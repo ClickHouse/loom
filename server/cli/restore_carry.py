@@ -2413,7 +2413,8 @@ class _Apply:
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
     redactions: set[tuple[str, str, str, str]] = field(default_factory=set)
     # The (org, memory key) pairs whose cached answers and precedents this run deleted (or,
-    # in a dry run, would): a later entry of the key finds none (`_key_caches`).
+    # in a dry run, would): a later entry of the key finds none, and one of another key
+    # none that also names it (`_key_caches`).
     cleared_keys: set[tuple[str, str]] = field(default_factory=set)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
     # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
@@ -2894,17 +2895,23 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
 async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
     deletes them, or in a dry run counted: whether there were any. False for a key an
-    earlier entry of this run cleared, or would have, its redaction call included."""
+    earlier entry of this run cleared, or would have, its redaction call included; and a
+    row that also names such a key is left to that entry, which deleted it with its own (or,
+    in a dry run, counted it)."""
     import server.memory.store as memory_repo
 
     if (org, memory_key) in run.cleared_keys:
         return False
+    besides = sorted(k for o, k in run.cleared_keys if o == org)
     deletes = (
         memory_repo.delete_llm_response_cache_by_key,
         memory_repo.delete_code_answers_by_key,
         memory_repo.delete_ask_precedents_by_key,
     )
-    found = [await delete(org, memory_key, apply=run.apply, ch=run.ch) for delete in deletes]
+    found = [
+        await delete(org, memory_key, apply=run.apply, besides=besides, ch=run.ch)
+        for delete in deletes
+    ]
     run.cleared_keys.add((org, memory_key))
     return any(found)
 
