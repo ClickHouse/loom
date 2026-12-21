@@ -690,18 +690,16 @@ async def _probe() -> tuple[str, bool, str]:
     def reserved() -> dict[str, Any]:
         # One query id per statement: a statement still running past its
         # client deadline must not hold the id the next one is sent with.
-        return _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE])
+        return _scope_extra(boundary.CANARY_ORG, [boundary.PROBE_NAMESPACE])
 
     for t in boundary.TABLES:
-        # Every allowlisted table's sort key leads with (org, namespace), so
-        # this count reads a granule or so, however large the table.
-        # No row of a real table sits in the reserved scope but the deployment's
-        # own egress rows: any other row here means a policy Loom did not write
-        # widens what the analyst reads.
+        # Every allowlisted table's sort key leads with (org, namespace), which its
+        # policy, or an event view's signed predicate, reads, so this count reads
+        # a granule or so, however large the table.
+        # No row sits in the reserved scope: a row here means a policy Loom did
+        # not write widens what the analyst reads.
         try:
-            admitted = await store.count_rows(
-                t.name, password=_password(), extra=reserved(), where=boundary.leaked_rows(t.name)
-            )
+            admitted = await store.count_rows(t.name, password=_password(), extra=reserved())
         except Exception as e:
             if error_code(e) == boundary.ACCESS_DENIED:
                 return f"{boundary.ANALYST_USER} lacks its grants on {t.name}", True, ""

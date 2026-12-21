@@ -630,12 +630,14 @@ After that check, a stored entity version newer than this build's skips the rema
 catalog and grant checks: the newer build checks its own entities. A current, older or
 absent version continues with these checks:
 
-- a signed read of each allowlisted table in that reserved scope must count no rows
-  besides the deployment's own [outbound host](security.md#outbound-hosts) refusal rows
-  (kind `egress`), which sit in that scope and which the two event views' counts leave
-  out: no extra policy widens what the analyst reads (under the server default a table
-  with no analyst policy counts rows too, which a write repairs; a write is never made
-  over a permissive policy Loom did not write, which is named instead);
+- a signed read of each allowlisted table in a second reserved scope, which holds no row
+  (the empty org and a namespace one character longer than any call may name, so the
+  read takes a granule or so however large the table), must count no rows: no extra
+  policy widens what the analyst reads (under the server default a table with no analyst
+  policy counts rows too, which a write repairs; a write is never made over a permissive
+  policy Loom did not write, which is named instead). The canary's scope would not do:
+  the deployment's own [outbound host](security.md#outbound-hosts) refusal rows sit in
+  it, and a count there would read every one;
 - a `system` table, and a column outside the allowlist (`memory.value`), must be refused;
 - an unsigned read of each allowlisted table and of the canary must fail for want of
   the scope settings (the table has a policy that reads them), and the analyst's own
@@ -643,9 +645,9 @@ absent version continues with these checks:
 
 A failed check answers `ANALYSIS_UNAVAILABLE`, which no client resends, and is a
 `loom doctor` problem. Every ClickHouse answer that is not a clean probe is a finding, a
-statement's own cap included (a count in the reserved scope that hits one was not
-narrowed to nothing by a policy), and a repair that fails keeps the finding it was for:
-a replica whose problem no write could fix answers `ANALYSIS_UNAVAILABLE` with the
+statement's own cap included (a count in the second reserved scope that hits one was
+not narrowed to nothing by a policy), and a repair that fails keeps the finding it was
+for: a replica whose problem no write could fix answers `ANALYSIS_UNAVAILABLE` with the
 problem in `loom doctor`. A probe that got no answer at all (a dropped connection, a
 client-side wait that ran out, the pool or the lease held elsewhere, the analyst's
 concurrency cap, a server short of memory) is no pass either: it keeps a finding, and
@@ -667,9 +669,9 @@ passed since the row's stored time, as `loom doctor` does, since a server still 
 a rotation looks the same), a grant outside the allowlist. A policy Loom did not write,
 which a write cannot remove, is left to an admin: `loom doctor` reports it, and the
 server log names it where Loom's user can list policies, or the table that admits rows
-in the reserved scope where it cannot. The canary shows only that its own policy has the
-key; a single table's policy under another key, which only a hand edit leaves, shows as
-empty answers from that table.
+in the second reserved scope where it cannot. The canary shows only that its own policy
+has the key; a single table's policy under another key, which only a hand edit leaves,
+shows as empty answers from that table.
 
 On a server whose `LOOM_CH_USER` cannot manage access entities, a finding a write
 repairs adds that the server never writes the analyst user, and its fix names an admin's

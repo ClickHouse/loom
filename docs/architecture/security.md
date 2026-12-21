@@ -3566,16 +3566,16 @@ caller's context: its load is shared by every caller and owned by none
 a marked request, starts still counts, logs and writes the row for the model's host, which
 the deployment configures and no mirror's content decides. The
 reads across orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics
-export's `usage`) leave kind `egress` out, and so does the `insights.query` readiness
-probe's count of the empty scope the rows sit in ([analyst
+export's `usage`) leave kind `egress` out, and the `insights.query` readiness probe signs
+its counts for a scope none of these rows sits in ([analyst
 provisioning](assistant.md#provisioning)); an older release serving beside this one
-during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule
-491). The row is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its
-default of 0. `/v1/health` reads the last hour's rows across replicas: the
-`egress_refused` problem counts the hosts, is `warn` when a call was refused and `info`
-when every one was only reported, and names the hosts and components only to a platform
-admin and `loom doctor`. `loom settings history outbound_hosts_allowlist` names who
-changed the list.
+during a rolling upgrade counts them, and its probe reads every kept row at each probe
+interval ([rolling upgrades](rolling-upgrades.md), rule 491). The row is kept as long as
+`LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads
+the last hour's rows across replicas: the `egress_refused` problem counts the hosts, is
+`warn` when a call was refused and `info` when every one was only reported, and names the
+hosts and components only to a platform admin and `loom doctor`.
+`loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release without the check, which would keep sending to unlisted hosts

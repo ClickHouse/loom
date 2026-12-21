@@ -26,8 +26,8 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from server.core.event_source import event_source, not_egress_sql
-from server.core.naming import not_reserved_sql
+from server.core.event_source import event_source
+from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
 # Bumped whenever the allowlist, the profile or the policy shape changes. The
@@ -62,6 +62,11 @@ EVENT_VIEWS = (ORDINARY_EVENTS_VIEW, EVENTS_VIEW)
 CANARY_TABLE = "analysis_canary"
 CANARY_ORG = ""
 CANARY_NAMESPACE = ""
+# The probe's leak counts are signed for the canary's org and this namespace, one character
+# longer than any call may name (`naming.sent_name_refusal`), so no row sits in that scope.
+# The canary's own scope holds the deployment's outbound host refusal rows
+# (`server/observability/egress.py`), which a count there would read, every one.
+PROBE_NAMESPACE = "x" * (NAMESPACE_MAX_LEN + 1)
 # Custom settings carry the scope and the profiles' stamps. A server takes
 # one only under a prefix it names in custom_settings_prefixes: ClickHouse's
 # default config names `SQL_`, ClickHouse Cloud `custom_`. Loom uses the first
@@ -328,13 +333,6 @@ def allowlisted_tables() -> tuple[str, ...]:
 def policy_tables() -> tuple[Table, ...]:
     """Physical allowlisted tables. The event views enforce signed scope themselves."""
     return tuple(t for t in TABLES if t.name not in EVENT_VIEWS)
-
-
-def leaked_rows(table: str) -> str:
-    """The rows of `table` that the probe's signed read of the reserved scope takes for a
-    leak, as a WHERE term: every row but, in an event view, the deployment's outbound host
-    refusal rows, which `server/observability/egress.py` writes with org and namespace ''."""
-    return not_egress_sql() if table in EVENT_VIEWS else "1"
 
 
 def others_policy_tables() -> tuple[str, ...]:

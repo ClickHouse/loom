@@ -18,6 +18,7 @@ from server.core.errors import (
     ValidationError,
     error_class,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import op_class_for
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis as app
@@ -936,22 +937,18 @@ def test_a_capped_reserved_scope_count_is_a_finding(
     assert f"count in the reserved scope failed {cause}" in problem and repairable
 
 
-@pytest.mark.parametrize("kind", ["egress", "request", "worker"])
-def test_only_the_deployments_egress_rows_are_no_leak_in_the_reserved_scope(
-    monkeypatch: pytest.MonkeyPatch, ready: None, kind: str
+def test_the_leak_counts_skip_the_rows_in_the_canarys_scope(
+    monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
-    # The egress writer leaves its ledger rows in the reserved scope (org and namespace
-    # ''); any other row there came through a policy Loom did not write. The scope holds
-    # one ledger row of `kind`, which an event view's count admits unless its statement
-    # leaves that kind out.
-    async def run(sql: str, **_: Any) -> Any:
-        if boundary.CANARY_TABLE in sql:
-            return [], [], [(1,)]
-        table, where = sql.removeprefix("SELECT count() FROM `loom`.").split(" WHERE ")
-        if table not in boundary.EVENT_VIEWS:
-            assert where == "1", "a table that holds no ledger row counts every row"
-            return [], [], [(0,)]
-        return [], [], [(int(where != f"kind != '{kind}'"),)]
+    # The canary's scope (org and namespace '') holds its row and the deployment's outbound
+    # host refusal rows. Each read here counts the rows of the scope its settings sign, as
+    # the policies and the event views' predicates do, so a leak count signed there would
+    # take those rows for a leak.
+    held = {(boundary.CANARY_TABLE, "", ""): 1} | {(v, "", ""): 3 for v in boundary.EVENT_VIEWS}
+
+    async def run(sql: str, *, extra: dict[str, Any], **_: Any) -> Any:
+        table = sql.removeprefix("SELECT count() FROM `loom`.")
+        return [], [], [(held.get((table, extra[NAMES.org], extra[NAMES.ns]), 0),)]
 
     monkeypatch.setattr(app.store, "run_statement", run)
     monkeypatch.setattr(
@@ -959,13 +956,9 @@ def test_only_the_deployments_egress_rows_are_no_leak_in_the_reserved_scope(
     )
     monkeypatch.setattr(app, "_signed_only", _returns(True))
     monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
-    leak = (
-        f"{boundary.ORDINARY_EVENTS_VIEW} admits rows in the reserved scope: "
-        f"{boundary.ANALYST_USER} has no scope policy on it, or a row policy Loom did not "
-        "write widens it"
-    )
-    expected = ("", False, "") if kind == "egress" else (leak, True, "")
-    assert asyncio.run(app._probe()) == expected
+    assert asyncio.run(app._probe()) == ("", False, "")
+    # The scope the counts sign holds no row because no call may name its namespace.
+    assert sent_name_refusal("namespace", boundary.PROBE_NAMESPACE)
 
 
 def test_a_canary_read_with_no_answer_raises(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:

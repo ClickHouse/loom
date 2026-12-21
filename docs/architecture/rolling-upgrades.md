@@ -10263,11 +10263,12 @@ in ClickHouse as before.
      `''`, its deploy delta as the operation `egress.refused` (failed under `enforce`),
      and a day of the analytics export that N-1 writes holds them as `usage` rows of org
      `''` and kind `egress`; delete that day's objects and export it again on N to drop
-     them. N-1's analyst probe takes such a row for a row policy leak, so N-1 answers
-     `insights.query` with `ANALYSIS_UNAVAILABLE` while one is kept; N's probe leaves
-     the rows out. Rolled back to N-1 with `enforce` stored, the rolled-back processes
-     ignore the override and check nothing, and an N process still live raises
-     `egress_pending`.
+     them. N-1's analyst probe reads every such row kept and takes it for a row policy
+     leak, so N-1 answers `insights.query` with `ANALYSIS_UNAVAILABLE` while one is kept,
+     and each N-1 replica that manages access writes the analyst entities again at every
+     probe, which leaves the finding in place; N's probe counts in a scope no row sits
+     in. Rolled back to N-1 with `enforce` stored, the rolled-back processes ignore the
+     override and check nothing, and an N process still live raises `egress_pending`.
      `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
      check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
      serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). It
