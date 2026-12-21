@@ -657,6 +657,28 @@ async def test_a_single_user_servers_failed_grant_registers_nothing_until_the_ne
 
 
 @pytest.mark.asyncio
+async def test_a_registration_without_a_token_leaves_the_class_cache_to_the_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a single-user server's registration without a token caches its row's
+    traffic class: a call without a token reads only that cache and never fills it, so its
+    class would change for the cache's lifetime and then change back. A token's
+    registration still caches it."""
+    from server.identity.app import traffic_class_registry as tcr
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: "you")
+    tcr.forget_all()
+    await _first_write(monkeypatch, None)  # type: ignore[arg-type]
+    assert tcr.cached_class("o", "team") is None
+    ar.forget_all()
+    await _first_write(monkeypatch, _principal("alice"))
+    assert tcr.cached_class("o", "team") is not None
+    tcr.forget_all()
+
+
+@pytest.mark.asyncio
 async def test_a_single_user_servers_new_name_of_another_alphabet_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

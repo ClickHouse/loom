@@ -45,6 +45,11 @@ from typing import Any
 
 import httpx
 
+try:
+    from bench.bench_namespaces import register_bench_namespace
+except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.path
+    from bench_namespaces import register_bench_namespace  # type: ignore[no-redef]
+
 # ---------------------------------------------------------------------------
 # Context parsing
 # ---------------------------------------------------------------------------
@@ -415,6 +420,14 @@ async def run_one(
     t0 = time.perf_counter()
     writes = 0
     if not skip_write:
+        # As bench, which the namespace gc retires once idle: a bare first write without a
+        # token on a single-user server registers a memory namespace, which stays.
+        await register_bench_namespace(
+            lambda p, b: _post(client, base_url + p, b, token),
+            org=org,
+            namespace=ns,
+            description=f"time-dialog question {qid}",
+        )
         sem = asyncio.Semaphore(write_concurrency)
 
         async def _set(s: dict[str, Any], i: int, text: str) -> None:

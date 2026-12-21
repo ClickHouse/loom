@@ -838,6 +838,10 @@ _UNNOTED_CALLERS = {
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
     ),
+    ("server/code/app/repo_admin.py", "handle_code_repo_remove"): (
+        "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
+        "with `authz.names_namespace` and judges no caller"
+    ),
 }
 
 

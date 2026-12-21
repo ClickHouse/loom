@@ -2504,8 +2504,9 @@ single-user server is registered and judged as a signed-in first write is, with 
 user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
 server, and the single user is granted admin, as `namespace.register` grants it for a name
 it creates (the gate already admits every call without a token there); its namespace is
-of kind `memory` whatever its prefix, so the namespace gc never erases it. A write without
-a token on a server with sign-in off and another identity provider, a write with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
+never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
+token on a server with sign-in off and another identity provider, a write with
+`LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
 `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and is not judged.
 
 On a free name, the first write's row names a person as owner, or nobody
