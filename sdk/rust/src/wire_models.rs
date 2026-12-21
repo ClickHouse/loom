@@ -40885,6 +40885,8 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     IdentityAmbiguous,
     #[serde(rename = "no_verified_email")]
     NoVerifiedEmail,
+    #[serde(rename = "copy_withheld")]
+    CopyWithheld,
     #[serde(rename = "list_unread")]
     ListUnread,
     #[serde(rename = "list_stale")]

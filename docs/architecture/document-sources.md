@@ -1137,7 +1137,8 @@ longer holds
 ([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)),
 and neither lists nor counts its stale sections or the agents' drafts of it; the weekly
 reminder and `namespace.list_mine`'s review counts leave those drafts out too.
-The rows are not changed,
+`knowledge.access.explain` answers `copy_withheld` for the copy and counts it for no reader
+([explaining access](access-lists.md#explaining-access)). The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
 30 s on every other.
@@ -1171,7 +1172,8 @@ applies to the next request. The process that took a turn's last commit or a swi
 them next with sequential consistency. A request that cannot read them, or whose
 namespaces not yet kept hold more than 10,000 assigned sources or switches, leaves out
 every address under `source-doc:` in the namespaces it reads, and its `degraded` notes
-say `knowledge: copy_stamps_unread`.
+say `knowledge: copy_stamps_unread`; `knowledge.access.explain` refuses 503 instead, since
+an unread stamp is no evidence that a source went unverified.
 
 The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
 counts the sources whose copies are withheld and gives the earliest time a deletion is

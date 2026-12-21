@@ -17753,6 +17753,7 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "not_a_person",
                 "identity_ambiguous",
                 "no_verified_email",
+                "copy_withheld",
                 "list_unread",
                 "list_stale",
                 "anyone",
