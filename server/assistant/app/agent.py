@@ -334,7 +334,8 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
     offered set, fixed before any tool result existed, a reused call id, arguments that
     are no object, and an address argument (`_ADDRESS_ARGS`). A call outside the plan, a
     tool or an address, is what text a tool returned may have chosen: it ends the answer
-    with `tool_outside_plan`, and nothing is sent for it."""
+    with `tool_outside_plan`, and nothing is sent for it, as `Tools.call` ends one naming
+    an org or namespace other than the answer's own."""
     if call.name not in offered:
         raise AssistantUpstreamError(
             "the model requested a tool outside its context", reason="tool_outside_plan"

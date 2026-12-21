@@ -93,8 +93,9 @@ provider overrides, and with one sentence on what the tool does that names no ot
 tool, since a deployment may not offer that other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
-(`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, or with an
-address argument, ends the answer with `tool_outside_plan`, and nothing is sent for it
+(`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
+address argument, or one naming an org or namespace other than the answer's own, ends
+the answer with `tool_outside_plan`, and nothing is sent for it
 ([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
 
 ### Support
