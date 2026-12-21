@@ -2933,9 +2933,10 @@ An org or platform admin reads the org's sources a page at a time with **Previou
 changed its breaker in the last 7 days. A namespace admin reads the namespaces they
 administer five at a time, with **Show more**, from each namespace's own lists: those
 carry no state, bound, breaker or outcomes, so those cells read "—", and the live table
-lists every live source registered in those namespaces. The tab reads the rows shown again
-every 30 seconds, only the first five namespaces on a namespace admin's tab, and a failed
-refresh keeps the rows with a line that names when they were read and **Retry**.
+lists the live sources registered in those namespaces, up to 1,000 of each: a line above
+the table names a namespace that answered 1,000. The tab reads the rows shown again every
+30 seconds, only the first five namespaces on a namespace admin's tab, and a failed refresh
+keeps the rows with a line that names when they were read and **Retry**.
 
 Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a

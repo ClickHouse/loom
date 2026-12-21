@@ -6,6 +6,7 @@ import {
   listKnowledgeSources,
   listLiveSources,
   listOrgSources,
+  LIVE_SOURCES_MAX,
   type OrgLiveRow,
   type OrgSourcePage,
   type OrgSourceRow,
@@ -203,7 +204,7 @@ describe("HealthSources for an org admin", () => {
 
     const warehouse = cells(await rowOf("Live sources", "warehouse"));
     expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "Closed", "searched 12"]);
-    expect(screen.getByText("Each replica runs at most 4 of this org's live legs at once.")).toBeInTheDocument();
+    expect(screen.getByText("This org may run 4 live legs at once across the deployment.")).toBeInTheDocument();
     expect(
       screen.getByText("Sources with a live read in the last 24 hours or a breaker change in the last 7 days."),
     ).toBeInTheDocument();
@@ -304,6 +305,29 @@ describe("HealthSources for an org admin", () => {
     await waitFor(() => expect(screen.queryByText(/couldn't refresh the sources/)).toBeNull());
     expect(orgCalls("synced")).toHaveLength(before + 1);
     expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+  });
+
+  // Fails when a refresh answered by a replica without the op replaces the tables for good.
+  it("reads a missing op on a refresh as a failed refresh, which the next good read clears", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let name = "handbook";
+    let absent = false;
+    answer(() => {
+      if (absent) throw new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" });
+      return page({ sources: [synced({ name })] });
+    });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    absent = true;
+    await tick();
+    await screen.findByText(/couldn't refresh the sources/);
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+    expect(screen.queryByText("This server does not serve the org-wide source list yet.")).toBeNull();
+    absent = false;
+    name = "faq";
+    await tick();
+    await rowOf("Synced sources", "faq");
+    expect(screen.queryByText(/couldn't refresh the sources/)).toBeNull();
   });
 
   // The breaker opens between two polls: the row says so, with why and since when.
@@ -502,6 +526,23 @@ describe("HealthSources for a namespace admin", () => {
     expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—"]);
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
+  });
+
+  // Fails when a namespace past the live list's page drops its other sources without a word.
+  it("names a namespace whose live list answered a full page", async () => {
+    asNamespaceAdmin(["team-a", "team-b"]);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [], enabled: true });
+    vi.mocked(listLiveSources).mockImplementation(async (id) => ({
+      sources: Array.from({ length: id.namespace === "team-b" ? LIVE_SOURCES_MAX : 1 }, (_, i) => ({
+        name: `${id.namespace}-${i}`,
+        engine: "clickhouse",
+      })),
+    }));
+    render(<HealthSources />);
+    await rowOf("Live sources", "team-b-999");
+    expect(
+      screen.getByText(`Only the first ${LIVE_SOURCES_MAX} live sources of team-b are shown.`),
+    ).toBeInTheDocument();
   });
 
   it("hides the live table with a line where the server does not list live sources", async () => {

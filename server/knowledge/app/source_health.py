@@ -11,8 +11,9 @@ coverage and the card do not read; a connected source's budget, its owner's acco
 connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
 scope and the active namespaces, one row per name, and paged in memory: live registrations
-are bounded per org. A budget or live read that fails reads null or empty with a degraded
-note and never fails the page; a failed state read fails it, since no state can be shown
+are bounded per org. A budget read that fails reads null, with a degraded note when a row
+of the page would have shown a rate; a live read that fails reads empty with a degraded
+note. Neither fails the page; a failed state read fails it, since no state can be shown
 without it.
 
 The cursor is bound to (op, org, rows) under the server's MAC, and the scope filter runs
@@ -56,11 +57,11 @@ _OP = "knowledge.source.list_org"
 _START = ("", "")
 # A page's rows and the (namespace, name) of its last when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
-# What a synced page reads at once: its sync states, its budgets (None when unread), then
-# whether the caller administers each of its namespaces.
+# What a synced page reads at once: its sync states, its budgets (the error when unread),
+# then whether the caller administers each of its namespaces.
 _PageReads = tuple[
     dict[tuple[str, str], dict[str, str]],
-    dict[str, sync_health.RateState] | None,
+    dict[str, sync_health.RateState] | Exception,
     *tuple[bool, ...],
 ]
 # Breaker states, worst first: a merged live row keeps the worst one.
@@ -111,7 +112,7 @@ async def _synced_page(
         _PageReads,
         await gather_or_cancel(
             store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows}),
-            sync_health.read_rates(org, [s for s in rows if s.source_id in rated], _OP),
+            _budgets(org, [s for s in rows if s.source_id in rated]),
             *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces),
         ),
     )
@@ -120,7 +121,13 @@ async def _synced_page(
     # state reads; any other row reads the state a read's coverage and the card show. The
     # budgets were read beside the admin checks, so another row's budget is dropped here.
     shown = {s.source_id for s in rows if s.source_id in rated and admin[s.namespace]}
-    budgets = {i: r for i, r in (rates or {}).items() if i in shown}
+    if isinstance(rates, Exception):
+        log.info("%s: upstream budgets unread: %s", _OP, error_summary(rates))
+        # Noted only when a row of the page would have shown its rate.
+        if shown:
+            degradations.partial(_OP, "rate_unread", type(rates).__name__)
+        shown, rates = set(), {}
+    budgets = {i: r for i, r in rates.items() if i in shown}
     now = utc_now()
     health = sync_health.health_rows(
         rows, states, {i: r.paused_until for i, r in budgets.items()}, now
@@ -141,13 +148,24 @@ async def _synced_page(
                 # not shown the details of (a mirrored, connected or worker one).
                 detail=str(domain.sync_shown(s, detail).get("error", "")),
                 rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
-                if rates is not None and s.source_id in shown
+                if s.source_id in shown
                 else None,
                 can_retry=admin[s.namespace],
             )
         )
     more = len(found) > size
     return out, ((rows[-1].namespace, rows[-1].name) if more else None)
+
+
+async def _budgets(
+    org: str, sources: list[domain.KnowledgeSource]
+) -> dict[str, sync_health.RateState] | Exception:
+    """`sync_health.rate_states` of `sources`, or the error it raised: whether a failed read
+    is noted waits for the admin checks it runs beside."""
+    try:
+        return await sync_health.rate_states(org, sources)
+    except Exception as e:  # noqa: BLE001 — a budget read must not fail the page; its rates read null
+        return e
 
 
 async def _live_page(

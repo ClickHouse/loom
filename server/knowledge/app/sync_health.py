@@ -82,7 +82,7 @@ async def rate_states(org: str, sources: Sequence[KnowledgeSource]) -> dict[str,
     return out
 
 
-async def read_rates(
+async def _read_rates(
     org: str, sources: Sequence[KnowledgeSource], op: str
 ) -> dict[str, RateState] | None:
     """`rate_states`, or None noted `rate_unread` on `op` when the store did not answer."""
@@ -124,7 +124,7 @@ async def rate_views(
     noted `rate_unread` on `op`: the rate reads null, never another figure."""
     if not admin or not sources:
         return {}
-    states = await read_rates(org, sources, op)
+    states = await _read_rates(org, sources, op)
     if states is None:
         return None
     now = utc_now()
@@ -170,6 +170,6 @@ async def health_of(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, S
         states = await store.read_states_of(
             org, {(s.namespace, s.name): s.source_id for s in sources}
         )
-    rates = await read_rates(org, sources, "knowledge.source.health") or {}
+    rates = await _read_rates(org, sources, "knowledge.source.health") or {}
     pauses = {source_id: rate.paused_until for source_id, rate in rates.items()}
     return health_rows(sources, states, pauses, utc_now())

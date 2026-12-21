@@ -3361,7 +3361,8 @@ A document source's row holds:
 
 A live row holds the registration's `engine`, its breaker (`closed`, `open` or
 `half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
-`<state>:<reason>`) and `org_cap`, the live legs one process runs at once for the org. A
+`<state>:<reason>`) and `org_cap`, the live legs the org may run at once across the
+deployment (`live_legs_in_flight_per_org`), of which each process takes a share. A
 registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
 last 7 days; `live.source.list` lists every registration of a namespace. A registration
 removed and added again under its name is one row, with the outcomes of both and the worse
@@ -3369,9 +3370,10 @@ breaker. No row counts the legs in flight, since each process holds its own coun
 
 A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
 Its cursor reads back only for the same org and `rows`: another org's or the other table's
-answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets or
-the live rows cannot be read, the page answers without them and `degraded` names
-`rate_unread` or `live_unread`; a failed read of the sync states fails the call.
+answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets
+cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
+page would have shown one; when the live rows cannot be read, the page holds none and
+`degraded` names `live_unread`. A failed read of the sync states fails the call.
 
 In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
 page at a time, and reads the page shown again every 30 seconds. Each row shows its last
@@ -3379,8 +3381,8 @@ error under its state, the first 120 characters with the rest behind **Show all*
 open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
 reads the namespaces they administer five at a time with `knowledge.source.list` and
 `live.source.list`, and refreshes the first five. Those lists carry each source's kind,
-last sync, last error and rate and every live source's engine, but no state, bound,
-breaker or outcomes, so those cells read "—".
+last sync, last error and rate and the engine of each live source, up to 1,000 a
+namespace, but no state, bound, breaker or outcomes, so those cells read "—".
 
 ### A recording source
 

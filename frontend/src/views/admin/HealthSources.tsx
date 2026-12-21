@@ -6,6 +6,7 @@ import {
   listKnowledgeSources,
   listLiveSources,
   listOrgSources,
+  LIVE_SOURCES_MAX,
   type LiveSourceEntry,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
@@ -99,6 +100,7 @@ interface Pages {
   stale: unknown;
   /** When the shown rows were read. */
   readAt: string;
+  /** The server answered the first read without the op. */
   absent: boolean;
   page: number;
   read: (refresh: boolean) => void;
@@ -114,6 +116,9 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
   const [stale, setStale] = useState<unknown>(null);
   const [readAt, setReadAt] = useState("");
   const [absent, setAbsent] = useState(false);
+  // Whether a read was answered: after one, a missing op is a replica of an older build
+  // during an upgrade, and reads as a failed read, not as a server without the op.
+  const served = useRef(false);
   const inFlight = useRef<AbortController | null>(null);
   const refusedRef = useRef(onRefused);
   refusedRef.current = onRefused;
@@ -131,6 +136,7 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
       listOrgSources({ org, rows, page_size: PAGE_SIZE, ...(cursor ? { cursor } : {}) }, { signal: ctl.signal })
         .then((a) => {
           if (ctl.signal.aborted) return;
+          served.current = true;
           setAnswer(a);
           setError(null);
           setStale(null);
@@ -139,7 +145,7 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
         .catch((e: unknown) => {
           if (ctl.signal.aborted) return;
           if (e instanceof ApiError && e.status === 403) refusedRef.current();
-          else if (isOpAbsent(e)) setAbsent(true);
+          else if (isOpAbsent(e) && !served.current) setAbsent(true);
           else if (refresh) setStale(e);
           else setError(e);
         });
@@ -192,7 +198,7 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
       </TableSection>
       <TableSection title="Live sources" caption={LIVE_WINDOW}>
         {liveRows.length > 0 && (
-          <p className="m-0 mb-2 text-sm">{`Each replica runs at most ${liveRows[0].org_cap} of this org's live legs at once.`}</p>
+          <p className="m-0 mb-2 text-sm">{`This org may run ${liveRows[0].org_cap} live legs at once across the deployment.`}</p>
         )}
         <StaleLine page={live} what="the live sources" />
         <LiveTable
@@ -232,6 +238,8 @@ interface NamespaceRead {
   sources: SyncedRow[];
   /** null where the server does not serve live sources. */
   live: LiveRow[] | null;
+  /** The namespace answered a full page of live sources: more may not be shown. */
+  liveCut: boolean;
   /** When they were read. */
   readAt: string;
 }
@@ -305,6 +313,7 @@ function NamespaceSources({ org }: { org: string }) {
   const liveRead = visible.map((ns) => reads[ns]?.live).filter((l) => l !== undefined);
   const liveAbsent = liveRead.length > 0 && liveRead.every((l) => l === null);
   const live = liveRead.flatMap((l) => l ?? []);
+  const liveCut = visible.filter((ns) => reads[ns]?.liveCut);
   // While namespaces are still read, a table keeps the rows read so far and says so; with
   // none yet it shows its loading rows.
   const shownOrLoading = <T,>(rows: T[]) => (pending && !rows.length ? null : rows);
@@ -354,6 +363,9 @@ function NamespaceSources({ org }: { org: string }) {
           <p className="m-0 text-sm text-text-muted">{LIVE_NOT_SERVED}</p>
         ) : (
           <>
+            {liveCut.length > 0 && (
+              <Warning text={`Only the first ${LIVE_SOURCES_MAX} live sources of ${liveCut.join(", ")} are shown.`} />
+            )}
             <LiveTable rows={shownOrLoading(live)} error={error} onRetry={() => read(visible)} empty={NS_LIVE_EMPTY} />
             {live.length > 0 && reading}
           </>
@@ -411,6 +423,7 @@ function fromNamespace(
       rate: s.rate,
     })),
     live: live?.map((r) => ({ namespace, name: r.name, engine: r.engine, breaker: null, outcomes: null })) ?? null,
+    liveCut: (live?.length ?? 0) >= LIVE_SOURCES_MAX,
   };
 }
 

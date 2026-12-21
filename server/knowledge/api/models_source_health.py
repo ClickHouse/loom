@@ -72,7 +72,8 @@ class OrgLiveRow(BaseModel):
     opened_at: datetime | None = None
     # Legs over the last 24 hours by outcome: "<state>" or "<state>:<reason>".
     outcomes_24h: dict[str, int] = Field(default_factory=dict)
-    # Live legs one process runs at once for the org, the same on every row.
+    # Live legs the org may run at once across the deployment (live_legs_in_flight_per_org),
+    # the same on every row; each process takes a share.
     org_cap: int = 0
 
 

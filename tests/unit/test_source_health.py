@@ -2,9 +2,10 @@
 row's state, last sync and bound as `sync_health.health_rows` judges them, the rate as
 `rate_view` shows it to a namespace's admins alone, the error a namespace's readers are
 shown, a page's state, budget and admin reads run at once and a read that fails the call
-stops the others, a budget or live read that fails reads null or empty with a degraded
-note, and a live page keeps one row per name in the active namespaces. The statement pages
-on (namespace, name) in one order. CH-free."""
+stops the others, a budget read that fails reads null, noted when a row would have shown a
+rate, a live read that fails reads empty with a note, and a live page keeps one row per name
+in the active namespaces. The Postgres page binds its key and the scope; the ClickHouse
+statement is pinned in `test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
 
@@ -68,6 +69,8 @@ class World:
         self.inactive: set[str] = set()
         self.auth: AuthInfo | None = None
         self.calls: dict[str, int] = {"states": 0, "rates": 0}
+        # The sources whose budgets were read.
+        self.rated: list[str] = []
         self.checking = 0
         self.overlapped = False
         # The reads of a synced page under way at once, at their most.
@@ -98,6 +101,7 @@ class World:
 
     async def rate_states(self, org: str, sources: Any) -> dict[str, RateState]:
         self.calls["rates"] += 1
+        self.rated += [s.source_id for s in sources]
         await self._read("rates")
         if isinstance(self.rates, Exception):
             raise self.rates
@@ -259,11 +263,16 @@ async def test_row_health_is_health_rows_and_its_rate_is_rate_view(world: World)
 async def test_a_connected_source_shows_no_rate_and_its_budget_is_not_read(
     world: World,
 ) -> None:
-    world.sources = [_source("a", "mine", credential_mode="connected", owner_subject="u")]
+    world.sources = [
+        _source("a", "mine", credential_mode="connected", owner_subject="u"),
+        _source("a", "shared"),
+    ]
     world.rates = {"a/mine": RateState(1.0, None, 1.0, NOW + timedelta(seconds=60), 1)}
     world.admins = {"a"}
-    [row] = (await _list()).sources
-    assert row.rate is None and row.state != "paused"
+    mine, shared = (await _list()).sources
+    assert mine.rate is None and mine.state != "paused"
+    assert shared.rate is not None
+    assert world.rated == ["a/shared"]
 
 
 async def test_a_row_the_caller_does_not_administer_shows_no_budget(world: World) -> None:
@@ -288,6 +297,18 @@ async def test_an_unread_budget_reads_null_with_a_note(world: World) -> None:
     out = await _list()
     assert [(r.rate, r.state) for r in out.sources] == [(None, "current")]
     assert degradations.current() == ["knowledge.source.list_org: rate_unread (TimeoutError)"]
+
+
+async def test_an_unread_budget_no_row_would_show_is_not_noted(world: World) -> None:
+    """The budgets are read beside the admin checks: a page of namespaces the caller does
+    not administer shows no rate, so a failed budget read leaves no note."""
+    world.sources = [_source("a", "x")]
+    world.states = {("a", "x"): _state("ok", NOW)}
+    world.rates = TimeoutError("budget store")
+    out = await _list()
+    assert [(r.rate, r.can_retry) for r in out.sources] == [(None, False)]
+    assert world.calls["rates"] == 1
+    assert degradations.current() == []
 
 
 async def test_live_rows_map_leg_states_without_in_flight(world: World) -> None:
@@ -462,33 +483,6 @@ async def test_no_scope_reads_nothing(world: World, monkeypatch: pytest.MonkeyPa
     world.sources = [_source("a", "x")]
     assert (await _list()).sources == []
     assert world.calls == {"states": 0, "rates": 0}
-
-
-class _Client:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.calls.append((sql, params))
-        return []
-
-
-async def test_the_page_statement_keeps_one_order_and_the_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(store.pg, "enabled", lambda: False)
-    client = _Client()
-    scope = OrgScopeFilter(
-        accessible=True,
-        where=" AND namespace IN {ns_list:Array(String)}",
-        params={"ns_list": ["a"]},
-    )
-    await store.org_sources_page(ORG, scope, ("a", "x"), limit=3, ch=client)  # type: ignore[arg-type]
-    [(sql, params)] = client.calls
-    assert "AND (namespace, name) > ({after_ns:String}, {after_name:String})" in sql
-    assert "ORDER BY namespace, name\nLIMIT {limit:UInt32}" in sql
-    assert "FINAL" in sql and "AND active" in sql and scope.where in sql
-    assert params == {"ns_list": ["a"], "org": ORG, "after_ns": "a", "after_name": "x", "limit": 3}
 
 
 async def test_the_postgres_page_binds_its_key_and_the_scope(
