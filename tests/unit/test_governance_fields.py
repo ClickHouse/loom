@@ -34,14 +34,19 @@ SCHEMA = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_t
 NOW = datetime(2026, 1, 1)
 
 
-def _columns(table: str) -> set[str]:
+def _column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of `table` in schemas/schema.sql, with the rest of its line."""
     m = re.search(
         rf"CREATE TABLE IF NOT EXISTS {re.escape(table)}\n\((.*?)\n\)\nENGINE", SCHEMA, re.S
     )
     assert m, f"{table} is not in schemas/schema.sql"
+    return re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+
+
+def _columns(table: str) -> set[str]:
     return {
         name
-        for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
+        for name, rest in _column_lines(table)
         if " MATERIALIZED " not in rest and " ALIAS " not in rest
     }
 
@@ -74,6 +79,28 @@ def test_every_governance_table_has_a_key_in_its_order_by() -> None:
         assert m.group(1).startswith("Replacing"), table
         order = [c.strip().strip("`") for c in m.group(2).split(",")]
         assert list(spec.names) == order, (table, order)
+
+
+# The DEFAULTs that are a column type's empty value, which an omitted column reads as anyway.
+_EMPTY_DEFAULTS = frozenset({"''", "0", "0.", "false", "[]", "map()", "NULL"})
+
+
+@pytest.mark.parametrize("table", sorted(gf.TABLE_KEYS))
+def test_a_tables_defaults_are_its_schema_defaults(table: str) -> None:
+    """Each governed or write-once column whose DEFAULT is not its type's empty value is in
+    the table's `defaults` with that value, and no other column is: the guard reads a
+    column a committed row omits as what the insert commits."""
+    compared = {f for t, f in gf.GOVERNED_FIELDS if t == table} | {
+        f for (t, f), why in gf.ORDINARY_FIELDS.items() if t == table and why == gf.WRITE_ONCE
+    }
+    schema = {
+        name: text[1:-1] if text.startswith("'") else json.loads(text)
+        for name, rest in _column_lines(table)
+        if name in compared
+        and (m := re.search(r" DEFAULT ('[^']*'|[^\s,]+)", rest))
+        and (text := m[1]) not in _EMPTY_DEFAULTS
+    }
+    assert dict(gf.TABLE_KEYS[table].defaults) == schema
 
 
 def test_an_expected_governance_table_is_classified_once_it_exists() -> None:
@@ -197,6 +224,19 @@ def test_an_ordinary_field_records_nothing() -> None:
 def test_an_unknown_field_is_unclassified() -> None:
     found = classify("loom.namespace_grants", _grant(), _grant(surprise=1))
     assert found.unclassified == ("surprise",)
+
+
+def test_a_column_the_committed_row_omits_reads_as_its_default() -> None:
+    """A grant written without its status commits the column's DEFAULT, 'active', not the
+    empty text: over a live grant it changes nothing, its role staying live, and over a
+    revoked one it is a re-grant."""
+    regrant = {k: v for k, v in _grant(version=2).items() if k != "status"}
+    found = classify("loom.namespace_grants", _grant(), regrant)
+    assert not (found.restrictive or found.widening or found.unclassified or found.unlisted)
+    revoked = _grant(status="revoked", revoked_at=NOW)
+    found = classify("loom.namespace_grants", revoked, regrant)
+    assert set(found.widening) == {"status", "revoked_at", "role"} and not found.unlisted
+    assert found.widening["status"] == {"old": "revoked", "new": "active"}
 
 
 def _namespace(**kw: Any) -> dict[str, Any]:

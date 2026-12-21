@@ -59,6 +59,8 @@ SITES = {
     "server/core/governance_fields.py::_rules": "mention",
     "server/core/governance_fields.py::unclassified_fields": "mention",
     "server/core/governance_fields.py::_carried": "mention",
+    "server/core/governance_fields.py::_column_default": "mention",
+    "server/core/governance_fields.py::_committed": "mention",
     "server/core/governance_fields.py::record_key": "mention",
     "server/core/governance_fields.py::rows_by_key": "mention",
     "server/core/pg_code_repos.py::head_values": "mention",

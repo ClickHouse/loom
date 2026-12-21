@@ -727,8 +727,15 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
     return pg.authority()
 
 
+# A lone surrogate (half a UTF-16 pair, as in a token subject) has no UTF-8 form.
+_LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
 def _dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
+    its JSON escape, as a control character is, which reads back as the same text."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 def canonical(body: Mapping[str, Any]) -> str:
@@ -783,9 +790,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
     or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
     under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(json.dumps(value, ensure_ascii=False).encode()) <= TEXT_RECORD_MAX:
+    if len(_dumps(value).encode()) <= TEXT_RECORD_MAX:
         return {key: value}
-    digest = hashlib.sha256(value.encode()).hexdigest()
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
 
 
