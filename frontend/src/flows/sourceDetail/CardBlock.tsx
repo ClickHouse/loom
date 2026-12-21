@@ -9,6 +9,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 
 export const CLOCKS_UNREAD = "Clocks could not be read.";
+export const CARD_NOT_READ = "The card could not be read.";
 
 type Clocks =
   | { kind: "loading" | "absent" }
@@ -20,8 +21,8 @@ type Clocks =
  * description, tags and authority grade from the details' card, and the clocks and the
  * quality tier from one catalogue read of the source. These are the details' only clocks.
  * A server without the card shows none of its lines, and one without the catalogue no
- * clock or tier; a failed read says so with its request id. `onEdit` (the place's
- * administrator) opens the Edit card dialog.
+ * clock or tier; a failed read says so, the clocks' with its request id. `onEdit` (the
+ * place's administrator) opens the Edit card dialog over a card that was read.
  */
 export function CardBlock({
   org,
@@ -33,7 +34,8 @@ export function CardBlock({
   org: string;
   namespace: string;
   name: string;
-  /** The details' card; undefined from a server without it. */
+  /** The details' card; undefined from a server without it, null when it could not be
+   *  read. */
   card: Partial<SourceCardSummary> | null | undefined;
   onEdit?: () => void;
 }) {
@@ -53,12 +55,13 @@ export function CardBlock({
   const read = clocks.kind === "ready" ? clocks.card : null;
   const tier = read ? wordsOf(TIER_WORDS, read.quality_tier) : null;
   const authority = card ? wordsOf(AUTHORITY_WORDS, card.authority ?? "unrated") : null;
-  const edit = onEdit && card !== undefined;
+  const edit = onEdit && card != null;
   const requestId = clocks.kind === "error" ? errorRequestId(clocks.error) : "";
-  if (!card && !read?.clocks && !tier && clocks.kind !== "error" && !edit) return null;
+  if (card === undefined && !read?.clocks && !tier && clocks.kind !== "error") return null;
   return (
     <section aria-labelledby={id} className="space-y-2">
       <SectionHeading label="Card" level={4} id={id} />
+      {card === null && <p className="text-sm text-text-muted">{CARD_NOT_READ}</p>}
       {card?.description && <p className="text-sm">{card.description}</p>}
       {!!card?.tags?.length && (
         <div className="flex flex-wrap gap-1">

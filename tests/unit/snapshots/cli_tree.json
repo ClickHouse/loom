@@ -50579,7 +50579,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable. KEY is the `key` of an `items` entry in `loom sources catalog --source NAME --json`",
+               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable. KEY is the `key` of an `items` entry in `loom sources catalog --source NAME --json`.",
                "metavar": "KEY=TEXT"
               },
               {

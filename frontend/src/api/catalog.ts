@@ -11,11 +11,19 @@
 import { post } from "../api";
 import type { Identity } from "../api";
 import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
+import type { CoverageLeg } from "./skills";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
 /** The most pages one read follows: a longer catalogue is listed with `loom sources catalog`. */
 export const CATALOG_MAX_PAGES = 20; // not a setting: the default reply budget reads a namespace in one page
+
+/** The words after a reader's own lead for a read the server answered without the stored
+ *  card: a blank card in its place would have a save replace the stored lists. */
+export const CARD_UNREAD = "Try again.";
+
+// The coverage reasons of a catalogue read that left a document set's card unread.
+const SET_CARD_UNREAD = new Set(["cards_unread", "sets_unread"]);
 
 export interface WordView {
   declared: boolean;
@@ -204,6 +212,9 @@ export interface KnowledgeCatalogOutput {
   /** One line a source whose items are not listed one by one: `<namespace>/<name>: …`. */
   summary: string[];
   next: { arguments: Record<string, unknown> } | null;
+  /** What the read covered: its `catalog` leg names the first reason a part was left
+   *  unread, such as the cards (`cards_unread`). */
+  coverage?: { legs?: CoverageLeg[] } | null;
   ignored_args?: string[] | null;
 }
 
@@ -256,7 +267,8 @@ export async function readSourceItems(
 
 /** The card of a repository's document set (`repo:<id>`) in the namespace its documents
  *  go to, for the repository's documents form; null while the catalogue lists no such set,
- *  which it does once the set's documents are counted. */
+ *  which it does once the set's documents are counted. Throws CARD_UNREAD when the read
+ *  left the sets or their cards unread: the server then sends a blank card or none. */
 export async function readRepositorySetCard(
   scope: Scope,
   tag: string,
@@ -266,6 +278,8 @@ export async function readRepositorySetCard(
     { org: scope.org, namespace: scope.namespace, kinds: ["repository"], fields: ["items"], include_items: false },
     opts.signal,
   );
+  if (read.pages.some((p) => p.coverage?.legs?.some((leg) => SET_CARD_UNREAD.has(leg.reason ?? ""))))
+    throw new Error(CARD_UNREAD);
   return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 

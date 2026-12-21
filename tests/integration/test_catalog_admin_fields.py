@@ -9,7 +9,6 @@ in `loom sources catalog --json`."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -20,27 +19,14 @@ import pytest
 from loom import cli_catalog
 
 from tests.integration import _mirrored_copy
-from tests.integration._catalog import PRIVATE_KEY, PRIVATE_NAME, post, private_channel
+from tests.integration._catalog import PRIVATE_KEY, PRIVATE_NAME, person, post, private_channel
 from tests.integration._catalog import served as served  # the fixture
+from tests.integration._cli_in_process import answer_here, run_cli
 from tests.integration._resources import unique_org
 
 DESCRIPTION = "Holds the support team's chat. Dates are when a thread was updated."
 # A priced embedding model, so the mirrored turn's embedding has a price.
 EMBED_MODEL, EMBED_TOKENS = "text-embedding-3-small", 1_000_000
-
-
-def _person(org: str, ns: str, subject: str, role: str) -> str:
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject,
-        org,
-        [ns],
-        [role],
-        ttl_seconds=600,
-        is_service_account=False,
-        session_id=str(uuid.uuid4()),
-    )
 
 
 async def _shared_source(org: str, ns: str) -> str:
@@ -137,40 +123,20 @@ async def _printed(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> list[dict[str, Any]]:
-    """The answers `loom sources catalog <argv> --json` prints for `bearer`; a non-zero exit
-    fails. The command runs in a thread on its own event loop, and each request it sends is
-    answered by the in-process server on this loop."""
+    """The answers `loom sources catalog <argv> --json` prints for `bearer`, each request
+    answered by the in-process server; a non-zero exit fails."""
     import httpx
-    from loom import cli
 
-    loop = asyncio.get_running_loop()
-    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
-    monkeypatch.setenv("LOOM_API_KEY", bearer)
-    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
-    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        sent = served.request(
+    async def answer(request: httpx.Request) -> httpx.Response:
+        r = await served.request(
             request.method, request.url.path, content=request.content, headers=request.headers
         )
-        r = asyncio.run_coroutine_threadsafe(sent, loop).result(timeout=60)
         return httpx.Response(r.status_code, content=r.content, headers=r.headers)
 
-    real_client = httpx.AsyncClient
-
-    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(answer)
-        kwargs.pop("http2", None)
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
-    capsys.readouterr()
-    code = await asyncio.to_thread(cli.main, ["sources", "catalog", *argv, "--json"], "loom")
-    printed = capsys.readouterr()
-    assert code == 0, printed.err[:500]
-    return list(json.loads(printed.out))
+    answer_here(answer, monkeypatch, tmp_path, token=bearer)
+    code, out, err = await run_cli(["sources", "catalog", *argv, "--json"], capsys)
+    assert code == 0, err[:500]
+    return list(json.loads(out))
 
 
 # Fails when a viewer is sent a spend, rate or lint part, or its `lint` is not named
@@ -183,12 +149,12 @@ async def test_a_viewer_reads_no_admin_part_and_a_namespace_admin_reads_all_thre
     await _booked(org, ns, source_id, 0.1, operation="knowledge.source.worker.put")
     body = {"org": org, "namespace": ns, "lint": True}
 
-    viewer = await _cards(served, _person(org, ns, "viewer-v", "viewer"), body)
+    viewer = await _cards(served, person(org, ns, "viewer-v", "viewer"), body)
     [card] = viewer["sources"]
     assert (card["cost_30d"], card["rate"], card["card_lint"]) == (None, None, None)
     assert viewer["ignored_args"] == ["lint"]
 
-    admin = await _cards(served, _person(org, ns, "admin-a", "admin"), body)
+    admin = await _cards(served, person(org, ns, "admin-a", "admin"), body)
     [card] = admin["sources"]
     assert card["cost_30d"] == {
         "embedding_usd": 0.1,
@@ -199,7 +165,7 @@ async def test_a_viewer_reads_no_admin_part_and_a_namespace_admin_reads_all_thre
     assert card["rate"] is not None and isinstance(card["card_lint"], list)
     assert admin.get("ignored_args") is None
     # A card asked without the spend reads no ledger and answers none.
-    alone = await _cards(served, _person(org, ns, "admin-a", "admin"), {**body, "fields": ["rate"]})
+    alone = await _cards(served, person(org, ns, "admin-a", "admin"), {**body, "fields": ["rate"]})
     assert alone["sources"][0]["cost_30d"] is None
 
 
@@ -239,13 +205,13 @@ async def test_the_spend_sums_the_rows_booked_to_each_source_and_a_mirrors_for_a
     body = {"org": org, "namespace": ns, "fields": ["cost_30d"]}
 
     with own_write_reads():
-        admin = _named(await _cards(served, _person(org, ns, "admin-a", "admin"), body))
+        admin = _named(await _cards(served, person(org, ns, "admin-a", "admin"), body))
         platform = _named(
             await _cards(
                 served, mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"]), body
             )
         )
-        viewer = _named(await _cards(served, _person(org, ns, "m", "viewer"), body))
+        viewer = _named(await _cards(served, person(org, ns, "m", "viewer"), body))
 
     spend = admin["chat"]["cost_30d"]
     assert spend["embedding_usd"] == pytest.approx(0.4)
@@ -288,10 +254,10 @@ async def test_a_viewer_the_mirror_does_not_admit_finds_no_trace_of_its_private_
         "include_items": True,
     }
     # The member the mirror's lists admit reads the channel and its count.
-    [card] = (await _cards(served, _person(org, ns, member, "viewer"), body))["sources"]
+    [card] = (await _cards(served, person(org, ns, member, "viewer"), body))["sources"]
     assert [(item["key"], item["documents"]) for item in card["items"]] == [(PRIVATE_KEY, 4)]
 
-    viewer = _person(org, ns, "viewer-n", "viewer")
+    viewer = person(org, ns, "viewer-n", "viewer")
     http = await _cards(served, viewer, body)
     argv = ["--org", org, "--namespace", ns, "--source", "private"]
     [printed] = await _printed(served, viewer, argv, monkeypatch, tmp_path, capsys)

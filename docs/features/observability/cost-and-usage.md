@@ -139,11 +139,12 @@ bench by label.
   the row's `error_code`; one that raised, with the exception's name. Mining books
   to the source too: one `worker.knowledge_source_sync` row for each document whose
   mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source. `source_name` is the registry's name for the source, a
-  removed source's included, or `''` when the registry no longer holds the id (its
-  namespace was erased, or a newer source took its name), never held it, or the source
-  lives in a namespace the summary does not read. A row of no source reads `source`
-  `''`. Rows written before a build that records the source read `''`.
+  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
+  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the source, a removed source's included, or `''` when the registry no longer holds the
+  id (its namespace was erased, or a newer source took its name), never held it, or the
+  source lives in a namespace the summary does not read. A row of no source reads
+  `source` `''`. Rows written before a build that records the source read `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.
@@ -225,8 +226,9 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`) and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) once a document of it spent. A mining leg that
+  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
+  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
   spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry an empty `log_comment`) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and

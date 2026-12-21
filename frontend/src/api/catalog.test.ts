@@ -4,9 +4,11 @@
 // check; and each read sends the body its view needs and follows `next.cursor`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CARD_UNREAD,
   CATALOG_MAX_PAGES,
   readCardClocks,
   readCatalog,
+  readRepositorySetCard,
   readSourceItems,
   type CatalogCard,
   type KnowledgeCatalogOutput,
@@ -104,5 +106,39 @@ describe("one source's reads", () => {
       { org: "acme", namespace: "eng", sources: ["private-chat"], fields: ["clocks", "mode"], include_items: false },
     ]);
     expect(await readCardClocks(SCOPE, "gone")).toBeNull();
+  });
+});
+
+describe("readRepositorySetCard", () => {
+  const unread = (reason: string): KnowledgeCatalogOutput => ({
+    ...ADMIN,
+    repository_sets: [{ ...ADMIN.repository_sets[0], description: null, tags: [] }],
+    coverage: { legs: [{ leg: "catalog", state: "partial", reason, namespaces: ["eng"] }] },
+  });
+
+  // Fails when the form's read lists sources, or a set the catalogue does not list is not
+  // null.
+  it("reads the set's card, null for a set not listed", async () => {
+    answer = () => ADMIN;
+    expect((await readRepositorySetCard(SCOPE, "repo:acme-docs"))?.description).toBe(
+      "The design notes of the acme repository.",
+    );
+    expect(sent()).toEqual([
+      { org: "acme", namespace: "eng", kinds: ["repository"], fields: ["items"], include_items: false },
+    ]);
+    expect(await readRepositorySetCard(SCOPE, "repo:gone")).toBeNull();
+  });
+
+  // Fails when a read that left the cards or the sets unread hands the form a blank card,
+  // or none, as the stored one (a save of the tags would replace the stored tags), or a
+  // set not counted yet reads as a failure.
+  it("throws when the read left the sets or their cards unread", async () => {
+    for (const reason of ["cards_unread", "sets_unread"]) {
+      answer = () => unread(reason);
+      await expect(readRepositorySetCard(SCOPE, "repo:acme-docs"), reason).rejects.toThrow(CARD_UNREAD);
+    }
+    // Sets not counted yet: the set is not listed yet, which is no failed read.
+    answer = () => ({ ...unread("sets_pending"), repository_sets: [] });
+    expect(await readRepositorySetCard(SCOPE, "repo:acme-docs")).toBeNull();
   });
 });

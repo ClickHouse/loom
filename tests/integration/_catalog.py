@@ -1,6 +1,6 @@
 """`knowledge.catalog` in integration tests: the real operations over HTTP and MCP in this
-process, a mirrored source's private channel, whether a namespace's document sets are
-still being counted, and the wait for them.
+process, a person's token, a mirrored source's private channel, whether a namespace's
+document sets are still being counted, and the wait for them.
 
 A namespace's first catalogue read starts the count of its document sets in the
 background and answers at once with the `catalog` leg `partial` (`sets_pending`); a read
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -87,6 +88,21 @@ async def mcp(client: Any, bearer: str, tool: str, arguments: dict[str, Any], qu
     result = r.json()["result"]
     assert result["isError"] is False, str(result)[:500]
     return dict(result["structuredContent"])
+
+
+def person(org: str, ns: str, subject: str, role: str) -> str:
+    """A person's token (no service account) for `role` on `ns`."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject,
+        org,
+        [ns],
+        [role],
+        ttl_seconds=600,
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
 
 
 async def private_channel(org: str, ns: str, member: str) -> _mirrored_copy.MirroredCopy:

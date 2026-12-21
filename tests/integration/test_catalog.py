@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.catalog import standing_body
-from tests.integration._catalog import counted, post, private_channel
+from tests.integration._catalog import counted, person, post, private_channel
 from tests.integration._catalog import served as served  # the fixture
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
@@ -307,20 +307,6 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
     ]
 
 
-def _person(org: str, ns: str, subject: str, role: str) -> str:
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject,
-        org,
-        [ns],
-        [role],
-        ttl_seconds=600,
-        is_service_account=False,
-        session_id=str(uuid.uuid4()),
-    )
-
-
 async def _card(client: Any, bearer: str, org: str, ns: str) -> dict[str, Any]:
     r = await client.post(
         "/v1/knowledge.catalog",
@@ -340,12 +326,12 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
     member = f"member-{uuid.uuid4().hex[:6]}"
     await private_channel(org, ns, member)
 
-    m = await _card(served, _person(org, ns, member, "viewer"), org, ns)
+    m = await _card(served, person(org, ns, member, "viewer"), org, ns)
     [item] = m["items"]
     assert (item["name"], item["visibility"], item["documents"]) == ("plans", "full", 4)
     assert m["documents"] == 4
 
-    a = await _card(served, _person(org, ns, "admin-a", "admin"), org, ns)
+    a = await _card(served, person(org, ns, "admin-a", "admin"), org, ns)
     [item] = a["items"]
     assert item["visibility"] == "name_only"
     assert (item["confirmation"], item["follow_state"], item["listing_state"]) == (
@@ -363,7 +349,7 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
     assert p["items"][0]["documents"] == 13 and p["documents"] == 13
     assert p["clocks"]["deletion"]["at"] is not None
 
-    n = await _card(served, _person(org, ns, "viewer-n", "viewer"), org, ns)
+    n = await _card(served, person(org, ns, "viewer-n", "viewer"), org, ns)
     assert n["items"] == [] and n["documents"] == 0
     assert n["clocks"]["deletion"] is None and n["clocks"]["permissions"] is None
 
@@ -380,5 +366,5 @@ async def test_a_stale_listing_hides_the_item_from_its_member(
     later = datetime.now(UTC) + timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 60)
     monkeypatch.setattr(source_access, "now", lambda: later)
 
-    m = await _card(served, _person(org, ns, member, "viewer"), org, ns)
+    m = await _card(served, person(org, ns, member, "viewer"), org, ns)
     assert m["items"] == [] and m["documents"] is None

@@ -2,12 +2,15 @@
 // person administers are offered, the link rules and path facets are sent as typed, a
 // collection the person did not change is never sent, and the card says while documents
 // still leave a collection or the collection takes none. The document set's description
-// and tags: read when opened, sent only when changed, a refusal's findings listed, and a
-// field an older server ignored named.
+// and tags: read when opened, sent only when changed, a refusal's findings listed, a
+// field an older server ignored named, and no field offered over a read that left the
+// cards unread.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import type { CodeRepoDocuments, CollectionEntry } from "../api";
+import type { KnowledgeCatalogOutput } from "../api/catalog";
+import fixture from "../api/catalog.fixture.json";
 import { ApiError } from "../lib/errors";
 import { RepoMarkdownDocuments, SET_CARD_OPEN } from "./RepoMarkdownDocuments";
 
@@ -69,6 +72,7 @@ const items = () => [...document.querySelectorAll<HTMLElement>("[cui-select-item
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("RepoMarkdownDocuments — where the documents go", () => {
@@ -292,5 +296,29 @@ describe("RepoMarkdownDocuments — the document set's card", () => {
     await userEvent.click(within(section()).getByRole("button", { name: SET_CARD_OPEN }));
     expect(await within(section()).findByText("request id req-set-card")).toBeInTheDocument();
     expect(within(section()).queryByLabelText("Description")).toBeNull();
+  });
+
+  // Fails when a read that left the set's cards unread offers the fields: the server sends
+  // the set with a blank card then, and a tag typed there would replace the stored tags.
+  it("offers no field when the read left the cards unread", async () => {
+    const actual = await vi.importActual<typeof import("../api/catalog")>("../api/catalog");
+    catalog.readRepositorySetCard.mockImplementationOnce(actual.readRepositorySetCard);
+    const page: KnowledgeCatalogOutput = {
+      ...fixture.admin,
+      repository_sets: [{ ...fixture.admin.repository_sets[0], name: "repo:r-1", description: null, tags: [] }],
+      coverage: { legs: [{ leg: "catalog", state: "partial", reason: "cards_unread", namespaces: [TRUNK] }] },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(page)),
+    );
+    api.listCollections.mockResolvedValue({ collections: [], next_cursor: null });
+    const { section } = mount(ON);
+    await userEvent.click(within(section()).getByRole("button", { name: SET_CARD_OPEN }));
+    expect(
+      await within(section()).findByText("The document set's card could not be read. Try again."),
+    ).toBeInTheDocument();
+    expect(within(section()).queryByLabelText("Description")).toBeNull();
+    expect(within(section()).queryByLabelText("Tags")).toBeNull();
   });
 });

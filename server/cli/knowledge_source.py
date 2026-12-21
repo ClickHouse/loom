@@ -971,7 +971,7 @@ def _carding(p: argparse.ArgumentParser) -> None:
         metavar="KEY=TEXT",
         help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
         "repeatable. KEY is the `key` of an `items` entry in "
-        "`loom sources catalog --source NAME --json`",
+        "`loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--item-tag",

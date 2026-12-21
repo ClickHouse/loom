@@ -56,8 +56,10 @@ export interface CardDraft {
   item_tags: Record<string, string>;
 }
 
-/** The stored card of an inspect answer; an absent card reads as an empty one. */
-export function storedCard(card: Partial<SourceCardSummary> | null | undefined): StoredCard {
+/** The stored card of an inspect answer; the card a server without it leaves out reads
+ *  as an empty one. A card the server could not read (null) is no stored card: the caller
+ *  refuses it. */
+export function storedCard(card: Partial<SourceCardSummary> | undefined): StoredCard {
   return {
     description: card?.description ?? "",
     tags: card?.tags ?? [],

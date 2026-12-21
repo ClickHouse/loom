@@ -3,7 +3,7 @@
 // tier from one catalogue read of the source, the details' only clocks. The read asks for
 // the clocks and the mode alone; a server without the card or the catalogue shows none of
 // their lines, and a failed read says so with its request id. Edit card… is the place's
-// administrator's.
+// administrator's, over a card that was read.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeCatalogOutput } from "../../api/catalog";
@@ -13,7 +13,7 @@ import { axeViolations } from "../../test/axe";
 import { useStore } from "../../lib/state";
 import { renderAsRoles, ROLE_NAMESPACE } from "../../test/renderAsRoles";
 import { cleanup, render, screen } from "../../test/rtl";
-import { CLOCKS_UNREAD } from "./CardBlock";
+import { CARD_NOT_READ, CLOCKS_UNREAD } from "./CardBlock";
 import { Overview } from "./Overview";
 import { detailView } from "./view";
 
@@ -156,6 +156,15 @@ describe("the Overview's card", () => {
     expect(screen.queryByRole("heading", { name: "Card" })).toBeNull();
     expect(screen.queryByText(/^Content:/)).toBeNull();
     expect(screen.queryByText(CLOCKS_UNREAD)).toBeNull();
+  });
+
+  // Fails when a card the server could not read is not said to be unread, or offers Edit
+  // card…, whose blank card would replace the stored lists on save.
+  it("says the card could not be read and offers no Edit card…", async () => {
+    render(overview({ ...DETAIL, card: null }, vi.fn()));
+    expect(await screen.findByText(CARD_NOT_READ)).toBeInTheDocument();
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(screen.queryByRole("button", { name: "Edit card…" })).toBeNull();
   });
 
   // Fails when a failed read hides its request id, or takes the card's other lines with it.

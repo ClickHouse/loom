@@ -2,8 +2,9 @@
 // nothing saved; only the changed fields sent, in one request; the examples checked as a
 // JSON list; the archive saved with the card; the item rows from the card's own items,
 // paged and filtered, each filled from the stored card, with a tag input on a taggable
-// item alone; advice shown before the dialog closes; and a server a release behind that
-// ignores a field named, with the draft kept.
+// item alone; advice shown before the dialog closes; a server a release behind that
+// ignores a field named, with the draft kept; and a card the server could not read
+// offered as no field.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogItem } from "../api/catalog";
@@ -205,6 +206,19 @@ describe("SourceCardDialog", () => {
     await save();
     await waitFor(() => expect(sentChanges()).toEqual([{ item_descriptions: { "channel:C002": "" } }]));
     expect(await axeViolations(view.baseElement)).toEqual([]);
+  });
+
+  // Fails when a card the server could not read opens as a blank one, whose save of the
+  // tags would replace the stored tags, or offers Save.
+  it("offers no field over a card the server could not read", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, card: null });
+    render(<SourceCardDialog org="acme" namespace="team" name="chat" onClose={onClose} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit card: chat" }, WAIT);
+    expect(await within(dialog).findByRole("alert", {}, WAIT)).toHaveTextContent("Couldn't load the card. Try again.");
+    expect(within(dialog).queryByLabelText("Description")).toBeNull();
+    expect(within(dialog).queryByLabelText("Tags")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(api.updateKnowledgeSource).not.toHaveBeenCalled();
   });
 
   // Fails when a failed item read hides its request id, leaves the rows editable, or takes

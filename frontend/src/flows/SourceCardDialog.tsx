@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { readSourceItems, type CardLintFinding, type CatalogItem } from "../api/catalog";
+import { CARD_UNREAD, readSourceItems, type CardLintFinding, type CatalogItem } from "../api/catalog";
 import { inspectKnowledgeSource, updateKnowledgeSource } from "../api/knowledgeSources";
 import { Alert, Chip, ChoiceGroup, Loading, SectionHeading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -49,7 +49,7 @@ const AUTHORITY_OPTIONS = Object.entries(AUTHORITY_WORDS).map(([value, w]) => ({
  * authority grade, the examples, the archive and each item's description and tags (tags on
  * a taggable item type only). The stored card is read with the source's details and the
  * item rows from the card's items, side by side; a failed item read leaves the other
- * fields editable. Save sends only the changed fields, in one card change. A refusing
+ * fields editable, and a card the server could not read offers no field. Save sends only the changed fields, in one card change. A refusing
  * finding is shown under the server's words and nothing is saved; advice is shown before
  * the dialog closes. A server a release behind that ignores a field names it, and the
  * draft stays.
@@ -85,6 +85,12 @@ export function SourceCardDialog({
       inspectKnowledgeSource({ org, namespace }, name, { signal }).then(
         (detail) => {
           if (!live()) return;
+          // null: the server could not read the card. A blank card in its place would have
+          // a save of a list field replace the stored list.
+          if (detail.card === null) {
+            setReadError(new Error(CARD_UNREAD));
+            return;
+          }
           const card = storedCard(detail.card);
           setStored(card);
           setDraft(draftOf(card));
