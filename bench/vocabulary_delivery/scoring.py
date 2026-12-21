@@ -508,6 +508,32 @@ def gate_oversized(events: Sequence[Event]) -> Gate:
     )
 
 
+def gate_requests(events: Sequence[Event], failure_limit: float) -> Gate:
+    """No arm with a larger share of failed events than `failure_limit`. The other gates
+    read only the events that came back, so without this one a run whose requests mostly
+    failed would pass on the rest. A failed session start marks each event of its
+    session, so it counts here too."""
+    receipts = []
+    shares = {}
+    for arm in ARMS:
+        rows = [e for e in events if e.arm == arm]
+        if not rows:
+            continue
+        failed = [e for e in rows if e.error]
+        shares[arm] = f"{len(failed)}/{len(rows)}"
+        if len(failed) > failure_limit * len(rows):
+            receipts.append(
+                f"{arm}: {len(failed)} of {len(rows)} events failed, first "
+                f"{failed[0].label}: {failed[0].error}"
+            )
+    return Gate(
+        "request errors",
+        bool(events) and not receipts,
+        f"failed events per arm {shares}, at most {failure_limit:g} of an arm's events",
+        tuple(receipts),
+    )
+
+
 def gate_cost(cost: HookCost | None) -> Gate:
     if cost is None:
         return Gate("hook cost", False, "not measured", ("the driver gave no figures",))
@@ -623,9 +649,11 @@ def gates(
     cost: HookCost | None,
     questions: Mapping[str, Question],
     entries: Mapping[str, Entry],
+    failure_limit: float,
     drift: Sequence[DriftStep] | None = None,
 ) -> list[Gate]:
     out = [
+        gate_requests(events, failure_limit),
         gate_pack(pairs),
         gate_plugin(events),
         gate_index(sessions),

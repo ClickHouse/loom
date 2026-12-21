@@ -93,9 +93,10 @@ def run(
     index: Callable[[], None] | None = None,
 ) -> list[DriftStep]:
     """Every case's steps, each read after the worker's pass over its commit. A step that
-    fails, a wait that times out included, is recorded with its error. A fixture edit
-    that does not apply is recorded the same way and ends the lane: the edits after it
-    were written against the tree it makes."""
+    fails is recorded with its error. Two failures also end the lane: a fixture edit that
+    does not apply, since the edits after it were written against the tree it makes, and
+    a wait that times out, since a refs worker that checked nothing in its wait (one that
+    is off, say) would make every later step wait out its own."""
     index = index or (lambda: backfill(loom.org, code_namespace))
     out = []
     registered = ""
@@ -111,8 +112,9 @@ def run(
                 confirm(loom, namespace, name)
             out.append(_step(loom, step, repo, namespace, code_namespace, index))
             print(f"drift {step.case}: {out[-1].state} ({step.expect} expected)", file=sys.stderr)
-        except FixtureError as e:
+        except (FixtureError, TimeoutError) as e:
             out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))
+            print(f"drift lane stopped at {step.case}: {e}", file=sys.stderr)
             break
         except Exception as e:  # noqa: BLE001 — a step that fails is counted, not fatal
             out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))
