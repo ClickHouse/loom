@@ -9405,6 +9405,11 @@ fn erasure_speaker_preview() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.speaker_preview:unchecked_namespaces"
     );
+    assert_eq!(
+        encoded["search_forms"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:search_forms"
+    );
 }
 #[test]
 fn erasure_suppressions_list() {

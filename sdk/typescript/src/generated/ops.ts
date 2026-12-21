@@ -5763,14 +5763,18 @@ export interface SpeakerIdentifiersInput {
   slack_user_ids?: string[];
   /** Names exactly as transcripts show them; a name can match other people of the same name. */
   speaker_names?: string[];
+  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it (github:octo), at most 20. Default []. */
+  upstream_ids?: string[];
+  /** Slack member ids the preview found from an email that are not this person's, such as another member's account under a reused email: they match no document, thou */
+  left_out_slack_user_ids?: string[];
 }
 
 export interface ErasureSpeakerPreviewInput {
   reply_chars?: number | null;
   org: string;
-  /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. */
+  /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings, chats or the person's change history (org admin) and lists the rest  */
   namespaces: string[];
-  /** The person to look for: at least one email, Slack member id or name, at most 20 of each. */
+  /** The person to look for: at least one email, Slack member id, name or upstream id, at most 20 of each kind. */
   identifiers: SpeakerIdentifiersInput;
   /** Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. Default {}. */
   selection?: Record<string, Record<string, string[]>>;
@@ -5794,6 +5798,10 @@ export interface SpeakerPreviewNamespace {
   decisions_outside_scope?: number;
   mentions: number;
   changes: string[];
+  matched_ids?: SpeakerMatchedId[];
+  code_rows?: SpeakerCodeRow[];
+  code_rows_more?: number;
+  mirrors?: SpeakerMirrorLine[];
 }
 
 export interface SpeakerPreviewDocument {
@@ -5813,12 +5821,13 @@ export interface SpeakerPreviewDocument {
   hold_ids?: string[];
   deleted?: boolean;
   deleted_at?: string | null;
+  role?: "authored" | "commented" | "spoke" | "participant";
 }
 
 export interface SpeakerUnchecked {
   source_name: string;
   documents?: number | null;
-  reason: "no_participant_emails" | "no_participants_stored" | "slack_email_scope_missing" | "slack_unreachable" | "names_only" | "mirrored_source";
+  reason: "no_participant_emails" | "no_participants_stored" | "slack_email_scope_missing" | "slack_unreachable" | "names_only" | "directory_unreadable" | "no_author_ids" | "edits_unattributed";
   hint: string;
 }
 
@@ -5868,6 +5877,29 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+export interface SpeakerMatchedId {
+  kind: string;
+  id: string;
+  id_sha256: string;
+  step: "email" | "slack_id" | "supplied";
+  display_names?: string[];
+  current_name?: string;
+  no_display_name?: boolean;
+}
+
+export interface SpeakerCodeRow {
+  repository: string;
+  number: number;
+  row_kind: "change" | "review_comment" | "issue" | "read_back";
+  time?: string | null;
+}
+
+export interface SpeakerMirrorLine {
+  code: string;
+  sources: string[];
+  count?: number | null;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   namespaces: SpeakerPreviewNamespace[];
   preview_id: string;
@@ -5876,6 +5908,7 @@ export interface ErasureSpeakerPreviewOutput {
   as_of: string; // date-time
   truncated?: boolean;
   unchecked_namespaces?: string[];
+  search_forms?: string[];
 }
 
 export interface ErasureStatusInput {

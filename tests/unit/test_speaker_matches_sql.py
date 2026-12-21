@@ -2,11 +2,13 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included. Skips without the `clickhouse` binary."""
+map of a head, unmerged versions included, and S8's ids stored beside an email. Skips
+without the `clickhouse` binary."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 import pytest
@@ -376,3 +378,128 @@ def test_s6v_finds_nothing_while_the_naming_version_is_the_head() -> None:
     """A rewrite whose publication is still owed: ClickHouse's head names her."""
     setup = [_map("eng", "zoom://a", 1, 1, [_ANA]), _doc("eng", "zoom://a", 1)]
     assert _s6v(setup) == []
+
+
+def _people_map(
+    ns: str,
+    uri: str,
+    item_type: str,
+    keys: list[str],
+    people: list[dict[str, Any]],
+    *,
+    revision: int = 1,
+) -> str:
+    """A map with no turns whose participants are `people`, keyed by `keys`."""
+    return (
+        "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
+        "item_type, time_precision, speaker_keys, participants, version) VALUES ('acme', "
+        f"'{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', {keys!r}, "
+        f"{json.dumps(people)!r}, 1)"
+    )
+
+
+def test_s8_answers_the_member_ids_chat_maps_store_beside_an_email_per_namespace() -> None:
+    ana = {"name": "Ana", "email": "Ana@Acme.com", "store_id": "U07"}
+    keyed = {"name": "Ana", "email": "ana@acme.com", "store_id": "W09", "store_kind": "slack"}
+    other = {"name": "Ben", "email": "ben@acme.com", "store_id": "U99"}
+    rows = _rows(
+        [
+            # A chat thread written before its builder named the kind.
+            _people_map("eng", "slack://1", "slack_thread", ["email:ana@acme.com"], [ana, other]),
+            _people_map("ops", "slack://1", "slack_channel_day", ["email:ana@acme.com"], [keyed]),
+            # A map that does not name the email is not read.
+            _people_map("eng", "slack://2", "slack_thread", ["email:ben@acme.com"], [other]),
+            # A map of another item type is not expanded, whatever its participants store.
+            _people_map("eng", "issue://1", "issue_thread", ["email:ana@acme.com"], [ana]),
+            # A participant with no id answers nothing.
+            _people_map(
+                "eng",
+                "slack://3",
+                "slack_thread",
+                ["email:ana@acme.com"],
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": ""}],
+            ),
+        ],
+        sm.STORED_IDS,
+        _s8_params(["eng", "ops"], limit_by=10),
+    )
+    assert [(r["namespace"], r["id"], r["email"]) for r in rows] == [
+        ("eng", "U07", "ana@acme.com"),
+        ("ops", "W09", "ana@acme.com"),
+    ]
+
+
+def _s8_params(namespaces: list[str], *, limit_by: int) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "nss": namespaces,
+        "chat_items": ["slack_channel_day", "slack_thread"],
+        "keys": ["email:ana@acme.com"],
+        "emails": ["ana@acme.com"],
+        "limit_by": limit_by,
+    }
+
+
+def test_s8_bounds_each_namespace_on_its_own() -> None:
+    """Fails when a namespace with many ids takes the rows of the namespaces after it."""
+    busy = [
+        _people_map(
+            "a",
+            f"slack://{i}",
+            "slack_thread",
+            ["email:ana@acme.com"],
+            [{"name": "Ana", "email": "ana@acme.com", "store_id": f"U{i:02d}"}],
+        )
+        for i in range(5)
+    ]
+    quiet = _people_map(
+        "b",
+        "slack://1",
+        "slack_thread",
+        ["email:ana@acme.com"],
+        [{"name": "Ana", "email": "ana@acme.com", "store_id": "U07"}],
+    )
+    rows = _rows([*busy, quiet], sm.STORED_IDS, _s8_params(["a", "b"], limit_by=3))
+    assert [(r["namespace"], r["id"]) for r in rows] == [
+        ("a", "U00"),
+        ("a", "U01"),
+        ("a", "U02"),
+        ("b", "U07"),
+    ]
+
+
+def test_s8_reads_each_map_at_its_latest_revision_naming_the_email() -> None:
+    """Fails when every revision of a channel day the sync rewrote is parsed, or when a
+    revision after the last one naming the email hides the ids stored beside it."""
+    keys = ["email:ana@acme.com"]
+    rows = _rows(
+        [
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                keys,
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U01"}],
+            ),
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                keys,
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U02"}],
+                revision=2,
+            ),
+            # Revision 3 no longer names the email: revision 2 is the one read.
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                ["email:ben@acme.com"],
+                [{"name": "Ben", "email": "ben@acme.com", "store_id": "U99"}],
+                revision=3,
+            ),
+        ],
+        sm.STORED_IDS,
+        _s8_params(["eng"], limit_by=10),
+    )
+    assert [(r["namespace"], r["id"]) for r in rows] == [("eng", "U02")]

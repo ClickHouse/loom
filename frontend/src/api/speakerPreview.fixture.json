@@ -41,7 +41,8 @@
               "on_hold": false,
               "hold_ids": [],
               "deleted": false,
-              "deleted_at": null
+              "deleted_at": null,
+              "role": "spoke"
             },
             {
               "source_uri": "zoom://eng/2",
@@ -59,7 +60,8 @@
               "on_hold": false,
               "hold_ids": [],
               "deleted": false,
-              "deleted_at": null
+              "deleted_at": null,
+              "role": "spoke"
             },
             {
               "source_uri": "zoom://eng/3",
@@ -77,7 +79,8 @@
               "on_hold": false,
               "hold_ids": [],
               "deleted": false,
-              "deleted_at": null
+              "deleted_at": null,
+              "role": "spoke"
             }
           ],
           "documents_more": 0,
@@ -111,7 +114,11 @@
           "decisions_naming": [],
           "decisions_outside_scope": 0,
           "mentions": 0,
-          "changes": []
+          "changes": [],
+          "matched_ids": [],
+          "code_rows": [],
+          "code_rows_more": 0,
+          "mirrors": []
         },
         {
           "namespace": "support",
@@ -132,7 +139,27 @@
               "on_hold": false,
               "hold_ids": [],
               "deleted": false,
-              "deleted_at": null
+              "deleted_at": null,
+              "role": "spoke"
+            },
+            {
+              "source_uri": "mail://thread/41",
+              "title": "Export drops the last row",
+              "item_time": "2026-10-03T09:00:00",
+              "item_type": "email_thread",
+              "source_name": "Mail",
+              "revision": 2,
+              "matched_names": ["Ana Ruiz"],
+              "selected_names": ["Ana Ruiz"],
+              "match_basis": "email",
+              "turns": 1,
+              "turn_sha256s": ["5d1f3c0a9b7e6d4c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c"],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null,
+              "role": "commented"
             }
           ],
           "documents_more": 0,
@@ -153,15 +180,52 @@
           "decisions_naming": [],
           "decisions_outside_scope": 0,
           "mentions": 0,
-          "changes": []
+          "changes": [],
+          "matched_ids": [
+            {
+              "kind": "github",
+              "id": "octo-ana",
+              "id_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+              "step": "supplied",
+              "display_names": [],
+              "current_name": "",
+              "no_display_name": false
+            },
+            {
+              "kind": "slack",
+              "id": "U0789",
+              "id_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+              "step": "email",
+              "display_names": ["Ana Ruiz"],
+              "current_name": "ana.r",
+              "no_display_name": false
+            }
+          ],
+          "code_rows": [
+            {
+              "repository": "acme/app",
+              "number": 41,
+              "row_kind": "review_comment",
+              "time": "2026-10-04T11:00:00"
+            }
+          ],
+          "code_rows_more": 0,
+          "mirrors": [
+            {
+              "code": "acl-0123456789abcdef0123abcd",
+              "sources": ["Team Drive"],
+              "count": null
+            }
+          ]
         }
       ],
       "preview_id": "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
-      "preview_sha256": "fd6efdff4cafb98377f37177e4f2ce324872a5496c293e426388012bedb6b88f",
+      "preview_sha256": "4a77fd09b8c537a79b760c67b2f1fdc405fa678ddca8ed6c5c0f7903c0e40991",
       "leads_with_unchecked": false,
       "as_of": "2026-12-01T00:00:00",
       "truncated": true,
-      "unchecked_namespaces": ["sales"]
+      "unchecked_namespaces": ["sales"],
+      "search_forms": ["ana@acme.com", "octo-ana", "@octo-ana", "@Ana Ruiz", "@ana.r", "@U0789", "<@U0789>", "Ana R."]
     }
   },
   "choices": {
@@ -173,9 +237,9 @@
   },
   "request": {
     "scope_type": "speaker",
-    "scope_value": "{\"preview_id\":\"0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20\",\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\"],\"speaker_names\":[\"Ana R.\"]},\"selection\":{\"eng\":{\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"include_naming_decisions\":true,\"retitle_later\":true}",
+    "scope_value": "{\"preview_id\":\"0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20\",\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\",\"U0789\"],\"speaker_names\":[\"Ana R.\"]},\"selection\":{\"eng\":{\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"include_naming_decisions\":true,\"retitle_later\":true}",
     "requester": "dana@acme.com",
-    "preview_sha256": "fd6efdff4cafb98377f37177e4f2ce324872a5496c293e426388012bedb6b88f",
+    "preview_sha256": "4a77fd09b8c537a79b760c67b2f1fdc405fa678ddca8ed6c5c0f7903c0e40991",
     "reference": "PRIV-4411"
   }
 }
