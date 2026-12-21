@@ -133,6 +133,9 @@ class OpsCapabilitiesInput(ReplyChars):
 
     org: str = ""
     consumer: str = Field(default="", max_length=64)
+    # The `next_cursor` of the reply before: the ops after it, by name. Unset lists from
+    # the first.
+    cursor: str | None = Field(default=None, max_length=128)
 
 
 class OpCapability(BaseModel):
@@ -192,8 +195,11 @@ class OpsCapabilitiesOutput(BaseModel):
     build_commit: str = ""
     # The wire schema version, as the `X-Schema-Version` header names it.
     schema_version: str = ""
-    # Every registered operation, sorted by name, hidden ones included.
+    # Every registered operation after `cursor`, sorted by name, hidden ones included.
     ops: list[OpCapability] = Field(default_factory=list)
+    # Pass as `cursor` to list the ops a reply cut to its budget left out; None when it
+    # left none out.
+    next_cursor: str | None = None
     # Every field of every request model that names the consumer — the
     # tag stored on every ledger row.
     consumer_field: str = "consumer"

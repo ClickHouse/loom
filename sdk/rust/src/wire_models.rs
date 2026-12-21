@@ -11419,6 +11419,8 @@ pub struct OpsCapabilitiesOutput {
     pub schema_version: String,
     #[serde(default = "default_ops_capabilities_output_ops")]
     pub ops: Vec<OpCapability>,
+    #[serde(default = "default_ops_capabilities_output_next_cursor")]
+    pub next_cursor: Option<String>,
     #[serde(default = "default_ops_capabilities_output_consumer_field")]
     pub consumer_field: String,
     #[serde(default = "default_ops_capabilities_output_extractors")]
@@ -11452,6 +11454,12 @@ pub struct OpsCapabilitiesInput {
         deserialize_with = "present_value"
     )]
     pub consumer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for OpsCapabilitiesInput {
     fn default() -> Self {
@@ -11464,6 +11472,7 @@ impl OpsCapabilitiesInput {
             reply_chars: None,
             org: None,
             consumer: None,
+            cursor: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -11480,6 +11489,14 @@ impl OpsCapabilitiesInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -114770,6 +114787,9 @@ fn default_op_capability_toolsets() -> Vec<String> {
 }
 fn default_ops_capabilities_output_ops() -> Vec<OpCapability> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_ops_capabilities_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ops_capabilities_output_consumer_field() -> String {
     serde_json::from_str("\"consumer\"").expect("schema default")

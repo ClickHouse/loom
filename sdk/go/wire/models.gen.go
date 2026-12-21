@@ -18175,9 +18175,10 @@ type OpenDraftOut struct {
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
 type OpsCapabilitiesInput struct {
-	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
-	Org        *string         `json:"org,omitempty"`
-	Consumer   *string         `json:"consumer,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        *string          `json:"org,omitempty"`
+	Consumer   *string          `json:"consumer,omitempty"`
+	Cursor     Optional[string] `json:"cursor,omitempty"`
 }
 
 // OpsCapabilitiesOutput is the response from ops.capabilities.
@@ -18189,6 +18190,7 @@ type OpsCapabilitiesOutput struct {
 	BuildCommit         *string            `json:"build_commit,omitempty"`
 	SchemaVersion       *string            `json:"schema_version,omitempty"`
 	Ops                 *[]OpCapability    `json:"ops,omitempty"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`

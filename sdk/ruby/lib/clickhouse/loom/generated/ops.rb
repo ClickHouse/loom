@@ -444,7 +444,7 @@ module ClickHouse
         "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[reply_chars org namespace window_days limit kinds upstream_key count_only fresh].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
-        "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[reply_chars org consumer].freeze, [].freeze),
+        "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[reply_chars org consumer cursor].freeze, [].freeze),
         "ops.health" => OpSpec.new("ops.health", "ops", "health", true, false, "org_admin", "stable", %w[org namespace].freeze, %w[org].freeze),
         "ops.incidents" => OpSpec.new("ops.incidents", "ops", "incidents", true, true, "viewer", "experimental", %w[reply_chars org].freeze, [].freeze),
         "ops.projection_failures.list" => OpSpec.new("ops.projection_failures.list", "ops", "projection_failures_list", true, false, "org_admin", "experimental", %w[org namespace projection status limit].freeze, %w[org].freeze),

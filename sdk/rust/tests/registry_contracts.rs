@@ -11563,6 +11563,11 @@ fn ops_capabilities() {
         "ops.capabilities:ops"
     );
     assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.capabilities:next_cursor"
+    );
+    assert_eq!(
         encoded["consumer_field"],
         serde_json::from_str::<serde_json::Value>("\"consumer\"").unwrap(),
         "ops.capabilities:consumer_field"

@@ -382,6 +382,7 @@
   "namespace.validate::embed_grace_seconds": 1,
   "namespace.validate::keys": 1,
   "namespace.validate::reply_chars": 1,
+  "ops.capabilities::cursor": 1,
   "ops.capabilities::reply_chars": 1,
   "policy.check::reply_chars": 1,
   "policy.decisions::reply_chars": 1,

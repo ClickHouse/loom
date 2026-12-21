@@ -126,6 +126,31 @@ async def test_capabilities_answer_can_call_and_cache() -> None:
     await a.close()
 
 
+async def test_capabilities_read_every_page_of_a_catalogue_cut_to_its_budget() -> None:
+    """A catalogue cut to its budget names the cursor that lists the ops after it: every
+    page is read, and a page whose cursor does not read on ends the walk."""
+    ops = CAPS["ops"]
+    pages = {
+        None: {**CAPS, "ops": ops[:2], "truncated": True, "next_cursor": ops[1]["name"]},
+        ops[1]["name"]: {**CAPS, "ops": ops[2:], "next_cursor": ops[1]["name"]},
+    }
+    sent: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        cursor = json.loads(req.content).get("cursor")
+        sent.append(cursor)
+        return httpx.Response(200, json=pages[cursor])
+
+    a = Agent(org="acme", namespace="support", agent="bot", api_key=WRITER, base_url="http://x")
+    a.transport._client = httpx.AsyncClient(
+        base_url="http://x", transport=httpx.MockTransport(handler)
+    )
+    caps = await a.capabilities()
+    assert list(caps.ops) == [o["name"] for o in ops] and caps.build_commit == "abc1234"
+    assert sent == [None, "memory.set"]
+    await a.close()
+
+
 async def test_scoped_token_uses_the_agents_namespace_and_opaque_tokens_cannot_tell() -> None:
     ci, _ = _agent(SCOPED, namespace="ci")
     sup, _ = _agent(SCOPED, namespace="support")

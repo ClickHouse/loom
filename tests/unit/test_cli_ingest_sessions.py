@@ -3259,3 +3259,26 @@ def test_an_interrupted_import_ends_with_the_notes_of_the_turns_it_sent(
     assert noted[:2] == (rc, out)
     assert carrying(noted[3], "degraded", "zz_part") == 3
     assert noted[2] == run_notes_of(noted[3])
+
+
+def test_capabilities_follow_a_cut_catalogue_to_its_last_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ops a catalogue cut to its budget left out are not read through its
+    `next_cursor`, or when a page whose cursor does not read on is followed."""
+    pages = {
+        None: {"ops": [{"name": "a.one", "request_fields": ["x"]}], "next_cursor": "a.one"},
+        "a.one": {"ops": [{"name": "b.two", "request_fields": ["y"]}], "next_cursor": "a.one"},
+    }
+    sent: list[str | None] = []
+
+    def post_op(
+        base: str, headers: dict[str, str], op: str, body: dict[str, Any], *, timeout: float
+    ) -> _ingest_http.OpReply:
+        sent.append(body.get("cursor"))
+        return _ingest_http.OpReply(200, pages[body.get("cursor")], "", 0)
+
+    monkeypatch.setattr(_ingest_http, "post_op", post_op)
+    fields, r = _ingest_http.capabilities("http://loom.example.com", {})
+    assert fields == {"a.one": {"x"}, "b.two": {"y"}} and r.rc == 0
+    assert sent == [None, "a.one"]

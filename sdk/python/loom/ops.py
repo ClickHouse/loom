@@ -33789,6 +33789,7 @@ class OpsCapabilitiesInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
 
 
 class OpsCapabilitiesBody(TypedDict, total=False):
@@ -33797,6 +33798,7 @@ class OpsCapabilitiesBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
 
 
 class OpsCapabilitiesOutput(TypedDict, total=False):
@@ -33805,6 +33807,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     build_commit: NotRequired[str]
     schema_version: NotRequired[str]
     ops: NotRequired[list["OpCapability"]]
+    next_cursor: NotRequired[Optional[str]]
     consumer_field: NotRequired[str]
     extractors: NotRequired[list["ExtractorRoute"]]
     hidden_text_unchecked: NotRequired[list[str]]

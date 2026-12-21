@@ -18796,6 +18796,7 @@ export interface OpsCapabilitiesInput {
   reply_chars?: number | null;
   org?: string;
   consumer?: string;
+  cursor?: string | null;
 }
 
 export interface OpCapability {
@@ -18826,6 +18827,7 @@ export interface OpsCapabilitiesOutput {
   build_commit?: string;
   schema_version?: string;
   ops?: OpCapability[];
+  next_cursor?: string | null;
   consumer_field?: string;
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
