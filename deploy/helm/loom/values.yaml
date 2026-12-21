@@ -381,11 +381,12 @@ securityContext:
 # by one pod at a time: the Deployment then uses the Recreate strategy (the old pod stops
 # before the new one starts), and the chart refuses more than one replica for it, any
 # autoscaling, and one claim for both roles. Size it for full clones of every indexed
-# repository plus the Go module cache; the pod that runs an instance transfer holds its
-# bundle twice. A web pod runs no compiler tier unless you turn one on there: one that
-# turns the JVM tier on adds its dependency caches (0.5 to 5 GB per JVM entry) to this
-# volume, past whose sizeLimit an emptyDir pod is evicted. The workers pods keep theirs on
-# `workers.claim`, or on the claim `workers.claim.existingClaim` names.
+# repository, one per org for a repository added with code.repo.add, plus the Go module
+# cache; the pod that runs an instance transfer holds its bundle twice. A web pod runs no
+# compiler tier unless you turn one on there: one that turns the JVM tier on adds its
+# dependency caches (0.5 to 5 GB per JVM entry) to this volume, past whose sizeLimit an
+# emptyDir pod is evicted. The workers pods keep theirs on `workers.claim`, or on the
+# claim `workers.claim.existingClaim` names.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
