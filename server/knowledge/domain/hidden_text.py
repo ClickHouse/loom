@@ -44,10 +44,8 @@ EXTRACTED: frozenset[str] = frozenset(
         "render_mode_invisible",
     }
 )
-# The write-path screen's (`server/knowledge/domain/screen.py`): an HTML or Markdown
-# comment, an element its markup hides, and a held secret's placeholder. The screen marks
-# a write's spans and the blocks of the artifact the server stores with them, and a later
-# write of the same text drops them to mark it again (`screening.combined`).
+# The write-path screen's reasons (`server/knowledge/domain/screen.py`): each write
+# computes them again and drops them from its base (`screening.combined`).
 SCREEN_REASONS: frozenset[str] = frozenset({"markup_comment", "invisible_markup", "secret_held"})
 # The reasons default reads leave out of what they serve, and the blocks of an artifact
 # the server stored may carry.

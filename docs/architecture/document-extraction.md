@@ -73,11 +73,12 @@ schema version, the format asked for, each block's type, a unique id and a paren
 block share its keys and per-chunk work stays linear), locator spans that are ranges, coverage counts within their
 total, strings that are valid Unicode, numbers that are JSON (no `NaN` or `Infinity`; signed 64-bit integers (-2^63 to
 2^63-1), other numbers within a double), each table's shape (a unique id, at most 16,384 typed columns named in at most
-500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), and
-nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of a value nested
-deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and losses, and an
-artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server addresses the
-artifact by the SHA-256 of its own serialization, not the service's bytes.
+500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), each
+block's hidden-text mark (exactly a `reason` from the contract's twelve and a `place` of at most 200 characters, never
+on a heading), and nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of
+a value nested deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and
+losses, and an artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server
+addresses the artifact by the SHA-256 of its own serialization, not the service's bytes.
 
 **Isolation in the reference extractor.** Every `/v1` call carries `Authorization: Bearer <token>`; the service
 refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and on Linux,
