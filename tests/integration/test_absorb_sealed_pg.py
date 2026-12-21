@@ -649,7 +649,7 @@ async def test_a_bot_save_that_waited_on_the_copy_refuses_a_name_it_brought(
     """A save of another org's bot that read the name in no org before the copy committed
     waits on the copy's lock, then finds the name in the absorbed org and writes nothing:
     the absorbed bot is neither deleted nor joined by a second row of its name."""
-    from server.auth import pg_machines
+    from server.auth import bot_flags, pg_machines
     from server.core import mode_steps, pg
 
     source, target = pair
@@ -677,6 +677,7 @@ async def test_a_bot_save_that_waited_on_the_copy_refuses_a_name_it_brought(
         "max_agents": 1000,
         "platform_admin": 0,
         "max_access_token_s": 3600,
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
     }
     hold = consolidate_pg._hold_bot_saves
     saves: list[asyncio.Task[bool]] = []
