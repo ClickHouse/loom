@@ -84,7 +84,7 @@ server.serve_forever()
 # removal, or inside a destructor once it serves. Ctrl-C and the hangup reach it as they
 # do a start from a terminal, whatever the test run itself started with; told to, it
 # starts out ignoring the hangup, as under `nohup`. Told to, the first port it picks
-# has another listener by the time its server binds.
+# is one it holds bound itself, so its server cannot bind it.
 _LITE = """
 import os, signal, socket, subprocess, sys
 from server.cli import app, lite
@@ -130,18 +130,19 @@ def banner(*args, said=lite._banner, **kwargs):
     Signalled()
 
 
-held = []  # the listener on the first port picked
+held = []  # the socket on the first port picked
 
 
 def taken(extractor, pick=lite._server_port):
-    port = pick(extractor)
-    if not held:  # the first one picked
-        # With no reuse option, so that no platform lets the server bind beside it.
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", port))
-        listener.listen()
-        held.append(listener)
-    return port
+    if held:
+        return pick(extractor)
+    assert extractor is None, extractor  # no port of its own to keep clear of
+    # The first one is a port this process holds: bound to port 0, with no reuse option,
+    # so that no platform lets the server bind beside it. It does not listen, and the
+    # supervisor's probe of it is refused at once.
+    held.append(socket.socket())
+    held[0].bind(("127.0.0.1", 0))
+    return held[0].getsockname()[1]
 
 
 lite._child = child
@@ -294,7 +295,9 @@ def _recorded(file: Path) -> list[int]:
 def _runs(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    # Every stand-in runs as the run's user, so a process the run may not signal is
+    # none of them: one that exited left its ID to a process of another user.
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -323,7 +326,7 @@ def _stop_recorded(file: Path) -> None:
             "container, run an init as its first process (`docker run --init`)"
         )
         for pid in left:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # as `_runs`
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.05)
 
@@ -531,6 +534,28 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(
         assert not _runs(known["server_pid"])
     finally:
         _end(lite)
+
+
+def test_a_recorded_process_id_that_went_to_another_user_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded process that exited can leave its ID to a process of another user,
+    which the run may not signal. The cleanup takes that one for gone, at its look and
+    at its kill."""
+    # Not the file of this case, whose own cleanup then signals nothing. The ID is above
+    # any system's largest, and no signal is sent.
+    record = tmp_path / "another.pids"
+    record.write_text(f"{2**30}\n")
+    sent: list[int] = []
+
+    def kill(pid: int, sig: int) -> None:
+        sent.append(sig)
+        if len(sent) > 1:  # after the first look, the ID is another user's
+            raise PermissionError(pid)
+
+    monkeypatch.setattr(os, "kill", kill)
+    _stop_recorded(record)
+    assert sent == [0, signal.SIGKILL, 0]
 
 
 def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRequest) -> None:
