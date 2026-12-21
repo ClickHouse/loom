@@ -46,12 +46,9 @@ class InsightsQueryInput(ReplyChars, PerItemInput):
         max_length=DOC_SETS_CEILING,
         fail_fast=True,
         description=(
-            "Named document sets the statement reads as tables `docs_<name>` (source_uri, "
-            "title, tags, source_link, dated_at, created_at; no text), each the documents "
-            "the caller may read that its fields keep, newest first, up to a cap. Every set "
-            "must be read after FROM or JOIN, and every `docs_<name>` read so must be named "
-            "here. At most `insights_doc_sets_max` sets (8 by default). A name is a "
-            "lower-case letter, then up to 30 lower-case letters, digits or underscores."
+            "Named document sets, each the documents the caller may read that its filters "
+            "keep, which the statement reads as tables `docs_<name>` holding no text; at "
+            "most `insights_doc_sets_max` sets (8 by default)."
         ),
     )
 

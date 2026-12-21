@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import json
 import time
 from collections.abc import Callable, Sequence
@@ -34,7 +35,7 @@ from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import doc_set_resolve as resolver
 from server.knowledge.app.coverage_sources import SourcesUnread
 from server.knowledge.domain.docset import DocSetRow
-from server.knowledge.domain.sources import KnowledgeSource, home
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
 from server.observability import problems
 from server.observability.event_args import project_args, project_result, text_digest
 from server.settings import settings
@@ -284,20 +285,35 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="wiki", source_id="w")
+    drive = dataclasses.replace(
+        wiki, name="drive", kind="drive", source_id="d", access=MIRRORED_ACCESS
+    )
     reads: list[list[str]] = []
 
     async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
         reads.append(namespaces)
-        return [wiki]
+        return [wiki, drive]
 
-    monkeypatch.setattr(resolver.source_store, "active_sources_in", active_sources_in)
-    specs = {"a": DocSetSpec(sources=["wiki"]), "b": DocSetSpec(kinds=["wiki"]), "c": DocSetSpec()}
+    async def live_mirrors(org: str, namespaces: list[str]) -> dict[str, str]:
+        reads.append(namespaces)
+        return {"ns": "mirror-1"}
+
+    monkeypatch.setattr(resolver.source_filter.store, "active_sources_in", active_sources_in)
+    monkeypatch.setattr(resolver.source_filter, "live_mirrors", live_mirrors)
+    specs = {
+        "a": DocSetSpec(sources=["wiki"]),
+        "b": DocSetSpec(kinds=["wiki"]),
+        "c": DocSetSpec(),
+        "d": DocSetSpec(sources=["drive"]),
+    }
     checked = asyncio.run(resolver.check("acme", "ns", specs))
-    assert reads == [["ns"]]
+    # The sources, then the mirror of the mirrored one, once for every set.
+    assert reads == [["ns"], ["ns"]]
     assert [c.chosen.homes if c.chosen else None for c in checked.values()] == [
         (home(wiki),),
         (home(wiki),),
         None,
+        (("mirror-1", "source-id:d"),),
     ]
     bad = {"a": DocSetSpec(sources=["wiki"]), "b": DocSetSpec(sources=["wikk"])}
     with pytest.raises(ValidationError) as unknown:
@@ -551,7 +567,8 @@ def test_a_member_is_what_its_document_row_says_and_no_more(
     assert member.source_link == "https://example.com/u1"
     assert member.tags == ("incident",)
     assert out.from_mirrors == 1
-    # read, and never read again: a member whose row is gone, and a withheld copy
+    # read and never read again: a member whose row is gone; a withheld copy is not
+    # marked read
     assert out.seen == {"u1", "gone"}
 
 
@@ -562,7 +579,7 @@ def test_a_set_by_creation_leaves_out_and_counts_a_document_with_no_creation_tim
     out = resolver.Collected()
     versions = [_member("u1"), _member("u2")]
     asyncio.run(_reads(by_creation=True)._keep(versions, out, mirrored=False))
-    assert list(out.rows) == ["u2"] and out.no_created_at == 1
+    assert list(out.rows) == ["u2"] and out.no_created_at == {"u1"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -726,14 +743,19 @@ def test_every_set_that_raised_has_its_error_read() -> None:
     async def refuse(n: int) -> None:
         raise ValidationError(f"refused {n}")
 
-    async def run() -> list[bool]:
+    reported: list[dict[str, Any]] = []
+
+    async def run() -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda _, c: reported.append(c))
         tasks = {f"s{n}": asyncio.create_task(refuse(n)) for n in range(2)}
         await asyncio.sleep(0)
         with pytest.raises(ValidationError, match="refused 0"):
             await resolver._within(tasks, {n: resolver.Collected() for n in tasks}, 5.0)
-        return [t._log_traceback for t in tasks.values()]
+        del tasks
+        gc.collect()
 
-    assert asyncio.run(run()) == [False, False]
+    asyncio.run(run())
+    assert reported == []
 
 
 class _Account:
@@ -839,7 +861,7 @@ def test_a_lone_set_of_the_same_documents_stops_at_its_count(
 
 
 def test_a_set_that_selects_no_source_here_reads_nothing() -> None:
-    checked = _checked(chosen=SimpleNamespace(homes=(), namespaces=()))
+    checked = _checked(chosen=SimpleNamespace(homes=()))
     assert resolver._reads("acme", "ns", checked, cast(Any, None), 1, 1, lambda r: (1, r)) is None
 
 
@@ -895,8 +917,13 @@ def test_the_documents_leg_says_what_the_sets_left_out(
 
 
 def test_withheld_copies_and_documents_with_no_creation_time_are_counted() -> None:
-    out = resolver.Collected(no_created_at=2)
-    coverage = resolver.Resolved({"a": out}, [], {"stale_copy": 3}, False).coverage()
+    # Fails when a document two sets leave out is counted once for each, as the leg's hits
+    # and the withheld copies are not.
+    sets = {
+        "a": resolver.Collected(no_created_at={"u1", "u2"}),
+        "b": resolver.Collected(no_created_at={"u1"}),
+    }
+    coverage = resolver.Resolved(sets, [], {"stale_copy": 3}, False).coverage()
     assert not coverage.complete
     dumped = coverage.model_dump(exclude_none=True)
     assert dumped["withheld"]["stale_copy"] == 3

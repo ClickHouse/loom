@@ -473,7 +473,9 @@ async def _probe_doc_set_form() -> None:
             log.warning("the probe of insights.query document sets failed: %s", error_kind(e))
         return
     if form != _doc_set_form:
-        log.warning("insights.query document sets travel as %s on this replica", form)
+        # Only `none` needs an operator, and health reports it as a finding.
+        level = logging.WARNING if form == "none" else logging.INFO
+        log.log(level, "insights.query document sets travel as %s on this replica", form)
     _doc_set_form = form
 
 
@@ -895,7 +897,9 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
     statement = doc_sets.statement_of(input.sql, specs)
     sets = None
     if specs:
-        sets = await doc_sets.resolve(input.org, input.namespace, specs, form=_set_form())
+        sets = await doc_sets.resolve(
+            input.org, input.namespace, specs, form=_doc_set_form_for_call()
+        )
     sql = boundary.wrap_statement(statement, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:
@@ -936,7 +940,7 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
     )
 
 
-def _set_form() -> DocSetForm:
+def _doc_set_form_for_call() -> DocSetForm:
     """The form this replica's document sets take, or the refusal of a call with sets:
     OVERLOADED before the probe answered, unavailable when the analyst user reads
     neither form."""

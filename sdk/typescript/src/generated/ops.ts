@@ -6924,7 +6924,7 @@ export interface InsightsQueryInput {
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
-  /** Named document sets the statement reads as tables `docs_<name>` (source_uri, title, tags, source_link, dated_at, created_at; no text), each the documents the ca */
+  /** Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `i */
   doc_sets?: Record<string, DocSetSpec> | null;
   include_per_item?: boolean | "own" | null;
 }

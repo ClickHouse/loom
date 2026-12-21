@@ -52,7 +52,7 @@ from server.knowledge.app import (
     source_search,
 )
 from server.knowledge.app.coverage_sources import Sources, SourcesUnread
-from server.knowledge.app.knowledge_search import query_words, scoped_query
+from server.knowledge.app.knowledge_search import by_creation, query_words, scoped_query
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.date_range import date_range
@@ -62,7 +62,6 @@ from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents
-from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_candidates import Leg
 
 # The most versions one read of the order statement returns; a set whose cap is lower
@@ -95,8 +94,8 @@ class Collected:
     rows: dict[str, Any] = field(default_factory=dict)
     # Of `rows`, the members only a mirror holds.
     from_mirrors: int = 0
-    # The documents left out for recording no creation time under `date: "created"`.
-    no_created_at: int = 0
+    # The addresses left out for recording no creation time under `date: "created"`.
+    no_created_at: set[str] = field(default_factory=set)
     # The size of `rows` in bytes, as `Encode` measures each.
     bytes: int = 0
     # More documents matched than the set holds: its cap or its share of bytes stopped it.
@@ -126,7 +125,8 @@ class Resolved:
         deadline cut a set; partly searched when the mirror pass could not be read
         (`reach_unverified`), when a set stopped at its cap (`hits`) or when the source
         states could not be read (`sources_unread`), the first that holds; else searched.
-        Its hits count the documents the sets hold, each once."""
+        Its hits count the documents the sets hold, and its trimmed count the documents
+        they left out for recording no creation time, each once."""
         sets = self.sets.values()
         documents = len({uri for s in sets for uri in s.rows})
         state: LegState = "partial"
@@ -142,7 +142,7 @@ class Resolved:
         else:
             state, reason = "searched", None
         leg = LegCoverage(leg="knowledge", state=state, reason=reason, hits=documents)
-        no_created_at = sum(s.no_created_at for s in sets)
+        no_created_at = len(set().union(*(s.no_created_at for s in sets)))
         return present_coverage(
             [leg],
             sources=[] if isinstance(self.sources, SourcesUnread) else self.sources,
@@ -160,7 +160,8 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
     `sources` or `kinds` than `search_sources_max`, and a source name the caller cannot
     read in `namespace` (`errors.unknown_source`); and a `query` with no letter or digit,
     which a search ordered by date reads as no query, so the set would hold every
-    document. The namespace's sources are read once, for every set that names any."""
+    document. The namespace's sources, with the mirror a mirrored one keeps its copies in
+    (`source_filter.active_sources`), are read once, for every set that names any."""
     active: list[KnowledgeSource] | None = None
     checked: dict[str, Checked] = {}
     for name, spec in specs.items():
@@ -183,7 +184,7 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
                 # top_k 0: a set names no page size of its own.
                 source_filter.check_limits(top_k=0, sources=spec.sources, kinds=spec.kinds)
                 if active is None:
-                    active = await source_store.active_sources_in(org, [namespace])
+                    active = await source_filter.active_sources(org, [namespace])
                 chosen = source_filter.select(active, sources=spec.sources, kinds=spec.kinds)
         except ValidationError as e:
             e.extra["name"] = name
@@ -386,7 +387,7 @@ class _Reads:
                 continue  # retired since the order read: fail closed
             created = _epoch(clean_datetime(row["created"]))
             if created is None and self.by_creation:
-                out.no_created_at += 1
+                out.no_created_at.add(v.source_uri)
                 continue
             member = DocSetRow(
                 source_uri=v.source_uri,
@@ -416,14 +417,11 @@ def _reads(
     encode: Encode,
 ) -> _Reads | None:
     """The reads of one set; None when its source filter selects no source here."""
-    chosen = checked.chosen
-    if chosen is not None and not (chosen.homes and namespace in chosen.namespaces):
+    if checked.chosen is not None and not checked.chosen.homes:
         return None
-    asked = checked.asked
-    by_creation = asked.date == "created" and (asked.since is not None or asked.until is not None)
     # A page holds no more than the set keeps, and one version more, which tells it is full.
     query = _query(namespace, checked, top_k=min(_PAGE, cap + 1))
-    return _Reads(org, query, plan, cap, byte_cap, encode, by_creation)
+    return _Reads(org, query, plan, cap, byte_cap, encode, by_creation(checked.asked))
 
 
 def _asked(org: str, namespace: str, spec: DocSetSpec) -> KnowledgeSearchInput:

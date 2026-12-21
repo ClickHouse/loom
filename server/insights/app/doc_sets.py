@@ -101,7 +101,7 @@ async def resolve(
     """Resolve `specs` (from `checked`) under the caller's reach in `form`: each set's own
     fields are checked first, so a refusal comes before any document is read. Each
     member is encoded once, as it is kept."""
-    checked = await doc_set_resolve.check(org, namespace, specs)
+    fields = await doc_set_resolve.check(org, namespace, specs)
     share = domain.set_byte_share(len(specs))
     cap = int(settings.insights_doc_set_max_documents)
     encode: doc_set_resolve.Encode = external_encoded
@@ -111,7 +111,7 @@ async def resolve(
     resolved = await doc_set_resolve.resolve(
         org,
         namespace,
-        checked,
+        fields,
         cap=cap,
         byte_cap=share,
         encode=encode,

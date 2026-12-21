@@ -221,7 +221,7 @@ each document once. It holds no text, only what names each document:
 | `title`       | `String`             | its title, up to 512 characters                            |
 | `tags`        | `Array(String)`      | its tags                                                   |
 | `source_link` | `String`             | its link at the source, empty when it has none             |
-| `dated_at`    | `Nullable(DateTime)` | its source date                                            |
+| `dated_at`    | `Nullable(DateTime)` | when its source last changed it, else when Loom wrote it   |
 | `created_at`  | `Nullable(DateTime)` | when its source says it was created; null when it does not |
 
 A set has six columns, so `source_uri IN docs_oom` fails: join on

@@ -10,6 +10,7 @@ where no analyst user runs a statement."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -305,45 +306,47 @@ def test_raising_the_limit_runs_twelve_sets_and_refuses_thirteen(
     )
 
 
-async def test_a_match_in_a_hidden_chunk_is_in_no_set(
+def test_a_match_in_a_hidden_chunk_is_in_no_set(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     # Fails when a set keeps a document for text in a chunk hidden from agents, which the
-    # search by date leaves out.
-    from server.embedding import get_embedder
-    from tests.integration import _mirrored_copy
-    from tests.integration._consolidation import process_stores
-
+    # search by date leaves out. The control: the same chunk not hidden is in the set.
     org = unique_org("insights-sets-hidden")
     token = mint_test_token(org=org, namespaces=[NS])
     needle = f"zqhidden{uuid.uuid4().hex[:10]}"
-    text = f"the {needle} rota"
-    async with process_stores(control_plane_url) as ch:
-        await _mirrored_copy.document(org, NS, "shown", text, title="shown")
-        hidden = await _mirrored_copy.document(org, NS, "hidden", "A visible intro.", title="x")
-        width = len(await get_embedder().embed(text))
-        await ch.insert(
-            "loom.chunks",
-            [
-                {
-                    "org": org,
-                    "namespace": NS,
-                    "source_uri": "hidden",
-                    "chunk_idx": 1,
-                    "content": text,
-                    "doc_version": hidden["version"],
-                    "chunk_metadata": json.dumps({"revision": 0}),
-                    "embedding_model": get_embedder().model_name,
-                    "embedding_dim": 0,
-                    "embedding": [0.0] * width,
-                    "tags": [],
-                    "hidden": 1,
-                    "hidden_reason": "markup_comment",
-                }
-            ],
-        )
+    asyncio.run(_with_second_chunks(control_plane_url, org, f"the {needle} rota"))
     filters = {"contains": needle}
     assert _listed(control_plane_url, token, org, filters) == ["shown"]
     sql = "SELECT groupArray(source_uri) FROM docs_h"
     answer = _answer(control_plane_url, token, org, sql, {"h": filters})
     assert answer["rows"] == [[["shown"]]]
+
+
+async def _with_second_chunks(base: str, org: str, text: str) -> None:
+    """The documents `shown` and `hidden`, each a visible intro and a second chunk of
+    `text` embedded at full width, hidden from agents only in `hidden`."""
+    from server.embedding import get_embedder
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    embedder = get_embedder()
+    async with process_stores(base) as ch:
+        vector = await embedder.embed(text)
+        for uri, hidden in (("shown", 0), ("hidden", 1)):
+            row = await _mirrored_copy.document(org, NS, uri, "A visible intro.", title=uri)
+            chunk = {
+                "org": org,
+                "namespace": NS,
+                "source_uri": uri,
+                "chunk_idx": 1,
+                "content": text,
+                "doc_version": row["version"],
+                "chunk_metadata": json.dumps({"revision": 0}),
+                "embedding_model": embedder.model_name,
+                "embedding_dim": len(vector),
+                "embedding": vector,
+                "tags": [],
+                "hidden": hidden,
+                "hidden_reason": "markup_comment" if hidden else "",
+            }
+            await ch.insert("loom.chunks", [chunk])
