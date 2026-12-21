@@ -152,14 +152,14 @@ class _Answer:
 
 
 @dataclasses.dataclass
-class Deferred:
+class _Deferred:
     """The receipted answers a request made under a reply budget, held until the transport
     knows what its fitted reply carries."""
 
     answers: list[_Answer] = dataclasses.field(default_factory=list)
 
 
-_deferred: ContextVar[Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
+_deferred: ContextVar[_Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
 
 
 @contextmanager
@@ -167,7 +167,7 @@ def deferring() -> Iterator[None]:
     """Hold the receipts of the answers made in the block under a reply budget until
     `flush_deferred`. An answer still held when the block ends, as under a refused reply or
     an error, records nothing."""
-    scope = Deferred()
+    scope = _Deferred()
     token = _deferred.set(scope)
     try:
         yield
@@ -176,7 +176,7 @@ def deferring() -> Iterator[None]:
         scope.answers.clear()
 
 
-async def flush_deferred(
+def flush_deferred(
     kept_payload: Mapping[str, Any] | None,
     *,
     dropped: Sequence[Any] = (),

@@ -922,7 +922,7 @@ async def _finish_success(
         detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
         raise HTTPException(refused.status_code, detail=detail) from refused
     response_body = fitted.payload
-    await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
 
     _emit_event(
         op,
