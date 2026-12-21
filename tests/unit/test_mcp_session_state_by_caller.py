@@ -588,6 +588,35 @@ def test_a_refused_session_end_names_the_tier_that_refused_it(
     assert sessions.closed == []
 
 
+def test_a_session_end_whose_limiter_fails_answers_503_in_the_shape_of_its_429(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the default `ratelimit_on_error`, a limiter that fails refuses the session end
+    503 with its text under `error`, as the 429 puts it, and closes nothing."""
+    session = _started(sessions, "alice", assigned=False)
+
+    class _Down:
+        def check(self, *_a: Any, **_k: Any) -> CheckResult:
+            raise RuntimeError("limiter down")
+
+    monkeypatch.setattr("server.core.ratelimit.get_limiter", _Down)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+
+    answer = sessions.client.delete("/mcp", headers=_headers("alice", session))
+
+    assert answer.status_code == 503 and answer.headers["Retry-After"] == "5"
+    body = answer.json()
+    assert body["error"] == limiter_errors.REFUSED and "message" not in body
+    assert (body["code"], body["reason"], body["retry_after_s"]) == (
+        "BACKEND_UNAVAILABLE",
+        "rate_limiter_unavailable",
+        5,
+    )
+    assert limiter_errors.totals() == {("run.complete", "refused"): 1}
+    assert sessions.closed == []
+
+
 # ---------------------------------------------------------------- a holder's share
 #
 # One share counts the sessions of one holder: the token's org claim, the root of its chain

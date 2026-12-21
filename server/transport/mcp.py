@@ -1031,7 +1031,8 @@ def attach(app: FastAPI) -> None:
         except BackendUnavailableError as e:  # the limiter failed and its setting refuses
             response.status_code = e.status_code
             response.headers.update(e.headers() or {})
-            return classified(e.to_detail(), e.status_code)
+            # The 429's shape below: the text under `error`.
+            return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
         if rl is not None and not rl.allowed:
             wait = gates.retry_after_s(rl)
             response.status_code = 429

@@ -435,20 +435,23 @@ def _scale_for_class(limit: Limit, traffic_class: str) -> Limit:
     return Limit(capacity=max(1.0, limit.capacity * frac), rate=limit.rate * frac)
 
 
-def _scale_for_replicas(base: Limit, op_class: str, *, shared: bool = False) -> Limit:
+def _scale_for_replicas(
+    base: Limit, op_class: str, *, shared: bool = False, divide_capacity: bool = False
+) -> Limit:
     """Divide a deployment-wide rate by the processes that hold separate copies
     of the bucket: replicas × web workers with per-process buckets, replicas
     alone when the workers share one table.
 
     Each copy keeps the configured capacity: requests reach the copies at random,
     and a divided burst would refuse a caller inside its rate. A class in
-    `_DIVIDED_CAPACITY` divides the capacity too, never under one token.
+    `_DIVIDED_CAPACITY`, or `divide_capacity`, divides the capacity too, never
+    under one token.
     """
     n = effective_divisor(shared=shared)
     if n == 1:
         return base
     capacity = base.capacity
-    if op_class in _DIVIDED_CAPACITY:
+    if divide_capacity or op_class in _DIVIDED_CAPACITY:
         capacity = max(1.0, capacity / n)
     return Limit(capacity=capacity, rate=base.rate / n)
 
@@ -1000,9 +1003,10 @@ class Limiter:
             )
         if quota.daily_requests <= 0:
             return None
-        n = effective_divisor(shared=self.shared_active)
-        day = quota.daily_requests
-        return Limit(capacity=max(1.0, day / n), rate=day / DAY_S / n)
+        day = float(quota.daily_requests)
+        return _scale_for_replicas(
+            Limit(day, day / DAY_S), "default", shared=self.shared_active, divide_capacity=True
+        )
 
     def _bot_bucket(self, org: str, bot: str, tier: BotTier) -> TokenBucket | None:
         limit = self._bot_limit(org, bot, tier)

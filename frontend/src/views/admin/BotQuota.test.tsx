@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotQuota } from "../../api";
 
-// A bot's quota cell shows the bounds as set, in words for an unset one, and a platform
-// admin sets and clears them; every other reader sees the cell without its controls.
+// A bot's quota cell, which only a platform admin sees, shows the bounds as set, in words for
+// an unset one, and sets and clears them.
 
 const api = vi.hoisted(() => ({ listBots: vi.fn(), setBotQuota: vi.fn(), clearBotQuota: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
@@ -55,17 +55,18 @@ describe("quotaLines", () => {
 });
 
 describe("BotQuotaCell", () => {
-  it("offers no control to a reader who is no platform admin", async () => {
-    const { container } = render(<BotQuotaCell org="acme" name="b1" quota={SET} canEdit={false} onChanged={vi.fn()} />);
+  it("shows the bounds as set with its controls", async () => {
+    const { container } = render(<BotQuotaCell org="acme" name="b1" quota={SET} onChanged={vi.fn()} />);
     expect(screen.getByText("5,000 requests a day")).toBeInTheDocument();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Set… the quota of b1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear the quota of b1" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 
   it("sets a quota from the dialog, sending only the bounds entered", async () => {
     api.setBotQuota.mockResolvedValue(undefined);
     const onChanged = vi.fn();
-    render(<BotQuotaCell org="acme" name="b1" quota={NONE} canEdit onChanged={onChanged} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={NONE} onChanged={onChanged} />);
     // No quota of its own: nothing to clear.
     expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
@@ -84,7 +85,7 @@ describe("BotQuotaCell", () => {
   });
 
   it("refuses a burst with no rate and a fractional request count before sending", async () => {
-    render(<BotQuotaCell org="acme" name="b1" quota={NONE} canEdit onChanged={vi.fn()} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={NONE} onChanged={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
     const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
     await userEvent.type(within(dialog).getByLabelText(/^Burst/), "10");
@@ -101,7 +102,7 @@ describe("BotQuotaCell", () => {
     api.setBotQuota.mockRejectedValue(
       new ApiError({ status: 404, code: "NOT_FOUND", message: "no bot 'b1' in org 'acme'" }),
     );
-    render(<BotQuotaCell org="acme" name="b1" quota={SET} canEdit onChanged={vi.fn()} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={SET} onChanged={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
     const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
     expect(within(dialog).getByLabelText("Rate (calls a second)")).toHaveValue(2.5);
@@ -116,7 +117,7 @@ describe("BotQuotaCell", () => {
 
   it("leaves a burst at its rate's default blank, so a changed rate takes its own", async () => {
     api.setBotQuota.mockResolvedValue(undefined);
-    render(<BotQuotaCell org="acme" name="b1" quota={SET} canEdit onChanged={vi.fn()} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={SET} onChanged={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
     const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
     expect(within(dialog).getByLabelText(/^Burst/)).toHaveValue(null);
@@ -134,7 +135,7 @@ describe("BotQuotaCell", () => {
   });
 
   it("pre-fills a burst set apart from its rate", async () => {
-    render(<BotQuotaCell org="acme" name="b1" quota={{ ...SET, burst: 40 }} canEdit onChanged={vi.fn()} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={{ ...SET, burst: 40 }} onChanged={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
     const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
     expect(within(dialog).getByLabelText(/^Burst/)).toHaveValue(40);
@@ -143,7 +144,7 @@ describe("BotQuotaCell", () => {
   it("clears a quota of its own after a confirm", async () => {
     api.clearBotQuota.mockResolvedValue(undefined);
     const onChanged = vi.fn();
-    render(<BotQuotaCell org="acme" name="b1" quota={SET} canEdit onChanged={onChanged} />);
+    render(<BotQuotaCell org="acme" name="b1" quota={SET} onChanged={onChanged} />);
     await userEvent.click(screen.getByRole("button", { name: "Clear the quota of b1" }));
     await waitFor(() => expect(api.clearBotQuota).toHaveBeenCalledWith("acme", "b1"));
     expect(vi.mocked(confirmAction).mock.calls[0]?.[0].title).toBe("Clear the quota of b1?");

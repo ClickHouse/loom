@@ -515,11 +515,15 @@ above and never replaces them:
 - **Daily cost.** Once the op's role gate admitted the call, the bot's paid spend in the
   org since the start of the hour a day ago (the spend rollup's scope `b`, plus the ledger
   rows its last refresh has not folded) is compared with `daily_cost_usd`; at or past it
-  the call is refused, and a spend that cannot be read refuses with 503 reason
-  `bot_spend_unread`. The read is cached as the cost caps' are
-  (`LOOM_BUDGET_SPEND_CACHE_SECONDS`), so a burst can pass the bound by what it spends
-  within that time; a failed read is retried after the same backoff. The bound counts
-  the ledger rows whose `bot` column names the bot.
+  the call is refused. The bound counts the ledger rows whose `bot` column names the bot.
+  Each process caches the read as it caches the cost caps': it answers for
+  `LOOM_BUDGET_SPEND_CACHE_SECONDS`, and then, while it is read again in the background,
+  for up to `LOOM_BUDGET_SPEND_STALE_SECONDS`, also while those reads fail
+  (`loom.budget.backoff_served_total` counts the checks answered after a failure). A
+  burst can pass the bound by what the bot spends within that stale window. With no read
+  that recent, a spend that cannot be read refuses with 503 reason `bot_spend_unread`; a
+  failed read backs off as a namespace's does, and a check within a second of it refuses
+  without a read.
 
 A refusal is 429 `RATE_LIMITED` with reason and `tier` `bot_rate` or `bot_daily_requests`,
 or reason `bot_daily_cost`, naming the bot and its bound. A stored quota a process cannot

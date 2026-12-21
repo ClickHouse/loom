@@ -851,8 +851,8 @@ describe("Users, a person's email aliases", () => {
   });
 });
 
-// With service accounts listed, a registered bot's own row shows its quota where the server
-// shows the bots; a reader it refuses them gets no Quota column.
+// With service accounts listed, a registered bot's own row shows its quota to a platform
+// admin, the one reader of the registered bots; any other reader asks for none.
 describe("Users bot quotas", () => {
   const bot = (name: string): AdminUserRow => ({
     ...user(0),
@@ -898,7 +898,27 @@ describe("Users bot quotas", () => {
     expect(within(within(table).getByText("sa:gone").closest("tr")!).queryByRole("button")).toBeNull();
   });
 
-  it("adds no Quota column when the server withholds the bots", async () => {
+  it("asks an org admin's token for no bots, and adds no Quota column", async () => {
+    adminListUsers.mockResolvedValue(result([bot("b1")]));
+    render(<Users />);
+    await screen.findByText("sa:b1");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include service accounts" }));
+    await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("sa:b1")).toBeInTheDocument();
+    expect(listBots).not.toHaveBeenCalled();
+    expect(screen.queryByRole("columnheader", { name: "Quota" })).toBeNull();
+  });
+
+  it("adds no Quota column when the server withholds the bots from a platform admin's claim", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "op@example.com",
+        org: "acme",
+        roles: ["platform_admin"],
+        namespaces: [],
+      },
+    });
     adminListUsers.mockResolvedValue(result([bot("b1")]));
     render(<Users />);
     await screen.findByText("sa:b1");

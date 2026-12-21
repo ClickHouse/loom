@@ -107,8 +107,10 @@ export function Users() {
       });
   };
   useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
-  // With service accounts listed, each registered bot's own quota, where the server shows it.
-  const bots = useBotQuotas(identity?.org, operator && includeServiceAccounts);
+  // With service accounts listed, each registered bot's own quota, for a platform admin: the
+  // registered bots are that role's read alone.
+  const showQuotas = hasPlatformAdminClaim(whoami) && includeServiceAccounts;
+  const bots = useBotQuotas(identity?.org, showQuotas);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.
@@ -207,7 +209,7 @@ export function Users() {
               iconLeft="refresh"
               onClick={() => {
                 setReads((n) => n + 1);
-                if (includeServiceAccounts) bots.reload();
+                if (showQuotas) bots.reload();
               }}
               busy={refreshing}
             >
@@ -295,8 +297,7 @@ export function Users() {
             orgAdminCount={data?.org_admin_count ?? null}
             onUsersChanged={() => setReads((n) => n + 1)}
             aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
-            quotas={includeServiceAccounts ? bots.quotas : null}
-            canSetQuotas={hasPlatformAdminClaim(whoami)}
+            quotas={showQuotas ? bots.quotas : null}
             onQuotasChanged={bots.reload}
           />
           <ListPager
@@ -530,7 +531,6 @@ function UserListTable({
   onUsersChanged,
   aliasesOf,
   quotas,
-  canSetQuotas,
   onQuotasChanged,
 }: {
   rows: AdminUserRow[];
@@ -545,8 +545,6 @@ function UserListTable({
   /** The registered bots' quotas, which add a Quota column once read; null or "hidden"
    *  adds none. */
   quotas: BotQuotas;
-  /** Whether the reader may set and clear a bot's quota (a platform admin). */
-  canSetQuotas: boolean;
   onQuotasChanged: () => void;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
@@ -563,7 +561,7 @@ function UserListTable({
     const name = botOfSubject(subject);
     const quota = name === null ? undefined : quotaOf?.get(name);
     if (!org || name === null || quota === undefined) return null;
-    return <BotQuotaCell org={org} name={name} quota={quota} canEdit={canSetQuotas} onChanged={onQuotasChanged} />;
+    return <BotQuotaCell org={org} name={name} quota={quota} onChanged={onQuotasChanged} />;
   };
   return (
     <Table

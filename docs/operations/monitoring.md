@@ -1111,7 +1111,8 @@ column names the bot. Every call the bot is behind draws them: its own `sa:` tok
 delegation token it holds for a person, and a trusted caller acting for it. They add to
 the namespace, org and credential buckets, never replace them. Over one, the answer is
 429 `RATE_LIMITED` with reason `bot_rate`, `bot_daily_requests` or `bot_daily_cost`,
-naming the bot and its bound; a spend that cannot be read answers 503 with reason
+naming the bot and its bound; a spend that cannot be read, with no read of it within
+`LOOM_BUDGET_SPEND_STALE_SECONDS` to answer instead, answers 503 with reason
 `bot_spend_unread`. `/v1/admin/bots.list` lists each bot's quota as set. Users in the
 dashboard shows it beside each bot with "Include service accounts" on.
 

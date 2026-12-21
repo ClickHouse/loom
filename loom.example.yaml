@@ -7026,8 +7026,8 @@ settings:
   # budget_spend_cache_seconds: 60.0
 
   # Seconds the last read still answers a check that goes ahead uncapped when its read
-  # fails (a request's paid call) while the next reads fail; at least
-  # budget_spend_cache_seconds. [live]
+  # fails (a request's paid call), and a bot's daily cost quota, while the next reads
+  # run or fail; at least budget_spend_cache_seconds. [live]
   # budget_spend_stale_seconds: 600.0
 
   # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and

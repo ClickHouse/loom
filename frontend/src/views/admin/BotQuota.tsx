@@ -1,9 +1,10 @@
 /**
  * A bot's own quota on the Users page (docs/architecture/failure-and-recovery.md, "Rate
  * limits"): its rate, burst, daily requests and daily cost bound as set, read from the
- * registered bots, and for a platform admin the dialog that sets them and the control that
- * clears them. An unset rate leaves the bot the subject tier's share ("shared rate"); an
- * unset daily bound is "no daily cap".
+ * registered bots, with the dialog that sets them and the control that clears them. Only a
+ * platform admin reads the registered bots, so only a platform admin sees the cell. An unset
+ * rate leaves the bot the subject tier's share ("shared rate"); an unset daily bound is "no
+ * daily cap".
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -26,8 +27,8 @@ const MAX_DAILY_REQUESTS = 1_000_000_000;
 const MAX_DAILY_COST = 1_000_000;
 
 /** Each registered bot's quota by name, in the org read; "hidden" when there is none to show:
- *  the server withholds the bots (403, or 404 from an older build), its answer carries no
- *  quota (an older build's), or the org has no registered bot; null until the first answer. */
+ *  the server withholds the bots (403), its answer carries no quota (an older build's), or
+ *  the org has no registered bot; null until the first answer. */
 export type BotQuotas = Map<string, BotQuota> | "hidden" | null;
 
 /** The bot a Users row is, for a bot's own subject `sa:<name>`; null for any other row (a
@@ -53,7 +54,7 @@ export function useBotQuotas(org: string | undefined, enabled: boolean): { quota
         })
         .catch((e) => {
           if (!live()) return;
-          if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setQuotas("hidden");
+          if (e instanceof ApiError && e.status === 403) setQuotas("hidden");
           else toastError("Reading the bot quotas failed", e, { read: true });
         });
     },
@@ -82,18 +83,16 @@ export function quotaLines(q: BotQuota): string[] {
   return [rate, requests, cost];
 }
 
-/** A bot's quota as set, with Set… and Clear for a platform admin (`canEdit`). */
+/** A bot's quota as set, with Set… and, for a quota of its own, Clear. */
 export function BotQuotaCell({
   org,
   name,
   quota,
-  canEdit,
   onChanged,
 }: {
   org: string;
   name: string;
   quota: BotQuota;
-  canEdit: boolean;
   onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -124,30 +123,28 @@ export function BotQuotaCell({
           <li key={line}>{line}</li>
         ))}
       </ul>
-      {canEdit && (
-        <div className="mt-1 flex gap-1.5">
+      <div className="mt-1 flex gap-1.5">
+        <Button
+          type="secondary"
+          htmlType="button"
+          aria-label={`Set… the quota of ${name}`}
+          disabled={busy}
+          onClick={() => setEditing(true)}
+        >
+          Set…
+        </Button>
+        {quota.own && (
           <Button
             type="secondary"
             htmlType="button"
-            aria-label={`Set… the quota of ${name}`}
+            aria-label={`Clear the quota of ${name}`}
             disabled={busy}
-            onClick={() => setEditing(true)}
+            onClick={() => void clear()}
           >
-            Set…
+            Clear
           </Button>
-          {quota.own && (
-            <Button
-              type="secondary"
-              htmlType="button"
-              aria-label={`Clear the quota of ${name}`}
-              disabled={busy}
-              onClick={() => void clear()}
-            >
-              Clear
-            </Button>
-          )}
-        </div>
-      )}
+        )}
+      </div>
       {editing && (
         <BotQuotaDialog
           org={org}

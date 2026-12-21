@@ -15,8 +15,9 @@ import pytest
 
 from server.core.bot_quota import BotQuota
 from server.core.errors import BackendUnavailableError, RateLimitedError
+from server.core.log_every import LogEvery
 from server.core.ratelimit import Limiter
-from server.observability import budget
+from server.observability import budget, metrics
 from server.settings import settings
 from tests.unit.bot_auth_shapes import ORG, auth_shapes, person
 from tests.unit.clock_fake import ManualClock
@@ -45,7 +46,7 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr("server.core.ratelimit.get_limiter", lambda: limiter)
     monkeypatch.setattr(settings, "budget_spend_cache_seconds", 60.0)
     monkeypatch.setattr(settings, "budget_spend_stale_seconds", 600.0)
-    monkeypatch.setattr(budget, "_bot_unread", budget._Unread())
+    monkeypatch.setattr(budget, "_bot_unread", LogEvery(60.0))
     limiter.set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
     budget._bot_spends.clear()
     budget._bot_failed_at.clear()
@@ -144,10 +145,15 @@ def test_a_failed_read_backs_off_and_is_logged_once_a_minute(
     assert lines == ["budget: 1 bot spend read(s) failed since the last line; latest RuntimeError"]
 
 
-def test_a_stale_entry_of_a_backed_off_bot_starts_no_read(ch: _CH) -> None:
+def test_a_stale_entry_of_a_backed_off_bot_starts_no_read_and_is_counted(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served: list[None] = []
+    monkeypatch.setattr(metrics, "record_budget_backoff_served", lambda: served.append(None))
     asyncio.run(budget.admit_bot(ORG, "b1"))
-    _age("b1", 120.0)
     budget._back_off((ORG, "b1"), budget._bot_failed_at)
+    asyncio.run(budget.admit_bot(ORG, "b1"))  # a fresh entry is no stale answer
+    _age("b1", 120.0)
 
     async def stale_answers() -> None:
         await budget.admit_bot(ORG, "b1")
@@ -155,6 +161,7 @@ def test_a_stale_entry_of_a_backed_off_bot_starts_no_read(ch: _CH) -> None:
 
     asyncio.run(stale_answers())
     assert len(ch.reads) == 1
+    assert len(served) == 1
 
 
 def test_admit_bot_of_reads_the_bot_behind_the_call(ch: _CH) -> None:

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Final, Literal
 
 from server.core.errors import BackendUnavailableError
+from server.core.log_every import LogEvery
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -62,15 +63,14 @@ type _Outcome = Literal["admitted", "refused", "noted"]
 class _Counts:
     admitted: int = 0
     refused: int = 0
-    noted: int = 0  # an error that admits nothing either way (`note`)
 
 
 @dataclass(slots=True)
 class _Gate:
     # minute (monotonic // 60) -> its admitted and refused calls, the oldest first
     minutes: dict[int, _Counts] = field(default_factory=dict)
-    unlogged: _Counts = field(default_factory=_Counts)  # since the last log line
-    logged_at: float | None = None
+    # The outcomes since the last log line, `noted` (an error that admits nothing) included.
+    unlogged: LogEvery = field(default_factory=lambda: LogEvery(WINDOW_S))
     last_at: float = 0.0
     last_kind: str = ""
 
@@ -112,34 +112,29 @@ def note(gate: Gate, op_name: str, exc: BaseException) -> None:
     _record(gate, op_name, exc, settings.ratelimit_on_error, "noted")
 
 
-def _bump(counts: _Counts, outcome: _Outcome) -> None:
-    setattr(counts, outcome, getattr(counts, outcome) + 1)
-
-
 def _record(gate: Gate, name: str, exc: BaseException, mode: str, outcome: _Outcome) -> None:
     """Count one error of the gate, and log the gate's counts since its last line, naming
     `name` as the latest call, once WINDOW_S has passed since that line."""
     now = time.monotonic()
     g = _gates.setdefault(gate, _Gate())
     g.last_at, g.last_kind = now, type(exc).__name__
-    _bump(g.unlogged, outcome)
     if outcome != "noted":
         minute = int(now // 60)
         if minute not in g.minutes:  # once a minute: drop the minutes no window reads
             g.minutes = {m: c for m, c in g.minutes.items() if m > minute - _KEPT_MINUTES}
             g.minutes[minute] = _Counts()
-        _bump(g.minutes[minute], outcome)
-    if g.logged_at is not None and now - g.logged_at < WINDOW_S:
+        counts = g.minutes[minute]
+        setattr(counts, outcome, getattr(counts, outcome) + 1)
+    if (since := g.unlogged.count(outcome)) is None:
         return
-    counts, g.unlogged, g.logged_at = g.unlogged, _Counts(), now
     log.warning(
         "rate limiter failed at the %s gate (ratelimit_on_error=%s): %d admitted, %d refused "
         "and %d other error(s) since the last line; latest %s, %s",
         gate,
         mode,
-        counts.admitted,
-        counts.refused,
-        counts.noted,
+        since["admitted"],
+        since["refused"],
+        since["noted"],
         name,
         g.last_kind,
     )

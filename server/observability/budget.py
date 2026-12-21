@@ -26,7 +26,8 @@ for a caller that answers an unreadable spend apart from a spent one.
 
 A bot's daily cost quota (`admit_bot`, `server.core.bot_quota`) reads the bot's spend over
 the org from the rollup's scope 'b' rows and the unfolded ledger rows that name the bot, per
-(org, bot) and cached as a namespace's spend is. It fails closed: a spend that cannot be
+(org, bot) and cached as a namespace's spend is, so a read within the stale window answers
+even while the next reads fail. It fails closed: with no such read, a spend that cannot be
 read refuses the bot's call.
 """
 
@@ -45,6 +46,7 @@ from server.core.background import detached_task
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
 from server.core.grant_cache import shared_load
+from server.core.log_every import LogEvery
 from server.core.naming import ANONYMOUS_IDS
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
@@ -675,30 +677,6 @@ class _BotSpend:
     spent: float
 
 
-# not a setting: failed bot spend reads are logged at most once a minute, with their count
-_UNREAD_LOG_S = 60.0
-
-
-@dataclass(slots=True)
-class _Unread:
-    """The bot spend reads that failed since the last log line."""
-
-    count: int = 0
-    logged_at: float | None = None
-
-    def note(self, e: BaseException) -> None:
-        self.count += 1
-        now = time.monotonic()
-        if self.logged_at is not None and now - self.logged_at < _UNREAD_LOG_S:
-            return
-        log.warning(
-            "budget: %d bot spend read(s) failed since the last line; latest %s",
-            self.count,
-            type(e).__name__,
-        )
-        self.count, self.logged_at = 0, now
-
-
 # One entry per (org, bot), kept for the stale window as a namespace's is.
 _bot_spends: TtlCache[_Key, _BotSpend] = TtlCache(_stale_s, name="budget.bot", maxsize=_ENTRIES_MAX)
 # When each bot's last spend read failed, kept while it backs off as a namespace's does.
@@ -707,7 +685,8 @@ _bot_failed_at: TtlCache[_Key, float] = TtlCache(
 )
 # The read in flight per (org, bot), a background read's included.
 _bot_loading: dict[_Key, tuple[asyncio.Task[Any], int | None]] = {}
-_bot_unread = _Unread()
+# not a setting: failed bot spend reads are logged at most once a minute, with their count
+_bot_unread = LogEvery(60.0)
 
 
 async def _load_bot_spend(key: _Key) -> _BotSpend:
@@ -723,7 +702,12 @@ async def _load_bot_spend(key: _Key) -> _BotSpend:
         row = await get_client().query_one(BOT_SPEND_SQL, params={"org": org, "bot": bot})
     except Exception as e:  # backed off and counted, then raised to the caller
         _back_off(key, _bot_failed_at)
-        _bot_unread.note(e)
+        if (since := _bot_unread.count()) is not None:
+            log.warning(
+                "budget: %d bot spend read(s) failed since the last line; latest %s",
+                since.total(),
+                type(e).__name__,
+            )
         raise
     _bot_failed_at.pop(key)
     entry = _BotSpend(started, float((row or {}).get("spent") or 0.0))
@@ -743,13 +727,17 @@ async def bot_spend(org: str, bot: str) -> float:
     """The bot's spend since the start of the hour a day ago, in USD: from this process's
     entry read within `budget_spend_cache_seconds`; from one read within
     `budget_spend_stale_seconds`, read again in the background unless the bot backs off
-    after a failed read; else read now, one read per (org, bot) at a time, unless the last
-    read failed less than `_INLINE_RETRY_S` ago. Raises when no entry can be had."""
+    after a failed read (counted in `loom.budget.backoff_served_total`); else read now, one
+    read per (org, bot) at a time, unless the last read failed less than `_INLINE_RETRY_S`
+    ago. Raises when no entry can be had."""
     key = (org, bot)
     entry = _bot_spends.get(key) if float(settings.budget_spend_cache_seconds) > 0 else None
     if entry is not None:
-        if not _fresh(entry.read_at) and key not in _bot_loading and key not in _bot_failed_at:
-            detached_task(_refresh_bot_spend(key), name="budget.bot_spend")
+        if not _fresh(entry.read_at):
+            if key in _bot_failed_at:
+                metrics.record_budget_backoff_served()
+            elif key not in _bot_loading:
+                detached_task(_refresh_bot_spend(key), name="budget.bot_spend")
         return entry.spent
     failed_at = _bot_failed_at.get(key)
     if failed_at is not None and time.monotonic() - failed_at < _INLINE_RETRY_S:
