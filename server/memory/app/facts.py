@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from server.core import governance_journal
 from server.core.ch import get_client
 from server.core.ch_params import chunks, fitting
-from server.core.datetimes import utc_now
+from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.past_time import kind_coverage, todays_coverage
 from server.core.ttl_cache import TtlCache
 from server.memory.api.models_facts import (
@@ -618,7 +618,7 @@ def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
         int(input.min_co_occur),
         int(input.max_nodes),
         input.as_of.isoformat() if input.as_of is not None else "",
-        tuple(sorted(_query_relation(r) for r in (input.relations or []) if r.strip())),
+        tuple(sorted(_query_relation(r) for r in input.relations)),
         bool(input.labeled),
         # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a walk
         # cached under others.
@@ -726,7 +726,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         # The stored relation is the write path's canonical verb (`_query_relation`), as
         # facts.path and facts.list filter it; a plain lower-case form would miss every
         # inflected verb (`works_at` is stored `work_at`).
-        params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
+        params["rels"] = [_query_relation(r) for r in input.relations]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = await _needs_support(input.org, input.namespace)
     hop: dict[str, Any] = {
@@ -978,6 +978,8 @@ async def _walk(
                 via_relation=str(r.get("relation") or ""),
                 via_direction=str(r.get("direction") or ""),
                 via_provenance=str(r.get("provenance") or ""),
+                valid_from=iso_utc_ms(r.get("valid_from")),
+                valid_to=iso_utc_ms(r.get("valid_to")),
                 hub=held_here,
                 degree=int(degree_of.get(dst, 0)),
                 path=path,
@@ -1135,7 +1137,7 @@ async def _path_search(
     typed = bool(input.labeled or input.relations)
     relation_predicate = ""
     if input.relations:
-        params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
+        params["rels"] = [_query_relation(r) for r in input.relations]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = not typed and await _needs_support(input.org, input.namespace)
     past = input.as_of is not None

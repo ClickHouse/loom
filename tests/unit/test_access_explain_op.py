@@ -273,11 +273,43 @@ async def test_a_listed_but_ungranted_person_does_not_read(world):
     world.copy(SHARED, AccessList(domains=("example.com",)))
 
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "listed_domain"]
+        reads=True, codes=["namespace_grant", "listed_domain", "not_discoverable"]
     )
     world.grants.clear()
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant", "listed_domain"]
+        reads=False, codes=["no_namespace_grant", "listed_domain", "not_discoverable"]
+    )
+
+
+async def test_a_copy_search_leaves_out_is_explained_as_not_discoverable(world):
+    """Fails when an org-wide or link-shared copy of a source that does not set
+    `discover_org_wide` is explained without `not_discoverable` to a person its list
+    admits by a domain or `anyone` entry alone, or with it to a person a named entry
+    admits, to any person on a source that sets the switch, or for a copy shared so anyone
+    may find it. `reads` stays as the list decides."""
+    world.copy(SHARED, AccessList(emails=("bob@example.com",), domains=("example.com",)))
+    world.grants["bob"] = Role.VIEWER
+    hidden = KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_domain", "not_discoverable"]
+    )
+
+    assert await explain("ana@example.com") == hidden
+    assert await explain("bob@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_email"]
+    )
+    world.sources = [_source(SHARED, discover_org_wide=True)]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_domain"]
+    )
+    world.sources = [_source(SHARED)]
+    # The server reads this source itself, so an unclassed `anyone` share is public.
+    world.copy(SHARED, AccessList(anyone=True))
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "anyone"]
+    )
+    world.copy(SHARED, AccessList(anyone=True, discoverability="link"))
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "anyone", "not_discoverable"]
     )
 
 
@@ -743,6 +775,8 @@ async def test_a_workers_copy_for_its_owner_admits_no_one_else(world, monkeypatc
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
         reads=False, codes=["namespace_grant", "not_listed"]
     )
+    # A worker classes its lists, so its unclassed `anyone` share is link-shared, which
+    # search and listing leave out, as for any other reader its list names by no entry.
     assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "anyone"]
+        reads=True, codes=["namespace_grant", "anyone", "not_discoverable"]
     )

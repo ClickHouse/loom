@@ -48,6 +48,7 @@ def world(monkeypatch):
     )
     plan.listing_current = lambda _namespace, _source: True
     plan.current = lambda item: plan.listing_current(item.document["namespace"], SID)
+    plan.discoverable = lambda _item: True
 
     async def check(batch, *, chunks):
         assert chunks
@@ -136,6 +137,24 @@ async def test_ordinary_families_and_duplicate_copies_do_not_consume_admitted_po
     out = await app.collect_leg(plan, q, "semantic", limit=2, ordinary={("docs", "gdrive:a")})
     assert [r.candidate["source_uri"] for r in out] == ["gdrive:b#" + SID, "gdrive:c#" + SID]
     assert closed == ["semantic"]
+
+
+async def test_a_copy_search_leaves_out_takes_no_place_in_the_pool_and_no_count(world):
+    """Fails when an admitted copy `discoverable` refuses fills the pool, or is told of
+    in a withheld count."""
+    plan, q, _sizes, _opened, _closed, install = world
+    hidden = "gdrive:a#" + SID
+    plan.discoverable = lambda item: item.candidate["source_uri"] != hidden
+
+    async def rows(_leg):
+        for i, uri in enumerate(("gdrive:a", "gdrive:b", "gdrive:c")):
+            yield row(i, uri=uri)
+
+    install(rows)
+    with coverage_tally.collect() as tally:
+        out = await app.collect_leg(plan, q, "semantic", limit=2)
+    assert [r.candidate["source_uri"] for r in out] == ["gdrive:b#" + SID, "gdrive:c#" + SID]
+    assert tally.counts() == {}
 
 
 async def test_late_candidate_failure_discards_earlier_batches_without_unread(world):

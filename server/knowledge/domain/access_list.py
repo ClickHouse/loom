@@ -6,7 +6,7 @@ reads `unread`, which admits nobody."""
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from typing import Any
@@ -16,6 +16,18 @@ from server.knowledge.domain import document_access
 # Every Drive role on the whole file reads it; any other role (`published_reader`, or
 # one this module does not know) admits nobody.
 _DRIVE_ROLES = frozenset({"owner", "organizer", "fileOrganizer", "writer", "commenter", "reader"})
+
+# How a document is shared, from its writer or derived from its entries
+# (`effective_discoverability`): to its owner, to named people, to groups, to everyone of
+# a domain, to anyone holding its link, or to anyone who finds it.
+DISCOVERABILITY = ("owner", "named", "group", "org", "link", "public")
+# The classes search and listing leave out for a reader no entry names, unless the source
+# sets `discover_org_wide`: a fetch by address still serves them.
+UNDISCOVERABLE_CLASSES = frozenset({"org", "link"})
+# The migration whose build first reads `discoverability` in a stored list: a writer
+# stores it only once every live process runs it, since an older build reads a list with
+# a key it does not know as unread.
+DISCOVERABILITY_MIGRATION = 310
 
 
 def _is_str_list(values: Any) -> bool:
@@ -43,6 +55,9 @@ class AccessList:
     # When a worker read the list upstream, ISO 8601 with an offset; '' for a list the
     # sync read itself, whose source's listing time is its evidence.
     checked_at: str = ""
+    # One of DISCOVERABILITY, as the writer classed the share; '' derives it from the
+    # entries (`effective_discoverability`).
+    discoverability: str = ""
 
     def __post_init__(self) -> None:
         for name in ("emails", "groups", "domains"):
@@ -53,6 +68,8 @@ class AccessList:
             raise ValueError("an unread list cannot name anyone")
         if self.checked_at and (self.unread or _checked_time(self.checked_at) is None):
             raise ValueError("checked_at is a time with an offset, on a list that was read")
+        if self.discoverability and (self.unread or self.discoverability not in DISCOVERABILITY):
+            raise ValueError("discoverability is a known class, on a list that was read")
 
 
 def _checked_time(value: object) -> datetime | None:
@@ -94,19 +111,22 @@ def owned_by(access: AccessList, owner: str) -> AccessList:
 
 def to_json(access: AccessList) -> str:
     """The stored form; `unread` is stored empty, as every other writer stores it. A list
-    with no `checked_at` is stored without the key, as a build before it stored one."""
+    with no `checked_at` or no `discoverability` is stored without the key, as a build
+    before it stored one."""
     if access.unread:
         return ""
     data = asdict(access)
-    if not data["checked_at"]:
-        del data["checked_at"]
+    for key in ("checked_at", "discoverability"):
+        if not data[key]:
+            del data[key]
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 def from_json(text: str) -> AccessList:
     """The stored list; `unread` for an empty or unreadable value, one without
     `unread: false`, one with a key it does not know, or one with a field or an entry of
-    the wrong type, `checked_at` included when it is no time with an offset."""
+    the wrong type, `checked_at` included when it is no time with an offset and
+    `discoverability` when it is no class of DISCOVERABILITY."""
     try:
         data = json.loads(text) if text else None
     except ValueError:
@@ -121,11 +141,13 @@ def from_json(text: str) -> AccessList:
     owner = data.get("owner", "")
     anyone = data.get("anyone", False)
     checked_at = data.get("checked_at", "")
+    discoverability = data.get("discoverability", "")
     if not (
         all(_is_str_list(v) for v in (emails, groups, domains))
         and isinstance(owner, str)
         and isinstance(anyone, bool)
         and (checked_at == "" or _checked_time(checked_at) is not None)
+        and (discoverability == "" or discoverability in DISCOVERABILITY)
     ):
         return UNREAD
     return AccessList(
@@ -135,6 +157,7 @@ def from_json(text: str) -> AccessList:
         domains=tuple(domains),
         anyone=anyone,
         checked_at=checked_at,
+        discoverability=discoverability,
     )
 
 
@@ -200,6 +223,51 @@ def allows(
     )
 
 
+def named_only(access: AccessList) -> AccessList:
+    """`access` without its `domains` and `anyone` entries: the readers it names by owner,
+    email or group, whom `allows` over it admits."""
+    return replace(access, domains=(), anyone=False)
+
+
+def effective_discoverability(access: AccessList, *, classified: bool) -> str:
+    """The list's class: the one its writer stored, else the widest its entries give.
+    `anyone` is `link` on a source whose writer classes its lists (`classified`), where a
+    list stored without a class was shared by link, and `public` on a source that keeps
+    only the shares its upstream lets anyone find; then `domains` is `org`, `groups`
+    `group`, `emails` `named` and `owner` `owner`. '' for a list that is unread or names
+    nobody."""
+    if access.unread:
+        return ""
+    if access.discoverability:
+        return access.discoverability
+    if access.anyone:
+        return "link" if classified else "public"
+    for entries, kind in (
+        (access.domains, "org"),
+        (access.groups, "group"),
+        (access.emails, "named"),
+        (access.owner, "owner"),
+    ):
+        if entries:
+            return kind
+    return ""
+
+
+def discoverable(
+    access: AccessList, *, opted_in: bool, classified: bool, admits: Callable[[AccessList], bool]
+) -> bool:
+    """Whether search and listing show a copy under `access` to a reader `access` admits:
+    always on a source that sets `discover_org_wide` (`opted_in`) and for a class outside
+    UNDISCOVERABLE_CLASSES (`effective_discoverability` with `classified`), else only when
+    `admits`, the reader's admission rule, admits them by the list's owner, email and group
+    entries alone (`named_only`). A fetch by address does not ask."""
+    return (
+        opted_in
+        or effective_discoverability(access, classified=classified) not in UNDISCOVERABLE_CLASSES
+        or admits(named_only(access))
+    )
+
+
 def candidate_keys(*, subject: str, emails: frozenset[str], domains: frozenset[str]) -> list[str]:
     """Coarse candidates only; the current strict permission list still decides.
 
@@ -245,16 +313,22 @@ def from_drive_permissions(permissions: list[dict[str, Any]] | None) -> AccessLi
 
 
 __all__ = [
+    "DISCOVERABILITY",
+    "DISCOVERABILITY_MIGRATION",
+    "UNDISCOVERABLE_CLASSES",
     "UNREAD",
     "AccessList",
     "access_keys",
     "allows",
     "candidate_keys",
     "common",
+    "discoverable",
+    "effective_discoverability",
     "entry_count",
     "fresh",
     "from_drive_permissions",
     "from_json",
+    "named_only",
     "owned_by",
     "to_json",
 ]

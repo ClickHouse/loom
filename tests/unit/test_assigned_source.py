@@ -267,6 +267,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def queue_pending(item: retirement_queue.Retirement) -> bool:
         return item.source_id in fake.queue
 
+    async def no_mirror(org: str, namespace: str) -> str:
+        return ""
+
     @contextlib.asynccontextmanager
     async def turn_lease(name: str, **_: Any) -> AsyncIterator[None]:
         if fake.turn_busy:
@@ -293,6 +296,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(assigned.ch, "get_client", lambda: None)
     monkeypatch.setattr(retirement_queue, "write", queue_write)
     monkeypatch.setattr(retirement_queue, "pending", queue_pending)
+    # No namespace has a mirror unless a test gives it one.
+    monkeypatch.setattr(mirrors, "live_mirror", no_mirror)
     monkeypatch.setattr(cleanup, "store", fake)
     monkeypatch.setattr(cleanup.leases, "cluster_lease", turn_lease)
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
@@ -364,6 +369,10 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "items",
     # A closed choice of two words.
     "access",
+    # A bool: whether search shows org-wide and link-shared copies.
+    "discover_org_wide",
+    # At most 64 characters, compared with the hash the server computes and never stored.
+    "preview_sha256",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
@@ -1248,7 +1257,7 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
 ) -> None:
     """Fails when a mirrored assignment, or its preview, is written while a process that
     reads a copy's list as unread may run, a namespace one is held back by it, or a held
-    namespace source sent `access: mirrored` is told to retry a change it refuses for good."""
+    namespace source is switched to `access: mirrored` meanwhile."""
     registry.fleet_behind = {domain.ACCESS_LISTS_MIGRATION}
     for call in (_assign, _preview):
         with pytest.raises(LoomServerError) as refused:
@@ -1259,11 +1268,13 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
     assert registry.written == []
     assert _assign().created is True
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    written = len(registry.written)
     for call in (_assign, _preview):
         with pytest.raises(LoomServerError) as refused:
             call(access="mirrored")
-        assert refused.value.to_detail()["code"] == "BAD_CONFIG"
-        assert refused.value.to_detail()["message"].startswith("access: this source is namespace")
+        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
+    assert len(registry.written) == written
+    assert registry.queue == {}
 
 
 def test_a_mirrored_assignment_stores_its_access_and_bound(
@@ -1312,7 +1323,7 @@ def test_a_call_without_access_keeps_the_held_access_and_bound(
 ) -> None:
     """Fails when an item change, a pause or a re-send without `access` switches a
     mirrored source back to its namespace or resets its bound, or when an explicit
-    other access is taken as a change."""
+    other access widens it without the hash of its preview."""
 
     async def no_mirror(org: str, namespace: str) -> str:
         return ""  # nothing uploaded yet: the namespace has no mirror
@@ -1330,8 +1341,9 @@ def test_a_call_without_access_keeps_the_held_access_and_bound(
     assert len(registry.written) == written
     with pytest.raises(LoomServerError) as refused:
         _assign(access="namespace", items=[{"id": "page-3"}])
-    assert refused.value.to_detail()["code"] == "BAD_CONFIG"
-    assert refused.value.to_detail()["message"].startswith("access: this source is mirrored")
+    assert refused.value.to_detail()["code"] == "PRECONDITION_FAILED"
+    assert refused.value.to_detail()["reason"] == "preview_required"
+    assert registry.rows["notes"].access == domain.MIRRORED_ACCESS
     # `access=mirrored` without a bound resets it to the default.
     assert _assign(access="mirrored", items=[{"id": "page-3"}]).changed is True
     assert decode_assigned_source(registry.rows["notes"])[0].permission_lag_bound_s is None

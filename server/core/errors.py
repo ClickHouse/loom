@@ -87,7 +87,8 @@ class ValidationError(LoomServerError):
     with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
-    sends) `rate_budget`.
+    sends) `rate_budget`; `discover_org_wide` sent beside another change answers
+    `discovery_alone`.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -657,6 +658,10 @@ class PreconditionFailedError(LoomServerError):
     for a value that waits for every live process to run the release that applies it
     (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
     `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
+    `namespace`) answers it with `reason: "preview_required"` when sent without the
+    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
+    no longer matches what the change does now: show the new dry run and confirm its hash.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1194,9 +1199,10 @@ class NamespaceHoldsAssignedSourceError(LoomServerError):
 
 
 class SourceRetiringError(LoomServerError):
-    """409 — the retirement of a removed source assigned to a worker subject is still
-    pending, so no source takes its name yet. The name is free once the retirement is
-    cleared; retry then, or use another name."""
+    """409 — the copies of a source assigned to a worker subject are still being retired.
+    Until the retirement is cleared, no source takes the name of a removed one, and a
+    switched one, whose copies at its previous home are going, takes no other switch;
+    retry then, or use another name."""
 
     code = "SOURCE_RETIRING"
     status_code = 409
@@ -1376,6 +1382,9 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns` while a live
     replica runs a build that does not screen documents (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written); a
+    `knowledge.source.add`, `.update` or `.worker_assign` turning `discover_org_wide` on
+    while a live replica runs a build that does not read it (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

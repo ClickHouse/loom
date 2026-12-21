@@ -700,6 +700,21 @@ definitions are written as advertised, parameter descriptions included and witho
 tool's own description, because their digest is what a mapping pins. Run `make format`
 on the written files before committing them.
 
+**Conformance fixtures.** The conformance harness
+([qualification](source-contract.md#qualification)) replays a fixtures directory: a
+`manifest.json` and one directory an epoch, `e0` for the upstream before a few seeded
+changes and `e1` after them. `--epoch e0 --epoch e1` records the epochs in turn into
+`<out>/<epoch>/`, waiting for Enter after `e0` while the changes are made, and replaces
+values once for the whole run: a document keeps its neutral value in `e1` when one
+listed before it was deleted, so the manifest's `expect` (the listed ids, the edited,
+deleted and unchanged documents, the grants) names each document by one value. The
+harness reads every `{name, arguments, result}` file of an epoch and answers a call by
+its tool name and canonical arguments; `tools.json` and `expected.json` are not
+exchanges. An HTTP reader's fixtures hold one `{"request": {"method", "path", "query",
+"body"}, "response": {"status", "headers", "body"}}` file an exchange instead, answered
+by method, path, sorted query and body. `loom-source-sync qualify --fixtures-digest
+<dir>` prints the digest the block pins.
+
 `source_worker/tests/test_mapping_proof.py` replays two recordings through `Replay`,
 which refuses a call the recording does not hold:
 

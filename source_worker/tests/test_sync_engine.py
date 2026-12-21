@@ -476,6 +476,9 @@ class _Backend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self.bound
 
+    def qualification_plan(self, binding: SyncBinding) -> None:
+        return None
+
 
 async def _turn(
     server: _Server,

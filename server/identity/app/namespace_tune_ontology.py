@@ -6,11 +6,12 @@ each drafted in the stemmed form triples store it in (`managed by` is stored as
 `manag_by`). Entity types, on request (`draft_entity_types`) and for an admin of the
 namespace only, come from one model call over the entities the most rows state facts about
 that no accepted type labels, each with the relations it takes part in. A drafted name is one
-no entry of the namespace holds at any status, a verb compared in every form a write
-stores it in, so a name an admin rejected is not drafted again. A type's name is no
-sampled entity, its members are names from the sample and its definition is ASCII and names
-none of them, so accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb
-draft names a relation as the namespace's triples already store it.
+no entry of the namespace holds at any status, a verb compared in every form a write stores
+it in, so a name an admin rejected is not drafted again; nor is a seed relation's own name,
+whose rejection would retire the relation for links. A type's name is no sampled entity, its
+members are names from the sample and its definition is ASCII and names none of them, so
+accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb draft names
+a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
 with the same op (status `tombstoned`), both an admin's write. Nothing is stored until a
@@ -46,6 +47,7 @@ from server.identity.app.namespace_tune import (
     memories_phrase,
     proposal_id,
 )
+from server.identity.domain import relations
 from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
 from server.memory.app.finding_evidence import IDENTITY
@@ -170,6 +172,8 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     if listed is None:
         return []
     taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e.kind, e.name)}
+    # A seed relation's own name: a rejected draft of it would retire the relation for links.
+    taken |= {("relation_verb", d.name) for d in relations.seed()}
     drafts = await _verb_drafts(run, taken)
     if i.draft_entity_types:
         accepted = [

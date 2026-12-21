@@ -7,7 +7,9 @@ requests that miss it together; a bound captured at the read; a stamp at the bou
 withheld; a source never verified judged by anything but its creation; a failed read
 that serves copies or is kept; a reserved name read; a cache that grows past its bound;
 a clause with the prefix written as a literal, or one that hides a source id in another
-namespace; and a chunk statement that takes its scope without the check.
+namespace; a chunk statement that takes its scope without the check; the copies a switch
+left served while its retirement waits; and a read after this process's own change that
+is not sequential.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.ch import sequential_reads_active
 from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
 from server.knowledge.store import documents as documents_repo
@@ -72,6 +75,19 @@ def _store(sources: list[dict[str, Any]], states: list[dict[str, Any]]) -> Recor
         return [row for row in states if (row["namespace"], row["state_key"]) in keys]
 
     return RecordingCH().on(REGISTRY, registry).on(STATES, state)
+
+
+@pytest.fixture(autouse=True)
+def switched(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
+    """The (namespace, source id) pairs whose switch to `mirrored` still waits for its
+    retirement there, as `switched_in` answers them: none unless a test adds one."""
+    found: set[tuple[str, str]] = set()
+
+    async def switched_in(org: str, namespaces: list[str], **_: Any) -> set[tuple[str, str]]:
+        return {pair for pair in found if pair[0] in namespaces}
+
+    monkeypatch.setattr(copy_freshness.retirements, "switched_in", switched_in)
+    return found
 
 
 def _reads(ch: RecordingCH) -> tuple[int, int]:
@@ -267,6 +283,79 @@ async def test_a_mirrored_source_is_read_for_no_stamp() -> None:
     ch = _store([], [])
     assert not await copy_freshness.withheld(ORG, ["docs"], ch=ch)
     assert "'mirrored'" not in ch.statements(REGISTRY)[0].sql
+
+
+async def test_the_copies_a_switch_left_are_withheld_whatever_the_source_s_row_says(
+    switched: set[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the namespace copies a switch to `mirrored` left are served, by stamp or
+    count, while the retirement it queued there waits, with no active row naming the
+    source (removed since, or its name taken by a newer source), or when more switches
+    than one read may return are read as none."""
+    ch = _store([], [])
+    switched.add(("docs", ONE))
+    held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert held.pairs == {("docs", ONE)} and held.stale == {("docs", ONE)}
+    assert held.hides("docs", assigned_source.assigned_uri(ONE, "page-1"))
+    assert not held.hides("wiki", assigned_source.assigned_uri(ONE, "page-1"))
+    # Due for deletion: no copy of it is counted as one coming back.
+    assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == {}
+
+    monkeypatch.setattr(copy_freshness, "STAMP_READ_ROWS", 1)
+    switched.add(("docs", TWO))
+    copy_freshness.forget(ORG, "docs")
+    assert (await copy_freshness.withheld(ORG, ["docs"], ch=ch)).unread == {"docs"}
+
+
+async def test_the_first_read_after_a_change_here_is_sequential(clock: ManualClock) -> None:
+    """Fails when the read that follows `forget` is not sequential, so a replica behind the
+    change answers the stamps from before it for the cache's life; when a read that fails
+    spends it; or when a later read, or another namespace's, keeps paying for it."""
+    seen: list[bool] = []
+    down = False
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        if down:
+            raise ConnectionError("store down")
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    copy_freshness.forget(ORG, "docs")
+    down = True
+    with pytest.raises(ConnectionError):
+        await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    down = False
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    clock.advance(copy_freshness.STAMP_CACHE_SECONDS)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    copy_freshness.forget(ORG, "wiki")
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    assert seen == [False, True, True, False]
+
+
+async def test_a_change_nobody_reads_here_is_let_go_after_the_cache_life(
+    clock: ManualClock,
+) -> None:
+    """Fails when a namespace this process changed but did not read keeps its next read
+    sequential past the stamp cache's life, by when every process reads the change, so
+    the changed namespaces of a worker's commits pile up with no bound."""
+    seen: list[bool] = []
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+    copy_freshness.forget(ORG, "docs")
+    copy_freshness.forget(ORG, "wiki")
+    clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 1)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    clock.advance(1)
+    await copy_freshness.stamps(ORG, ["wiki"], ch=ch)
+    assert seen == [True, False]
+    assert len(copy_freshness._changed) <= 1
 
 
 async def test_a_restarted_process_reads_the_store_before_it_answers() -> None:

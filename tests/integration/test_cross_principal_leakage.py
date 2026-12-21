@@ -477,13 +477,19 @@ _SEED_CACHE: dict[str, _Seed] = {}
 
 async def _idle_for_an_hour(org: str, namespace: str, correction_id: str) -> None:
     """The next version of the correction, last written an hour ago: the record of a host
-    that wrote nothing since."""
-    from server.knowledge.store import corrections
+    that wrote nothing since. Under the Postgres authority it replaces the correction's
+    Postgres head."""
+    from server.core import pg
+    from server.knowledge.store import corrections, pg_corrections
 
     row = await corrections.latest(org, namespace, correction_id)
     assert row is not None, correction_id
     idle = {"version": row["version"] + 1, "updated_at": row["updated_at"] - timedelta(hours=1)}
-    await corrections.insert_version({**row, **idle})
+    if not pg.enabled():
+        await corrections.insert_version({**row, **idle})
+        return
+    async with pg.transaction() as conn:
+        assert await pg_corrections.update_at_version(conn, {**row, **idle}, row["version"])
 
 
 @pytest.fixture
@@ -5651,24 +5657,49 @@ def test_an_unreadable_run_namespace_refuses_alike_for_a_report_that_exists_and_
     assert item.revisions(item.admin, report_id=report_id)["found"] is True
 
 
-# A correction row as the store holds one that is closed with a plan awaiting review.
-_CORRECTION_LINK_ROW = [
-    "org",
-    "namespace",
-    "correction_id",
-    "version",
-    "attempt",
-    "opened_by",
-    "report_ids",
-    "inputs",
-    "limits",
-    "max_idle_s",
-    "state",
-    "result",
-    "plan_state",
-    "opened_at",
-    "updated_at",
-]
+# A correction as the store holds one that is closed with a plan awaiting review, less its
+# scope, id, reports and times.
+_CORRECTION_LINK_ROW: dict[str, Any] = {
+    "agent": "-",
+    "user_id": "-",
+    "session_id": "-",
+    "version": 1,
+    "attempt": 1,
+    "opened_by": "sa:desk",
+    "people": [],
+    "run_id": "",
+    "inputs": "[]",
+    "limits": "{}",
+    "max_idle_s": 900,
+    "state": "closed",
+    "result": "awaiting_review",
+    "reason": "",
+    "stages": "[]",
+    "cost_usd": 0.0,
+    "plan": "[]",
+    "plan_sha256": "",
+    "plan_state": "awaiting_review",
+    "plan_items": 0,
+    "applied_items": 0,
+    "outcomes": "[]",
+    "decided_by": "",
+    "decision_reason": "",
+    "actor": "sa:desk",
+    "source_class": "asserted",
+}
+
+
+async def _stored_correction(row: dict[str, Any]) -> None:
+    """`row` as a correction's first version where the server reads corrections: its
+    Postgres head under the Postgres authority, a ClickHouse version otherwise."""
+    from server.core import pg
+    from server.knowledge.store import corrections, pg_corrections
+
+    if not pg.enabled():
+        await corrections.insert_version(row)
+        return
+    async with pg.transaction() as conn:
+        assert await pg_corrections.insert_new(conn, row) is not None
 
 
 def test_another_tenants_correction_on_the_same_report_id_is_not_linked_from_the_status(
@@ -5686,9 +5717,9 @@ def test_another_tenants_correction_on_the_same_report_id_is_not_linked_from_the
     def stored(org: str, namespace: str, correction_id: str, age_s: int) -> None:
         """A correction that names the report, last changed `age_s` seconds ago."""
         at = item.now - timedelta(seconds=age_s)
-        row = [org, namespace, correction_id, 1, 1, "sa:desk", [report_id], "[]", "{}", 900]
-        row += ["closed", "awaiting_review", "awaiting_review", at, at]
-        item.ch.insert("loom.corrections", [row], column_names=_CORRECTION_LINK_ROW)
+        named = {"org": org, "namespace": namespace, "correction_id": correction_id}
+        row = {**_CORRECTION_LINK_ROW, **named, "report_ids": [report_id]}
+        _in_process.run(lambda: _stored_correction({**row, "opened_at": at, "updated_at": at}))
 
     def linked() -> Any:
         """The correction the status links the reported fact to."""
@@ -7344,8 +7375,10 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
 ) -> None:
     """A source assigned to a worker subject is shown to every reader of its namespace
     and to nobody else: tenant B's viewer, writer and admin and a principal of another
-    org get the gate's refusal for `list`, `inspect` and the assignment itself, and none
-    of the answers carries the source's name, items, worker subject or manager."""
+    org get the gate's refusal for `list`, `inspect`, the assignment itself and the
+    preview of a switch of its access, and none of the answers carries the source's name,
+    items, worker subject or manager. Its access counts are its namespace admins' alone:
+    a reader of the namespace is answered none of them by `list` or `inspect`."""
     # The seed's org is no `unique_org`, so the session purge never deletes its rows.
     worker_source_org(seed.org)
     tail = uuid.uuid4().hex[:6]
@@ -7380,6 +7413,15 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     reader = mint_test_token(org=seed.org, namespaces=[home], roles=["viewer"], subject="rita")
     shown = _post(control_plane_url, reader, "knowledge.source.list", at)
     assert shown.status_code == 200 and nonce in shown.text, shown.text[:300]
+    counts = {"access_missing", "access_stale", "withheld_n1"}
+    (unshown,) = shown.json()["sources"]
+    assert not counts & set(unshown), unshown
+    (counted,) = _post(control_plane_url, host, "knowledge.source.list", at).json()["sources"]
+    assert {field: counted[field] for field in counts} == dict.fromkeys(counts, 0), counted
+    viewed = _post(control_plane_url, reader, "knowledge.source.inspect", named)
+    assert viewed.status_code == 200 and not counts & set(viewed.json()), viewed.text[:300]
+    inspected = _post(control_plane_url, host, "knowledge.source.inspect", named).json()
+    assert {field: inspected[field] for field in counts} == dict.fromkeys(counts, 0), inspected
 
     secrets = (nonce, assign["name"], worker, trust)
     for who in ("b_viewer", "b_writer", "b_admin", "other_org"):
@@ -7387,6 +7429,7 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
             ("knowledge.source.list", at),
             ("knowledge.source.inspect", named),
             ("knowledge.source.worker_assign", {**assign, "generation": 2}),
+            ("knowledge.source.worker_assign_preview", {**assign, "access": "mirrored"}),
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
@@ -14917,3 +14960,34 @@ async def test_knowledge_access_explain_out_of_reach_answers_as_missing(
     assert own[0] == 200 and json.loads(own[1]) == {"reads": False, "codes": ["item_not_found"]}
     for trace in (copy.mirror, copy.source, copy.uri, f"private-{tag}", "private plan"):
         assert trace not in theirs[1] + own[1], trace
+
+
+def test_a_link_shared_mirrored_copy_is_discovered_by_no_reader_its_list_does_not_name(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A worker's copy shared by link, which every signed-in reader may read by its
+    address: no search, listing or count of a reader its list does not name, an
+    administrator of the namespace included, tells of it, as compared with an org whose
+    mirror holds nothing; fails when any does."""
+    from tests.integration.fixtures.access import (
+        Principal,
+        access,
+        assert_invisible,
+        leak_probe,
+    )
+
+    probe = leak_probe(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        listed=access(anyone=True),
+    )
+    readers = [
+        Principal("ben", ("writer",)),
+        Principal("dee", ("admin",)),
+        Principal("eve", ("admin",), foreign=True),
+    ]
+    assert_invisible(probe, readers, by_address=False)
+    got = probe.read(readers[0], "knowledge.get", {"source_uri": probe.address}).json()
+    assert got["found"] and probe.word in got["content"], got

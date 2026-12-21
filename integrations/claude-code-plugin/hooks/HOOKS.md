@@ -1550,10 +1550,13 @@ in.
   `ignored_args`.
   Injects only unseen records, the home namespace's only when memory is not
   abstaining and retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
-  memory, which holds the line for each name of the prompt a person marked
-  not an entity, gates no plane; its lines open the records, in the room
-  they leave. The text is one header line,
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). When every row the search printed
+  is a decision, `section_meta.decisions` carries the verdict (an older
+  server's carries none, and the decisions are taken). A memories section
+  that cites no memory, which holds the line for each name of the prompt a
+  person marked not an entity, gates no plane; its lines open the records,
+  in the room they leave, and are dropped with them when the decisions'
+  verdict drops them. The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
   tags, one line of note, and the records, each plane's under its tag;
   memories that answer alone are under none, and memories that show the

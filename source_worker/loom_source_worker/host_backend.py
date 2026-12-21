@@ -11,12 +11,15 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .mapping import Mapping
 from .readers.mcp_mapped import MappedReader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
+
+if TYPE_CHECKING:
+    from .conformance.harness import Subject
 
 log = logging.getLogger(__name__)
 
@@ -120,3 +123,7 @@ class HostBackend:
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
+
+    def qualification_plan(self, binding: SyncBinding) -> Subject | None:
+        """None: a read mapping claims no capability word."""
+        return None
