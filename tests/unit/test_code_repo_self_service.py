@@ -103,6 +103,16 @@ def test_git_dir_is_one_mirror_per_repository(monkeypatch: pytest.MonkeyPatch) -
         )
         == f"var/code_repos/self/api_{accented}.git"
     )
+    # A host written in brackets keeps them in the key, before a port that is not the
+    # default: an entry added by such a URL and a branch that copies the URL from an
+    # operator's entry share the mirror.
+    bracketed = _digest(b'["org-a","[2001:db8::1]:8443/acme/api"]')
+    remote = "https://[2001:db8::1]:8443/acme/api.git"
+    assert (
+        reg.git_dir_for("org-a", "[2001:db8::1]/acme/api", remote)
+        == reg.git_dir_for("org-a", "acme/api", remote)
+        == f"var/code_repos/self/api_{bracketed}.git"
+    )
 
 
 def test_a_checkout_name_with_a_digest_is_no_name_without_one() -> None:
@@ -532,12 +542,15 @@ async def test_code_repo_add_names_no_part_of_a_url_it_cannot_parse(plane) -> No
 
 
 @pytest.mark.asyncio
-async def test_code_repo_add_stores_a_host_in_brackets_as_written(plane) -> None:
+async def test_code_repo_add_stores_a_host_in_brackets_as_written(plane, monkeypatch) -> None:
     """Fails when `code.repo.add` stores the name or the remote of a repository on a
     host written in brackets without the brackets: the stored remote would be none git
     reads with that host and port, and the entry's id would not be the one a checkout
     of the repository names."""
+    from server.code.app.index import sandbox
+
     remote = "ssh://git@[2001:db8::1]:2222/acme/api.git"
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # no ssh refusal, on any host
     out = await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
     assert out.namespace == "code-api"
     row = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
@@ -2625,6 +2638,8 @@ _REMOTES_NO_ROW_HOLDS = {
     "git-ssh-login": "git+ssh://git@git.example.com/acme/widgets.git",
     "http": "http://git.example.com/acme/widgets.git",
     "cannot-be-split": "https://user:ghp_operator@[x/acme/widgets.git",
+    # brackets hold an IPv6 address alone: the split takes a name and a port inside them
+    "name-in-brackets": "ssh://git@[v1.made-up:2222]/acme/api.git",
     "dot-segment": "https://github.com/acme/./widgets.git",  # an HTTPS URL as it is
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
     "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",

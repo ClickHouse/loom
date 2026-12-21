@@ -380,15 +380,19 @@ def test_a_host_written_in_brackets_is_named_and_keyed_as_the_remote_spells_it()
         "ssh://ci:made-up%40git.example/acme/api.git",
         "https://[made-up]/acme/api.git",
         "https://git.example:made-up/acme/api.git",
+        # Brackets hold an IPv6 address and nothing else: not a name, with a port or
+        # without.
+        "https://[v1.made-up]/acme/api.git",
+        "ssh://git@[v1.made-up:2222]/acme/api.git",
     ],
 )
 def test_a_url_whose_port_or_host_in_brackets_does_not_parse_is_refused_in_fixed_words(
     value: str,
 ) -> None:
-    """Fails when `parse_remote` refuses a URL whose port is no number, or whose host in
-    brackets is no address, with another text than its first line, which holds no part
-    of the value, or chains the error that holds one: `code.repo.add` and
-    `code.repo.remote_branches` answer that text."""
+    """Fails when `parse_remote` takes a URL whose port is no number, or whose host in
+    brackets is no IPv6 address, or refuses it with another text than its first line,
+    which holds no part of the value, or chains the error that holds one:
+    `code.repo.add` and `code.repo.remote_branches` answer that text."""
     with pytest.raises(ValueError) as refused:
         parse_remote(value)
     assert str(refused.value) == "repository must be owner/name or an HTTPS/SSH Git URL"

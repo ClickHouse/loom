@@ -368,9 +368,11 @@ def read_one_release_behind(value: str) -> str:
 # A value a command is given for the server to resolve, and what the command sends for
 # it; None where it sends nothing. The first three are written `host:path` with a `:` in
 # the path: the two builds that serve during an upgrade read each alike as written, and
-# its host and path as two repositories. The last two have a name that ends in `.git`
-# twice: the server cuts one `.git` from a name, so it reads another owner/name in the
-# host and path of each than in the value.
+# its host and path as two repositories. The two that end in `.git` twice have such a
+# name: the server cuts one `.git` from a name, so it reads another owner/name in the
+# host and path of each than in the value. The last two name a host in brackets, with a
+# port and without: every `:` of such a host stands before the first `/`, so the host
+# and path holds none after its host and both builds read it as they read the value.
 SENT: list[tuple[str, str | None]] = [
     ("git.example:acme/api:team", "git.example:acme/api:team"),
     ("git@git.example:acme/api:team", None),
@@ -379,6 +381,8 @@ SENT: list[tuple[str, str | None]] = [
     ("git.example:acme/api", "git.example/acme/api"),
     ("git.example/acme/api.git.git", "git.example/acme/api.git.git"),
     ("git.example/corp/acme/api.git.git", "git.example/corp/acme/api.git.git"),
+    ("[2001:db8::1]:8443/acme/api.git", "[2001:db8::1]/acme/api"),
+    ("git@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"),
 ]
 # The line a command ends with for a value it sends nothing for.
 NOT_SENT = (

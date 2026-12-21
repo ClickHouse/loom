@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import posixpath
 import re
 from dataclasses import dataclass
@@ -77,11 +78,11 @@ def parse_remote(value: str) -> RemoteSpec:
     A bare ``owner/name`` is a GitHub repository. HTTPS and
     SSH remotes may point at any host; local paths and URLs containing credentials
     are refused because the registry is shared server state. A host that holds a
-    ``:`` is one a URL writes in brackets, and keeps them in the name, the URL and
-    the host: the port stands after them, and the name starts with the part the
-    reduction of the URL gives its host (``remote_parts``), so the entry has the id
-    a checkout of the repository names. Each refusal is a fixed text, which holds no
-    part of the value.
+    ``:`` is an IPv6 address, which a URL writes in brackets, and keeps them in the
+    name, the URL and the host: the port stands after them, and the name starts with
+    the part the reduction of the URL gives its host (``remote_parts``), so the entry
+    has the id a checkout of the repository names. Brackets around anything else are
+    refused. Each refusal is a fixed text, which holds no part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
@@ -102,10 +103,14 @@ def parse_remote(value: str) -> RemoteSpec:
         return RemoteSpec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
 
     # The split refuses a host in brackets that is no address, and the read of the port
-    # one that is no number, each with a text that quotes the value.
+    # one that is no number, each with a text that quotes the value. The split takes
+    # `v<hex>.<text>` in brackets too, the form of a later address version: brackets
+    # here hold an IPv6 address alone, so a name or a port inside them is refused.
     try:
         parsed = urlsplit(raw)
         port = parsed.port
+        if "[" in parsed.netloc.rpartition("@")[2]:
+            ipaddress.IPv6Address(parsed.hostname or "")
     except ValueError:
         raise ValueError(_NOT_A_REMOTE) from None
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
