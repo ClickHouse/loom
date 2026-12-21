@@ -343,8 +343,8 @@ format no extractor takes is.
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
   the sync interval or its idle interval; a source with an upstream hold is skipped until
   the hold ends or a sync request is recorded after it began (a call that finds a full
-  request waiting that already covers it records none; `sync_now` with `full` always
-  records one).
+  request waiting that already covers it records none; `sync_now` with `full`, and a
+  configuration change that asks for a sync, always record one).
 - **Recovery.** A clean turn after a dependency recovered (the one the source's last turn
   was held on, or a shared one whose hold ended since that turn), on a source holding
   items given up because that dependency failed, records the request

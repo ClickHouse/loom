@@ -87,11 +87,9 @@ class SourceUnreachable(Exception):
         self.item_id = item_id
         # What the refusal carries besides its message (`reason`, `retry_after_s`).
         self.detail = detail or {}
-        # Whether the upstream did not answer (`_no_answer`), set by `probe` where it
-        # caught the failure: the outage check holds on it (`dependency_checks.down`). A
-        # refusal about an item (not found, not shared, in the trash), an answer the probe
-        # could not use, and every refusal of `resolve`, which nothing checks, leave it
-        # False.
+        # Whether the upstream did not answer (`_no_answer`), set by `probe`'s kinds where
+        # they catch the failure; the outage check reads it (`dependency_checks.down`).
+        # `resolve` never sets it: nothing reads its refusals' flag.
         self.unanswered = unanswered
 
 

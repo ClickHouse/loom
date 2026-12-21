@@ -104,10 +104,11 @@ the hold's longest backoff (300 s) plus that wait after it. A source whose upstr
 not answer holds itself (`sync.dependency_hold`) and is skipped until its hold ends or a
 sync request is recorded after it began, while the pass goes on with the other sources. A
 call that finds a full request waiting that already covers it records none
-(`sources.request_over`), so it does not end the hold; `sync_now` with `full` always
-records one. A mirrored source is skipped the same way: its turn writes the hold to its
-namespace row as well as under the mirror. A held turn ends `dependency_hold`, which reads as passed, not
-failing, and records no item's try.
+(`sources.request_over`), so it does not end the hold; `sync_now` with `full`, and a
+configuration change that asks for a sync (`sources.request_for_change`), always record
+one. A mirrored source is skipped the same way: its turn writes the hold to its namespace
+row as well as under the mirror. A held turn ends `dependency_hold`, which reads as
+passed, not failing, and records no item's try.
 
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
