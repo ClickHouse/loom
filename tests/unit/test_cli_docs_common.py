@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from tests.unit.docs_cli import (
     terminal,
     wiring,
 )
+from tests.unit.test_checkout import parts_one_release_behind
 
 ORIGIN = "git@github.com:acme/widgets.git"
 
@@ -482,21 +484,32 @@ def test_a_reference_that_states_its_host_names_the_repository_on_that_host(
 
 class Keyed(ScriptedServer):
     """A server whose `code.repos` lists, of `rows`, those it keys as it keys the `repo`
-    asked for (`repo_slug` of the row's `repo` and of the value), every row for no
-    `repo`. Any other op answers as scripted."""
+    asked for (`key` of the row's `repo` and of the value, `repo_slug` unless given),
+    every row for no `repo`. Any other op answers as scripted."""
 
-    def __init__(self, rows: list[dict[str, Any]], **replies: Any) -> None:
+    def __init__(
+        self, rows: list[dict[str, Any]], *, key: Callable[[str], str] = repo_slug, **replies: Any
+    ) -> None:
         super().__init__(**replies)
         self.rows = rows
+        self.key = key
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path != "/v1/code.repos":
             return super().__call__(request)
         body = json.loads(request.content)
         self.bodies.setdefault("code.repos", []).append(body)
-        asked = repo_slug(body.get("repo") or "")
-        rows = [r for r in self.rows if not asked or repo_slug(r["repo"]) == asked]
+        asked = self.key(body.get("repo") or "")
+        rows = [r for r in self.rows if not asked or self.key(r["repo"]) == asked]
         return httpx.Response(200, json={"repos": rows})
+
+
+def key_one_release_behind(value: str) -> str:
+    """The key a server replica one release behind matches a `code.repos` row and the
+    `repo` asked for by: the last two of the parts it reads in each
+    (`parts_one_release_behind`)."""
+    parts = parts_one_release_behind(value)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
 # A repository whose owner holds a `:`, and the trunk rows of its entry and of the entry
@@ -601,6 +614,55 @@ def test_a_lookup_that_finds_no_single_repository_names_the_host_and_path_it_ask
     assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
     line = f"loom docs {command[0]}: {said.format(ref=COLON_OWNER)}\n"
     assert (code, out, err) == (2, "", line)
+
+
+# An `owner/name` whose name holds a `:`, the trunk row of its entry, and the trunk row
+# of the entry a server replica one release behind keys that text as.
+COLON_NAME = "acme/api:team"
+COLON_NAME_ID = hashlib.sha256(f"git.example/{COLON_NAME}".encode()).hexdigest()[:10]
+COLON_NAME_OWN = {
+    **_trunk("code-acme-api-team", repo_key=f"git.example/{COLON_NAME}", repo_id=COLON_NAME_ID)
+}
+COLON_NAME_OWN["repo"] = f"git.example/{COLON_NAME}"
+FOLDED = {**_trunk("code-api-team", repo_key="git.example/api/team", repo_id="0123456789")}
+FOLDED["repo"] = "git.example/api/team"
+
+
+@pytest.mark.parametrize(
+    "key", [repo_slug, key_one_release_behind], ids=["this-build", "one-release-behind"]
+)
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [([FOLDED], False), ([COLON_NAME_OWN], True), ([COLON_NAME_OWN, FOLDED], True)],
+    ids=["beside-no-entry-of-its-own", "alone", "beside-the-other-entry"],
+)
+def test_an_owner_name_whose_name_holds_a_colon_names_the_entry_whose_repo_reads_as_it(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    key: Callable[[str], str],
+    rows: list[dict[str, Any]],
+    found: bool,
+) -> None:
+    """Fails when a `--repo` of an `owner/name` whose name holds a `:` names an entry
+    whose `repo` does not read as that `owner/name`: a server replica one release
+    behind keys the text by the parts around its `:` and lists the entries of that key,
+    so the command keeps the rows whose `repo` reads as the `owner/name` it asked by,
+    and with none it names no repository and writes nothing."""
+    assert key_one_release_behind(COLON_NAME) == key_one_release_behind(FOLDED["repo"])
+    assert repo_slug(COLON_NAME) == repo_slug(COLON_NAME_OWN["repo"]) != repo_slug(FOLDED["repo"])
+    confirmed = {"outcome": "updated", "confirm_results": []}
+    replies = {"knowledge_get": [_found()], "knowledge_update_metadata": [confirmed]}
+    server = wired(Keyed(rows, key=key, **replies))
+    code, out, err = docs(capsys, "confirm", "docs/auth.md", "--repo", COLON_NAME, *SEEN)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_NAME]
+    if not found:
+        line = f"loom docs confirm: {COLON_NAME}: unknown to this server, or you cannot read it\n"
+        assert (code, out, err) == (2, "", line)
+        assert server.sent("knowledge.get") == server.sent("knowledge.update_metadata") == []
+        return
+    (body,) = server.sent("knowledge.update_metadata")
+    document = f"repo-doc:{COLON_NAME_ID}:docs/auth.md"
+    assert (body["namespace"], body["source_uri"]) == ("code-acme-api-team", document)
 
 
 def test_owner_name_states_no_host_and_names_every_repository_of_that_name(

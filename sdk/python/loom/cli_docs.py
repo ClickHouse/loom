@@ -951,9 +951,13 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     and path (`_checkout.host_and_path`), which the server keys as it keys the entry:
     the owner/name of an owner that holds a `:`, written alone, reads as a host and a
     path. One that holds a `/` and states no host is asked for by its owner/name
-    (`_checkout.owner_name`). A reference that holds a `/` and names no owner and name
-    (`_names_none`), or that `_checkout.unnamed` holds back, names no repository, and
-    nothing is sent for it."""
+    (`_checkout.owner_name`). Where that owner/name holds a `:`, in its name, the rows
+    kept are those whose `repo` reads as it: a server replica one release behind keys
+    the text by the parts around the `:` and lists the entries of that key (the rule "A
+    remote names its host, owner and name whatever its scheme is called, and a `:` ends
+    the host only before the first `/`" of docs/architecture/rolling-upgrades.md). A
+    reference that holds a `/` and names no owner and name (`_names_none`), or that
+    `_checkout.unnamed` holds back, names no repository, and nothing is sent for it."""
     named = "/" in ref
     if _names_none(ref) or _checkout.unnamed(ref):
         return []
@@ -970,6 +974,9 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     if hosted := _checkout.canonical_remote(ref):
         rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
+    key = _checkout.owner_name(ref)
+    if ":" in key:
+        return [r for r in rows if _checkout.owner_name(str(r.get("repo") or "")) == key]
     return rows
 
 

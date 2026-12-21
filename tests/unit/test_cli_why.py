@@ -434,7 +434,9 @@ def test_the_checkout_goes_as_a_text_both_builds_read_as_its_origin(
     work, _ = checkout
     git(work, "remote", "set-url", "origin", origin)
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
-    named = _checkout.canonical_remote(origin)
+    # A `--repo` that reads as the checkout: the origin's host and path with the `.git`
+    # the reduction cuts, so a name that ends in `.git` keeps it.
+    named = _checkout.host_and_path(origin) + ".git"
     for argv in (["a.py:1"], ["a.py:1", "--repo", named]):
         code, out, err = _why(capsys, *argv)
         if sent is None:

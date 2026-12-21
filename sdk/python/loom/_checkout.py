@@ -461,13 +461,14 @@ def repo_sent(repo: str, *, option: str = "--repo") -> str:
     repository in it (`repo_reference`), the host and path of a remote or a
     host/owner/name, and a `repo:<id>`, a code namespace or another name as given. The
     server resolves the repository from the text it is sent alone, so that reduction
-    goes only where the server reads in it the host/owner/name it reads in the value
-    (`canonical_remote`) and it holds no `:` after its host: the two builds that serve
-    during an upgrade read a `:` there as two repositories (the rule "A remote names
-    its host, owner and name whatever its scheme is called, and a `:` ends the host
-    only before the first `/`" of docs/architecture/rolling-upgrades.md). Where the
-    reduction holds one, or the server reads another repository in it (a name that
-    ends in `.git` twice) or none (a name of `.git` alone, which it cuts), the value
+    goes only where the server reads in it the host/owner/name and the owner/name it
+    reads in the value (`canonical_remote`, `owner_name`) and it holds no `:` after its
+    host: the two builds that serve during an upgrade read a `:` there as two
+    repositories (the rule "A remote names its host, owner and name whatever its scheme
+    is called, and a `:` ends the host only before the first `/`" of
+    docs/architecture/rolling-upgrades.md). Where the reduction holds one, or the
+    server reads another repository in it (a name that ends in `.git` twice, after any
+    number of path parts) or none (a name of `.git` alone, which it cuts), the value
     goes as read (`without_user_info`), and each build resolves the repository it
     reads in that value. ValueError(`NOT_NAMED`, which names `option`) for a value that
     names no repository (`unnamed`), and for one that would go as read and holds an
@@ -475,7 +476,9 @@ def repo_sent(repo: str, *, option: str = "--repo") -> str:
     named = repo_reference(repo, option=option)
     # The host of a reduction holds no `/`, in brackets or not.
     alike = ":" not in named.partition("/")[2]
-    if alike and canonical_remote(named) == canonical_remote(repo):
+    # The first three parts and the last two: a path of more than two parts has both.
+    hosted = canonical_remote(named) == canonical_remote(repo)
+    if alike and hosted and owner_name(named) == owner_name(repo):
         return named
     read = without_user_info(repo)
     if "@" in read:

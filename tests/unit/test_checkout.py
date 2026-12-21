@@ -336,15 +336,14 @@ def test_each_form_the_refusal_offers_is_taken(ref: str, sent: str) -> None:
     assert _checkout.repo_reference(ref) == sent
 
 
-def read_one_release_behind(value: str) -> str:
-    """The `host/owner/name` a server replica one release behind reads in `value`, a
-    value with no scheme and no remote-helper prefix: after the login of
-    `login@host:path` and a host in brackets, it drops a `:` before a `/`, with the
-    digits between them where the value has no such login, and then splits at the first
-    `:` left, wherever it stands. The first part is read after its last `@`. '' for
-    fewer than three parts. The rolling-upgrade rule "A remote names its host, owner and
-    name whatever its scheme is called, and a `:` ends the host only before the first
-    `/`" states the two readings."""
+def parts_one_release_behind(value: str) -> list[str]:
+    """The parts a server replica one release behind reads in `value`, a value with no
+    scheme and no remote-helper prefix: after the login of `login@host:path` and a host
+    in brackets, it drops a `:` before a `/`, with the digits between them where the
+    value has no such login, and then splits at the first `:` left, wherever it stands.
+    The first part is read after its last `@`. The rolling-upgrade rule "A remote names
+    its host, owner and name whatever its scheme is called, and a `:` ends the host
+    only before the first `/`" states the two readings."""
     login = re.match(r"[^@/]+@", value)
     text = value[login.end() :] if login else value
     host = re.match(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]", text)
@@ -355,19 +354,31 @@ def read_one_release_behind(value: str) -> str:
     parts = [part for part in reduced.rstrip("/").lower().split("/") if part]
     if parts:
         parts[0] = parts[0].rpartition("@")[2]
+    return parts
+
+
+def read_one_release_behind(value: str) -> str:
+    """The `host/owner/name` a server replica one release behind reads in `value`: the
+    first three of the parts it reads (`parts_one_release_behind`). '' for fewer than
+    three parts."""
+    parts = parts_one_release_behind(value)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 # A value a command is given for the server to resolve, and what the command sends for
 # it; None where it sends nothing. The first three are written `host:path` with a `:` in
 # the path: the two builds that serve during an upgrade read each alike as written, and
-# its host and path as two repositories.
+# its host and path as two repositories. The last two have a name that ends in `.git`
+# twice: the server cuts one `.git` from a name, so it reads another owner/name in the
+# host and path of each than in the value.
 SENT: list[tuple[str, str | None]] = [
     ("git.example:acme/api:team", "git.example:acme/api:team"),
     ("git@git.example:acme/api:team", None),
     ("git.example:acme:team/api", "git.example:acme:team/api"),
     ("git@git.example:acme/api.git", "git.example/acme/api"),
     ("git.example:acme/api", "git.example/acme/api"),
+    ("git.example/acme/api.git.git", "git.example/acme/api.git.git"),
+    ("git.example/corp/acme/api.git.git", "git.example/corp/acme/api.git.git"),
 ]
 # The line a command ends with for a value it sends nothing for.
 NOT_SENT = (
