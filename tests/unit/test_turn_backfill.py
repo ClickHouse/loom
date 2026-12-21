@@ -401,8 +401,8 @@ def _two_files() -> dict[str, Any]:
 
 
 def _run(deadline_s: float = 600.0, *, resume: str = "") -> tuple[bf.BackfillResult, Any]:
-    """One pass inside a fresh pass context, which `asyncio.run` copies into its task."""
-    pass_context.clear()
+    """One pass in a fresh pass context, which `asyncio.run` copies into its task: no
+    caller holds a pass, so `ensure_pass` opens one."""
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.resume_cursor = resume
         result = asyncio.run(bf.run_backfill(deadline_s=deadline_s))

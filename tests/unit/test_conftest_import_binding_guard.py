@@ -244,5 +244,8 @@ def test_a_pass_left_bound_fails_the_test(
     )
     result.assert_outcomes(passed=2, errors=2)
     result.stdout.fnmatch_lines(
-        ["*test left a pass of 'w'*", "*test left a pass of 'r' in org_registry bound*"]
+        [
+            "*test left a pass of 'w' in pass_context and a pass of 'w' in org_registry bound*",
+            "*test left a pass of 'r' in org_registry bound*",
+        ]
     )
