@@ -349,6 +349,11 @@ in ClickHouse as before.
     or `confidence_after`: a client reads the row as not stating them, and
     `loom memory apply` prints no confidence on it. Nothing is stored, so a rollback
     leaves nothing behind.
+    `ops.capabilities`'s `cursor` does not hold on an N-1 replica, which lists the ops from
+    the first again, with no `next_cursor`, and names the field in `ignored_args`:
+    `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` rather than read the
+    first ops again. N-1 cuts the catalogue over MCP with no `cut.next`. Nothing is
+    stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -785,10 +790,11 @@ in ClickHouse as before.
     rollout, and the mixed-version gate does not check this rule.
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
     migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
-    payload clearing pass; migration 137 empties the rows older builds wrote. N is the first
-    release after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or
-    completes a delivery beside it. A rollback is the full stop's restore. No gate holds the
-    rollout, and the mixed-version gate does not check this rule.
+    payload clearing pass; migration 137 empties the rows older builds wrote, and migration
+    138 drops the table. N is the first release after 1.4, whose upgrade is a full stop, so
+    no N-1 process clears a payload, completes a delivery or reads the table beside it. A
+    rollback is the full stop's restore. No gate holds the rollout, and the mixed-version
+    gate does not check this rule.
 
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace
@@ -9370,15 +9376,16 @@ in ClickHouse as before.
      checks that N serves a decision's record as `memory.chain`'s seed
      (`decision_schema_across`).
 
-450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
-     migration): N's dashboard counts the rail's badge and each Review queue tab but
-     Suggestions from one `count_only` `namespace.worklist` answer, where N-1's read a
-     count per tab. N takes a new input, `fresh`, which reads the count with sequential
-     consistency; the dashboard sends it on the first count it reads after a decision
-     taken in the Review queue, a draft review or a skill's page. That read leaves the
-     suggestions out: the page counts them in a second `count_only` `namespace.worklist`
-     read, of the `link_suggestion` kind alone, each time a worklist answer arrives,
-     sending `fresh` on the first count after a decision. While both builds serve:
+450. **The Review queue's badge and tab counts read `count_only` `namespace.worklist` calls**
+     (no migration): N's dashboard counts the rail's badge and each Review queue tab but
+     Suggestions from `count_only` `namespace.worklist` calls, each naming at most 20 kinds,
+     the bound on `kinds` that N-1 holds too, where N-1's read a count per tab. N takes a
+     new input, `fresh`, which reads the count with sequential consistency; the dashboard
+     sends it on the first count it reads after a decision taken in the Review queue, a
+     draft review or a skill's page. Those calls leave the suggestions out: the page counts
+     them in another `count_only` `namespace.worklist` read, of the `link_suggestion` kind
+     alone, each time a worklist answer arrives, sending `fresh` on the first count after a
+     decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
      - N-1 does not know the `link_suggestion` kind (rule 531) and names it in
@@ -12860,7 +12867,26 @@ in ClickHouse as before.
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
 
-590. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+590. **Team vocabulary delivered to agents** (no migration: N reads the columns of
+     entry 582 and the ref rows of entry 588): N serves `context.pack`'s `vocabulary` section, the op
+     `namespace.try_ontology`, and `delivered` and `delivery` on
+     `namespace.list_ontology`. N-1 answers none of them. It names the pack's
+     `include_vocabulary`, `vocabulary_seen`, `vocabulary_query` and
+     `vocabulary_manifest` in `ignored_args` and serves the pack without the section or
+     its meta, refuses `only_sections` naming `vocabulary` with 422 `VALIDATION_FAILED`,
+     and answers `namespace.try_ontology` with the 404 of a route it does not have,
+     which `loom ontology try` prints as "this server cannot try a prompt yet" (a dry
+     run of `loom ontology set` prints no line then); `loom ontology list` prints `-`
+     under DELIVERED for an answer without the field. Each replica compiles a
+     namespace's vocabulary in its own process memory, keyed by a generation only its
+     own register or confirm of the namespace moves, so after a register on one replica
+     another serves the terms it compiled before for up to
+     `namespace_ontology_cardinality_ttl_s`, whatever its build. Nothing is stored, so a
+     rollback leaves nothing behind. `tests/unit/test_context_pack_vocabulary.py`,
+     `tests/unit/test_vocabulary_cache.py` and `tests/unit/test_namespace_try_ontology.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+591. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

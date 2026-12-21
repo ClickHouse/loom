@@ -5544,6 +5544,24 @@ impl crate::Client {
         self.call("namespace.confirm_ontology", &request, options)
             .await
     }
+    /// Call `namespace.try_ontology`.
+    pub async fn namespace_try_ontology(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+    ) -> Result<crate::NamespaceTryOntologyOutput, crate::Error> {
+        self.namespace_try_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.try_ontology` with per-request options and metadata.
+    pub async fn namespace_try_ontology_with_options(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceTryOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.try_ontology", &request, options).await
+    }
     /// Call `mentor.brief`.
     pub async fn mentor_brief(
         &self,

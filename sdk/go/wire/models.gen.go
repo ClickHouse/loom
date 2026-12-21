@@ -5025,6 +5025,10 @@ type ContextPackInput struct {
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
 	AttentionSlot        *bool             `json:"attention_slot,omitempty"`
+	IncludeVocabulary    Optional[bool]    `json:"include_vocabulary,omitempty"`
+	VocabularySeen       *[]string         `json:"vocabulary_seen,omitempty"`
+	VocabularyQuery      Optional[string]  `json:"vocabulary_query,omitempty"`
+	VocabularyManifest   *bool             `json:"vocabulary_manifest,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -5055,6 +5059,7 @@ type ContextPackOutput struct {
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
 	Coverage              Optional[Coverage]                     `json:"coverage,omitempty"`
+	VocabularyManifest    Optional[VocabularyManifest]           `json:"vocabulary_manifest,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -17509,13 +17514,14 @@ type NamespaceListOntologyInput struct {
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
 type NamespaceListOntologyOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Entries     []OntologyEntry    `json:"entries"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Entries     []OntologyEntry              `json:"entries"`
+	Org         string                       `json:"org"`
+	Namespace   string                       `json:"namespace"`
+	Delivery    Optional[VocabularyDelivery] `json:"delivery,omitempty"`
 }
 
 // NamespaceListOutput is the response from namespace.list.
@@ -17853,6 +17859,37 @@ type NamespaceTopEntity struct {
 	Degree int64  `json:"degree"`
 }
 
+// NamespaceTryOntologyInput is the request to namespace.try_ontology.
+type NamespaceTryOntologyInput struct {
+	Org       string             `json:"org"`
+	Namespace string             `json:"namespace"`
+	Prompt    *string            `json:"prompt,omitempty"`
+	FilePath  *string            `json:"file_path,omitempty"`
+	Repo      *string            `json:"repo,omitempty"`
+	Seen      *[]string          `json:"seen,omitempty"`
+	Entry     Optional[TryEntry] `json:"entry,omitempty"`
+}
+
+// NamespaceTryOntologyOutput is the response from namespace.try_ontology.
+type NamespaceTryOntologyOutput struct {
+	IgnoredArgs  *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                `json:"mirrored,omitempty"`
+	Degraded     *[]string            `json:"degraded,omitempty"`
+	Matched      *[]TriedEntry        `json:"matched,omitempty"`
+	Skipped      *[]SkippedEntry      `json:"skipped,omitempty"`
+	Text         *string              `json:"text,omitempty"`
+	Tokens       *int64               `json:"tokens,omitempty"`
+	FileMatched  *[]TriedEntry        `json:"file_matched,omitempty"`
+	FileText     *string              `json:"file_text,omitempty"`
+	FileTokens   *int64               `json:"file_tokens,omitempty"`
+	Enabled      bool                 `json:"enabled"`
+	Entries      *int64               `json:"entries,omitempty"`
+	Capped       *int64               `json:"capped,omitempty"`
+	BudgetTokens *int64               `json:"budget_tokens,omitempty"`
+	Preview      Optional[TryPreview] `json:"preview,omitempty"`
+}
+
 // NamespaceTuneApplyInput is the request to namespace.tune_apply.
 type NamespaceTuneApplyInput struct {
 	Org                  string              `json:"org"`
@@ -18121,6 +18158,7 @@ type OntologyEntry struct {
 	PossiblyStale    *bool                `json:"possibly_stale,omitempty"`
 	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
 	Rejected         *bool                `json:"rejected,omitempty"`
+	Delivered        *bool                `json:"delivered,omitempty"`
 }
 
 // OntologyRef is a model used by Loom operations.
@@ -18181,9 +18219,10 @@ type OpenDraftOut struct {
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
 type OpsCapabilitiesInput struct {
-	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
-	Org        *string         `json:"org,omitempty"`
-	Consumer   *string         `json:"consumer,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        *string          `json:"org,omitempty"`
+	Consumer   *string          `json:"consumer,omitempty"`
+	Cursor     Optional[string] `json:"cursor,omitempty"`
 }
 
 // OpsCapabilitiesOutput is the response from ops.capabilities.
@@ -18195,6 +18234,7 @@ type OpsCapabilitiesOutput struct {
 	BuildCommit         *string            `json:"build_commit,omitempty"`
 	SchemaVersion       *string            `json:"schema_version,omitempty"`
 	Ops                 *[]OpCapability    `json:"ops,omitempty"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
@@ -22529,6 +22569,15 @@ type SkillUsageOutput struct {
 	Skills      *[]SkillUsage      `json:"skills,omitempty"`
 }
 
+// SkippedEntry is a model used by Loom operations.
+type SkippedEntry struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Reason   string  `json:"reason"`
+	Why      *string `json:"why,omitempty"`
+	CodeOnly *bool   `json:"code_only,omitempty"`
+}
+
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow struct {
 	Ts          string `json:"ts"`
@@ -24373,11 +24422,46 @@ type TraversalNode struct {
 	Chain            *[]PathEdge     `json:"chain,omitempty"`
 }
 
+// TriedEntry is a model used by Loom operations.
+type TriedEntry struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Why    string `json:"why"`
+	Line   string `json:"line"`
+	Tokens int64  `json:"tokens"`
+}
+
 // TrunkChange is a model used by Loom operations.
 type TrunkChange struct {
 	Path     string  `json:"path"`
 	PrNumber *int64  `json:"pr_number,omitempty"`
 	MergedAt *string `json:"merged_at,omitempty"`
+}
+
+// TryEntry is a model used by Loom operations.
+type TryEntry struct {
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Status      Optional[string]   `json:"status,omitempty"`
+	Description Optional[string]   `json:"description,omitempty"`
+	UsageNotes  Optional[string]   `json:"usage_notes,omitempty"`
+	CodeRefs    Optional[[]string] `json:"code_refs,omitempty"`
+	Transitive  Optional[bool]     `json:"transitive,omitempty"`
+	Aliases     Optional[[]string] `json:"aliases,omitempty"`
+}
+
+// TryPreview is a model used by Loom operations.
+type TryPreview struct {
+	Line             string    `json:"line"`
+	Tokens           int64     `json:"tokens"`
+	Code             string    `json:"code"`
+	FileLine         string    `json:"file_line"`
+	FileTokens       int64     `json:"file_tokens"`
+	Delivered        bool      `json:"delivered"`
+	Why              *string   `json:"why,omitempty"`
+	CodeOnly         *bool     `json:"code_only,omitempty"`
+	CodeRefs         *[]string `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string `json:"code_refs_declared,omitempty"`
 }
 
 // TuneApply is a model used by Loom operations.
@@ -24945,6 +25029,45 @@ type VectorSearchStatusOutput struct {
 type VisibleTo struct {
 	Kind string  `json:"kind"`
 	Name *string `json:"name,omitempty"`
+}
+
+// VocabularyDelivery is a model used by Loom operations.
+type VocabularyDelivery struct {
+	Enabled     bool  `json:"enabled"`
+	Deliverable int64 `json:"deliverable"`
+	Capped      int64 `json:"capped"`
+}
+
+// VocabularyKey is a model used by Loom operations.
+type VocabularyKey struct {
+	Rest     []string `json:"rest"`
+	CodeOnly bool     `json:"code_only"`
+	Entry    int64    `json:"entry"`
+	Alias    *string  `json:"alias,omitempty"`
+}
+
+// VocabularyManifest is a model used by Loom operations.
+type VocabularyManifest struct {
+	Version       *int64                     `json:"version,omitempty"`
+	Label         string                     `json:"label"`
+	Lead          string                     `json:"lead"`
+	Entries       []VocabularyManifestEntry  `json:"entries"`
+	First         map[string][]VocabularyKey `json:"first"`
+	Paths         map[string][]int64         `json:"paths"`
+	Complete      bool                       `json:"complete"`
+	LinesComplete bool                       `json:"lines_complete"`
+	PathsComplete bool                       `json:"paths_complete"`
+	PromptTokens  int64                      `json:"prompt_tokens"`
+}
+
+// VocabularyManifestEntry is a model used by Loom operations.
+type VocabularyManifestEntry struct {
+	ID         string  `json:"id"`
+	HasRefs    bool    `json:"has_refs"`
+	Line       *string `json:"line,omitempty"`
+	FileLine   *string `json:"file_line,omitempty"`
+	Tokens     *int64  `json:"tokens,omitempty"`
+	FileTokens *int64  `json:"file_tokens,omitempty"`
 }
 
 // WaitingErasure is a model used by Loom operations.

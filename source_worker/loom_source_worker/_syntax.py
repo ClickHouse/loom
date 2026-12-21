@@ -47,6 +47,15 @@ def escaped_for_terminal(value: str) -> str:
     return _UNPRINTABLE.sub(escaped, value)
 
 
+def utf8_size(text: str) -> int | None:
+    """The bytes of `text` in UTF-8; None for text UTF-8 cannot write, which holds half
+    of a surrogate pair."""
+    try:
+        return len(text.encode())
+    except UnicodeEncodeError:
+        return None
+
+
 def folded_revision(base: str, tail: str) -> str:
     """`base` with `tail` appended, `base` first replaced by its own SHA-256 when the
     result would pass the bound on a revision, so a long revision keeps its tail."""

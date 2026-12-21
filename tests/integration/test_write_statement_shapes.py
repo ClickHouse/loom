@@ -858,7 +858,8 @@ _POLL = statement_shape(
     " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
 # Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
-# and server/erasure/store/refusals.py): its statements from there on hold no request id.
+# and server/erasure/store/refusals.py, and the alias step's `query_tag` in
+# server/erasure/store/steps_principals.py): its statements under one hold no request id.
 # The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
 # and the request that found the guard's copy stale counts it.
 _SWITCHED_TAGS = [
@@ -867,6 +868,7 @@ _SWITCHED_TAGS = [
     "memory.retire_orphan_shared",
     "erasure.memory_refusals",
     "erasure.memory_refusals_delivered",
+    "erasure.person_aliases.delete",
     "ch.schema_guard",
 ]
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the

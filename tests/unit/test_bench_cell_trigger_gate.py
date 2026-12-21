@@ -61,7 +61,7 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert result.get("clickhouse_query_costs") == expected
     assert result["clickhouse_parts"] == [{"rows": 1, "parts": 1}]
     assert result["postgres_rows"] == dict.fromkeys(
-        ("memory_current", "memory_revisions", "memory_deliveries", "audit_outbox"), 1
+        ("memory_current", "memory_journal", "memory_deliveries", "audit_outbox"), 1
     )
     assert "secret" not in json.dumps(result)
     sql = ch.query_all.await_args_list[0].args[0]

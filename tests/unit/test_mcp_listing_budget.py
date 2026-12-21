@@ -697,12 +697,13 @@ def test_roster_sizes_derive_from_the_registry():
 # the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
-# its `contains` description, the 28 for reading a document hit without
-# `next` whole, and the 104 of memory.update's `valid_at`, `valid_to`
-# and `clear_valid_to` and the sentence on ending a fact.
+# its `contains` description, the 28 of its sentence on reading a document hit without
+# `next` whole, the 4 of `vocabulary` among `loom_context_pack`'s `only_sections`, and the
+# 104 of memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on
+# ending a fact.
 CODING_CEILING_END = 10_608
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_594
+CODING_CEILING = 10_598
 COMPACT_CEILING = 4_034
 
 
@@ -770,10 +771,12 @@ def test_listing_budget_chars_over_four():
     # knowledge.get of its `source_uri` and `namespace` (28 tokens), on every listing here
     # and the coding and atomic ones: the default whole-document read is left out of
     # each hit.
+    # `loom_context_pack`'s `only_sections` names `vocabulary` (3 tokens): an agent that
+    # asks for some sections can ask for the team vocabulary among them.
     # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
     # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
     # one it ended by mistake.
-    assert _tok({"tools": _listing("core", True)}) <= 8_753
+    assert _tok({"tools": _listing("core", True)}) <= 8_756
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -782,7 +785,8 @@ def test_listing_budget_chars_over_four():
     # reopens one it ended by mistake.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_285
+    # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
+    assert _tok({"tools": _listing("core", False)}) <= 5_289
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -1165,10 +1169,11 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that
     # ends `loom_search`'s `contains` description (9 tokens).
+    # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
     # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
     # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
     # one it ended by mistake.
-    assert _tok({"tools": union}) <= 13_374
+    assert _tok({"tools": union}) <= 13_377
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

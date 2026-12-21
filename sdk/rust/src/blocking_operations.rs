@@ -5140,6 +5140,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceConfirmOntologyOutput>, crate::CallFailure> {
         self.call("namespace.confirm_ontology", &request, options)
     }
+    /// Call `namespace.try_ontology`.
+    pub fn namespace_try_ontology(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+    ) -> Result<crate::NamespaceTryOntologyOutput, crate::Error> {
+        self.namespace_try_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.try_ontology` with per-request options and metadata.
+    pub fn namespace_try_ontology_with_options(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceTryOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.try_ontology", &request, options)
+    }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
         &self,

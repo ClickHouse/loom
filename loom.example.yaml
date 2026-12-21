@@ -788,8 +788,9 @@ settings:
   # the single-user identity provider, which auth off infers, an op call without one
   # takes the install's org and acts as the single user where only this machine reaches
   # the server (`server.auth.single_user`); under another, it names its org. Under
-  # either, a code call that names no org takes code_org, and is refused when that is
-  # unset. identity_provider=single-user forces auth off regardless. [restart]
+  # either, a code call that names no org takes code_org, or over MCP, when it names no
+  # namespace either, its connection's code scope (X-Loom-Code-Scope); never the
+  # install's org. identity_provider=single-user forces auth off regardless. [restart]
   # auth_required: true
 
   # Where a call without a token that names no namespace lands on a single-user server,
@@ -3163,6 +3164,21 @@ settings:
   # At most this many hints per session, each code once, counted in each namespace the
   # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
+
+  # Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per
+  # prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery
+  # off. [live]
+  # vocabulary_section_tokens: 250
+
+  # Deliverable vocabulary terms a namespace compiles, in kind and name order; a term
+  # past it is not delivered, and the pack's meta and namespace.list_ontology count it.
+  # [live]
+  # vocabulary_entries_max: 5000
+
+  # Bytes of compiled vocabularies each server process keeps, least recently used
+  # dropped first; read when the cache is first used, so a change takes effect at the
+  # next restart. [restart]
+  # vocabulary_cache_bytes: 67108864
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
 

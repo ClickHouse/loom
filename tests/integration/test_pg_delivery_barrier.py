@@ -645,9 +645,9 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # its statement on the journal without a gap within the cap, or reads a journal
     # partition no commit time of the gap names. On self-managed replicas, fails when it
     # misses a revision whose clear left a marker or reads another namespace's, reads the
-    # markers other than through their primary key, reads memory_revisions, overlays a
-    # namespace that holds a direct write's marker without confirming it, or probes a
-    # revision's search-document marker other than through memory_unconfirmed_documents.
+    # markers other than through their primary key, overlays a namespace that holds a
+    # direct write's marker without confirming it, or probes a revision's search-document
+    # marker other than through memory_unconfirmed_documents.
     import asyncpg
 
     from server.memory.domain.content_keys import seal_row
@@ -903,7 +903,6 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 await conn.execute(f"SET plan_cache_mode = {mode}")
                 plan = (await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}"))[0]["Plan"]
                 assert _through(plan, "memory_unconfirmed", "memory_unconfirmed_pkey"), mode
-                assert not _scans(plan, "memory_revisions"), mode
             await conn.execute("DEALLOCATE marked")
             await conn.execute("RESET plan_cache_mode")
             # The stage sweep finds a kept stage's markers by seq, not by a scan of its

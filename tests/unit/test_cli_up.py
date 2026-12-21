@@ -567,6 +567,7 @@ def _other_clients(base_url: str, capsys: pytest.CaptureFixture[str], token: str
         namespace="local",
         token=token,
         build_commit="a",
+        filled="dev/local",
     )
     line = capsys.readouterr().out.splitlines()[-1]
     assert line.startswith("  Other clients: `") and line.endswith(f"`{REST}")
@@ -595,6 +596,29 @@ def test_the_install_command_of_the_connect_block_names_the_stack_it_wires(
     ):
         command = _other_clients(address, capsys, "minted")
         assert shlex.split(command) == ["loom", "install", "--server-url", "<server-url>"]
+
+
+def test_the_single_user_line_names_the_servers_default_not_the_snippets_namespace(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `loom up --namespace work` on a single-user stack says a call that
+    names no namespace uses `work`: the server fills one from its .env, and the flag
+    changes only the snippets, which name `work` themselves."""
+    env = {"LOOM_DEFAULT_NAMESPACE": "team"}
+    args = argparse.Namespace(subject="you", org=None, namespace="work")
+    _, org, namespace = up._resolve_identity(args, env)
+    up.print_connect(
+        base_url="http://localhost:7777",
+        mode="single-user",
+        org=org,
+        namespace=namespace,
+        token="",
+        build_commit="a",
+        filled="/".join(up._server_scope(env)),
+    )
+    out = capsys.readouterr().out
+    assert "names no namespace uses dev/team." in out
+    assert "work" in out.split("Dashboard:")[1]
 
 
 def _empty_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

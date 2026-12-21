@@ -3959,6 +3959,15 @@ class NamespaceOps:
             await self._agent.call("namespace.taxonomy", body, **options),
         )
 
+    async def try_ontology(
+        self, body: _ops.NamespaceTryOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceTryOntologyOutput:
+        """`namespace.try_ontology`."""
+        return cast(
+            "_ops.NamespaceTryOntologyOutput",
+            await self._agent.call("namespace.try_ontology", body, **options),
+        )
+
     async def tune(
         self, body: _ops.NamespaceTuneBody | None = None, /, **options: Any
     ) -> _ops.NamespaceTuneOutput:
