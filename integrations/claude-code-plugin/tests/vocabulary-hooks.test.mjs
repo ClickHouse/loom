@@ -29,6 +29,10 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
+/** The server's 403 to a token without the op's role, and to one whose grant check could
+ *  not read its store (`retryable`: the same request can pass once the store answers). */
+const FORBIDDEN = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "auth", retryable: false } });
+const UNVERIFIED = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "dependency", retryable: true } });
 /** The governed definition of `customer` as a pack prints a memory: its citation, then
  *  its text as a JSON string. */
 const definition = (text) => `- [${BY}] ${JSON.stringify(text)}`;
@@ -364,7 +368,7 @@ for (const [name, answer] of [
   ["an answer of no entries", { matched: [], text: "", entries: 0 }],
   ["a server without the op", reply(404, { error: "not found" })],
   ["a refused token", reply(401, { error: "AUTH_INVALID" })],
-  ["a token without the role", reply(403, { error: "FORBIDDEN" })],
+  ["a token without the role", FORBIDDEN],
 ]) {
   test(`${name} removes the stub`, async (t) => {
     const box = await fixture(t, () => answer, { LOOM_PROMPT_RECALL: "off" });
@@ -500,7 +504,7 @@ for (const [who, ask] of [
   ["subagent", subagent],
 ]) {
   test(`a ${who}'s try refused for the token removes a cut manifest's files, and nothing asks again`, async (t) => {
-    const box = await fixture(t, () => reply(403, { error: "FORBIDDEN" }), { LOOM_PROMPT_RECALL: "off" });
+    const box = await fixture(t, () => FORBIDDEN, { LOOM_PROMPT_RECALL: "off" });
     box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
     assert.deepEqual(await ask(box), SILENT);
     assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
@@ -509,6 +513,19 @@ for (const [who, ask] of [
     assert.equal(box.requests.length, 1, "no file, no request");
   });
 }
+
+test("a try refused because the grant check could not run is no answer: the files stay, and the next prompt asks", async (t) => {
+  const box = await fixture(t, () => UNVERIFIED, { LOOM_PROMPT_RECALL: "off" });
+  box.started(null);
+  assert.deepEqual(await box.prompt("why is the customer count off?"), SILENT);
+  assert.equal(box.has("vocabulary-match"), true);
+  box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+  assert.deepEqual(await subagent(box), SILENT);
+  // The cut manifest is told what it matched on the machine.
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+  assert.equal(box.requests.length, 3);
+});
 
 test("a subagent of a session without terms sends its recall as before", async (t) => {
   const box = await fixture(t, () => pack());

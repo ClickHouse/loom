@@ -401,7 +401,7 @@ async function main() {
   // A pack refused for the token leaves none (not a stub), so no prompt of the
   // session is sent to `namespace.try_ontology` to be refused again.
   if (memory) {
-    const on = vocabularyMode() !== "off" && !refusedToken(started.status);
+    const on = vocabularyMode() !== "off" && !refusedToken(started);
     startVocabulary(payload.session_id, result, { on });
   }
   // A user-scope MCP entry duplicating this plugin's mount.

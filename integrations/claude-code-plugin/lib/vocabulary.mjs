@@ -40,7 +40,8 @@ export const LEAD = "Terms defined by this namespace's admins. Where the code di
 export const PROMPT_ENTRIES = 5;
 export const FILE_ENTRIES = 3;
 export const LINE_TOKENS_MAX = 200;
-// The terms an agent context holds: what a request's `vocabulary_seen` takes.
+// The entries each per-agent-context file keeps: the terms told (what a request's
+// `vocabulary_seen` takes) and the records given whole.
 export const SEEN_MAX = 200;
 
 const MATCH_FILE = "vocabulary-match";
@@ -423,15 +424,15 @@ export function mayName(index, abs) {
 
 /** `namespace.try_ontology` for `text` (sentQuery's, at most 2,000 characters) less the
  *  terms `seen` holds, within `boundMs`: {text, served, entries}; {gone: true} for a 404
- *  (a replica without the op); {refused: true} for a refusal of the token (401, 403);
- *  null when no usable answer came in time. */
+ *  (a replica without the op); {refused: true} for a token the server refused for good
+ *  (refusedToken); null when no usable answer came in time. */
 export async function askVocabulary(scope, text, seen, token, boundMs) {
   const res = await postBoundedResult(
     "namespace.try_ontology",
     { org: scope.org, namespace: scope.namespace, prompt: text, seen: seen.slice(-SEEN_MAX) },
     { token, serverUrl: resolveServerUrl(), timeoutMs: boundMs },
   );
-  if (refusedToken(res.status)) return { refused: true };
+  if (refusedToken(res)) return { refused: true };
   if (res.status === 404) return { gone: true };
   const body = okBody(res);
   if (!body) return null;
@@ -490,12 +491,9 @@ export function reconcileShadowed(decided, held) {
  *  `local` says so (or there is no `local`), `ask()`; else the local block. {block:
  *  {text, served} | null, seenIds, asked, forget}: `seenIds` are the terms the agent
  *  context now holds (the served ones and the shadowed ones it holds the definition of),
- *  `forget` that the session gets no more vocabulary: the namespace delivers nothing here
- *  (`none`, `entries: 0`, or `gone` to a stub), or the server refused the token
- *  (`refused`): no file is left, as after a refused start, so no later prompt is sent
- *  to be refused again, and the vocabulary stays off until the next start even if a
- *  grant approved meanwhile would admit the token. `gone` beside a manifest is no
- *  answer: a 404 came from an older replica, and a newer one answered the start. */
+ *  `forget`: the namespace delivers nothing here (`none`, `entries: 0`, `gone` to a stub)
+ *  or the token was refused (`refused`). `gone` beside a manifest is no answer: a 404
+ *  came from an older replica, and a newer one answered the start. */
 export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
   const decided = serverVocabulary(res);
   if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };

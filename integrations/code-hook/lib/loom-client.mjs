@@ -1379,10 +1379,11 @@ export function okBody(res) {
   return res && res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 }
 
-/** Whether `status` refuses the request's token: unknown, expired or revoked (401), or
- *  without the op's role (403). A server that cannot decide yet (its revocation list
- *  not loaded) answers 503 instead. */
-export const refusedToken = (status) => status === 401 || status === 403;
+/** Whether postBoundedResult's answer `res` refuses the request's token for good: unknown,
+ *  expired or revoked (401), or without the op's role (403). A 403 whose grant or
+ *  namespace check could not read its store says `retryable`: the same request can pass
+ *  once the store answers. */
+export const refusedToken = (res) => res.status === 401 || (res.status === 403 && res.body?.detail?.retryable !== true);
 
 /** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
  *  timeout or a network error. `headers` are added to this one request (repoHeader). */

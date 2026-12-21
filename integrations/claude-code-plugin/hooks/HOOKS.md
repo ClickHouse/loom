@@ -793,10 +793,12 @@ in.
   and the id and file line of each term they name) for the file hook, none
   without a path. A start that got no answer, a manifest of another version,
   or `dropped` writes a stub match file (no term, not complete), which leaves
-  each prompt to the server. `none`, an answer with no manifest (a server
-  that names the field in `ignored_args`), a pack refused for the token (401
-  or 403: off until the next session start, even if a grant approved later
-  would admit it) and `vocabulary` off remove both files. Every start also
+  each prompt to the server, as does a 403 marked `retryable` (a grant or
+  namespace check that could not read its store). `none`, an answer with no
+  manifest (a server that names the field in `ignored_args`), a pack refused
+  for the token (401, or a 403 not marked `retryable`: off until the next
+  session start, even if a grant approved later would admit it) and
+  `vocabulary` off remove both files. Every start also
   removes `vocabulary-seen`, the ids of the terms each agent context was told,
   and `vocabulary-held`, the records the prompt recall gave it whole.
 - **loom-session-start, repository rules sync.** Before the pack asks,
@@ -1682,9 +1684,10 @@ in.
   for a stub, a cut manifest (`complete: false`) or a matched term without
   its line, one `namespace.try_ontology` with the same text and seen ids is
   asked within the recall's bound; not after a recall the server did not
-  answer. Its `entries: 0` and a refusal of the token (401 or 403: off until
-  the next session start) remove the files, and a 404 a stub's; beside a
-  manifest a 404 is an older replica's, and the local block is printed. Each
+  answer. Its `entries: 0` and a refusal of the token (401, or a 403 not
+  marked `retryable`: off until the next session start) remove the files,
+  and a 404 a stub's; beside a manifest a 404 is an older replica's, and the
+  local block is printed, as after a `retryable` 403. Each
   read of the match file touches both files, as the file hook's read of the paths
   file does, so the start's sweep of state untouched for 24 hours leaves an
   open session's vocabulary in place. The block comes before the

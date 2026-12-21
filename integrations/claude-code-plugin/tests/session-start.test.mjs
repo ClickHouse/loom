@@ -751,9 +751,14 @@ const REPOS = {
   ],
 };
 
+const STATUS = Symbol("status");
+/** An answer with an HTTP status other than 200, for fakeLoom. */
+const reply = (status, body) => ({ [STATUS]: status, body });
+
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body (null: a refusal, 403); `packs` holds
- *  the bodies it was sent, and `headers` each op's last request headers.
+ *  unless `pack` answers a `context.pack` body (null: a refusal, 403; reply: another
+ *  status); `packs` holds the bodies it was sent, and `headers` each op's last request
+ *  headers.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
  *  no argument that returns its body, null for a refusal (403); an op it does
@@ -793,9 +798,10 @@ async function fakeLoom({
                   ? answers[op]()
                   : {};
       const refused = body === null && (op === "context.pack" || op === "collection.list" || op in answers);
+      const [code, answer] = body?.[STATUS] ? [body[STATUS], body.body] : [refused ? 403 : 200, body];
       setTimeout(() => {
-        res.writeHead(refused ? 403 : 200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(answer));
       }, delays[op] ?? delayMs);
     });
   });
@@ -2467,6 +2473,10 @@ test("a start's pack refused leaves no team vocabulary file, and one that could 
   answer = null;
   await start();
   assert.equal(match(), null);
+  // A 403 whose grant check could not read its store can pass on a later prompt.
+  answer = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "dependency", retryable: true } });
+  await start();
+  assert.equal(match()?.stub, true);
 });
 
 test("user corrections: the counting notice once, the offer's line and trailer in slot 6, nothing from a 404", async (t) => {
