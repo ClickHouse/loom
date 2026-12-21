@@ -2281,12 +2281,13 @@ _SUFFIXED_EXT = re.compile(r"\.d\.[mc]?ts$|\.[mc]?[jt]s$|\.[jt]sx$|\.json$")
 def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     """Each name the compiler tries for one of the files `paths` under the `moduleSuffixes`
     `suffixes` of the config that imports it: the suffix between the file's name and its
-    extension, `src/index.native.ts` for `src/index.ts` under `.native`."""
+    extension, `src/index.native.ts` for `src/index.ts` under `.native`. The compiler
+    joins the two as text, so a suffix `/native` names `src/index/native.ts`."""
     out: list[Path] = []
     for path in paths:
         ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
         stem = path.name[: len(path.name) - len(ext)]
-        out += [path.with_name(f"{stem}{suffix}{ext}") for suffix in sorted(suffixes)]
+        out += [path.parent / f"{stem}{suffix}{ext}" for suffix in sorted(suffixes)]
     return out
 
 

@@ -407,8 +407,9 @@ def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_
 
 
 @pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("dot", [".", "/"], ids=["dotted", "directory"])
 def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
-    tmp_path: Path, rewrite: str
+    tmp_path: Path, rewrite: str, dot: str
 ) -> None:
     """`app` sets `moduleSuffixes: [".native", ""]`, which its `base` config gives it, so
     the compiler tries `src/index.native.ts` before `src/index.ts` for the export
@@ -416,11 +417,12 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     for the alias `src/index.ts` the paths rewrite writes. Adding `src/index.native.ts`
     moves `app`'s import, though no file of `app` and no manifest changed: the window
     rebuilds every member. An added file of a suffix `app` does not set rebuilds `lib`
-    alone."""
+    alone. A suffix `/native` names a directory: the compiler joins it to the name as it
+    is, and tries `src/index/native.ts`."""
     repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
     (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.js"))
     node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
-    suffixes = {"compilerOptions": {"moduleSuffixes": [".native", ""]}}
+    suffixes = {"compilerOptions": {"moduleSuffixes": [f"{dot}native", ""]}}
     (repo / "packages/app/base.json").write_text(json.dumps(suffixes))
     app = {"extends": "./base.json", "compilerOptions": node, "include": ["src"]}
     (repo / "packages/app/tsconfig.json").write_text(json.dumps(app))
@@ -428,12 +430,14 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     (repo / "node_modules/@x").mkdir(parents=True)
     (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
     base = _commit(repo, "resolve through the workspace link")
-    (repo / "packages/lib/src/index.native.ts").write_text("export const b = 2;\n")
+    native = repo / f"packages/lib/src/index{dot}native.ts"
+    native.parent.mkdir(exist_ok=True)
+    native.write_text("export const b = 2;\n")
     head = _commit(repo, "a suffixed source")
     env = {"SCIP_TS_PATHS": rewrite}
     members = ["packages/app", "packages/lib"]
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
-    (repo / "packages/lib/src/index.web.ts").write_text("export const b = 3;\n")
+    (repo / f"packages/lib/src/index{dot}web.ts").write_text("export const b = 3;\n")
     web = _commit(repo, "a suffix app does not set")
     assert _targets(_runs(_run(tmp_path, repo, head, web, env))) == ["packages/lib"]
 

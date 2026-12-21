@@ -3884,16 +3884,21 @@ def test_sources_moved_takes_any_module_of_a_package_a_config_of_unknown_suffixe
 def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_reads_off_it() -> None:
     """The compiler puts a module suffix before the extension it reads off a name
     (`tryGetExtensionFromPath`): a declaration's whole `.d.ts`, `.json`, and none for a
-    name with no extension it knows."""
+    name with no extension it knows. It joins the suffix to the name as it is, so a
+    suffix `/native` names a file in a directory of that name."""
     got = _MOD._suffixed(
         [Path("src/index.d.ts"), Path("data.json"), Path("lib/index.mjs"), Path("src/a.b")],
-        {".native"},
+        {".native", "/native"},
     )
     assert got == [
         Path("src/index.native.d.ts"),
+        Path("src/index/native.d.ts"),
         Path("data.native.json"),
+        Path("data/native.json"),
         Path("lib/index.native.mjs"),
+        Path("lib/index/native.mjs"),
         Path("src/a.b.native"),
+        Path("src/a.b/native"),
     ]
 
 
