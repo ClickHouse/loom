@@ -540,8 +540,9 @@ an older build's payload clearing pass cleared and that a later version of its k
 replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
 gone (a restore that skipped the
 [runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
-row went to the audit outbox at migration 137, which publishes it. Retrying the delivery
-cannot succeed; once noted, delete its row:
+row went to the audit outbox at migration 137, which publishes it. Nothing links the
+delivery to its memory any more, so an erasure leaves it; it holds no content, and the org's
+deletion removes it too. Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries

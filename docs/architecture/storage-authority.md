@@ -1589,7 +1589,7 @@ operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the 
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
 upgrade, points at no journal row: migration 137 hands the audit row it still owes to the
-audit outbox, and it has nothing else to send, so it is parked at its claim, with
+audit outbox and settles one that owed nothing else; a claim parks one owing more, with
 `last_error` "payload cleared, nothing to send". A publish that ends its process counts too:
 a claim is marked started just before its own publish and the mark cleared with its
 outcome, so the next claim counts one still marked as an attempt, publishes it alone, and

@@ -17,10 +17,10 @@ def delete_deliveries_sql(where_r: str, bound: str, *, lease_left: str, audit_ro
     """The statement deleting the deliveries of the revisions whose journal rows `where_r`
     (aliased `r.`) selects, found by seq: run before the journal rows that find them go. It
     reads each delivery's lease (`lease_left`, seconds) and moves each audit row ClickHouse
-    lacks (its delivery's `audit_row` bit), from the journal row, to the outbox, due once
-    the lease and the insert bound (`bound`) have passed: the audit trail outlives the
-    memory. Each id is kept as deletion evidence and the revisions' unconfirmed markers go.
-    Answers the deliveries' leases (`left_s`)."""
+    lacks (its delivery's `audit_row` bit) from the journal row to the outbox, due once the
+    lease and the insert bound (`bound`) have passed: the audit trail outlives the memory.
+    Each id is kept as deletion evidence and the revisions' unconfirmed markers go. Answers
+    the deliveries' leases (`left_s`)."""
     # With no delivery removed, no publisher is left to wait for.
     quiet_at = (
         "coalesce((SELECT now() + make_interval(secs => max(left_s) + "

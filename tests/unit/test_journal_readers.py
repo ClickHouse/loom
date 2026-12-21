@@ -12,8 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from server.core.paths import PG_MIGRATIONS_DIR
-
 ROOT = Path(__file__).resolve().parents[2]
 
 # The maps that still name the emptied table, each listing every Postgres table: the
@@ -72,27 +70,6 @@ def test_no_statement_names_the_revisions_table(monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setenv(name, "1")
     assert set(removed) <= set(unknown_env_keys(Settings.model_fields, None))
     Settings()
-
-
-def test_the_revisions_are_emptied_after_the_journal_takes_what_it_needs() -> None:
-    """Migration 137 points each older build's delivery at a journal copy, hands the audit
-    row a delivery pointed at no row owes to the audit outbox and raises the floors, all
-    read from the revisions, before it truncates them."""
-    sql = re.sub(
-        r"--[^\n]*", "", (PG_MIGRATIONS_DIR / "137_memory_revisions_emptied.sql").read_text()
-    )
-    steps = [
-        "ATTACH PARTITION",
-        "INSERT INTO loom.memory_journal ",
-        "UPDATE loom.memory_deliveries SET committed_at = now()",
-        "INSERT INTO loom.audit_outbox",
-        "UPDATE loom.memory_deliveries d SET targets = d.targets & ~4",
-        "INSERT INTO loom.memory_journal_floor",
-        "TRUNCATE loom.memory_revisions;",
-    ]
-    at = [sql.index(step) for step in steps]
-    assert at == sorted(at)
-    assert sql.rstrip().endswith("TRUNCATE loom.memory_revisions;")
 
 
 def test_every_delivery_pointed_at_a_commit_time_has_its_journal_row() -> None:

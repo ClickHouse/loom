@@ -8,7 +8,8 @@ a marked revision and a row delivered late carried forward, each beside a redact
 purge of it, the late row also beside an org's deletion and with its stamp, an org
 deletion's batch read on from its cursor in key order, the lost-version rule across a key's
 memories, a reconcile that cannot count a write a drop took, a pending detach finished
-before an older partition's, and two passes at once."""
+before an older partition's, two passes at once, and migration 137 over the rows an older
+build wrote."""
 
 from __future__ import annotations
 
@@ -1021,9 +1022,10 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
 ) -> None:
     """On a database an older build wrote, migration 137 points each delivery at a journal
     copy of its revision in the current hour's partition, which it adds: the key's head
-    when the revision's payload was cleared and it is still the head. One cleared and
-    superseded points at no row: its audit row goes to the outbox, it parks at its claim
-    when it owes more, and is settled when it owes nothing else. The floor takes the
+    when the revision's payload was cleared and it is still the head, slim or whole, with
+    the metadata the revision lacks taken from the head. One cleared and superseded points
+    at no row: its audit row goes to the outbox, it parks at its claim when it owes more,
+    and is settled when it owes nothing else, a parked one included. The floor takes the
     revisions' highest seq and commit time, and the revisions are emptied."""
     import asyncpg
 
@@ -1042,26 +1044,38 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
         finally:
             await c.close()
 
-    before = tmp_path / "before"
-    before.mkdir()
-    for f in pg_migrate.migration_files():
-        if f.name < "137":
-            shutil.copy(f, before / f.name)
+    def _files_through(last: str) -> Path:
+        """A directory of the migration files up to `last`, which a later file leaves out."""
+        folder = tmp_path / last
+        folder.mkdir()
+        for f in pg_migrate.migration_files():
+            if f.name[:3] <= last:
+                shutil.copy(f, folder / f.name)
+        return folder
+
     try:
-        await pg_migrate.migrate(before, connect=_connect)
-        first, second, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        await pg_migrate.migrate(_files_through("136"), connect=_connect)
+        first, second, other, fourth = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         async with _connect() as c:
             # Key k: version 1 (seq 1) and version 2 (seq 2), its head, both payloads
             # cleared; key k2: version 1 (seq 3), its head, payload kept; key k3: version 1
-            # (seq 4), cleared, and version 2 (seq 5), its head.
+            # (seq 4), cleared, and version 2 (seq 5), its head; key k4: version 1 (seq 6),
+            # its head, cleared.
             revisions = [
                 (1, first, 1, "k", "the first version"),
                 (2, first, 2, "k", "the second version"),
                 (3, second, 1, "k2", "another fact"),
                 (4, other, 1, "k3", "an old fact"),
                 (5, other, 2, "k3", "a new fact"),
+                (6, fourth, 1, "k4", "a fourth fact"),
             ]
             for seq, memory_id, version, key, value in revisions:
+                # Seq 2 and 6 hold neither a payload nor its metadata.
+                row = (
+                    None
+                    if seq in (2, 6)
+                    else {"agent": "a", "session_id": "-", "memory_key": key, "value": value}
+                )
                 await c.execute(
                     "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
                     "memory_id, version, content_sha256, actor, source_class, committed_at, "
@@ -1071,92 +1085,126 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
                     memory_id,
                     version,
                     f"sha{seq}",
-                    json.dumps(
-                        {"agent": "a", "session_id": "-", "memory_key": key, "value": value}
-                    ),
+                    None if row is None else json.dumps(row),
                     json.dumps({"row_hash": f"h{seq}"}),
                 )
-            for seq, memory_id, version, key, value in (revisions[1], revisions[2], revisions[4]):
+            # Each head as a commit stores it, k's whole (its row repeats the typed
+            # columns), the others slim; k's and k4's session only their heads name.
+            heads = {}
+            for seq, memory_id, version, key, value in (
+                revisions[1],
+                revisions[2],
+                revisions[4],
+                revisions[5],
+            ):
+                typed = {
+                    "org": "o",
+                    "namespace": "n",
+                    "agent": "a",
+                    "user_id": "u",
+                    "session_id": "s" if seq in (2, 6) else "-",
+                    "memory_key": key,
+                    "memory_id": memory_id,
+                    "version": version,
+                    "content_sha256": f"sha{seq}",
+                }
+                row = {"value": value, "tags": ["t"] if seq in (2, 6) else []}
+                if seq == 2:
+                    row |= {**typed, "memory_id": str(memory_id)}
                 await c.execute(
                     "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
                     "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
-                    "VALUES ('o', 'n', 'a', 'u', '-', $1, $2, $3, $4, $5, $6::jsonb)",
+                    "VALUES ('o', 'n', 'a', 'u', $1, $2, $3, $4, $5, $6, $7::jsonb)",
+                    typed["session_id"],
                     key,
                     memory_id,
                     version,
                     seq,
                     f"sha{seq}",
-                    json.dumps({"value": value, "tags": []}),
+                    json.dumps(row),
                 )
-            await c.execute(
-                "UPDATE loom.memory_revisions SET row = NULL WHERE seq = ANY('{1, 2, 4}')"
-            )
+                heads[seq] = pg_memory.decode_head({**typed, "row": row})
+            await c.execute("UPDATE loom.memory_revisions SET row = NULL WHERE seq = ANY('{1, 4}')")
             # Unpointed deliveries: seq 1 owes its memory row and audit row, seq 4 its audit
-            # row alone.
-            for seq, targets in ((1, 5), (2, 1), (3, 5), (4, 4)):
+            # row alone, parked as an older build's claim parked it.
+            for seq, targets in ((1, 5), (2, 1), (3, 5), (6, 1)):
                 await c.execute(
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
                     "lease_until) VALUES ('o', 'n', $1, $2, now() - interval '1 s')",
                     seq,
                     targets,
                 )
+            await c.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                "fenced_until, last_error) VALUES ('o', 'n', 4, 4, 'infinity', now(), $1)",
+                pg_memory.PAYLOAD_CLEARED,
+            )
             newest = await c.fetchval("SELECT max(committed_at) FROM loom.memory_revisions")
 
-        assert await pg_migrate.migrate(connect=_connect) == ["137_memory_revisions_emptied.sql"]
+        applied = await pg_migrate.migrate(_files_through("137"), connect=_connect)
+        assert applied == ["137_memory_revisions_emptied.sql"]
 
         async with _connect() as c:
-            now = await c.fetchval("SELECT now()")
-            assert await c.fetchval(
-                "SELECT to_regclass($1) IS NOT NULL", f"loom.{pg_journal.partition_name(now)}"
-            )
             assert await c.fetchval("SELECT count(*) FROM loom.memory_revisions") == 0
+            # Every copy in the partition of its own commit hour.
+            (copied_at, partition), *more = await c.fetch(
+                "SELECT DISTINCT committed_at, tableoid::regclass::text FROM loom.memory_journal"
+            )
+            assert not more and partition.split(".")[-1] == pg_journal.partition_name(copied_at)
             deliveries = {
                 int(r["seq"]): (int(r["targets"]), r["copied"])
                 for r in await c.fetch(
                     "SELECT d.seq, d.targets, j.payload AS copied FROM loom.memory_deliveries d "
                     "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, "
                     "j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at) "
-                    "WHERE d.committed_at IS NOT NULL"
+                    "WHERE d.committed_at = $1",
+                    copied_at,
                 )
             }
-            assert sorted(deliveries) == [1, 2, 3, 4]
+            assert sorted(deliveries) == [1, 2, 3, 4, 6]
             assert deliveries[1] == (1, None)
             assert deliveries[4] == (0, None)
-            # The cleared head copies its head's row; the kept payload its own, slimmed.
-            assert json.loads(deliveries[2][1]) == {
-                "row": {"value": "the second version", "tags": []},
-                "audit": {"row_hash": "h2"},
-            }
+            # A cleared head copies its head's row and a kept payload its own, each as a
+            # head stores it: without the typed columns.
+            for seq, value in ((2, "the second version"), (6, "a fourth fact")):
+                assert json.loads(deliveries[seq][1]) == {
+                    "row": {"value": value, "tags": ["t"]},
+                    "audit": {"row_hash": f"h{seq}"},
+                }
             assert json.loads(deliveries[3][1]) == {
                 "row": {"value": "another fact", "tags": []},
                 "audit": {"row_hash": "h3"},
             }
-            copied = await c.fetchrow(
-                "SELECT agent, session_id, memory_key, memory_id, version FROM "
-                "loom.memory_journal WHERE seq = 2"
-            )
-            assert dict(copied) == {
-                "agent": "a",
-                "session_id": "-",
-                "memory_key": "k",
-                "memory_id": first,
-                "version": 2,
+            copied = {
+                int(r["seq"]): dict(r)
+                for r in await c.fetch(
+                    "SELECT seq, agent, session_id, memory_key FROM loom.memory_journal"
+                )
             }
+            assert copied == {
+                2: {"seq": 2, "agent": "a", "session_id": "s", "memory_key": "k"},
+                3: {"seq": 3, "agent": "a", "session_id": "-", "memory_key": "k2"},
+                6: {"seq": 6, "agent": "a", "session_id": "s", "memory_key": "k4"},
+            }
+            # The parked delivery owed nothing else: settled, its lease ended.
+            assert await c.fetchval(
+                "SELECT settled AND lease_until <= now() FROM loom.memory_deliveries WHERE seq = 4"
+            )
             outbox = await c.fetch("SELECT row_hash FROM loom.audit_outbox ORDER BY row_hash")
             assert [r["row_hash"] for r in outbox] == ["h1", "h4"]
             floor = await c.fetchrow(
                 "SELECT through_seq, through_committed_at FROM loom.memory_journal_floor "
                 "WHERE org = 'o' AND namespace = 'n'"
             )
-            assert (floor["through_seq"], floor["through_committed_at"]) == (5, newest)
+            assert (floor["through_seq"], floor["through_committed_at"]) == (6, newest)
 
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "cell", "")
         try:
             claimed = await pg_memory.claim_due(10, scope=("o", "n"), refused=[])
-            assert [c.seq for c in claimed] == [2, 3]
-            assert (claimed[0].row["value"], claimed[0].row["version"]) == ("the second version", 2)
+            # Each claim sends the row its key's head serves.
+            assert {c.seq: c.row for c in claimed} == {2: heads[2], 3: heads[3], 6: heads[6]}
             async with _connect() as c:
                 parked = await c.fetchrow(
                     "SELECT lease_until = 'infinity' AS parked, last_error "

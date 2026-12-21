@@ -3727,7 +3727,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.memory_deliveries": (
         "which targets a revision still owes, by (org, namespace, seq), and the commit time "
-        "naming its journal row; deleted with its revision (`_erase_page`)."
+        "naming its journal row; no content; deleted with its revision (`_erase_page`). One "
+        "parked with nothing to send (`pg_memory.PAYLOAD_CLEARED`) points at no journal row, "
+        "so an erasure leaves it: an operator deletes it, or the org's deletion does."
     ),
     "loom.memory_journal_floor": (
         "per namespace, the highest seq and newest commit time the journal lacks: a "

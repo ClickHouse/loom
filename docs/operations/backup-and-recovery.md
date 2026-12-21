@@ -974,17 +974,18 @@ names them as its owner. The count dates a memory revision by its oldest row in
 `loom.memory_journal`, whichever partition holds it. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
-counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
-counted rows before you restore. A write made before `loom authority migrate` moved its
-namespace, or a revision migration 137 removed, has no row in the journal: the namespace's
-journal floor holds the time of its newest version, so the reconcile treats those writes as
-ones the journal dropped (below). The journal is the only dated record of a memory write,
-and its partitions drop past the [horizon](#the-postgres-journal-and-a-clickhouse-restore).
-Once it dropped a row of an erasure's scope dated after the erasure, of any namespace of the
-org for a user's erasure, those writes cannot be counted: the refusal names the erasure with
-`writes the journal dropped`. After a failover the deployment ran on for longer than the
-horizon, expect to restore from a backup. A source worker approval keeps no write time, so
-the reconcile sees one given on the promoted node only through the worker's enrolment that
+counts, as does a copy migration 137 took of an older build's revision, its only row. Its
+`payload->'audit'->>'ts'`, the time it was written, tells it apart: check the counted rows
+before you restore. A write made before `loom authority migrate` moved its namespace, or a
+revision migration 137 removed, has no row in the journal: the namespace's journal floor
+holds the time of its newest version, so the reconcile treats those writes as ones the
+journal dropped (below). The journal is the only dated record of a memory write, and its
+partitions drop past the [horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it
+dropped a row of an erasure's scope dated after the erasure, of any namespace of the org for
+a user's erasure, those writes cannot be counted: the refusal names the erasure with `writes
+the journal dropped`. After a failover the deployment ran on for longer than the horizon,
+expect to restore from a backup. A source worker approval keeps no write time, so the
+reconcile sees one given on the promoted node only through the worker's enrolment that
 followed it, and an erasure run again can delete every approval of its namespaces. Before
 `--apply`, list on the promoted node the `loom.mcp_worker_approvals` rows (`org`,
 `namespace`, `worker_id`) of the namespaces of each `namespace` or `namespace_list` erasure

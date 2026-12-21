@@ -270,8 +270,9 @@ _POINTED = (
 def _floor(org: str, namespace: str) -> str:
     """The highest seq of the namespace (`org`, `namespace`: SQL) the journal may lack
     (`memory_journal_floor`): a dropped partition's, the upgrade's that started the journal,
-    or an authority migration's, the highest of the heads it copied; 0 for none. Every
-    revision above it is in the journal."""
+    migration 137's, the highest of the revisions an older build wrote, or an authority
+    migration's, the highest of the heads it copied; 0 for none. Every revision above it is
+    in the journal."""
     return (
         "coalesce((SELECT f.through_seq FROM loom.memory_journal_floor f "
         f"WHERE f.org = {org} AND f.namespace = {namespace}), 0)"
