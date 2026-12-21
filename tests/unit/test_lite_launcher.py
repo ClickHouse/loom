@@ -1051,7 +1051,7 @@ def test_the_banner_says_what_a_call_without_a_token_gets_only_where_it_gets_it(
 ) -> None:
     """Fails when the single-user line names another org or namespace than the server
     fills from its settings, or shows under another provider with auth off, where a call
-    without a token is filled with nothing."""
+    without a token is filled with nothing and the dashboard has no sign-in."""
     import urllib.request
 
     def refused(request: Any, timeout: float) -> Any:
@@ -1063,7 +1063,9 @@ def test_the_banner_says_what_a_call_without_a_token_gets_only_where_it_gets_it(
     lite._banner(filled, "http://127.0.0.1:7781", {})
     assert "names no namespace uses acme/team." in capsys.readouterr().out
     lite._banner(Settings(**common, identity_provider="gateway"), "http://127.0.0.1:7781", {})
-    assert "No login and no token" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "No login and no token" not in out and "sign in" not in out
+    assert "must name its org and namespace" in out
 
 
 def _restored(tmp_path: Path) -> Path:
